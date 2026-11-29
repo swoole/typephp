@@ -278,6 +278,22 @@ PHP;
         if ($status !== 0 || !is_array($functions)) {
             throw new \RuntimeException("Cannot query embedded opcode build functions:\n{$stderr}");
         }
+        // TYPEPHP_EMBED_KEEP_INDIRECT_VARS: these functions are classified by the optimizer as
+        // ZEND_FUNC_INDIRECT_VAR_ACCESS / ZEND_FUNC_VARARG. If they are missing
+        // from the compile-time function table, DFA treats the CVs they read as
+        // dead and removes them (e.g. compact('type') then reports an undefined
+        // variable at runtime). None of them has frameless handler metadata, so
+        // keeping them enabled does not reintroduce process-local frameless
+        // indices.
+        $keepEnabled = [
+            'compact',
+            'extract',
+            'get_defined_vars',
+            'db2_execute',
+            'func_num_args',
+            'func_get_arg',
+            'func_get_args',
+        ];
         $disabled = [];
         foreach ($functions as $function) {
             if (!is_string($function)) {
@@ -285,7 +301,8 @@ PHP;
             }
             // The serializer has no frameless entry. PHP exposes exit/die
             // (8.4+) and clone (8.5+) as functions but forbids disabling them.
-            if (!in_array($function, ['opcache_compile_file', 'exit', 'die', 'clone'], true)) {
+            if (!in_array($function, ['opcache_compile_file', 'exit', 'die', 'clone'], true)
+                && !in_array($function, $keepEnabled, true)) {
                 $disabled[] = $function;
             }
         }

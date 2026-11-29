@@ -189,6 +189,34 @@ PHP);
         $this->verifyBuiltinCalls(false);
     }
 
+    public function testCompileConfigurationKeepsIndirectVariableAccessFunctions(): void
+    {
+        $generator = $this->generator();
+        $path = (new \ReflectionMethod($generator, 'compileConfiguration'))->invoke($generator);
+        $ini = trim((string) file_get_contents($path));
+        self::assertStringStartsWith('disable_functions=', $ini);
+        $disabled = array_map('trim', explode(',', substr($ini, strlen('disable_functions='))));
+
+        // The optimizer needs these in the compile-time function table to mark
+        // compact()/extract()/get_defined_vars()/func_* as indirect variable
+        // access; otherwise their CVs are removed as dead code.
+        foreach ([
+            'compact',
+            'extract',
+            'get_defined_vars',
+            'db2_execute',
+            'func_num_args',
+            'func_get_arg',
+            'func_get_args',
+        ] as $function) {
+            self::assertNotContains($function, $disabled);
+        }
+
+        // Sanity check: an unrelated builtin is still disabled so embedded
+        // opcodes keep named ICALLs instead of process-local frameless indices.
+        self::assertContains('strtolower', $disabled);
+    }
+
     public function testEmbeddedBuiltinsSurviveADifferentFramelessTable(): void
     {
         $this->verifyBuiltinCalls(true);

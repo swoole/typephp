@@ -37,4 +37,31 @@ final class LiteralArrayAnalyzerTest extends TestCase
             [' $array = [1]; $$name = [];', false],
         ];
     }
+
+    #[DataProvider('constantUses')]
+    public function testConstantBindingsExcludeVariableNameReadersAndSpecialAccesses(string $source, bool $eligible): void
+    {
+        $statements = (new ParserFactory())->createForNewestSupportedVersion()->parse('<?php ' . $source);
+        $analyzer = new LiteralArrayAnalyzer();
+        $candidates = $analyzer->analyze($statements);
+        $constants = $analyzer->constantBindings($statements, $candidates, ['compact', 'pack']);
+        self::assertSame($eligible, isset($constants['array']));
+    }
+
+    public static function constantUses(): array
+    {
+        return [
+            ['$array = ["a" => [1]]; return $array["a"][$index];', true],
+            ['$array = ["a" => [1]]; return $array[$key][0];', false],
+            ['$array = ["a" => [1]]; return compact("array");', false],
+            ['$array = ["a" => [1]]; return pack("array");', false],
+            ['$array = ["a" => [1]]; static $count = 0; return $array["a"];', false],
+            ['$array = ["a" => [1]]; return isset($array["a"]);', false],
+            ['$array = ["a" => [1]]; return empty($array["a"]);', false],
+            ['$array = ["a" => [1]]; return $array["missing"] ?? 2;', false],
+            ['$array = ["a" => [1]]; [&$value] = $array["a"]; return $array["a"];', false],
+            ['$array = ["a" => [1]]; $f = fn() => 2; return $array["a"];', false],
+            ['$array = ["a" => [1]]; $copy = $array["a"]; $copy[0] = 2; return $array["a"];', true],
+        ];
+    }
 }

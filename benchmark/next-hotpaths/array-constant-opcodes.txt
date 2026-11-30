@@ -1,0 +1,79 @@
+PHP 8.5.1 Release/NTS; OPcache enabled, JIT disabled.
+Exact SDK opcode dump: -n -d opcache.enable_cli=1 -d opcache.jit_buffer_size=0
+-d opcache.file_update_protection=0 -d opcache.opt_debug_level=0x30000
+benchmark/next-hotpaths/run.php literal_construct 16
+
+freshLiterals:
+     ; (lines=10, args=1, vars=2, tmps=5)
+     ; (before optimizer)
+     ; /home/swoole/workspace/typephp/compiler/benchmark/next-hotpaths/benchmark.php:2-5
+     ; return  [] RANGE[0..0]
+0000 CV0($index) = RECV 1
+0001 ASSIGN CV1($values) array(...)
+0002 T4 = BW_AND CV0($index) int(3)
+0003 T3 = FETCH_DIM_R CV1($values) string("north")
+0004 T5 = FETCH_DIM_R T3 T4
+0005 T6 = CAST (long) T5
+0006 VERIFY_RETURN_TYPE T6
+0007 RETURN T6
+0008 VERIFY_RETURN_TYPE
+0009 RETURN null
+LIVE RANGES:
+     4: 0003 - 0004 (tmp/var)
+     6: 0006 - 0007 (tmp/var)
+
+freshLiterals:
+     ; (lines=5, args=1, vars=1, tmps=2)
+     ; (after optimizer)
+     ; /home/swoole/workspace/typephp/compiler/benchmark/next-hotpaths/benchmark.php:2-5
+0000 CV0($index) = RECV 1
+0001 T1 = BW_AND CV0($index) int(3)
+0002 T2 = FETCH_DIM_R array(...) T1
+0003 T1 = CAST (long) T2
+0004 RETURN T1
+
+Final generated C++:
+php::Int php_freshliterals(php::Int index) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(([]() -> php::Array { auto make = []() -> php::Array {
+    php::Array literal_value = php::Array{
+        php::Var(3L),
+        php::Var(5L),
+        php::Var(7L),
+        php::Var(11L)
+    };
+    return literal_value;
+    }; auto *slot = get_literal_array(1); if (UNEXPECTED(slot == nullptr)) { return make(); } if (UNEXPECTED(!slot->isArray())) { *slot = make(); } return php::Array(*slot); }()).get(((index) & (3L)))));
+    return tmp_var_0;
+}
+
+Zend debug_zval_dump (same with optimization_level=0):
+array(1) interned {
+  ["north"]=>
+  array(4) packed interned {
+    [0]=>
+    int(3)
+    [1]=>
+    int(5)
+    [2]=>
+    int(7)
+    [3]=>
+    int(11)
+  }
+}
+
+TypePHP debug_zval_dump (diagnostic helper call adds references):
+array(1) refcount(4){
+  ["north"]=>
+  array(4) packed refcount(1){
+    [0]=>
+    int(3)
+    [1]=>
+    int(5)
+    [2]=>
+    int(7)
+    [3]=>
+    int(11)
+  }
+}

@@ -50,7 +50,7 @@ final class ArrayLoweringScopeTest extends TestCase
         }
 
         self::assertSame(3, $this->indentation());
-        self::assertSame("php::Array{\n\t\t\t\tphp::Var(1L)\n\t\t\t}", $this->invoke('parseArray', $this->expression('[1]')));
+        self::assertStringContainsString("php::Array{\n\t\t\t\tphp::Var(1L)\n\t\t\t}", $this->invoke('parseArray', $this->expression('[1]')));
         self::assertSame(3, $this->indentation());
     }
 
@@ -93,9 +93,12 @@ final class ArrayLoweringScopeTest extends TestCase
         $context = (new \ReflectionProperty($this->compiler, 'context'))->getValue($this->compiler);
         self::assertStringContainsString(
             "\n\t\t\t\t\tphp::Var(1L)",
-            implode("\n", $context->statements->peekBefore()),
+            $array,
         );
-        self::assertStringEndsWith("\n\t\t\t}", $array);
+        // Cached initialization keeps its statements inside the factory, so
+        // repeated uses must not construct nested arrays before the cache hit.
+        self::assertSame([], $context->statements->peekBefore());
+        self::assertStringContainsString("\n\t\t\t};", $array);
         self::assertSame(3, $this->indentation());
 
         $assignment = $this->expression('list($first, list($second)) = [1, [2]]');

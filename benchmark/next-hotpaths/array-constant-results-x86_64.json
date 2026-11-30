@@ -1,0 +1,2338 @@
+{
+  "environment": {
+    "date": "2026-11-30",
+    "baseline_compiler_commit": "c628a577 with the preceding, uncommitted request-array-cache implementation; see baseline source hashes and binary hash",
+    "candidate": "Uncommitted literal binding and constant-prefix propagation over the request-array-cache baseline",
+    "compiler_source_sha256": {
+      "src/Context/CompilationStateTrait.php": "d2ef59c3a9a1cccc283a4bfaee24ab0991603a37ab8492713892fedc6678d787",
+      "src/Optimizer/FuncCallOptimizer.php": "b815016520322049802992f175747df2f0aae856e4b85028d1d845d518244636",
+      "src/Parser/ArrayExpressionTrait.php": "fa6fcc79b267c9965f7d20222f57a421fc1474e4621e9ecefa91fd656c322f7b",
+      "src/Parser/AssignOpTrait.php": "057cd4a4670a1bb75003c5f7c358d6c79e0b1cac4f09cbc662a31b03e61e8e0d",
+      "src/Parser/BinaryOpTrait.php": "f44463f926039c8f7cd2246b6d1d39681b7afcd53edc4306aa594545a37cd982",
+      "src/Parser/PropertyAccessTrait.php": "824fcee1d253dc851c9d067ec714ee1ae5234cf53dfa9806befcb72d3036d628",
+      "src/Translator.php": "9a95c06c14d9f097dfb24252514028c3282bb94f7d87e412da64c7a25922f1db",
+      "src/CompilerBase.php": "bf0b85158fd32560bddc21c33b115e216767b7ef4ce9de18b0b612e30ce78533",
+      "src/Context/FunctionContext.php": "a47db500d4883ac7a738f9a2ad90637a089d5e9fff6f10b7edc897734cd122b3",
+      "src/Analysis/LiteralArrayAnalyzer.php": "9ce11064e1721a483b171daaa91e26d8b27c6fabd591112b05953c9e9233b721"
+    },
+    "benchmark_sha256": "73c232a1f1f2e18d9ba77b4cb4161a4a24fb22f9a6a97aaa3b5f836ec503d6fd",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "phpx": {
+      "commit": "863a57ffcfc64d21d8684a788c0dd843e28ba02a",
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "library_sha256": "9bdc6d15afcac11d6979326391595334c28d3401860267a5d2b1efd6aef7fced",
+      "candidate_sources_sha256": {
+        "include/typephp_helper.h": "422c3d26a3ea82fb0569daaafb3b3cba7761f1a8d93b8f68ea28cc7f98b8e183",
+        "src/typephp/typephp_property.cc": "8a314f0e997b5fdb439c7cdf0d5a5ee7008caaaa70e2e8c2b6433f9e5b649d68"
+      },
+      "baseline_and_candidate_share_runtime": true
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "cpu_quota": "100000/100000",
+      "build_jobs": 1,
+      "memory_peak_bytes": 689152000,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "measurement": {
+      "iterations": 1000000,
+      "warmup_iterations": 1000,
+      "discarded_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "metric": "Process CPU nanoseconds; wall time also recorded",
+      "order": "Rotate before/after/Zend order each round; all cases and engines run sequentially.",
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ],
+      "order_cycle": [
+        [
+          "before",
+          "after",
+          "zend"
+        ],
+        [
+          "after",
+          "zend",
+          "before"
+        ],
+        [
+          "zend",
+          "before",
+          "after"
+        ]
+      ]
+    },
+    "binary_sha256": {
+      "before": "6dd052f256560c7f5dd43e312a883f97fc2045db6105e07bd66781a822a69026",
+      "after": "136d900cbdc17cf36fb38f6ce38850122a9e361a032d7a9d63368ca1eae57d97"
+    },
+    "validation": {
+      "checksum_samples_passed": 210,
+      "frontend_tests_each": 253,
+      "frontend_assertions_each": 958,
+      "frontend_versions": [
+        "8.4.14",
+        "8.5.1 Release/NTS"
+      ],
+      "php85_existing_test_deprecations": 3,
+      "native_phpt_passed": 45,
+      "sequential_http_requests_passed": 100,
+      "incremental_literal_change_revalidated": true,
+      "final_changed_phpt_retested": 2,
+      "php85_oracle_outputs_matched": 2
+    },
+    "limitations": [
+      "Synthetic warm-call microbenchmarks on a shared host; no startup, cold-request or application-wide speedup claim.",
+      "Elimination requires a single, unchanged, pure literal binding and literal first-dimension keys. Dynamic root keys keep runtime bindings.",
+      "References, function arguments, closures, variable-name readers including compact aliases, static declarations and existence probes conservatively retain the binding.",
+      "No constant binding elimination for generators, by-reference returns, globals/statics, typed array contracts or WASI targets.",
+      "Templates remain ordinary request-owned refcounted arrays; OPcache interned/persistent constant storage was not reproduced.",
+      "Control workload variation is reported without attributing it to new compiler changes."
+    ],
+    "committed_compiler_optimizations": "c628a5771f16c519973cd9db3065aacc7fd698c7",
+    "baseline_source_sha256": {
+      "src/Context/CompilationStateTrait.php": "d2ef59c3a9a1cccc283a4bfaee24ab0991603a37ab8492713892fedc6678d787",
+      "src/Optimizer/FuncCallOptimizer.php": "b815016520322049802992f175747df2f0aae856e4b85028d1d845d518244636",
+      "src/Parser/ArrayExpressionTrait.php": "352ed38d74e2fd3f45440f09e92594c17eba22bddf02a55171f11691c48fda0d",
+      "src/Parser/AssignOpTrait.php": "c79eebf210194890bad0a3c91fd3c083cf09ec65121c0aa7ee458c95ec16ea9f",
+      "src/Parser/BinaryOpTrait.php": "f44463f926039c8f7cd2246b6d1d39681b7afcd53edc4306aa594545a37cd982",
+      "src/Parser/PropertyAccessTrait.php": "824fcee1d253dc851c9d067ec714ee1ae5234cf53dfa9806befcb72d3036d628",
+      "src/Translator.php": "9a95c06c14d9f097dfb24252514028c3282bb94f7d87e412da64c7a25922f1db",
+      "src/CompilerBase.php": "76073489ecd0ca3d98dbb8dddffd10b606299cc64ba69842eb4e52961cb05228",
+      "src/Analysis/LiteralArrayAnalyzer.php": "3e22f8ac716ae767dc0b70c2011424b4fc18c78f8ca3beeaa5e1c811aaaf6cc4",
+      "src/Context/FunctionContext.php": "486a62ff6276d703fc1944b1479bf5a483557ebb804c88b56786657b4b355dc4"
+    },
+    "baseline_reference_results_sha256": "0097fa14254f2025364f3a80bc80ffd858eef3ab291731f031437ae0858daa1c"
+  },
+  "cases": {
+    "literal_construct": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "before": 39632000,
+        "after": 12392000,
+        "zend": 18264000
+      },
+      "median_wall_ns": {
+        "before": 39699437,
+        "after": 12505236,
+        "zend": 18324678
+      },
+      "cpu_time_reduction_percent": 68.732338,
+      "after_cpu_time_vs_zend_percent": -32.150679,
+      "paired_improvement_count": 9
+    },
+    "literal_cached": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "before": 18175000,
+        "after": 17906000,
+        "zend": 29422000
+      },
+      "median_wall_ns": {
+        "before": 18522205,
+        "after": 18041232,
+        "zend": 29760625
+      },
+      "cpu_time_reduction_percent": 1.480055,
+      "after_cpu_time_vs_zend_percent": -39.140779,
+      "paired_improvement_count": 3
+    },
+    "nested_read": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "before": 23302000,
+        "after": 23685000,
+        "zend": 24171000
+      },
+      "median_wall_ns": {
+        "before": 23410578,
+        "after": 24051321,
+        "zend": 24450967
+      },
+      "cpu_time_reduction_percent": -1.643636,
+      "after_cpu_time_vs_zend_percent": -2.010674,
+      "paired_improvement_count": 2
+    },
+    "clamp_computed": {
+      "checksum": 130977945,
+      "median_cpu_ns": {
+        "before": 5459000,
+        "after": 5384000,
+        "zend": 30006000
+      },
+      "median_wall_ns": {
+        "before": 5524462,
+        "after": 5495871,
+        "zend": 29998069
+      },
+      "cpu_time_reduction_percent": 1.373878,
+      "after_cpu_time_vs_zend_percent": -82.056922,
+      "paired_improvement_count": 5
+    },
+    "clamp_control": {
+      "checksum": 130977945,
+      "median_cpu_ns": {
+        "before": 714000,
+        "after": 724000,
+        "zend": 22400000
+      },
+      "median_wall_ns": {
+        "before": 706745,
+        "after": 722639,
+        "zend": 22420080
+      },
+      "cpu_time_reduction_percent": -1.40056,
+      "after_cpu_time_vs_zend_percent": -96.767857,
+      "paired_improvement_count": 4
+    },
+    "property_arithmetic": {
+      "checksum": 73500000,
+      "median_cpu_ns": {
+        "before": 19076000,
+        "after": 19797000,
+        "zend": 30185000
+      },
+      "median_wall_ns": {
+        "before": 19199220,
+        "after": 19838017,
+        "zend": 30299849
+      },
+      "cpu_time_reduction_percent": -3.779618,
+      "after_cpu_time_vs_zend_percent": -34.414444,
+      "paired_improvement_count": 2
+    },
+    "property_cast": {
+      "checksum": 73500000,
+      "median_cpu_ns": {
+        "before": 18892000,
+        "after": 18448000,
+        "zend": 35760000
+      },
+      "median_wall_ns": {
+        "before": 18883147,
+        "after": 18487202,
+        "zend": 35933927
+      },
+      "cpu_time_reduction_percent": 2.350201,
+      "after_cpu_time_vs_zend_percent": -48.411633,
+      "paired_improvement_count": 6
+    }
+  },
+  "raw_samples": [
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 37960904,
+      "cpu_ns": 37968000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12428104,
+      "cpu_ns": 12405000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18274408,
+      "cpu_ns": 18281000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17874744,
+      "cpu_ns": 17874000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17731347,
+      "cpu_ns": 17739000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 29240214,
+      "cpu_ns": 29039000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5557590,
+      "cpu_ns": 5565000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5414523,
+      "cpu_ns": 5423000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29700970,
+      "cpu_ns": 29659000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 733460,
+      "cpu_ns": 742000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 723621,
+      "cpu_ns": 732000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22853109,
+      "cpu_ns": 22862000,
+      "checksum": 130977945
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 22059930,
+      "cpu_ns": 22067000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23600633,
+      "cpu_ns": 23610000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24090231,
+      "cpu_ns": 24094000,
+      "checksum": 6500000
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19082939,
+      "cpu_ns": 19090000,
+      "checksum": 73500000
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19902327,
+      "cpu_ns": 19910000,
+      "checksum": 73500000
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 34938176,
+      "cpu_ns": 30177000,
+      "checksum": 73500000
+    },
+    {
+      "round": 0,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17823976,
+      "cpu_ns": 17833000,
+      "checksum": 73500000
+    },
+    {
+      "round": 0,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17841727,
+      "cpu_ns": 17707000,
+      "checksum": 73500000
+    },
+    {
+      "round": 0,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 34452394,
+      "cpu_ns": 34474000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12294534,
+      "cpu_ns": 12288000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 23307135,
+      "cpu_ns": 23188000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 39699437,
+      "cpu_ns": 39632000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17523750,
+      "cpu_ns": 17372000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 29910212,
+      "cpu_ns": 29914000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 19128358,
+      "cpu_ns": 18946000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5675316,
+      "cpu_ns": 5683000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29998069,
+      "cpu_ns": 30006000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5451173,
+      "cpu_ns": 5459000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 711957,
+      "cpu_ns": 720000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 23302589,
+      "cpu_ns": 23217000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 728021,
+      "cpu_ns": 736000,
+      "checksum": 130977945
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24150218,
+      "cpu_ns": 24049000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24895605,
+      "cpu_ns": 24799000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23410578,
+      "cpu_ns": 23302000,
+      "checksum": 6500000
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 20807688,
+      "cpu_ns": 20623000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 29924102,
+      "cpu_ns": 29815000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19357905,
+      "cpu_ns": 19255000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18808125,
+      "cpu_ns": 18786000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 35933927,
+      "cpu_ns": 35942000,
+      "checksum": 73500000
+    },
+    {
+      "round": 1,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 20564705,
+      "cpu_ns": 20506000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18488710,
+      "cpu_ns": 18496000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 41560181,
+      "cpu_ns": 41452000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 13262466,
+      "cpu_ns": 13271000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 28839540,
+      "cpu_ns": 28701000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18028766,
+      "cpu_ns": 17869000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18055143,
+      "cpu_ns": 17925000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29583207,
+      "cpu_ns": 29453000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5350902,
+      "cpu_ns": 5359000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5495871,
+      "cpu_ns": 5427000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22420080,
+      "cpu_ns": 22298000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 691169,
+      "cpu_ns": 699000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 691416,
+      "cpu_ns": 700000,
+      "checksum": 130977945
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24167940,
+      "cpu_ns": 24171000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 22268626,
+      "cpu_ns": 22097000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 22860881,
+      "cpu_ns": 22856000,
+      "checksum": 6500000
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 30280435,
+      "cpu_ns": 30138000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 18996266,
+      "cpu_ns": 19005000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19974417,
+      "cpu_ns": 19859000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 34724556,
+      "cpu_ns": 34582000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17688273,
+      "cpu_ns": 17696000,
+      "checksum": 73500000
+    },
+    {
+      "round": 2,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17933030,
+      "cpu_ns": 17846000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 38447105,
+      "cpu_ns": 38330000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12313027,
+      "cpu_ns": 12322000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18035207,
+      "cpu_ns": 17906000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17545183,
+      "cpu_ns": 17552000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18041232,
+      "cpu_ns": 17906000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 28339488,
+      "cpu_ns": 28342000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5524462,
+      "cpu_ns": 5430000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5299760,
+      "cpu_ns": 5308000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29312344,
+      "cpu_ns": 29291000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 667374,
+      "cpu_ns": 675000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 667481,
+      "cpu_ns": 674000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22392224,
+      "cpu_ns": 22400000,
+      "checksum": 130977945
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 21945791,
+      "cpu_ns": 21953000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23152926,
+      "cpu_ns": 23025000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23938021,
+      "cpu_ns": 23939000,
+      "checksum": 6500000
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19199220,
+      "cpu_ns": 19076000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19359063,
+      "cpu_ns": 19367000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 30299849,
+      "cpu_ns": 30185000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17632602,
+      "cpu_ns": 17641000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17456420,
+      "cpu_ns": 17464000,
+      "checksum": 73500000
+    },
+    {
+      "round": 3,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 36379853,
+      "cpu_ns": 36387000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12554175,
+      "cpu_ns": 12562000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18208132,
+      "cpu_ns": 18216000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 41037384,
+      "cpu_ns": 40905000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17466496,
+      "cpu_ns": 17459000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 28425197,
+      "cpu_ns": 28272000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18522205,
+      "cpu_ns": 18531000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5415367,
+      "cpu_ns": 5384000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 30348202,
+      "cpu_ns": 30295000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5353087,
+      "cpu_ns": 5361000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 710422,
+      "cpu_ns": 719000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22110954,
+      "cpu_ns": 21975000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 706745,
+      "cpu_ns": 714000,
+      "checksum": 130977945
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24319669,
+      "cpu_ns": 24157000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24450967,
+      "cpu_ns": 23580000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 25700056,
+      "cpu_ns": 25574000,
+      "checksum": 6500000
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 21448817,
+      "cpu_ns": 19818000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 29974996,
+      "cpu_ns": 29822000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19426367,
+      "cpu_ns": 19262000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17997994,
+      "cpu_ns": 17788000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 35171875,
+      "cpu_ns": 35042000,
+      "checksum": 73500000
+    },
+    {
+      "round": 4,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18149494,
+      "cpu_ns": 17256000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18324678,
+      "cpu_ns": 18205000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 39190793,
+      "cpu_ns": 39102000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12122208,
+      "cpu_ns": 12129000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 29907333,
+      "cpu_ns": 29773000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18988819,
+      "cpu_ns": 17053000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17636930,
+      "cpu_ns": 17523000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 30323110,
+      "cpu_ns": 30137000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5603989,
+      "cpu_ns": 5480000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5365919,
+      "cpu_ns": 5345000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 23216409,
+      "cpu_ns": 23222000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 812666,
+      "cpu_ns": 728000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 806461,
+      "cpu_ns": 814000,
+      "checksum": 130977945
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23912832,
+      "cpu_ns": 23917000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23460695,
+      "cpu_ns": 23307000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23788440,
+      "cpu_ns": 23685000,
+      "checksum": 6500000
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 30738114,
+      "cpu_ns": 30746000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 18987106,
+      "cpu_ns": 18995000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19838017,
+      "cpu_ns": 19847000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 37664336,
+      "cpu_ns": 35905000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18883147,
+      "cpu_ns": 18892000,
+      "checksum": 73500000
+    },
+    {
+      "round": 5,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18908228,
+      "cpu_ns": 18782000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 37324584,
+      "cpu_ns": 37251000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 16267268,
+      "cpu_ns": 16035000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18029592,
+      "cpu_ns": 18036000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17886427,
+      "cpu_ns": 17896000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18095765,
+      "cpu_ns": 18104000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 30419894,
+      "cpu_ns": 28674000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 9370667,
+      "cpu_ns": 9339000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 6550032,
+      "cpu_ns": 6520000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29780075,
+      "cpu_ns": 29787000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 704555,
+      "cpu_ns": 712000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 1025963,
+      "cpu_ns": 1034000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22776060,
+      "cpu_ns": 22626000,
+      "checksum": 130977945
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24181834,
+      "cpu_ns": 24189000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 25562507,
+      "cpu_ns": 25447000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23991021,
+      "cpu_ns": 23832000,
+      "checksum": 6500000
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 22323710,
+      "cpu_ns": 22188000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19883319,
+      "cpu_ns": 19797000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 29465753,
+      "cpu_ns": 29464000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 20143667,
+      "cpu_ns": 20154000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18487202,
+      "cpu_ns": 17730000,
+      "checksum": 73500000
+    },
+    {
+      "round": 6,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 35449761,
+      "cpu_ns": 35436000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 13267746,
+      "cpu_ns": 13115000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 19414963,
+      "cpu_ns": 19268000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 39928302,
+      "cpu_ns": 39936000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 19404218,
+      "cpu_ns": 19297000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 29760625,
+      "cpu_ns": 29633000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18997169,
+      "cpu_ns": 18856000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 6501334,
+      "cpu_ns": 6510000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 29799531,
+      "cpu_ns": 29667000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 6216912,
+      "cpu_ns": 6100000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 722639,
+      "cpu_ns": 730000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 22303667,
+      "cpu_ns": 22130000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 737897,
+      "cpu_ns": 746000,
+      "checksum": 130977945
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24731304,
+      "cpu_ns": 22877000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 25016005,
+      "cpu_ns": 24901000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 21920023,
+      "cpu_ns": 21759000,
+      "checksum": 6500000
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19054063,
+      "cpu_ns": 19056000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 31386141,
+      "cpu_ns": 31348000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 20719000,
+      "cpu_ns": 19854000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18577932,
+      "cpu_ns": 18477000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 34530526,
+      "cpu_ns": 34537000,
+      "checksum": 73500000
+    },
+    {
+      "round": 7,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 17734803,
+      "cpu_ns": 17597000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18255906,
+      "cpu_ns": 18264000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 39363705,
+      "cpu_ns": 39373000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12505236,
+      "cpu_ns": 12392000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 29581011,
+      "cpu_ns": 29422000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18289032,
+      "cpu_ns": 18175000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18446364,
+      "cpu_ns": 18449000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 30831654,
+      "cpu_ns": 30075000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5467667,
+      "cpu_ns": 5343000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5298393,
+      "cpu_ns": 5306000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 23874691,
+      "cpu_ns": 23116000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 839547,
+      "cpu_ns": 847000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 860322,
+      "cpu_ns": 724000,
+      "checksum": 130977945
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24469617,
+      "cpu_ns": 24394000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23094777,
+      "cpu_ns": 23017000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23973257,
+      "cpu_ns": 23832000,
+      "checksum": 6500000
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 30945194,
+      "cpu_ns": 30852000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19133602,
+      "cpu_ns": 18988000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19744961,
+      "cpu_ns": 19753000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 35936309,
+      "cpu_ns": 35760000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 19176026,
+      "cpu_ns": 19059000,
+      "checksum": 73500000
+    },
+    {
+      "round": 8,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18602166,
+      "cpu_ns": 18518000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 40260825,
+      "cpu_ns": 40138000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 12311604,
+      "cpu_ns": 12144000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "literal_construct",
+      "iterations": 1000000,
+      "ns": 18398007,
+      "cpu_ns": 18409000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 18668793,
+      "cpu_ns": 18550000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 17942139,
+      "cpu_ns": 17182000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "literal_cached",
+      "iterations": 1000000,
+      "ns": 30470182,
+      "cpu_ns": 30334000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 5769532,
+      "cpu_ns": 5598000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 6002145,
+      "cpu_ns": 5328000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "clamp_computed",
+      "iterations": 1000000,
+      "ns": 30535284,
+      "cpu_ns": 30546000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 689965,
+      "cpu_ns": 698000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 738126,
+      "cpu_ns": 736000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "clamp_control",
+      "iterations": 1000000,
+      "ns": 21972035,
+      "cpu_ns": 21978000,
+      "checksum": 130977945
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 23580417,
+      "cpu_ns": 23490000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 24051321,
+      "cpu_ns": 23294000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "nested_read",
+      "iterations": 1000000,
+      "ns": 25483622,
+      "cpu_ns": 25488000,
+      "checksum": 6500000
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 18739405,
+      "cpu_ns": 18747000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 19338061,
+      "cpu_ns": 19212000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "property_arithmetic",
+      "iterations": 1000000,
+      "ns": 31746412,
+      "cpu_ns": 31593000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "before",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 21053055,
+      "cpu_ns": 20370000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "after",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 18439164,
+      "cpu_ns": 18448000,
+      "checksum": 73500000
+    },
+    {
+      "round": 9,
+      "engine": "zend",
+      "case": "property_cast",
+      "iterations": 1000000,
+      "ns": 36132042,
+      "cpu_ns": 36140000,
+      "checksum": 73500000
+    }
+  ],
+  "zend_optimizer_control": {
+    "opcache_enabled": true,
+    "jit_enabled": false,
+    "disabled_options": [
+      "opcache.optimization_level=0"
+    ],
+    "median_cpu_ns": {
+      "enabled": 18768000,
+      "disabled": 31583000
+    },
+    "enabled_cpu_reduction_percent": 40.575626,
+    "interpretation": "Both configurations print interned arrays. Disabling all optimizer passes isolates optimizer-wide work reduction, not a single SCCP pass.",
+    "raw_samples": [
+      {
+        "round": 0,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31517882,
+        "cpu_ns": 31522000,
+        "checksum": 6500000
+      },
+      {
+        "round": 0,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18773713,
+        "cpu_ns": 18677000,
+        "checksum": 6500000
+      },
+      {
+        "round": 1,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 19747640,
+        "cpu_ns": 19771000,
+        "checksum": 6500000
+      },
+      {
+        "round": 1,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31463549,
+        "cpu_ns": 31440000,
+        "checksum": 6500000
+      },
+      {
+        "round": 2,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31099293,
+        "cpu_ns": 31103000,
+        "checksum": 6500000
+      },
+      {
+        "round": 2,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18588533,
+        "cpu_ns": 18597000,
+        "checksum": 6500000
+      },
+      {
+        "round": 3,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 19707199,
+        "cpu_ns": 19717000,
+        "checksum": 6500000
+      },
+      {
+        "round": 3,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31302142,
+        "cpu_ns": 31307000,
+        "checksum": 6500000
+      },
+      {
+        "round": 4,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31938501,
+        "cpu_ns": 31943000,
+        "checksum": 6500000
+      },
+      {
+        "round": 4,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18915711,
+        "cpu_ns": 18768000,
+        "checksum": 6500000
+      },
+      {
+        "round": 5,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 20156109,
+        "cpu_ns": 20164000,
+        "checksum": 6500000
+      },
+      {
+        "round": 5,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31747523,
+        "cpu_ns": 31583000,
+        "checksum": 6500000
+      },
+      {
+        "round": 6,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 31808236,
+        "cpu_ns": 31639000,
+        "checksum": 6500000
+      },
+      {
+        "round": 6,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18364646,
+        "cpu_ns": 18373000,
+        "checksum": 6500000
+      },
+      {
+        "round": 7,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18320468,
+        "cpu_ns": 18328000,
+        "checksum": 6500000
+      },
+      {
+        "round": 7,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 32187487,
+        "cpu_ns": 31418000,
+        "checksum": 6500000
+      },
+      {
+        "round": 8,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 34531033,
+        "cpu_ns": 34377000,
+        "checksum": 6500000
+      },
+      {
+        "round": 8,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 18538022,
+        "cpu_ns": 18547000,
+        "checksum": 6500000
+      },
+      {
+        "round": 9,
+        "optimizer": "enabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 23316072,
+        "cpu_ns": 23171000,
+        "checksum": 6500000
+      },
+      {
+        "round": 9,
+        "optimizer": "disabled",
+        "case": "literal_construct",
+        "iterations": 1000000,
+        "ns": 38685908,
+        "cpu_ns": 38662000,
+        "checksum": 6500000
+      }
+    ]
+  }
+}

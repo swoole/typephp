@@ -16,6 +16,8 @@ machine instead of committing absolute timing expectations.
 - `static-cache/` measures static-array caches and late-static method dispatch.
 - `hotpaths/` compares small literal membership, array-expression iteration,
   and native String/Array result storage against the compiler baseline and Zend PHP.
+- `next-hotpaths/` audits computed min/max, repeated literal construction,
+  typed property arithmetic and nested reads to select further optimizations.
 
 Run the property benchmark from the repository root:
 

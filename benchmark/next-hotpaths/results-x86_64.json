@@ -1,0 +1,688 @@
+{
+  "environment": {
+    "date": "2026-11-30",
+    "compiler_commit": "9d2e0ed092a4803f500aa13b8a798279e36399f9",
+    "benchmark_sha256": "73c232a1f1f2e18d9ba77b4cb4161a4a24fb22f9a6a97aaa3b5f836ec503d6fd",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "phpx": {
+      "commit": "788531fbd514df60e2b915c67ec20550ecb14b4c",
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "library_sha256": "b5b3831dd8d9eef9a3bec796c7f25b49f5e62067aff6c0626d0d5ce4499bdf68"
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "cpu_quota": "100000/100000",
+      "build_jobs": 1,
+      "memory_peak_bytes": 360263680,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "measurement": {
+      "iterations": 1000000,
+      "warmup_iterations": 1000,
+      "discarded_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "metric": "Process CPU nanoseconds; wall time also recorded",
+      "order": "Even rounds: Zend then TypePHP. Odd rounds: TypePHP then Zend. Cases run sequentially.",
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ]
+    },
+    "limitations": [
+      "Audit only: no new compiler optimization implemented.",
+      "Source controls demonstrate removable work for bounded inputs, not a measured candidate-compiler speedup.",
+      "Integer clamp control can be vectorized; do not extrapolate its speedup.",
+      "Pure literal and property frequencies are syntax counts, not runtime profiles. Some application files are checks/probes.",
+      "Shared host, so CPU frequency and cache contention can vary."
+    ],
+    "checksum_samples_passed": 140
+  },
+  "cases": {
+    "literal_construct": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "typephp": 251041000,
+        "zend": 18754000
+      },
+      "median_wall_ns": {
+        "typephp": 252702935,
+        "zend": 18894928
+      },
+      "cpu_time_vs_zend_percent": 1238.599765,
+      "paired_typephp_slower_count": 9,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            253984000,
+            278102000,
+            245307000,
+            243629000,
+            266925000,
+            251041000,
+            247562000,
+            256282000,
+            250782000
+          ],
+          "wall_ns": [
+            255921480,
+            279881586,
+            245309469,
+            244208820,
+            268636405,
+            251801269,
+            248999448,
+            256299213,
+            252702935
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            19820000,
+            18359000,
+            18754000,
+            18569000,
+            18528000,
+            19787000,
+            18136000,
+            22381000,
+            19938000
+          ],
+          "wall_ns": [
+            19847903,
+            18349050,
+            18894928,
+            18697611,
+            18518386,
+            19787287,
+            18270517,
+            22367291,
+            19929796
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 253654000,
+          "wall_ns": 255979515
+        },
+        "zend": {
+          "cpu_ns": 19466000,
+          "wall_ns": 19503234
+        }
+      }
+    },
+    "literal_cached": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "typephp": 19595000,
+        "zend": 29824000
+      },
+      "median_wall_ns": {
+        "typephp": 19585059,
+        "zend": 29816962
+      },
+      "cpu_time_vs_zend_percent": -34.297881,
+      "paired_typephp_slower_count": 1,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            19944000,
+            37560000,
+            19254000,
+            19353000,
+            19595000,
+            19335000,
+            18889000,
+            19996000,
+            19692000
+          ],
+          "wall_ns": [
+            20052599,
+            37570235,
+            19538713,
+            19452100,
+            19585059,
+            19504766,
+            18877684,
+            19965493,
+            20090758
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            29179000,
+            30400000,
+            30689000,
+            28882000,
+            30757000,
+            28902000,
+            31357000,
+            29824000,
+            29647000
+          ],
+          "wall_ns": [
+            29171377,
+            30394500,
+            30712070,
+            28875083,
+            30750449,
+            28896282,
+            31509613,
+            29816962,
+            29648258
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 18983000,
+          "wall_ns": 19014752
+        },
+        "zend": {
+          "cpu_ns": 29574000,
+          "wall_ns": 29769014
+        }
+      }
+    },
+    "clamp_computed": {
+      "checksum": 130977945,
+      "median_cpu_ns": {
+        "typephp": 75193000,
+        "zend": 30154000
+      },
+      "median_wall_ns": {
+        "typephp": 76214315,
+        "zend": 30553085
+      },
+      "cpu_time_vs_zend_percent": 149.363269,
+      "paired_typephp_slower_count": 9,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            85351000,
+            74748000,
+            74454000,
+            75812000,
+            74678000,
+            74936000,
+            80356000,
+            75869000,
+            75193000
+          ],
+          "wall_ns": [
+            85369794,
+            74925451,
+            74840735,
+            77211460,
+            74714549,
+            76214315,
+            80345920,
+            77165531,
+            75218598
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            31613000,
+            34544000,
+            29472000,
+            29306000,
+            29547000,
+            29249000,
+            31614000,
+            31058000,
+            30154000
+          ],
+          "wall_ns": [
+            31701847,
+            34548309,
+            29777822,
+            29450678,
+            29534952,
+            29370994,
+            31603809,
+            31219125,
+            30553085
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 78074000,
+          "wall_ns": 78208450
+        },
+        "zend": {
+          "cpu_ns": 30761000,
+          "wall_ns": 30750185
+        }
+      }
+    },
+    "clamp_control": {
+      "checksum": 130977945,
+      "median_cpu_ns": {
+        "typephp": 708000,
+        "zend": 22691000
+      },
+      "median_wall_ns": {
+        "typephp": 718843,
+        "zend": 22685992
+      },
+      "cpu_time_vs_zend_percent": -96.87982,
+      "paired_typephp_slower_count": 0,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            692000,
+            732000,
+            691000,
+            708000,
+            691000,
+            736000,
+            728000,
+            707000,
+            731000
+          ],
+          "wall_ns": [
+            683082,
+            722057,
+            682947,
+            873414,
+            682864,
+            727289,
+            718843,
+            698793,
+            723339
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            23410000,
+            22523000,
+            22691000,
+            24658000,
+            22342000,
+            22397000,
+            22621000,
+            23311000,
+            40753000
+          ],
+          "wall_ns": [
+            23400594,
+            22513558,
+            22685992,
+            25081482,
+            22333180,
+            22386664,
+            22611453,
+            23298065,
+            40742136
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 754000,
+          "wall_ns": 842780
+        },
+        "zend": {
+          "cpu_ns": 23438000,
+          "wall_ns": 23439903
+        }
+      }
+    },
+    "nested_read": {
+      "checksum": 6500000,
+      "median_cpu_ns": {
+        "typephp": 21130000,
+        "zend": 25098000
+      },
+      "median_wall_ns": {
+        "typephp": 21233866,
+        "zend": 25100980
+      },
+      "cpu_time_vs_zend_percent": -15.810025,
+      "paired_typephp_slower_count": 0,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            21950000,
+            23133000,
+            20337000,
+            20877000,
+            21607000,
+            20640000,
+            20789000,
+            23238000,
+            21130000
+          ],
+          "wall_ns": [
+            22070018,
+            23128771,
+            20496108,
+            21233866,
+            21595135,
+            20908374,
+            20778995,
+            23228225,
+            21119937
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            24674000,
+            24009000,
+            25395000,
+            25098000,
+            24016000,
+            25005000,
+            25205000,
+            25571000,
+            26587000
+          ],
+          "wall_ns": [
+            24832068,
+            24003487,
+            25403613,
+            25100980,
+            24473666,
+            25087801,
+            25198415,
+            25678022,
+            26701274
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 21944000,
+          "wall_ns": 22109468
+        },
+        "zend": {
+          "cpu_ns": 27012000,
+          "wall_ns": 27004554
+        }
+      }
+    },
+    "property_arithmetic": {
+      "checksum": 73500000,
+      "median_cpu_ns": {
+        "typephp": 47524000,
+        "zend": 31654000
+      },
+      "median_wall_ns": {
+        "typephp": 47653758,
+        "zend": 31753707
+      },
+      "cpu_time_vs_zend_percent": 50.135844,
+      "paired_typephp_slower_count": 9,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            47524000,
+            48236000,
+            46133000,
+            46697000,
+            48386000,
+            46689000,
+            48290000,
+            47394000,
+            53264000
+          ],
+          "wall_ns": [
+            47653758,
+            48311969,
+            46236025,
+            46804826,
+            48525406,
+            46677908,
+            48674807,
+            47383098,
+            54545173
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            31979000,
+            42324000,
+            30230000,
+            30503000,
+            32806000,
+            31654000,
+            30280000,
+            30347000,
+            32752000
+          ],
+          "wall_ns": [
+            31968660,
+            42324057,
+            30226165,
+            30493264,
+            33076642,
+            31753707,
+            30283679,
+            30737626,
+            32739877
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 48127000,
+          "wall_ns": 48249047
+        },
+        "zend": {
+          "cpu_ns": 31589000,
+          "wall_ns": 31579145
+        }
+      }
+    },
+    "property_cast": {
+      "checksum": 73500000,
+      "median_cpu_ns": {
+        "typephp": 18047000,
+        "zend": 36073000
+      },
+      "median_wall_ns": {
+        "typephp": 18276190,
+        "zend": 36459628
+      },
+      "cpu_time_vs_zend_percent": -49.970892,
+      "paired_typephp_slower_count": 0,
+      "samples": {
+        "typephp": {
+          "cpu_ns": [
+            19210000,
+            17835000,
+            18013000,
+            30257000,
+            18047000,
+            17778000,
+            19397000,
+            17359000,
+            18212000
+          ],
+          "wall_ns": [
+            19335180,
+            17824943,
+            18183162,
+            31569870,
+            18138352,
+            18276190,
+            19386388,
+            17349409,
+            18312730
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            36614000,
+            35200000,
+            35349000,
+            41947000,
+            53502000,
+            35936000,
+            36712000,
+            36073000,
+            35191000
+          ],
+          "wall_ns": [
+            36608653,
+            35190139,
+            35338740,
+            41944861,
+            53655342,
+            35938527,
+            36810924,
+            36459628,
+            35180589
+          ]
+        }
+      },
+      "warmup_round": {
+        "typephp": {
+          "cpu_ns": 18751000,
+          "wall_ns": 18740208
+        },
+        "zend": {
+          "cpu_ns": 35614000,
+          "wall_ns": 36963785
+        }
+      }
+    }
+  },
+  "syntax_counts": {
+    "compiler": {
+      "files": 223,
+      "patterns": {
+        "nested_array_access": {
+          "total": 184,
+          "in_loop": 101
+        },
+        "runtime_pure_literal_array_roots": {
+          "total": 350,
+          "in_loop": 59
+        },
+        "minmax_two_args": {
+          "total": 55,
+          "in_loop": 8
+        },
+        "minmax_two_args_computed": {
+          "total": 23,
+          "in_loop": 2
+        },
+        "scalar_cast_array_read": {
+          "total": 37,
+          "in_loop": 16
+        },
+        "property_arithmetic_operand": {
+          "total": 8,
+          "in_loop": 2
+        }
+      }
+    },
+    "shop": {
+      "files": 4,
+      "patterns": {
+        "runtime_pure_literal_array_roots": {
+          "total": 2,
+          "in_loop": 0
+        },
+        "scalar_cast_array_read": {
+          "total": 10,
+          "in_loop": 7
+        },
+        "nested_array_access": {
+          "total": 2,
+          "in_loop": 0
+        }
+      }
+    },
+    "pal": {
+      "files": 76,
+      "patterns": {
+        "property_arithmetic_operand": {
+          "total": 315,
+          "in_loop": 71
+        },
+        "minmax_two_args": {
+          "total": 340,
+          "in_loop": 98
+        },
+        "scalar_cast_array_read": {
+          "total": 3487,
+          "in_loop": 1744
+        },
+        "minmax_two_args_computed": {
+          "total": 195,
+          "in_loop": 52
+        },
+        "nested_array_access": {
+          "total": 1036,
+          "in_loop": 508
+        },
+        "runtime_pure_literal_array_roots": {
+          "total": 166,
+          "in_loop": 84
+        }
+      }
+    },
+    "ra2": {
+      "files": 454,
+      "patterns": {
+        "runtime_pure_literal_array_roots": {
+          "total": 945,
+          "in_loop": 292
+        },
+        "nested_array_access": {
+          "total": 1997,
+          "in_loop": 760
+        },
+        "scalar_cast_array_read": {
+          "total": 4432,
+          "in_loop": 1987
+        },
+        "minmax_two_args": {
+          "total": 234,
+          "in_loop": 86
+        },
+        "minmax_two_args_computed": {
+          "total": 96,
+          "in_loop": 35
+        },
+        "property_arithmetic_operand": {
+          "total": 240,
+          "in_loop": 89
+        }
+      }
+    }
+  }
+}

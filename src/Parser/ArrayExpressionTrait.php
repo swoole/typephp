@@ -16,15 +16,31 @@ use PhpParser\NodeAbstract;
 
 trait ArrayExpressionTrait
 {
+    private bool $loweringLiteralArrayTemplate = false;
+
     protected function prepareLiteralArrayShapes(NodeAbstract|array|null $body): void
     {
-        $candidates = (new \TypePhp\Analysis\LiteralArrayAnalyzer())->analyze(is_array($body) ? $body : []);
+        $analyzer = new \TypePhp\Analysis\LiteralArrayAnalyzer();
+        $statements = is_array($body) ? $body : [];
+        $candidates = $analyzer->analyze($statements);
         foreach ($candidates as $name => $_) {
             if ($this->hasVar($this->escapeVarName($name))) {
                 unset($candidates[$name]);
             }
         }
         $this->context->setLiteralArrayCandidates($candidates);
+        $nameReaders = ['compact', 'get_defined_vars'];
+        foreach ($this->useFunctions as $alias => $target) {
+            if (in_array(strtolower(ltrim($target, '\\')), $nameReaders, true)) {
+                $nameReaders[] = strtolower($alias);
+            }
+        }
+        $this->context->setConstantLiteralCandidates(
+            $this->functionDef === null || $this->functionDef->returnsByRef
+                || $this->functionDef->generator || $this->inGeneratorBody
+                || $this->isWasiTarget()
+                ? [] : $analyzer->constantBindings($statements, $candidates, $nameReaders),
+        );
     }
 
     protected function getLiteralArrayShape(NodeAbstract $expr): ?array
@@ -82,6 +98,64 @@ trait ArrayExpressionTrait
     }
 
     protected function parseArray(Expr\Array_ $node): string
+    {
+        $node->setAttribute('aotLiteralArrayCache', false);
+        if (!$this->loweringLiteralArrayTemplate && !$this->bigintTypes && !$this->decimalTypes
+            && $node->items !== [] && $this->isCacheableArrayLiteral($node)) {
+            $id = $this->getStableIdRegistry()->allocate('literal-array', $this->printer->prettyPrintExpr($node));
+            $this->loweringLiteralArrayTemplate = true;
+            try {
+                $initializer = $this->withFunctionContext(new \TypePhp\Context\FunctionContext(), function () use ($node): string {
+                    $value = $this->parseUncachedArray($node);
+                    return $this->genScopeVarDecl() . $this->parseBeforeStmtLines()
+                        . 'php::Array literal_value = ' . $value . ';' . PHP_EOL
+                        . $this->parseAfterStmtLines() . 'return literal_value;';
+                });
+            } finally {
+                $this->loweringLiteralArrayTemplate = false;
+            }
+            $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $node->setAttribute('aotLiteralArrayCache', true);
+            // The request cache owns the template. Each use receives an Array
+            // value, so mutations detach through Zend's ordinary COW rules.
+            // MINIT/default helpers can run before RINIT and use a fresh value.
+            return '([]() -> php::Array { auto make = []() -> php::Array {' . PHP_EOL
+                . $initializer . PHP_EOL . '}; auto *slot = get_literal_array(' . $id . ');'
+                . ' if (UNEXPECTED(slot == nullptr)) { return make(); }'
+                . ' if (UNEXPECTED(!slot->isArray())) { *slot = make(); }'
+                . ' return php::Array(*slot); }())';
+        }
+        return $this->parseUncachedArray($node);
+    }
+
+    private function isCacheableArrayLiteral(NodeAbstract $node): bool
+    {
+        if ($node instanceof Node\Scalar\Int_ || $node instanceof Node\Scalar\Float_
+            || $node instanceof Node\Scalar\String_) {
+            return in_array($this->detectTypeOfExpr($node), [Type::INT, Type::FLOAT, Type::STR], true);
+        }
+        if ($node instanceof Expr\ConstFetch) {
+            return in_array(strtolower($node->name->toString()), ['null', 'true', 'false'], true);
+        }
+        if ($node instanceof Expr\UnaryMinus || $node instanceof Expr\UnaryPlus) {
+            return ($node->expr instanceof Node\Scalar\Int_ || $node->expr instanceof Node\Scalar\Float_)
+                && in_array($this->detectTypeOfExpr($node->expr), [Type::INT, Type::FLOAT], true);
+        }
+        if (!$node instanceof Expr\Array_) {
+            return false;
+        }
+        foreach ($node->items as $item) {
+            if ($item === null || $item->unpack || $item->byRef
+                || ($item->key !== null && !($item->key instanceof Node\Scalar\Int_
+                    || $item->key instanceof Node\Scalar\String_))
+                || !$this->isCacheableArrayLiteral($item->value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function parseUncachedArray(Expr\Array_ $node): string
     {
         $items = $node->items;
         // Optimize code style: return {} directly for an empty array, otherwise it would produce empty entries
@@ -280,6 +354,13 @@ trait ArrayExpressionTrait
 
     protected function parseArrayDimFetch(Expr\ArrayDimFetch $node): string
     {
+        $node->setAttribute('aotConstantArrayReceiver', false);
+        if (!$this->isArrayDimFetchUpdate($node) && ($literal = $this->constantLiteralExpression($node)) !== null) {
+            $value = $this->parseIdentifier($literal);
+            $node->setAttribute(self::ATTR_LOWERED_TYPE, $this->getLoweredExpressionType($literal));
+            $node->setAttribute('aotConstantArrayReceiver', $literal instanceof Expr\Array_);
+            return $value;
+        }
         $value = $this->parseArrayDimFetchValue($node);
         $element = $this->isArrayDimFetchUpdate($node) ? null : $this->getLiteralArrayElement($node);
         if ($element === null || $element['type'] === Type::VAR) {
@@ -288,6 +369,41 @@ trait ArrayExpressionTrait
         $node->setAttribute(self::ATTR_LOWERED_TYPE, $element['type']);
         return $element['type'] === Type::OBJECT ? 'php::Object(' . $value . ')'
             : $this->convertExprFromType($element['type'], $value);
+    }
+
+    private function constantLiteralExpression(NodeAbstract $expr): ?Expr
+    {
+        if ($expr instanceof Expr\Variable && is_string($expr->name)) {
+            return $this->context->getConstantLiteral($this->parseIdentifier($expr));
+        }
+        if (!$expr instanceof Expr\ArrayDimFetch
+            || !($expr->dim instanceof Node\Scalar\Int_ || $expr->dim instanceof Node\Scalar\String_)) {
+            return null;
+        }
+        $array = $this->constantLiteralExpression($expr->var);
+        if (!$array instanceof Expr\Array_) {
+            return null;
+        }
+        return $this->literalArrayEntries($array)[$expr->dim->value] ?? null;
+    }
+
+    /** Normalize keys only for literals which can be built without runtime errors. */
+    private function literalArrayEntries(Expr\Array_ $array): ?array
+    {
+        $entries = [];
+        foreach ($array->items as $item) {
+            if ($item->value instanceof Expr\Array_ && $this->literalArrayEntries($item->value) === null) {
+                return null;
+            }
+            if ($item->key !== null) {
+                $entries[$item->key->value] = $item->value;
+            } elseif (array_key_exists(PHP_INT_MAX, $entries)) {
+                return null;
+            } else {
+                $entries[] = $item->value;
+            }
+        }
+        return $entries;
     }
 
     private function parseArrayDimFetchValue(Expr\ArrayDimFetch $node): string
@@ -338,6 +454,12 @@ trait ArrayExpressionTrait
             $this->assertArrayDimVariableTypeIsSupported($node, $var);
         }
 
+        $constantReceiver = !$write && $this->isVarExpr($node->var)
+            ? $this->context->getConstantLiteral($this->parseIdentifier($node->var)) : null;
+        if ($constantReceiver !== null) {
+            $var = $this->parseArray($constantReceiver);
+        }
+
         if ($node->dim === null) {
             if (!$write) {
                 $this->fatalError($node, 'Cannot use [] for reading');
@@ -350,9 +472,11 @@ trait ArrayExpressionTrait
             // php::Array or php::Str. Globals/statics, properties, and call
             // expressions may carry the same PHP type while their C++ storage
             // remains php::Variant.
-            $fixedReceiver = $this->isVarExpr($node->var)
-                && !$this->hasScopeGlobalVar($var)
-                && !$this->hasStaticVar($var);
+            $fixedReceiver = $constantReceiver !== null
+                || $node->var->getAttribute('aotConstantArrayReceiver', false)
+                || ($this->isVarExpr($node->var)
+                    && !$this->hasScopeGlobalVar($var)
+                    && !$this->hasStaticVar($var));
             if (!$write && $fixedReceiver) {
                 $receiverType = $this->detectTypeOfExpr($node->var);
                 $dimType = $this->detectTypeOfExpr($node->dim);

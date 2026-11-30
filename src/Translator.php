@@ -1142,6 +1142,7 @@ class Translator extends Preprocessor
             $lines[] = 'php::MethodCallCacheSlot &get_method_call_cache(MethodCallCacheId cache_id) noexcept;';
             $lines[] = 'php::FunctionCallCacheSlot &get_function_call_cache(FunctionCallCacheId cache_id) noexcept;';
             $lines[] = 'uint8_t &get_function_resolution_cache(FunctionResolutionCacheId cache_id) noexcept;';
+            $lines[] = 'php::Var *get_literal_array(uint32_t index) noexcept;';
         }
 
         if ($includeCommon && $this->literalStrings) {
@@ -1436,6 +1437,8 @@ class Translator extends Preprocessor
             . max(1, $this->getStableIdRegistry()->capacity('function-call')) . ']{};' . PHP_EOL;
         $code .= $this->getIndent() . 'uint8_t function_resolution_cache_map['
             . max(1, $this->getStableIdRegistry()->capacity('function-resolution')) . ']{};' . PHP_EOL;
+        $code .= $this->getIndent() . 'php::Var literal_array_map['
+            . max(1, $this->getStableIdRegistry()->capacity('literal-array')) . '];' . PHP_EOL;
         $code .= '};' . PHP_EOL;
         $code .= 'static THREAD_LOCAL php_request_cache_storage *php_request_cache = nullptr;' . PHP_EOL;
         if ($this->isBuildModeLib()) {
@@ -1462,6 +1465,10 @@ class Translator extends Preprocessor
         $code .= "// functions \n";
 
         $code .= <<<'CODE'
+php::Var *get_literal_array(uint32_t index) noexcept {
+    return php_request_cache == nullptr ? nullptr : &php_request_cache->literal_array_map[index];
+}
+
 zend_class_entry *get_class(RequestClassId class_id, const php::Str &class_name) {
     const auto index = static_cast<uint32_t>(class_id);
     auto &slot = php_request_cache->class_map[index];

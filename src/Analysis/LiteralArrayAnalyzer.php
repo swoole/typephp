@@ -14,6 +14,47 @@ final class LiteralArrayAnalyzer
     private array $defined = [];
     private array $invalid = [];
 
+    /** Bindings whose reads can all be replaced by constant-key prefixes. */
+    public function constantBindings(array $statements, array $candidates, array $nameReaders): array
+    {
+        $visit = function (mixed $value, ?Node $parent = null) use (&$visit, &$candidates, $nameReaders): void {
+            foreach (is_array($value) ? $value : [$value] as $node) {
+                if (!$node instanceof Node) {
+                    continue;
+                }
+                if ($node instanceof Stmt\ClassLike || $node instanceof Stmt\Function_) {
+                    continue;
+                }
+                if ($node instanceof Expr\Closure || $node instanceof Expr\ArrowFunction
+                    || $node instanceof Stmt\Static_
+                    || $node instanceof Expr\Eval_ || $node instanceof Expr\Include_
+                    || $node instanceof Expr\Isset_ || $node instanceof Expr\Empty_
+                    || $node instanceof Expr\BinaryOp\Coalesce || $node instanceof Expr\List_
+                    || ($node instanceof Node\ArrayItem && $node->byRef)
+                    || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name
+                        && in_array(strtolower(ltrim($node->name->toString(), '\\')), $nameReaders, true))) {
+                    $candidates = [];
+                    return;
+                }
+                if ($node instanceof Expr\Variable && is_string($node->name) && isset($candidates[$node->name])) {
+                    $assignment = $candidates[$node->name];
+                    if ($parent === $assignment && $assignment->var === $node) {
+                        continue;
+                    }
+                    if (!$parent instanceof Expr\ArrayDimFetch || $parent->var !== $node
+                        || !($parent->dim instanceof Node\Scalar\Int_ || $parent->dim instanceof Node\Scalar\String_)) {
+                        unset($candidates[$node->name]);
+                    }
+                }
+                foreach ($node->getSubNodeNames() as $field) {
+                    $visit($node->{$field}, $node);
+                }
+            }
+        };
+        $visit($statements);
+        return $candidates;
+    }
+
     /** @return array<string, Expr\Assign> */
     public function analyze(array $statements): array
     {

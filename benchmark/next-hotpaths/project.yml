@@ -1,0 +1,5 @@
+name: next_hotpaths_audit
+mode: bin
+output: next_hotpaths_audit
+sources:
+  - benchmark.php

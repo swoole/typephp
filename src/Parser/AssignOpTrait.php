@@ -194,6 +194,24 @@ trait AssignOpTrait
             && !$this->hasArgument($this->parseIdentifier($left))
             && ($shape = $this->getLiteralArrayShape($right)) !== null) {
             $this->context->registerLiteralArrayShape($this->parseIdentifier($left), $shape);
+            $local = $this->parseIdentifier($left);
+            if ($right->getAttribute('aotLiteralArrayCache', false)
+                && $this->context->isConstantLiteralCandidate($v)
+                && $this->getRawVarType($local) === Type::ARRAY
+                && $this->context->getTypedArrayContract($local) === null
+                && !$this->hasScopeGlobalVar($local) && !$this->hasStaticVar($local)
+                && $this->literalArrayEntries($right) !== null) {
+                $this->context->bindConstantLiteral($local, $right);
+                return '';
+            }
+            if ($right->getAttribute('aotLiteralArrayCache', false)
+                && $this->getRawVarType($local) === Type::ARRAY
+                && !$this->hasScopeGlobalVar($local) && !$this->hasStaticVar($local)
+                && !isset($this->context->localVarInitializers[$local])) {
+                // Keep the assignment at its source position, but avoid an
+                // empty HashTable allocation before installing the template.
+                $this->initializeEmptyArrayValueSlot($local);
+            }
         }
         return $code;
     }

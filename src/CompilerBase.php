@@ -6203,6 +6203,9 @@ abstract class CompilerBase implements PropertyAccessContext
     {
         $code = '';
         foreach ($localVars as $name => $type) {
+            if ($this->context->getConstantLiteral($name) !== null) {
+                continue;
+            }
             if ($this->context->isNativeLocalClosure($name)) {
                 continue;
             }

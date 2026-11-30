@@ -100,6 +100,9 @@ class FunctionContext
     private array $literalArrayCandidates = [];
     /** Proven immutable local array contents, indexed with PHP's normalized keys. */
     private array $literalArrayShapes = [];
+    private array $constantLiteralCandidates = [];
+    /** @var array<string, Expr\Array_> Compile-time bindings with no runtime CV. */
+    private array $constantLiteralBindings = [];
     /** Bindings which may be replaced through a reference outside a branch. */
     private array $unsafeObjectBindings = [];
     private array $objectBindingWrites = [];
@@ -412,6 +415,26 @@ class FunctionContext
     public function getLiteralArrayShape(string $name): ?array
     {
         return $this->literalArrayShapes[$name] ?? null;
+    }
+
+    public function setConstantLiteralCandidates(array $candidates): void
+    {
+        $this->constantLiteralCandidates = $candidates;
+    }
+
+    public function isConstantLiteralCandidate(Expr\Assign $assignment): bool
+    {
+        return ($this->constantLiteralCandidates[$assignment->var->name] ?? null) === $assignment;
+    }
+
+    public function bindConstantLiteral(string $name, Expr\Array_ $literal): void
+    {
+        $this->constantLiteralBindings[$name] = $literal;
+    }
+
+    public function getConstantLiteral(string $name): ?Expr\Array_
+    {
+        return $this->constantLiteralBindings[$name] ?? null;
     }
 
     public function setUnsafeObjectBindings(array $bindings): void
@@ -843,6 +866,7 @@ class FunctionContext
     private function clearAnalysisTemporaries(): void
     {
         $this->literalArrayShapes = [];
+        $this->constantLiteralBindings = [];
         $this->localVarInitializers = [];
         $this->localClosureCandidates = [];
         $this->nativeLocalClosures = [];

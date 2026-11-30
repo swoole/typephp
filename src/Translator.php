@@ -4826,7 +4826,7 @@ CODE;
             // Verify that the icon file exists
             if (!empty($resource['icon'])) {
                 $iconPath = $resource['icon'];
-                if (!preg_match('/^[A-Za-z]:\|^\//', $iconPath)) {
+                if (!$this->isAbsolutePath($iconPath)) {
                     $iconPath = $projectDir . DIRECTORY_SEPARATOR . $iconPath;
                 }
                 if (!file_exists($iconPath)) {
@@ -4844,7 +4844,7 @@ CODE;
                 $this->error('`manifest` must be a string (path to manifest file)');
             }
             $manifestPath = $manifest;
-            if (!preg_match('/^[A-Za-z]:\|^\//', $manifestPath)) {
+            if (!$this->isAbsolutePath($manifestPath)) {
                 $manifestPath = $projectDir . DIRECTORY_SEPARATOR . $manifestPath;
             }
             if (!file_exists($manifestPath)) {

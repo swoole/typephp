@@ -92,7 +92,8 @@ class ResourceFileGenerator
     private function resolvePath(string $path): string
     {
         // If it is already an absolute path, use it as-is
-        if (preg_match('/^[A-Za-z]:\\\\|^\//', $path)) {
+        if ($path[0] === '/' || $path[0] === '\\'
+            || preg_match('~^[A-Za-z]:[\\\\/]~', $path) === 1) {
             return $path;
         }
 

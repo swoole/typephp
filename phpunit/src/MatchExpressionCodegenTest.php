@@ -194,10 +194,12 @@ final class MatchExpressionCodegenTest extends \BaseTest
             return null;
         }
         $phpIncludes = trim((string) shell_exec('php-config --includes'));
-        $flags = '-I build/include -I vendor/swoole/phpx/include ' .
-            '-I vendor/swoole/phpx/thirdparty/mpdecimal/libmpdec++ ' .
-            '-I vendor/swoole/phpx/thirdparty/mpdecimal/libmpdec ' .
-            $phpIncludes;
+        $phpxDir = \TypePhp\Build\PhpxLocator::resolve(TYPEPHP_ROOT_PATH);
+        $flags = implode(' ', array_map(
+            static fn(string $path): string => '-I ' . escapeshellarg($path),
+            [TYPEPHP_ROOT_PATH . '/build/include', $phpxDir . '/include',
+                $phpxDir . '/thirdparty/mpdecimal/libmpdec++', $phpxDir . '/thirdparty/mpdecimal/libmpdec'],
+        )) . ' ' . $phpIncludes;
 
         foreach (['gmp', 'mpfr', 'mpdecimal'] as $pkg) {
             $prefix = trim((string) @shell_exec('brew --prefix ' . escapeshellarg($pkg) . ' 2>/dev/null'));

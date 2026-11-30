@@ -30,6 +30,7 @@ final class LiteralArrayAnalyzer
                     || $node instanceof Expr\Eval_ || $node instanceof Expr\Include_
                     || $node instanceof Expr\Isset_ || $node instanceof Expr\Empty_
                     || $node instanceof Expr\BinaryOp\Coalesce || $node instanceof Expr\List_
+                    || ($node instanceof Expr\Ternary && $node->if === null)
                     || ($node instanceof Node\ArrayItem && $node->byRef)
                     || ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name
                         && in_array(strtolower(ltrim($node->name->toString(), '\\')), $nameReaders, true))) {

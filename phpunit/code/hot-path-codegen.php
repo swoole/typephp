@@ -8,7 +8,8 @@ function hotPathTrace(string $value): string
 function hotPathCodegen(int $limit): int
 {
     $items = [];
-    $other = [2];
+    // Keep a runtime array read here; a literal [2] now folds to a constant.
+    $other = [$limit];
     $value = 1;
 
     $items[0] = $value;

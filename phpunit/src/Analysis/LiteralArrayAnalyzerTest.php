@@ -59,6 +59,7 @@ final class LiteralArrayAnalyzerTest extends TestCase
             ['$array = ["a" => [1]]; return isset($array["a"]);', false],
             ['$array = ["a" => [1]]; return empty($array["a"]);', false],
             ['$array = ["a" => [1]]; return $array["missing"] ?? 2;', false],
+            ['$array = ["a" => [1]]; return $array["a"] ?: [];', false],
             ['$array = ["a" => [1]]; [&$value] = $array["a"]; return $array["a"];', false],
             ['$array = ["a" => [1]]; $f = fn() => 2; return $array["a"];', false],
             ['$array = ["a" => [1]]; $copy = $array["a"]; $copy[0] = 2; return $array["a"];', true],

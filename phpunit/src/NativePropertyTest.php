@@ -262,7 +262,9 @@ class NativePropertyTest extends BaseTest
         $this->assertStringContainsString('typephp_static_int_ref(_typephp_static_property_0().direct_ptr()) /= (php::toFloat(', $code);
         $this->assertStringNotContainsString('php::toInt(1.5)', $code);
         $this->assertStringNotContainsString('php::toInt(0.5)', $code);
-        $this->assertMatchesRegularExpression('/_object_prop_this___number = php::toInt\(\(\(tmp_var_\d+\) \+ \(1L+\)\)\);/', $code);
+        // The checked integer read now snapshots into native Int storage.
+        $this->assertStringContainsString('typephp_read_integer_property(source,', $code);
+        $this->assertMatchesRegularExpression('/_object_prop_this___number = \(\(tmp_var_\d+\) \+ \(1L+\)\);/', $code);
         $this->assertMatchesRegularExpression('/_object_prop_this___amount = php::toFloat\(\(\(tmp_var_\d+\) \+ \(0\.5\)\)\);/', $code);
         $this->assertStringContainsString('_object_prop_this___number = php::toInt(-(source.attr(', $code);
         $this->assertMatchesRegularExpression('/_object_prop_this___number = php::toInt\(\(php::toBool\(cond\)\) \? \(source\.attr\(.+?\) : \(0L+\)\);/', $code);
@@ -313,10 +315,12 @@ class NativePropertyTest extends BaseTest
             return null;
         }
         $phpIncludes = trim((string) shell_exec('php-config --includes'));
-        $flags = '-I build/include -I vendor/swoole/phpx/include ' .
-            '-I vendor/swoole/phpx/thirdparty/mpdecimal/libmpdec++ ' .
-            '-I vendor/swoole/phpx/thirdparty/mpdecimal/libmpdec ' .
-            $phpIncludes;
+        $phpxDir = \TypePhp\Build\PhpxLocator::resolve(TYPEPHP_ROOT_PATH);
+        $flags = implode(' ', array_map(
+            static fn(string $path): string => '-I ' . escapeshellarg($path),
+            [TYPEPHP_ROOT_PATH . '/build/include', $phpxDir . '/include',
+                $phpxDir . '/thirdparty/mpdecimal/libmpdec++', $phpxDir . '/thirdparty/mpdecimal/libmpdec'],
+        )) . ' ' . $phpIncludes;
 
         foreach (['gmp', 'mpfr', 'mpdecimal'] as $pkg) {
             $prefix = trim((string) @shell_exec('brew --prefix ' . escapeshellarg($pkg) . ' 2>/dev/null'));

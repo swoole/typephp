@@ -335,6 +335,42 @@ trait SourcePipelineTrait
         );
     }
 
+    /** Build once per PHP/toolchain identity, before any application compilation. */
+    private function prepareEmbeddedOpcodeCompiler(): string
+    {
+        $mode = $this->buildMode;
+        try {
+            // The helper is an executable even when the application is a PHP
+            // extension or a shared library, so it needs the embed PHP library.
+            $this->buildMode = self::BUILD_MODE_BIN;
+            $compile = $this->getCommonCompileCommandOptions()->toArray();
+            $compile['cpp_std'] = 'c++17';
+            // Address PHP's real exported globals, including with -Bsymbolic
+            // embed libraries. Executable COPY relocations would leave Zend
+            // using a different zend_execute_internal hook or SAPI descriptor.
+            $compile['pic'] = true;
+            $compile['optimize'] = 0;
+            $compile['debug'] = false;
+            $compile['lto'] = false;
+            $link = $this->getLinkCommandOptions()->toArray();
+            $link['no_console'] = false;
+            $link['debug'] = false;
+            $link['lto'] = false;
+            $link['libraries'] = array_values(array_filter(
+                $this->getLibraries(),
+                static fn (string $library): bool => preg_match(
+                    '/^(?:lib)?phpx(?:\.|$)/i', basename(str_replace('\\', '/', $library)),
+                ) !== 1,
+            ));
+        } finally {
+            $this->buildMode = $mode;
+        }
+        return (new EmbeddedOpcodeCompiler(
+            $this->getCompilerBackend(), new CompileOptions($compile), new LinkOptions($link),
+            $this->getBuildDir(), $this->opcodeBuildSignature,
+        ))->prepare();
+    }
+
     /** @param list<string> $files @return array{blobs: array<string, string>, phpVersion: string} */
     private function generateEmbeddedOpcodeBlobs(array $files): array
     {
@@ -351,6 +387,7 @@ trait SourcePipelineTrait
             $this->opcodeBuildPhpVersion,
             $this->opcodeBuildSignature,
             $this->climate->arguments->defined('force'),
+            fn (): string => $this->prepareEmbeddedOpcodeCompiler(),
         );
         $batch = $generator->prepare($files, $this->anonymousOpcodeKeys);
         $this->reportEmbeddedOpcodeCache($batch);

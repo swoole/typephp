@@ -51,6 +51,9 @@ sources:
   - vendor/nikic/php-parser/lib/PhpParser/NodeVisitor.php
   - vendor/nikic/php-parser/lib/PhpParser/NodeVisitorAbstract.php
 
+embedded-files:
+  - ./native/embedded_opcode_compiler.cc
+
 ignore:
   - ./src/Assert.php
   - ./src/polyfills.php

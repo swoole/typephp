@@ -11,6 +11,8 @@ namespace TypePhp\Build;
 final class EmbeddedOpcodeGenerator
 {
     private ?string $compileIniPath = null;
+    private ?string $nativeCompilerPath = null;
+    private ?\Closure $nativeCompiler;
 
     private const string DRIVER_SOURCE = <<<'PHP'
 <?php
@@ -27,14 +29,16 @@ PHP;
 
     /** @param list<string> $extensionArguments */
     public function __construct(
-        private readonly string $buildDirectory,
-        private readonly string $targetName,
-        private readonly string $php,
-        private readonly array $extensionArguments,
-        private readonly string $phpVersion,
-        private readonly string $buildSignature,
-        private readonly bool $force,
+        private string $buildDirectory,
+        private string $targetName,
+        private string $php,
+        private array $extensionArguments,
+        private string $phpVersion,
+        private string $buildSignature,
+        private bool $force,
+        ?callable $nativeCompiler = null,
     ) {
+        $this->nativeCompiler = $nativeCompiler === null ? null : \Closure::fromCallable($nativeCompiler);
     }
 
     /**
@@ -195,7 +199,7 @@ PHP;
             throw new \RuntimeException("Cannot hash anonymous class source: {$file}");
         }
         $key = hash('sha256', implode("\n", [
-            'anonymous-opcodes-v2-portable-calls',
+            'anonymous-opcodes-v3-native-framed-calls',
             $file,
             $fileHash,
             $this->buildSignature,
@@ -211,7 +215,7 @@ PHP;
             throw new \RuntimeException("Cannot read vendor directory mtime: {$vendorRoot}");
         }
         $key = hash('sha256', implode("\n", [
-            'vendor-directory-mtime-opcodes-v3-portable-calls',
+            'vendor-directory-mtime-opcodes-v4-native-framed-calls',
             $vendorRoot,
             (string) $mtime,
             $this->buildSignature,
@@ -234,18 +238,10 @@ PHP;
     private function compileFile(string $file, string $cacheDirectory): array
     {
         $command = [
-            $this->php,
+            $this->nativeCompilerPath ??= ($this->nativeCompiler
+                ?? throw new \RuntimeException('The native embedded opcode compiler is not configured'))(),
             '-c',
             $this->compileConfiguration(),
-            ...$this->extensionArguments,
-            '-d',
-            'opcache.enable_cli=1',
-            '-d',
-            'opcache.file_cache_only=1',
-            '-d',
-            'opcache.file_update_protection=0',
-            '-d',
-            'opcache.file_cache=' . $cacheDirectory,
             $this->driverPath(),
             $file,
         ];
@@ -255,48 +251,64 @@ PHP;
         $this->ensureDirectory($scanDirectory);
         $environment = getenv();
         $environment['PHP_INI_SCAN_DIR'] = $scanDirectory;
+        $environment['TYPEPHP_OPCACHE_FILE_CACHE'] = $cacheDirectory;
+        if (PHP_OS_FAMILY === 'Windows') {
+            // The helper lives in the build cache; PHP's DLLs live beside the
+            // SDK's php.exe rather than beside that auxiliary executable.
+            $path = '';
+            foreach (array_keys($environment) as $key) {
+                if (strcasecmp($key, 'PATH') === 0) {
+                    $path = $environment[$key];
+                    unset($environment[$key]);
+                }
+            }
+            $environment['PATH'] = dirname($this->php) . PATH_SEPARATOR . $path;
+        }
         return $this->runPhp($command, $environment);
     }
 
     /**
      * Frameless ICALL operands contain indices into a process-local
      * frameless-handler table. That table can differ between CLI and embed
-     * even for the same PHP version. Hide internal functions while compiling
-     * embedded files so calls retain their names and resolve in the target VM.
-     * The target runtime's functions and the AOT C++ paths are unaffected.
+     * even for the same PHP version. The native compiler installs a forwarding
+     * internal-execution hook, which disables frameless lowering while leaving
+     * the complete function table and optimizer analysis available. Its final
+     * optimizer pass also clears process-local INIT_FCALL function-table offsets.
      */
     private function compileConfiguration(): string
     {
         if ($this->compileIniPath !== null) {
             return $this->compileIniPath;
         }
-        [$status, $stdout, $stderr] = $this->runPhp([
-            $this->php, '-n', ...$this->extensionArguments,
-            '-r', 'echo json_encode(get_defined_functions()["internal"]);',
-        ]);
-        $functions = json_decode($stdout, true);
-        if ($status !== 0 || !is_array($functions)) {
-            throw new \RuntimeException("Cannot query embedded opcode build functions:\n{$stderr}");
-        }
-        $disabled = [];
-        foreach ($functions as $function) {
-            if (!is_string($function)) {
-                throw new \RuntimeException('Invalid embedded opcode build function name');
+        $entries = [
+            'opcache.enable=1',
+            'opcache.enable_cli=1',
+            'opcache.file_cache_only=1',
+            'opcache.file_update_protection=0',
+            'opcache.jit_buffer_size=0',
+            'opcache.file_cache="${TYPEPHP_OPCACHE_FILE_CACHE}"',
+        ];
+        for ($index = 0; $index < count($this->extensionArguments); $index += 2) {
+            if ($this->extensionArguments[$index] !== '-d'
+                || !isset($this->extensionArguments[$index + 1])
+            ) {
+                throw new \RuntimeException('Invalid embedded opcode PHP extension arguments');
             }
-            // The serializer has no frameless entry. PHP exposes exit/die
-            // (8.4+) and clone (8.5+) as functions but forbids disabling them.
-            if (!in_array($function, ['opcache_compile_file', 'exit', 'die', 'clone'], true)) {
-                $disabled[] = $function;
+            $entry = $this->extensionArguments[$index + 1];
+            if (strpbrk($entry, "\r\n\0") !== false || !str_contains($entry, '=')) {
+                throw new \RuntimeException('Invalid embedded opcode PHP INI entry');
             }
+            [$name, $value] = explode('=', $entry, 2);
+            if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_.]*$/D', $name) !== 1) {
+                throw new \RuntimeException('Invalid embedded opcode PHP INI setting: ' . $name);
+            }
+            $entries[] = $name . '="' . str_replace(['\\', '"'], ['\\\\', '\\"'], $value) . '"';
         }
-        // Use an isolated INI rather than a long -d argument: a full function
-        // list can exceed the Windows command-line length limit. Suppressing
-        // the scan directory keeps the process as isolated as the old -n path.
-        // Each generator owns its INI: replacing a shared file can leave a
-        // gap on Windows and let another PHP process use its default config.
+        // The embed SAPI reads these settings during startup. Each generator
+        // owns an immutable INI and an explicitly empty scan directory.
         $path = $this->buildDirectory . '/cache/opcache/portable-build-'
             . bin2hex(random_bytes(12)) . '.ini';
-        AtomicFile::write($path, 'disable_functions=' . implode(',', $disabled) . PHP_EOL, '.ini-');
+        AtomicFile::write($path, implode(PHP_EOL, $entries) . PHP_EOL, '.ini-');
         return $this->compileIniPath = $path;
     }
 

@@ -9,6 +9,9 @@
 namespace TypePhp\Tests\Build;
 
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
+use TypePhp\CompilerTest;
+use TypePhp\Build\EmbeddedOpcodeBatch;
 use TypePhp\Build\EmbeddedOpcodeGenerator;
 
 /**
@@ -121,14 +124,15 @@ final class EmbeddedOpcodeGeneratorTest extends TestCase
         self::assertSame(0, $second->vendorHits());
     }
 
-    public function testLegacyOpcodeCachesAreNotReused(): void
+    #[DataProvider('legacyCacheVersions')]
+    public function testLegacyOpcodeCachesAreNotReused(string $vendorVersion, string $anonymousVersion): void
     {
         $vendor = dirname($this->vendorFile, 2);
         $vendorKey = hash('sha256', implode("\n", [
-            'vendor-directory-mtime-opcodes-v2', $vendor, (string) filemtime($vendor), 'build-signature',
+            $vendorVersion, $vendor, (string) filemtime($vendor), 'build-signature',
         ]));
         $anonymousKey = hash('sha256', implode("\n", [
-            'anonymous-opcodes-v1', $this->anonymousFile, hash_file('sha256', $this->anonymousFile), 'build-signature',
+            $anonymousVersion, $this->anonymousFile, hash_file('sha256', $this->anonymousFile), 'build-signature',
         ]));
         $this->writeBlob($this->buildDirectory . '/cache/opcache/vendor-' . substr($vendorKey, 0, 20), $this->vendorFile, 'unsafe');
         $this->writeBlob($this->buildDirectory . '/cache/opcache/anonymous-' . substr($anonymousKey, 0, 20), $this->anonymousFile, 'unsafe');
@@ -189,6 +193,180 @@ PHP);
         $this->verifyBuiltinCalls(false);
     }
 
+    public static function legacyCacheVersions(): iterable
+    {
+        yield 'process-local frameless calls' => ['vendor-directory-mtime-opcodes-v2', 'anonymous-opcodes-v1'];
+        yield 'disabled indirect-variable builtins' => [
+            'vendor-directory-mtime-opcodes-v3-portable-calls', 'anonymous-opcodes-v2-portable-calls',
+        ];
+    }
+
+    public function testBuildConfigurationKeepsTheCompleteFunctionTable(): void
+    {
+        $generator = $this->generator();
+        $path = (new \ReflectionMethod($generator, 'compileConfiguration'))->invoke($generator);
+        $ini = parse_ini_file($path);
+        self::assertIsArray($ini);
+        self::assertArrayNotHasKey('disable_functions', $ini);
+        self::assertArrayNotHasKey('opcache.optimization_level', $ini);
+    }
+
+    public function testBuildConfigurationPreservesWindowsExtensionPaths(): void
+    {
+        $extension = 'C:\\PHP SDK\\ext\\php_opcache.dll';
+        $generator = $this->generator(false, ['-d', 'zend_extension=' . $extension]);
+        $path = (new \ReflectionMethod($generator, 'compileConfiguration'))->invoke($generator);
+        $ini = parse_ini_file($path);
+        self::assertIsArray($ini);
+        self::assertSame($extension, $ini['zend_extension']);
+    }
+
+    public function testEmbeddedIndirectVariablesAndArgumentIntrospectionSurviveOptimization(): void
+    {
+        $this->buildDirectory .= '/with spaces';
+        $arguments = $this->opcacheArguments();
+        copy(dirname(__DIR__, 2) . '/code/embedded-opcode-indirect-variables.php', $this->ordinaryFile);
+        touch($this->ordinaryFile, time() - 10);
+        $generator = $this->generator(false, [...$arguments, '-d', 'opcache.opt_debug_level=131072']);
+        $batch = $generator->prepare([$this->ordinaryFile], []);
+        mkdir($batch->cacheDirectory($this->ordinaryFile), 0777, true);
+        [$status, $version, $dump] = (new \ReflectionMethod($generator, 'compileFile'))->invoke(
+            $generator, $this->ordinaryFile, $batch->cacheDirectory($this->ordinaryFile),
+        );
+        self::assertSame(0, $status, $dump);
+        self::assertSame(PHP_VERSION, strtok($version, "\r\n"));
+        self::assertStringContainsString('after optimizer', $dump);
+        self::assertStringNotContainsString('FRAMELESS_ICALL', $dump);
+        self::assertStringNotContainsString('JMP_FRAMELESS', $dump);
+        $generator->compile($batch);
+        [$status, $stdout, $stderr] = $this->runCachedFile(
+            $this->ordinaryFile, $batch->cacheDirectory($this->ordinaryFile), $arguments,
+            'require $argv[1]; echo json_encode(['
+            . '\\EmbeddedOpcodeIndirectVariables\\compactValue("Basic"),'
+            . '\\EmbeddedOpcodeIndirectVariables\\extractValue("Basic"),'
+            . '\\EmbeddedOpcodeIndirectVariables\\definedValue("Basic"),'
+            . '\\EmbeddedOpcodeIndirectVariables\\argumentValues("Basic", "extra"),'
+            . '\\EmbeddedOpcodeIndirectVariables\\builtinValues("Basic"),'
+            . '\\EmbeddedOpcodeIndirectVariables\\anonymousValue(["A", "B"])]);',
+        );
+        self::assertSame(0, $status, $stderr);
+        self::assertSame('[{"type":"Basic"},"Basic","Basic",[2,"Changed",["Changed","extra"]],["basic",true],"A\\\\B"]', $stdout);
+        self::assertSame('', $stderr);
+    }
+
+    public function testOldPortableCachesAreRebuiltWithoutForce(): void
+    {
+        $arguments = $this->opcacheArguments();
+        $files = [$this->vendorFile, $this->anonymousFile];
+        foreach ($files as $file) {
+            file_put_contents($file, '<?php function cachedCompact(string $value): array { $type = $value; return compact("type"); }');
+            touch($file, time() - 10);
+        }
+        $vendor = dirname($this->vendorFile, 2);
+        $keys = [
+            $this->vendorFile => ['vendor', hash('sha256', implode("\n", [
+                'vendor-directory-mtime-opcodes-v3-portable-calls', $vendor, (string) filemtime($vendor), 'build-signature',
+            ]))],
+            $this->anonymousFile => ['anonymous', hash('sha256', implode("\n", [
+                'anonymous-opcodes-v2-portable-calls', $this->anonymousFile, hash_file('sha256', $this->anonymousFile), 'build-signature',
+            ]))],
+        ];
+        $directories = [];
+        foreach ($keys as $file => [$kind, $key]) {
+            $directories[$file] = $this->buildDirectory . '/cache/opcache/' . $kind . '-' . substr($key, 0, 20);
+        }
+        $legacy = $this->generator(false, $arguments);
+        $legacy->prepare([], []);
+        $ini = (new \ReflectionMethod($legacy, 'compileConfiguration'))->invoke($legacy);
+        [$status, $functions, $stderr] = $this->runPhp([
+            PHP_BINARY, '-n', ...$arguments, '-r', 'echo json_encode(get_defined_functions()["internal"]);',
+        ]);
+        self::assertSame(0, $status, $stderr);
+        $disabled = array_filter(json_decode($functions, true, 512, JSON_THROW_ON_ERROR),
+            static fn (string $name): bool => !in_array($name, ['opcache_compile_file', 'exit', 'die', 'clone'], true));
+        // Recreate the previous release's actual compile policy, not dummy
+        // cache bytes. Whatever the PHP version's legacy result, these keys
+        // must be invalidated by the new policy.
+        file_put_contents($ini, 'disable_functions=' . implode(',', $disabled) . PHP_EOL, FILE_APPEND);
+        $legacyBatch = new EmbeddedOpcodeBatch([], $files, $directories,
+            [$this->vendorFile => true], [$this->anonymousFile => true], []);
+        $legacyBlobs = $legacy->compile($legacyBatch);
+        foreach ($files as $file) {
+            [$status, $stdout, $stderr] = $this->runCachedFile($file, $directories[$file], $arguments,
+                'require $argv[1]; echo json_encode(cachedCompact("Basic"));');
+            self::assertSame(0, $status, $stderr);
+            if (str_ends_with($stdout, '[]')) {
+                self::assertStringContainsString('Undefined variable $type', $stdout . $stderr);
+            } else {
+                self::assertSame('{"type":"Basic"}', $stdout);
+                self::assertSame('', $stderr);
+            }
+        }
+
+        $generator = $this->generator(false, $arguments);
+        $anonymousKeys = [$this->anonymousFile => '@typephp:anon:test'];
+        $batch = $generator->prepare($files, $anonymousKeys);
+        self::assertSame([], $batch->cachedBlobs());
+        self::assertSame($files, $batch->pendingFiles());
+        $blobs = $generator->compile($batch);
+        foreach ($files as $file) {
+            self::assertNotSame($legacyBlobs[$file], $blobs[$file]);
+            [$status, $stdout, $stderr] = $this->runCachedFile($file, $batch->cacheDirectory($file), $arguments,
+                'require $argv[1]; echo json_encode(cachedCompact("Basic"));');
+            self::assertSame(0, $status, $stderr);
+            self::assertSame('{"type":"Basic"}', $stdout);
+            self::assertSame('', $stderr);
+        }
+        $warm = $generator->prepare($files, $anonymousKeys);
+        self::assertSame([], $warm->pendingFiles());
+        self::assertSame(1, $warm->vendorHits());
+        self::assertSame(1, $warm->anonymousHits());
+    }
+
+    /** @param list<string> $arguments @return array{int, string, string} */
+    private function runCachedFile(string $file, string $cache, array $arguments, string $program): array
+    {
+        // Mirror TypePHP's system-ID-independent loader in an isolated reader
+        // cache. The CLI and embed library can register different startup hooks.
+        $reader = $this->directory . '/reader-' . bin2hex(random_bytes(6));
+        mkdir($reader, 0777, true);
+        $command = [
+            PHP_BINARY, '-n', ...$arguments,
+            '-d', 'opcache.enable_cli=1', '-d', 'opcache.file_cache_only=1',
+            '-d', 'opcache.file_update_protection=0', '-d', 'opcache.jit_buffer_size=0',
+            '-d', 'opcache.file_cache=' . $reader,
+        ];
+        [$status, $stdout, $stderr] = $this->runPhp([
+            ...$command, '-r', 'if (!opcache_compile_file($argv[1])) exit(1);', $file,
+        ]);
+        self::assertSame(0, $status, $stdout . $stderr);
+        $findBlob = new \ReflectionMethod(EmbeddedOpcodeGenerator::class, 'findBlob');
+        $generator = $this->generator();
+        $original = $findBlob->invoke($generator, $cache, $file);
+        $destination = $findBlob->invoke($generator, $reader, $file);
+        self::assertIsString($original);
+        self::assertIsString($destination);
+        $bytes = file_get_contents($original);
+        $header = file_get_contents($destination, false, null, 0, 40);
+        self::assertSame("OPCACHE\0", substr($bytes, 0, 8));
+        self::assertSame("OPCACHE\0", substr($header, 0, 8));
+        file_put_contents($destination, substr_replace($bytes, substr($header, 8, 32), 8, 32));
+
+        // A cache miss must fail instead of silently recompiling the fixture.
+        $source = file_get_contents($file);
+        $mtime = filemtime($file);
+        $fallback = '<?php throw new \\RuntimeException("OPcache did not replay the generated cache");';
+        self::assertLessThanOrEqual(strlen($source), strlen($fallback));
+        file_put_contents($file, str_pad($fallback, strlen($source)));
+        touch($file, $mtime);
+        try {
+            return $this->runPhp([...$command, '-r', $program, $file]);
+        } finally {
+            file_put_contents($file, $source);
+            touch($file, $mtime);
+        }
+    }
+
     public function testEmbeddedBuiltinsSurviveADifferentFramelessTable(): void
     {
         $this->verifyBuiltinCalls(true);
@@ -215,7 +393,8 @@ PHP);
 <?php
 function embeddedBuiltinCalls(string $value): array {
     return [strtolower($value), ltrim($value, 'A'), str_ends_with($value, 'Z'),
-        array_diff_key(['keep' => 1, 'drop' => 2], ['drop' => 0]), str_contains($value, 'b')];
+        array_diff_key(['keep' => 1, 'drop' => 2], ['drop' => 0]), str_contains($value, 'b'),
+        implode('-', [$value, 'tail'])];
 }
 return 'cached';
 PHP);
@@ -277,8 +456,8 @@ PHP);
             self::assertStringContainsString('OPcache did not replay the generated cache', $stdout . $stderr);
             return;
         }
-        self::assertSame(0, $status, $stderr);
-        self::assertSame('["abz","bZ",true,{"keep":1},true]', $stdout);
+        self::assertSame(0, $status, $stdout . $stderr);
+        self::assertSame('["abz","bZ",true,{"keep":1},true,"AbZ-tail"]', $stdout);
     }
 
     /** @return list<string> */
@@ -339,6 +518,20 @@ PHP);
             PHP_VERSION,
             'build-signature',
             $force,
+            function (): string {
+                $previous = getenv('PHP_HOME');
+                putenv('PHP_HOME=' . (PHP_OS_FAMILY === 'Windows' ? dirname(PHP_BINARY) : dirname(PHP_BINARY, 2)));
+                try {
+                    $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+                    (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke(
+                        $compiler, TYPEPHP_ROOT_PATH . '/build/phpunit opcode compiler',
+                    );
+                    (new \ReflectionMethod($compiler, 'probeOpcodeBuildExtensionArgs'))->invoke($compiler);
+                    return (new \ReflectionMethod($compiler, 'prepareEmbeddedOpcodeCompiler'))->invoke($compiler);
+                } finally {
+                    putenv($previous === false ? 'PHP_HOME' : 'PHP_HOME=' . $previous);
+                }
+            },
         );
     }
 

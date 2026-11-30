@@ -1345,6 +1345,25 @@ trait PropertyAccessTrait
                 : $this->promoteNativeObjectPropertyValue($resolution->propertyDef, $field);
         }
         $objectVar = $this->parenthesizeOpenOperand($objectName);
+        $declared = $this->findReadablePropertyDefinition($expr);
+        if (!$update && $expr->getAttribute('aotIntegerPropertyOperand', false)
+            && $this->isNativePropertyAccess($expr)
+            && $declared !== null && $declared->type === Type::INT && !$declared->nullable
+            && $declared->getter === null && !$declared->virtual && !$declared->isReadonly()
+            && ($declared->default === null
+                || !$this->canHoistObjectProp($objectVar, $property->toString(), $declared))
+            && $this->usesNativeScalarStorage(Type::INT)) {
+            $class = $this->detectDeclaredClassOfExpr($object);
+            if ($class !== '') {
+                $scope = $this->usesTraitPropertyScope($objectVar)
+                    ? 'php::FakeScopeGuard::current()'
+                    : ($this->classDef ? $this->getClassEntryPtr($this->getFullClassName()) : 'nullptr');
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_read_integer_property(' . $objectVar . ', ' . $id . ', '
+                    . $this->getClassEntryPtr($class) . ', '
+                    . $this->getLiteralString($property->toString()) . ', ' . $scope . ')';
+            }
+        }
         $directMagic = !$update && !$this->isNativePropertyAccess($expr)
             ? $this->resolveDirectMagicPropertyAccess($expr, $objectVar, '__get')
             : null;

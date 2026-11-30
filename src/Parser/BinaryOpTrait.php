@@ -801,7 +801,17 @@ trait BinaryOpTrait
             return $this->normalizeNativeObjectValueExpr($expr, $value);
         }
 
-        [$value, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr);
+        if ($expr instanceof Expr\PropertyFetch) {
+            $previous = $expr->getAttribute('aotIntegerPropertyOperand', false);
+            $expr->setAttribute('aotIntegerPropertyOperand', $numeric);
+            try {
+                [$value, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr);
+            } finally {
+                $expr->setAttribute('aotIntegerPropertyOperand', $previous);
+            }
+        } else {
+            [$value, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr);
+        }
         $this->appendCapturedStmtLinesToContext($beforeStmts);
 
         $nativeClass = $this->detectClassOfExpr($expr);
@@ -846,7 +856,8 @@ trait BinaryOpTrait
         ) {
             $lowered = $this->getLoweredExpressionType($expr);
             if (($expr instanceof Expr\FuncCall || $expr instanceof Expr\MethodCall || $expr instanceof Expr\StaticCall)
-                && in_array($lowered, [Type::STR, Type::ARRAY], true)) {
+                && (in_array($lowered, [Type::STR, Type::ARRAY], true)
+                    || ($lowered === Type::INT && $this->usesNativeScalarStorage($lowered)))) {
                 return $lowered;
             }
             $type = $this->detectTypeOfExpr($expr);

@@ -1312,14 +1312,15 @@ trait FuncCallOptimizer
 
         // Reuse ordinary call operand lowering: materialize side effects once,
         // but preserve PHP's deferred reads of simple variable arguments.
-        // Casts may warn or invoke an object conversion even without nested
-        // calls, so snapshot them before repeating operands in the selection.
-        $left = $expr->args[0]->value instanceof Node\Expr\Cast\Int_
-            ? $this->parseOrderedOperand($expr->args[0]->value, false, true)
+        // Computations and casts must finish before repeated comparisons;
+        // ordinary CV reads retain the existing deferred-read ordering.
+        $left = !$this->isVarExpr($expr->args[0]->value)
+            ? $this->parseOrderedOperand($expr->args[0]->value, true, true)
             : $this->getArg($expr, 0);
-        $right = $expr->args[1]->value instanceof Node\Expr\Cast\Int_
-            ? $this->parseOrderedOperand($expr->args[1]->value, false, true)
+        $right = !$this->isVarExpr($expr->args[1]->value)
+            ? $this->parseOrderedOperand($expr->args[1]->value, true, true)
             : $this->getArg($expr, 1);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
         $operator = $name === 'min' ? '<' : '>';
         return '(' . $left . ' ' . $operator . ' ' . $right . ' ? ' . $left . ' : ' . $right . ')';
     }
@@ -1327,7 +1328,7 @@ trait FuncCallOptimizer
     protected function isExactIntegerMinMaxOperand(Node\Expr $expr): bool
     {
         if (!$this->usesNativeScalarStorage(Type::INT)
-            || $this->detectTypeOfExpr($expr) !== Type::INT
+            || (!($expr instanceof Node\Expr\FuncCall) && $this->detectTypeOfExpr($expr) !== Type::INT)
         ) {
             return false;
         }
@@ -1337,16 +1338,36 @@ trait FuncCallOptimizer
             return $this->getVarType($this->parseIdentifier($expr)) === Type::INT;
         }
         if ($expr instanceof Node\Expr\PropertyFetch && $expr->name instanceof Node\Identifier) {
-            $class = $this->resolveObjectClassDef($expr->var);
-            if ($class !== null && $class->hasProperty($expr->name->toString())) {
-                $property = $class->getProperty($expr->name->toString());
-                return $property->type === Type::INT && !$property->nullable;
-            }
-            return false;
+            $property = $this->findReadablePropertyDefinition($expr, true);
+            return $property !== null && $property->type === Type::INT && !$property->nullable
+                && !$this->containsNullsafeChain($expr);
         }
-        // Arithmetic inference can report INT for mixed + int, even though
-        // the value may be a float. Keep computations, calls and unresolved
-        // property/constant reads on Zend's path.
+        if ($expr instanceof Node\Expr\BinaryOp\Plus
+            || $expr instanceof Node\Expr\BinaryOp\Minus
+            || $expr instanceof Node\Expr\BinaryOp\Mul
+            || $expr instanceof Node\Expr\BinaryOp\BitwiseAnd
+            || $expr instanceof Node\Expr\BinaryOp\BitwiseOr
+            || $expr instanceof Node\Expr\BinaryOp\BitwiseXor
+        ) {
+            return $this->isExactIntegerMinMaxOperand($expr->left)
+                && $this->isExactIntegerMinMaxOperand($expr->right);
+        }
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
+            $target = $this->resolveStaticFunctionCallTarget($expr->name);
+            if (!$target['definitelyGlobal'] || !in_array($target['lower'], ['min', 'max'], true)
+                || $this->findNativeFunction($target['nativeLookup']) !== false
+                || count($expr->args) !== 2) {
+                return false;
+            }
+            foreach ($expr->args as $arg) {
+                if (!$arg instanceof Node\Arg || $arg->unpack || $arg->name !== null
+                    || !$this->isExactIntegerMinMaxOperand($arg->value)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // Inference alone cannot prove mixed arithmetic or dynamic calls.
         return $expr instanceof Node\Scalar\Int_
             || $expr instanceof Node\Expr\Cast\Int_;
     }

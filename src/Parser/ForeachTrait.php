@@ -289,13 +289,16 @@ trait ForeachTrait
         $expr = $node->byRef ? $this->parseForeachIterableRef($node) : null;
         $iterableType = $expr === null ? Type::VAR : Type::REF;
         $expr ??= $this->parseIdentifier($node->expr);
+        if (!$node->byRef && $this->getLoweredExpressionType($node->expr) === Type::ARRAY) {
+            $iterableType = Type::ARRAY;
+        }
         $code .= $this->parseBeforeStmtLines() . PHP_EOL;
 
-        $iterableVar = $this->genTmpVarName();
-        $this->addLocalVar($iterableVar, $iterableType);
+        $iterableVar = $iterableType === Type::ARRAY
+            ? $this->addArrayValueTmpVar() : $this->addTmpVar($iterableType);
 
         $code .= $iterableVar . ' = ' . $expr . ';' . PHP_EOL;
-        $code .= $this->parseForeachIterable($node, $iterableVar);
+        $code .= $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY);
 
         return $code;
     }

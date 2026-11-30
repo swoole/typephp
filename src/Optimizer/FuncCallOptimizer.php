@@ -315,6 +315,7 @@ trait FuncCallOptimizer
             'func_get_args'      => ['handler' => 'genFuncGetArgs'],
             'func_num_args'      => ['handler' => 'genFuncNumArgs'],
             'compact'            => ['handler' => 'genCompact'],
+            'in_array'           => ['handler' => 'genInArray'],
 
             'array_keys'         => ['handler' => 'genArrayKeys'],
             'array_key_exists'   => ['handler' => 'genArrayKeyExists'],
@@ -345,6 +346,27 @@ trait FuncCallOptimizer
                 $config[$name] = [];
             }
         }
+        // These are C++ ABI declarations from PHPX std/*.h, not PHP return
+        // annotations (md5/hash, for example, return Variant in PHPX).
+        foreach ([
+            Type::STR => [
+                'number_format', 'implode', 'join', 'gettype', 'uniqid',
+                'base64_encode', 'urlencode', 'urldecode', 'rawurlencode', 'rawurldecode',
+                'serialize', 'dirname', 'basename', 'substr', 'trim', 'ltrim', 'rtrim',
+                'strtolower', 'strtoupper', 'ucfirst', 'lcfirst', 'chr',
+                'date', 'gmdate', 'random_bytes',
+            ],
+            Type::ARRAY => ['array_values', 'explode'],
+        ] as $type => $names) {
+            foreach ($names as $name) {
+                if (isset($config[$name])) {
+                    if (is_string($config[$name])) {
+                        $config[$name] = ['target' => $config[$name]];
+                    }
+                    $config[$name]['cppReturnType'] = $type;
+                }
+            }
+        }
         return $config;
     }
 
@@ -358,6 +380,7 @@ trait FuncCallOptimizer
         if ($config === null) {
             return false;
         }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, null);
 
         foreach ($expr->args as $arg) {
             if ($this->isPlaceholderExpr($arg)) {
@@ -504,24 +527,32 @@ trait FuncCallOptimizer
         }
 
         if (!empty($config['variadic']) || ($refInfo['variadic'] ?? false)) {
-            return $this->genVariadicCall($target, $expr, $variadicType);
+            $call = $this->genVariadicCall($target, $expr, $variadicType);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $config['cppReturnType'] ?? null);
+            return $call;
         }
 
         if (isset($config['constFold'])) {
             $folded = $this->tryConstFold($name, $config['constFold'], $config['constFoldExtra'] ?? null, $expr);
             if ($folded !== false) {
+                if (isset($config['cppReturnType'])) {
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, $config['cppReturnType']);
+                }
                 return $folded;
             }
         }
 
-        if ($name === 'implode' && count($expr->args) === 1) {
+        if ($target === 'php::fn::implode' && count($expr->args) === 1) {
             if ($this->detectTypeOfExpr($expr->args[0]->value) === Type::ARRAY) {
-                return $target . '(php::empty_string, ' . $this->resolveArg($expr, 0, self::ARG_TYPE_ARRAY) . ')';
+                $call = $target . '(php::empty_string, ' . $this->resolveArg($expr, 0, self::ARG_TYPE_ARRAY) . ')';
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, $config['cppReturnType'] ?? null);
+                return $call;
             }
             return $this->genRuntimeFunctionCall($this->getFuncPtr($name), $expr->args, $name);
         }
 
         $args = $this->buildArgList($expr, $argTypeStr, $defaults, $nullables);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $config['cppReturnType'] ?? null);
         return $target . '(' . implode(', ', $args) . ')';
     }
 
@@ -724,6 +755,13 @@ trait FuncCallOptimizer
             return !$this->isStdContainer($arg->name)
                 && $this->hasVar($arg->name)
                 && $this->getVarType($arg->name) === $type;
+        }
+
+        if (($arg instanceof Node\Expr\FuncCall || $arg instanceof Node\Expr\MethodCall
+                || $arg instanceof Node\Expr\StaticCall)
+            && in_array($type, [Type::STR, Type::ARRAY], true)
+            && $this->getLoweredExpressionType($arg) === $type) {
+            return true;
         }
 
         // Semantic type information is not enough here: a dynamically read
@@ -1171,13 +1209,74 @@ trait FuncCallOptimizer
             if ($this->detectTypeOfExpr($e->args[2]->value) !== Type::BOOL) {
                 return false;
             }
-            return 'php::fn::array_keys_filter(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ', '
+            $call = 'php::fn::array_keys_filter(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ', '
                 . $this->resolveArg($e, 2, self::ARG_TYPE_BOOL) . ')';
+        } elseif ($cnt >= 2) {
+            $call = 'php::fn::array_keys_filter(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ', false)';
+        } else {
+            $call = 'php::fn::array_keys(' . $this->getArg($e, 0) . ')';
         }
-        if ($cnt >= 2) {
-            return 'php::fn::array_keys_filter(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ', false)';
+        $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        return $call;
+    }
+
+    protected function genInArray(string $name, Node\Expr\FuncCall $expr, array $config): string|false
+    {
+        $haystack = $expr->args[1]->value ?? null;
+        $strict = $expr->args[2]->value ?? null;
+        if (count($expr->args) !== 3 || !$this->isScalarBool($strict)
+            || strtolower($strict->name->toString()) !== 'true'
+            || !$haystack instanceof Node\Expr\Array_
+            || count($haystack->items) === 0 || count($haystack->items) > 8) {
+            return $this->dispatchFuncCall($name, $expr, $config);
         }
-        return 'php::fn::array_keys(' . $this->getArg($e, 0) . ')';
+        foreach ($haystack->items as $item) {
+            if ($item === null || $item->byRef || $item->unpack || $item->key !== null
+                || !($item->value instanceof Node\Scalar\String_ || $item->value instanceof Node\Scalar\Int_)
+                || ($this->bigintTypes && $item->value instanceof Node\Scalar\Int_)) {
+                return $this->dispatchFuncCall($name, $expr, $config);
+            }
+        }
+
+        // Preserve the emitted type and evaluate the needle once, without
+        // coercing a mixed/reference result to its inferred PHP scalar type.
+        $needle = $expr->args[0]->value;
+        [$value, $before, $after] = $this->parseExprWithCapturedStmts($needle);
+        $this->appendCapturedStmtLinesToContext($before);
+        $type = $this->getLoweredExpressionType($needle);
+        if (!in_array($type, [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true)) {
+            $type = Type::VAR;
+        }
+        // Literal comparisons cannot invoke PHP code or change a CV. Read
+        // ordinary variables directly; computed/borrowed values still need
+        // one owned snapshot at their original evaluation point.
+        if ($this->isVarExpr($needle) && !$before && !$after) {
+            $temporary = $value;
+        } else {
+            $temporary = $this->addTmpVar($type);
+            $this->materializeStatementTemporary(
+                $temporary, $type === Type::VAR ? 'php::copyValue(' . $value . ')' : $value, $after,
+            );
+        }
+        $comparisons = [];
+        foreach ($haystack->items as $item) {
+            $literalType = $item->value instanceof Node\Scalar\Int_ ? Type::INT : Type::STR;
+            if ($type !== Type::VAR && $type !== $literalType) {
+                continue;
+            }
+            $literal = $literalType === Type::STR
+                ? $this->genCharPtr($item->value->value, true)
+                : $this->parseIdentifier($item->value);
+            $comparisons[] = match ($type) {
+                Type::INT => '(' . $temporary . ' == ' . $literal . ')',
+                Type::STR => $temporary . '.equals(ZEND_STRL(' . $literal . '))',
+                default => $literalType === Type::INT
+                    ? '(' . $temporary . '.isInt() && ' . $temporary . '.toInt() == ' . $literal . ')'
+                    : '(' . $temporary . '.isString() && zend_string_equals_literal(Z_STR_P(' . $temporary . '.unwrap_ptr()), ' . $literal . '))',
+            };
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+        return $comparisons ? '(' . implode(' || ', $comparisons) . ')' : 'false';
     }
 
     protected function genArrayKeyExists(string $n, Node\Expr\FuncCall $e, array $c): string|false

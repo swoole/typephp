@@ -1,0 +1,845 @@
+{
+  "environment": {
+    "date": "2026-11-30",
+    "baseline_commit": "3010f988777553783f846eafe5be4e608dfc54b0",
+    "candidate": "Uncommitted optimization changes in this tree; hashes below identify measured sources",
+    "candidate_sha256": {
+      "src/Context/CompilationStateTrait.php": "265235858d3064d6613d5445ef31b9a971a1ac90250433476b3aec6466900ca9",
+      "src/Optimizer/FuncCallOptimizer.php": "95438a3cb894fb9d60feff22b48188c4bfe57d2cd1b6d1995487da3cfa3965ee",
+      "src/Parser/BinaryOpTrait.php": "06166387d859b2f72882fb934ce2632706834145ae88b5fa36aa879f83fb691d",
+      "src/Parser/ForeachTrait.php": "f2ae7f6a112d36f00729ae9ddff2ab4957860b6d5c92683ec891e11b97125bf6",
+      "benchmark/hotpaths/benchmark.php": "3547a75bbd63bc3800c40eb9f4e79c6a3bed6326d931dfdb68b9f8e1b80cb0ae"
+    },
+    "baseline_trait_sha256": {
+      "src/Optimizer/FuncCallOptimizer.php": "5fa3afc4ded368452754fa09947c7d977cf49bda9e4a7a75905e9b2ce4c2864a",
+      "src/Parser/BinaryOpTrait.php": "bd4067fa0840b15ded1174a17311e28f59b21b491b5c109ff129671eb7eaf76a",
+      "src/Parser/ForeachTrait.php": "e486b41088c5a8d8a3329b030a22efb2396d87a6ab8da87153104179b9ee8861"
+    },
+    "baseline_method": "Preload the three unchanged baseline traits before loading the compiler; the new context helper is unused by those traits. Both builds use the identical benchmark source.",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "phpx": {
+      "commit": "788531fbd514df60e2b915c67ec20550ecb14b4c",
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "library_sha256": "b5b3831dd8d9eef9a3bec796c7f25b49f5e62067aff6c0626d0d5ce4499bdf68"
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "cpu_quota": "100000/100000",
+      "build_jobs": 1,
+      "memory_peak_bytes": 786690048,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "measurement": {
+      "iterations": 1000000,
+      "foreach_elements_per_iteration": 16,
+      "in_process_warmup_iterations": 1000,
+      "discarded_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "metric": "Process user+system CPU nanoseconds from getrusage; wall-clock nanoseconds from hrtime are also retained",
+      "startup_included": false,
+      "execution_order_cycle": [
+        [
+          "before",
+          "after",
+          "zend"
+        ],
+        [
+          "after",
+          "zend",
+          "before"
+        ],
+        [
+          "zend",
+          "before",
+          "after"
+        ]
+      ],
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ]
+    },
+    "limitations": [
+      "Synthetic workloads, not application-wide speedups.",
+      "Native integer loop permits C++ vectorization and simplification.",
+      "Shared-host scheduling, CPU frequency and cache contention cause variation. CPU time excludes scheduler waits.",
+      "Earlier wall-clock-only samples varied more, especially for the array chain.",
+      "Foreach and array-chain cases still trail Zend PHP in this workload."
+    ],
+    "validation": {
+      "checksum_samples_passed": 210,
+      "frontend_each": {
+        "tests": 162,
+        "assertions": 521,
+        "php_versions": [
+          "8.4.14",
+          "8.5.7",
+          "8.5.1 Release/NTS"
+        ]
+      },
+      "native_release_nts_phpt": {
+        "passed": 20,
+        "failed": 0
+      }
+    }
+  },
+  "cases": {
+    "int_current": {
+      "expected_checksum": 250000,
+      "median_cpu_ns": {
+        "after": 935000,
+        "zend": 33229000,
+        "before": 162328000
+      },
+      "median_wall_ns": {
+        "after": 924067,
+        "zend": 33216447,
+        "before": 162361301
+      },
+      "cpu_time_reduction_percent": 99.424,
+      "paired_cpu_improvement_count": 9,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            810000,
+            865000,
+            814000,
+            940000,
+            935000,
+            928000,
+            936000,
+            945000,
+            961000
+          ],
+          "wall_ns": [
+            800314,
+            851648,
+            802772,
+            927861,
+            924854,
+            914669,
+            924067,
+            932759,
+            948626
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            30486000,
+            30409000,
+            29567000,
+            33142000,
+            33650000,
+            34733000,
+            34573000,
+            33421000,
+            33229000
+          ],
+          "wall_ns": [
+            30475995,
+            30413321,
+            29556969,
+            33130340,
+            33770975,
+            34722953,
+            34559766,
+            33425896,
+            33216447
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            144067000,
+            158931000,
+            146094000,
+            162328000,
+            165100000,
+            166887000,
+            174979000,
+            168249000,
+            150805000
+          ],
+          "wall_ns": [
+            144076066,
+            159848451,
+            147025176,
+            162361301,
+            167973135,
+            167827498,
+            177881206,
+            171147300,
+            152726155
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 206058000,
+          "wall_ns": 206076668
+        },
+        "after": {
+          "cpu_ns": 828000,
+          "wall_ns": 816930
+        },
+        "zend": {
+          "cpu_ns": 32322000,
+          "wall_ns": 32311088
+        }
+      },
+      "cpu_time_vs_zend_percent": -97.186
+    },
+    "mixed_current": {
+      "expected_checksum": 250000,
+      "median_cpu_ns": {
+        "after": 8100000,
+        "zend": 33086000,
+        "before": 157211000
+      },
+      "median_wall_ns": {
+        "after": 8088540,
+        "zend": 33070325,
+        "before": 159040564
+      },
+      "cpu_time_reduction_percent": 94.848,
+      "paired_cpu_improvement_count": 9,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            9158000,
+            7116000,
+            7049000,
+            7518000,
+            7493000,
+            8959000,
+            9380000,
+            8100000,
+            8175000
+          ],
+          "wall_ns": [
+            9202608,
+            7100246,
+            7035937,
+            7503755,
+            7481471,
+            8946170,
+            9367052,
+            8088540,
+            8161287
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            31344000,
+            32937000,
+            29396000,
+            33171000,
+            37411000,
+            29198000,
+            35390000,
+            33086000,
+            40520000
+          ],
+          "wall_ns": [
+            31333137,
+            32929741,
+            29383189,
+            33157529,
+            37400005,
+            29187339,
+            35396266,
+            33070325,
+            40507529
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            157211000,
+            150299000,
+            141507000,
+            147482000,
+            146651000,
+            164201000,
+            177352000,
+            162099000,
+            172033000
+          ],
+          "wall_ns": [
+            159040564,
+            151235192,
+            141499837,
+            148385492,
+            147551742,
+            167110610,
+            177358363,
+            162106078,
+            172957938
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 162319000,
+          "wall_ns": 162330516
+        },
+        "after": {
+          "cpu_ns": 16003000,
+          "wall_ns": 15982646
+        },
+        "zend": {
+          "cpu_ns": 56612000,
+          "wall_ns": 56620371
+        }
+      },
+      "cpu_time_vs_zend_percent": -75.518
+    },
+    "string_current": {
+      "expected_checksum": 750000,
+      "median_cpu_ns": {
+        "after": 29503000,
+        "zend": 41074000,
+        "before": 171178000
+      },
+      "median_wall_ns": {
+        "after": 29500582,
+        "zend": 41062791,
+        "before": 171183148
+      },
+      "cpu_time_reduction_percent": 82.765,
+      "paired_cpu_improvement_count": 9,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            32940000,
+            30091000,
+            24151000,
+            25413000,
+            28493000,
+            34344000,
+            29503000,
+            28812000,
+            30066000
+          ],
+          "wall_ns": [
+            32921812,
+            30078194,
+            24138477,
+            25399258,
+            28495488,
+            34432073,
+            29500582,
+            28798115,
+            30065854
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            43770000,
+            37206000,
+            41074000,
+            39562000,
+            37456000,
+            37505000,
+            46752000,
+            43307000,
+            48202000
+          ],
+          "wall_ns": [
+            43778259,
+            37212253,
+            41062791,
+            39549855,
+            40352279,
+            37507751,
+            48647812,
+            43307923,
+            48201528
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            191939000,
+            170428000,
+            151783000,
+            161550000,
+            178880000,
+            157254000,
+            171178000,
+            178530000,
+            184018000
+          ],
+          "wall_ns": [
+            195861701,
+            170447295,
+            153717778,
+            163445205,
+            179800559,
+            157254974,
+            171183148,
+            178532851,
+            184050969
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 255525000,
+          "wall_ns": 256396710
+        },
+        "after": {
+          "cpu_ns": 31359000,
+          "wall_ns": 33214878
+        },
+        "zend": {
+          "cpu_ns": 54441000,
+          "wall_ns": 55304108
+        }
+      },
+      "cpu_time_vs_zend_percent": -28.171
+    },
+    "foreach_expression": {
+      "expected_checksum": 120000000,
+      "median_cpu_ns": {
+        "after": 276870000,
+        "zend": 225914000,
+        "before": 302662000
+      },
+      "median_wall_ns": {
+        "after": 280733216,
+        "zend": 225946037,
+        "before": 303580583
+      },
+      "cpu_time_reduction_percent": 8.522,
+      "paired_cpu_improvement_count": 7,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            313481000,
+            276870000,
+            290190000,
+            246376000,
+            289653000,
+            261349000,
+            253954000,
+            239199000,
+            299229000
+          ],
+          "wall_ns": [
+            315424352,
+            280733216,
+            293985647,
+            249203267,
+            290600768,
+            264279090,
+            255866056,
+            239243770,
+            302149535
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            249000000,
+            234343000,
+            230387000,
+            230461000,
+            198804000,
+            225914000,
+            203551000,
+            197803000,
+            206873000
+          ],
+          "wall_ns": [
+            249937315,
+            236229969,
+            231316501,
+            232303024,
+            199704128,
+            225946037,
+            203557047,
+            199766015,
+            209885628
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            287647000,
+            352751000,
+            317012000,
+            319605000,
+            276564000,
+            302662000,
+            284674000,
+            274214000,
+            351142000
+          ],
+          "wall_ns": [
+            292348832,
+            354578131,
+            318959990,
+            323379508,
+            280399954,
+            303580583,
+            285604747,
+            277139050,
+            355083337
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 313271000,
+          "wall_ns": 316079355
+        },
+        "after": {
+          "cpu_ns": 298843000,
+          "wall_ns": 302046582
+        },
+        "zend": {
+          "cpu_ns": 210563000,
+          "wall_ns": 211505697
+        }
+      },
+      "cpu_time_vs_zend_percent": 22.555
+    },
+    "foreach_key_value": {
+      "expected_checksum": 240000000,
+      "median_cpu_ns": {
+        "after": 427744000,
+        "zend": 311493000,
+        "before": 642498000
+      },
+      "median_wall_ns": {
+        "after": 432599959,
+        "zend": 313537838,
+        "before": 652145032
+      },
+      "cpu_time_reduction_percent": 33.425,
+      "paired_cpu_improvement_count": 8,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            376918000,
+            431408000,
+            382420000,
+            427744000,
+            496747000,
+            394779000,
+            614721000,
+            397388000,
+            514698000
+          ],
+          "wall_ns": [
+            379881916,
+            434309496,
+            384513777,
+            432599959,
+            499717769,
+            397735482,
+            621589339,
+            400220338,
+            519543463
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            279466000,
+            323509000,
+            317741000,
+            300589000,
+            311493000,
+            266421000,
+            313735000,
+            310602000,
+            373493000
+          ],
+          "wall_ns": [
+            283454463,
+            327443949,
+            322576262,
+            300621997,
+            311509155,
+            269254024,
+            320608579,
+            313537838,
+            376243967
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            687890000,
+            617748000,
+            599633000,
+            590017000,
+            642498000,
+            729248000,
+            551432000,
+            684384000,
+            686181000
+          ],
+          "wall_ns": [
+            693617950,
+            627090957,
+            605349001,
+            594758911,
+            652145032,
+            735899455,
+            556274460,
+            691150302,
+            690017017
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 575564000,
+          "wall_ns": 579486843
+        },
+        "after": {
+          "cpu_ns": 456067000,
+          "wall_ns": 460793751
+        },
+        "zend": {
+          "cpu_ns": 315653000,
+          "wall_ns": 318582257
+        }
+      },
+      "cpu_time_vs_zend_percent": 37.321
+    },
+    "string_chain": {
+      "expected_checksum": 7000000,
+      "median_cpu_ns": {
+        "after": 37580000,
+        "zend": 52229000,
+        "before": 45807000
+      },
+      "median_wall_ns": {
+        "after": 37564743,
+        "zend": 52218762,
+        "before": 45794849
+      },
+      "cpu_time_reduction_percent": 17.96,
+      "paired_cpu_improvement_count": 9,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            37708000,
+            38524000,
+            38373000,
+            37580000,
+            36824000,
+            32921000,
+            32162000,
+            32806000,
+            45235000
+          ],
+          "wall_ns": [
+            37695422,
+            38508479,
+            38360536,
+            37564743,
+            36856641,
+            32907066,
+            32146423,
+            32794428,
+            45220948
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            53747000,
+            50916000,
+            69602000,
+            49593000,
+            42614000,
+            56310000,
+            42819000,
+            52229000,
+            55554000
+          ],
+          "wall_ns": [
+            53735944,
+            51836303,
+            69590572,
+            49593969,
+            44507082,
+            56297940,
+            43883568,
+            52218762,
+            59441572
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            51049000,
+            49110000,
+            50962000,
+            48038000,
+            41092000,
+            42559000,
+            40867000,
+            41389000,
+            45807000
+          ],
+          "wall_ns": [
+            51043397,
+            49097816,
+            50949053,
+            49938952,
+            41101948,
+            42551946,
+            40853130,
+            41374299,
+            45794849
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 48209000,
+          "wall_ns": 48206917
+        },
+        "after": {
+          "cpu_ns": 32879000,
+          "wall_ns": 32904796
+        },
+        "zend": {
+          "cpu_ns": 45450000,
+          "wall_ns": 47353754
+        }
+      },
+      "cpu_time_vs_zend_percent": -28.048
+    },
+    "array_chain": {
+      "expected_checksum": 13000000,
+      "median_cpu_ns": {
+        "after": 108347000,
+        "zend": 79208000,
+        "before": 134296000
+      },
+      "median_wall_ns": {
+        "after": 108594592,
+        "zend": 80069082,
+        "before": 134327977
+      },
+      "cpu_time_reduction_percent": 19.322,
+      "paired_cpu_improvement_count": 9,
+      "samples": {
+        "after": {
+          "cpu_ns": [
+            110886000,
+            92817000,
+            113433000,
+            116673000,
+            108621000,
+            108347000,
+            93625000,
+            93912000,
+            103824000
+          ],
+          "wall_ns": [
+            110888611,
+            95737665,
+            113443297,
+            116678095,
+            108594592,
+            110215835,
+            93612159,
+            93915088,
+            103808220
+          ]
+        },
+        "zend": {
+          "cpu_ns": [
+            77357000,
+            123096000,
+            81216000,
+            83315000,
+            79208000,
+            83045000,
+            70636000,
+            75456000,
+            74287000
+          ],
+          "wall_ns": [
+            79268186,
+            123099712,
+            82094496,
+            83325634,
+            80069082,
+            83045260,
+            70667271,
+            77322281,
+            74276329
+          ]
+        },
+        "before": {
+          "cpu_ns": [
+            138295000,
+            146355000,
+            144089000,
+            130555000,
+            134296000,
+            135545000,
+            131538000,
+            125817000,
+            129477000
+          ],
+          "wall_ns": [
+            139158035,
+            146382485,
+            145987995,
+            130539786,
+            134327977,
+            135542817,
+            132431158,
+            126714426,
+            129492424
+          ]
+        }
+      },
+      "warmup_round": {
+        "before": {
+          "cpu_ns": 120210000,
+          "wall_ns": 121056893
+        },
+        "after": {
+          "cpu_ns": 98190000,
+          "wall_ns": 98177397
+        },
+        "zend": {
+          "cpu_ns": 73738000,
+          "wall_ns": 73727173
+        }
+      },
+      "cpu_time_vs_zend_percent": 36.788
+    }
+  }
+}

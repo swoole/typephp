@@ -14,6 +14,8 @@ machine instead of committing absolute timing expectations.
 - `property-access/` builds and compares dynamic/static property access under
   Zend PHP and TypePHP.
 - `static-cache/` measures static-array caches and late-static method dispatch.
+- `hotpaths/` compares small literal membership, array-expression iteration,
+  and native String/Array result storage against the compiler baseline and Zend PHP.
 
 Run the property benchmark from the repository root:
 

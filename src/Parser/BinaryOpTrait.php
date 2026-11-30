@@ -810,7 +810,7 @@ trait BinaryOpTrait
             $tmpVar = $this->addObjectTmpVar($nativeClass);
         } else {
             $type = $preserveReference ? Type::VAR : $this->getOrderedOperandTmpType($expr, (string) $value);
-            $tmpVar = $this->addTmpVar($type);
+            $tmpVar = $type === Type::ARRAY ? $this->addArrayValueTmpVar() : $this->addTmpVar($type);
         }
         if ($this->usesNativeScalarStorage($type)) {
             // A native temporary has a fixed C++ scalar ABI. The expression
@@ -844,6 +844,11 @@ trait BinaryOpTrait
             || $expr instanceof Expr\MethodCall
             || $expr instanceof Expr\StaticCall
         ) {
+            $lowered = $this->getLoweredExpressionType($expr);
+            if (($expr instanceof Expr\FuncCall || $expr instanceof Expr\MethodCall || $expr instanceof Expr\StaticCall)
+                && in_array($lowered, [Type::STR, Type::ARRAY], true)) {
+                return $lowered;
+            }
             $type = $this->detectTypeOfExpr($expr);
             if (
                 in_array($type, [Type::BIGINT, Type::DECIMAL, Type::BIGFLOAT], true)

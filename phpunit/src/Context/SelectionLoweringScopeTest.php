@@ -70,7 +70,7 @@ final class SelectionLoweringScopeTest extends TestCase
             'match arm' => ['parseMatch', 'match (1) { 1 => function &() { return 1; } }', $closureError],
             'match default' => ['parseMatch', 'match (1) { default => function &() { return 1; } }', $closureError],
             'nested match' => ['parseMatch', 'match (1) { 1 => match (2) { default => function &() { return 1; } } }', $closureError],
-            'forbidden match condition' => ['parseMatch', 'match (1) { (match (2) { default => 2 }) => 3 }', 'Match expression cannot be used as a condition'],
+            'nested match condition' => ['parseMatch', 'match (1) { (match (2) { default => function &() { return 2; } }) => 3 }', $closureError],
             'nullsafe argument' => ['parseNullsafeExpr', '$receiver?->run(function &() { return 1; })', $closureError],
             'nullsafe chain argument' => ['parseNullsafeExpr', '$receiver?->child?->run(function &() { return 1; })', $closureError],
             'nullsafe in match' => ['parseMatch', 'match (1) { default => $receiver?->run(function &() { return 1; }) }', $closureError],

@@ -65,6 +65,10 @@ function main(): void
         pressuredMatchValue() => 'reused',
         default => 'distinct',
     });
+    var_dump(match ($value) {
+        match (true) { true => $value } => 'nested',
+        default => 'wrong',
+    });
 }
 
 ?>
@@ -76,3 +80,4 @@ unrelated
 scalar
 string(8) "identity"
 string(8) "distinct"
+string(6) "nested"

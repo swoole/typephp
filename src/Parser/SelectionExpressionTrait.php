@@ -367,7 +367,9 @@ trait SelectionExpressionTrait
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $returnType);
         $this->assertExprCanBeUsedAsValue($expr->cond, 'match condition');
-        $var = $this->parseIdentifier($expr->cond);
+        [$var, $subjectBefore, $subjectAfter] = $this->parseExprWithCapturedStmts($expr->cond);
+        $this->appendCapturedStmtLinesToContext($subjectBefore);
+        $conditionType = $this->getMatchScalarStorageType($expr->cond);
         if ($this->isVarExpr($expr->cond)) {
             if (!$this->hasVar($var)) {
                 $this->errorUndefinedVariable($expr->cond);
@@ -378,46 +380,55 @@ trait SelectionExpressionTrait
                 $this->addLocalVar($tmpVar, $this->getNativeObjectPointerType($conditionNativeClass));
                 $this->addNativeObject($tmpVar, $conditionNativeClass);
             } else {
-                $tmpVar = $this->addTmpVar(Type::VAR);
+                $tmpVar = $this->addTmpVar($conditionType);
             }
             $this->addBeforeStmtLine($tmpVar . ' = ' . $var . ';');
             $var = $tmpVar;
         }
+        $this->appendCapturedStmtLinesToContext($subjectAfter);
+        $caseValues = $conditionType === Type::INT ? $this->getNativeMatchCaseValues($expr) : null;
 
         $code = '[&]() -> ' . $returnType . ' {' . PHP_EOL;
         $code .= $this->withIndentedBlock(function () use (
             $expr, $var, $nativeCondition, $conditionNativeClass,
-            $nativeClass, $nativeSelection, $returnType,
+            $nativeClass, $nativeSelection, $returnType, $conditionType, $caseValues,
         ): string {
-            $code = '';
+            $code = $caseValues !== null
+                ? $this->formatNativeMatchArms($expr, $var, $caseValues, $nativeClass, $returnType)
+                : '';
             $default = null;
             foreach ($expr->arms as $arm) {
                 if ($arm->conds === null) {
                     $default = $arm->body;
                     continue;
                 }
+                if ($caseValues !== null) {
+                    continue;
+                }
                 $matched = $this->genTmpVarName();
                 $code .= $this->getIndent() . 'bool ' . $matched . ' = false;' . PHP_EOL;
                 foreach ($arm->conds as $cond) {
-                    if ($this->isMatchExpr($cond)) {
-                        $this->fatalError($arm, 'Match expression cannot be used as a condition');
-                    }
                     $this->assertExprCanBeUsedAsValue($cond, 'match arm condition');
                     [$condValue, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($cond);
                     $code .= $this->getIndent() . 'if (!' . $matched . ') {' . PHP_EOL;
                     $code .= $this->withIndentedBlock(function () use (
                         $cond, $condValue, $beforeStmts, $afterStmts,
-                        $nativeCondition, $conditionNativeClass, $var, $matched,
+                        $nativeCondition, $conditionNativeClass, $var, $matched, $conditionType,
                     ): string {
                         $code = $this->formatCapturedStmtLines($beforeStmts);
-                        if ($afterStmts) {
+                        $armType = $this->getMatchScalarStorageType($cond);
+                        // A CV subject is read after the arm condition executes.
+                        // C++ == and function arguments do not enforce that order.
+                        if ($afterStmts || ($conditionType !== Type::VAR
+                            && !$this->isVarExpr($cond)
+                            && !$cond instanceof Node\Scalar && !$cond instanceof Expr\ConstFetch)) {
                             $condClass = $this->detectClassOfExpr($cond);
                             if ($nativeCondition && $this->isNativeObjectClass($condClass)) {
                                 $condTmpVar = $this->genTmpVarName();
                                 $this->addLocalVar($condTmpVar, $this->getNativeObjectPointerType($condClass));
                                 $this->addNativeObject($condTmpVar, $condClass);
                             } else {
-                                $condTmpVar = $this->addTmpVar(Type::VAR);
+                                $condTmpVar = $this->addTmpVar($armType);
                             }
                             $code .= $this->getIndent() . "{$condTmpVar} = {$condValue};" . PHP_EOL;
                             $code .= $this->formatCapturedStmtLines($afterStmts);
@@ -440,7 +451,16 @@ trait SelectionExpressionTrait
                             }
                             $code .= $this->getIndent() . $matched . ' = (' . $comparison . ');' . PHP_EOL;
                         } else {
-                            $code .= $this->getIndent() . $matched . ' = php::same(' . $var . ', ' . $condValue . ');' . PHP_EOL;
+                            if ($conditionType !== Type::VAR && $armType !== Type::VAR) {
+                                // PHP strict identity never promotes int/float/bool.
+                                // Retain evaluation of a mismatched arm for effects.
+                                $comparison = $conditionType === $armType
+                                    ? '(' . $var . ') == (' . $condValue . ')'
+                                    : '(static_cast<void>(' . $condValue . '), false)';
+                            } else {
+                                $comparison = 'php::same(' . $var . ', ' . $condValue . ')';
+                            }
+                            $code .= $this->getIndent() . $matched . ' = ' . $comparison . ';' . PHP_EOL;
                         }
                         return $code;
                     });
@@ -481,6 +501,63 @@ trait SelectionExpressionTrait
         $code .= $this->getIndent() . '}()';
 
         return $code;
+    }
+
+    private function getMatchScalarStorageType(NodeAbstract $expr): string
+    {
+        $type = $this->getLoweredExpressionType($expr);
+        // Use emitted storage, not inferred PHP types: Zend calls, references,
+        // varint arithmetic and Big-number payloads must retain boxed identity.
+        return in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true) ? $type : Type::VAR;
+    }
+
+    /** @return array<int, list<int>>|null */
+    private function getNativeMatchCaseValues(Expr\Match_ $expr): ?array
+    {
+        $values = [];
+        $seen = [];
+        foreach ($expr->arms as $index => $arm) {
+            if ($arm->conds === null) {
+                continue;
+            }
+            foreach ($arm->conds as $condition) {
+                $value = $this->nativeSwitchCaseValue($condition);
+                if ($value === null || isset($seen[$value])) {
+                    return null;
+                }
+                $seen[$value] = true;
+                $values[$index][] = $value;
+            }
+        }
+        // Tiny groups already inline into cheap comparisons. A switch can
+        // inhibit their simplification when nested inside another match.
+        return count($seen) >= 3 ? $values : null;
+    }
+
+    /** @param array<int, list<int>> $caseValues */
+    private function formatNativeMatchArms(
+        Expr\Match_ $expr,
+        string $var,
+        array $caseValues,
+        string $nativeClass,
+        string $returnType,
+    ): string {
+        $code = $this->getIndent() . 'switch (' . $var . ') {' . PHP_EOL;
+        $code .= $this->withIndentedBlock(function () use ($expr, $caseValues, $nativeClass, $returnType): string {
+            $code = '';
+            foreach ($caseValues as $index => $values) {
+                foreach ($values as $value) {
+                    $code .= $this->getIndent() . 'case ' . $this->genIntegerLiteral($value) . ':' . PHP_EOL;
+                }
+                $code .= $this->getIndent() . '{' . PHP_EOL;
+                $code .= $this->withIndentedBlock(
+                    fn() => $this->formatMatchReturn($expr->arms[$index]->body, $nativeClass, $returnType),
+                );
+                $code .= $this->getIndent() . '}' . PHP_EOL;
+            }
+            return $code;
+        });
+        return $code . $this->getIndent() . '}' . PHP_EOL;
     }
 
     protected function formatMatchReturn(NodeAbstract $body, string $nativeClass = '', string $returnType = Type::VAR): string

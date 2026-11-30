@@ -42,10 +42,20 @@
 ## 调用与引用
 
 - `exit(message: $value)` 可作为 TypePHP named-argument 扩展使用；它与位置参数 `exit($value)` 进入同一退出路径。
-- TypePHP 使用严格参数数量规则：非 variadic 函数不接受声明范围之外的额外参数；`func_get_args()` 不会隐式放宽签名。
+- TypePHP 按静态签名校验参数：不允许缺少必填参数，非 variadic 函数不接受声明范围之外的额外参数；`func_get_args()` 不会隐式放宽签名。有默认值的可选参数允许省略，并在调用边界补齐默认值。现代 PHP 同样不允许缺少必填参数。
+- 参数反射按静态形参存储工作，属于有意的语言规则（Intentional Rule）：
+  - AOT 函数体不额外保存参数是实际传入还是由默认值补齐，也不额外保存调用前的原始实参数量。
+  - `func_num_args()` 按固定形参数量及 variadic 数组元素数量计数；`func_get_args()` 包含固定形参的当前值（包括补齐的默认值），并合入 variadic 数组。收集到 variadic 数组中的未知命名参数也会参与计数和返回列表，不复刻 PHP 排除这些参数的行为。
+  - `func_get_arg()` 只接受字面量整数索引，读取对应的固定形参或 variadic 数组元素，不支持运行时索引表达式。
+  - 不为兼容 PHP 参数反射增加实参数量或来源追踪、隐藏参数、动态运行时插桩或 Zend 调用帧仿真；这些差异不属于待实现或待修复功能。
+
+  例如，`function inspect(int $a, int $b = 20): array { return [func_num_args(), func_get_args()]; }` 调用 `inspect(1)` 时，TypePHP 返回 `[2, [1, 20]]`，PHP 返回 `[1, [1]]`。
+
+  以上规则适用于 AOT 编译代码。由 ZendVM 执行的独立 PHP 代码遵循对应 PHP 运行时的参数规则，但不会因此获得 AOT 调用者的参数或局部变量上下文。
 - 已知签名的普通函数、普通方法和 native 直调支持引用参数及写回；不要把编译器内部跨 Trait 动态分派的限制误写成“TypePHP 不支持引用参数”。
 - 闭包和箭头函数支持固定引用参数。Closure 调用属于动态分派，调用方仍须通过 `std::ref()` / `toRef()` 显式标记引用参数；由 Zend 发起 callback 时则会自动使用编译器生成的 Closure arginfo。
-- 引用赋值不支持从复杂静态属性表达式建立引用。
+- 普通 Zend-backed 类的静态属性支持引用赋值，包括动态类表达式、动态属性名和 late static binding；引用仍受属性类型及可见性规则约束。Native Class 的静态成员限制见其对象模型文档。
+- AOT 代码不支持直接调用 `extract()`、`get_defined_vars()` 来读写局部变量。`compact()` 支持字面量字符串及递归嵌套的名称数组字面量，例如 `compact(['a', ['b']])`；字面量整数、负整数及字符串 key 按数组覆盖和顺序规则在编译期处理。不支持运行时变量名或数组表达式、动态 key、引用元素及 unpack；未定义变量会在编译期报错。独立 ZendVM 代码可以使用这些函数操作其自身变量，不会因此获得 AOT 调用者的局部变量上下文。
 - 动态调用、闭包调用等编译期无法确定参数签名的调用，必须显式使用 `std::ref()` 或等价关键词方法 `toRef()`；变量方法名与可空变量方法名调用同样适用。这是已确认的语言设计约束，不推进运行时自动识别，见[强类型原生引用设计](TYPED_NATIVE_REFERENCE_DESIGN.md#已确认的引用参数规则2026-10-13)。
 - `std::ref()` / `toRef()` 只接受变量、数组元素或对象属性。
 - 固定 `int`、`float`、`bool`、`string`、`array` 局部变量支持受限的原生引用模型。
@@ -90,7 +100,7 @@
   复刻 ZendVM 的全部行为。不支持的标量 container 会抛出稳定、统一的 PHPX
   错误，而不是复刻 Zend 的全部转换、废弃警告和诊断细节。
 - TypePHP 明确将 null 数组 key 视为追加操作，而不是转换为空字符串 key。
-- `match` 的 arm condition 不能是 `match` 表达式。
+- `match` 的 arm condition 支持嵌套 `match`；条件按源顺序惰性求值，匹配后跳过后续条件，比较仍使用 PHP 严格相等语义。
 - `foreach` by reference 的 value 只能是变量。
 - `foreach` list destructuring 不支持按引用绑定元素。
 - 非 `int/bool` lowering 路径中的非空 `switch` case 必须以 `return`、`break`、`continue`、`exit` 或 `throw` 结束；不要依赖 PHP 的隐式 case fallthrough。当前 `int/bool` native switch 路径仍可保留 C++ fallthrough，因此项目代码应统一显式终止每个非空 case。
@@ -123,8 +133,7 @@
   return static function (int $value): int { return $value + 1; };
   ```
 
-- 普通 Zend 对象和动态类表达式支持运行时 `::class` 与 class constant lookup；Native Class 仍要求相关类目标能够在编译期确定。
-- `static::class` 在需要编译期常量类名的位置不支持。
+- 普通 Zend 对象和动态类表达式支持运行时 `::class` 与 class constant lookup，运行时 `static::class` 支持 late static binding；Native Class 仍要求相关类目标能够在编译期确定。`static::class` 不能用于要求编译期常量类名的位置，这是 PHP 本身也有的限制。
 - `__CLASS__` 只允许在 `class` 定义的代码段中使用（`PHP`允许，返回空字符串）。
 - `__TRAIT__` 只允许在 `trait` 定义的代码段中使用（`PHP`允许，返回空字符串）。
 - 动态属性链、动态类名、动态函数名和动态回调会统一走 Zend runtime fallback，不保证 native 优化；动态调用的引用参数仍需显式使用 `std::ref()` 或 `toRef()`。

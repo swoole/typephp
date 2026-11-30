@@ -84,9 +84,35 @@ incompatible with or more restrictive than standard PHP.
 
 - `exit(message: $value)` is available as a TypePHP named-argument extension; it
   enters the same exit path as the positional form `exit($value)`.
-- TypePHP uses strict argument-count rules: non-variadic functions do not accept
-  extra arguments beyond the declared signature, and `func_get_args()` does not
-  implicitly relax the signature.
+- TypePHP checks arguments against the static signature: required parameters
+  cannot be omitted, non-variadic functions reject extra arguments, and
+  `func_get_args()` does not implicitly relax the signature. Optional parameters
+  with defaults may be omitted; their defaults are filled at the call boundary.
+  Modern PHP likewise rejects missing required parameters.
+- Parameter introspection operates on static parameter storage. This is an
+  Intentional Rule:
+  - AOT function bodies do not additionally retain whether a parameter was
+    supplied explicitly or filled from a default, or the original argument count
+    before defaults were filled.
+  - `func_num_args()` counts fixed parameter slots plus variadic array elements.
+    `func_get_args()` includes the current fixed parameter values, including
+    filled defaults, and merges the variadic array. Unknown named arguments
+    collected into that array also contribute to the count and returned list;
+    PHP's exclusion of those arguments is not reproduced.
+  - `func_get_arg()` accepts only a literal integer index into the fixed parameter
+    slots or variadic array; runtime index expressions are not supported.
+  - PHP-compatible parameter introspection must not introduce argument-count or
+    argument-origin tracking, hidden parameters, dynamic runtime instrumentation,
+    or Zend call-frame emulation. These differences are not pending features or
+    compatibility bugs to fix.
+
+  For example, calling `inspect(1)` for
+  `function inspect(int $a, int $b = 20): array { return [func_num_args(), func_get_args()]; }`
+  returns `[2, [1, 20]]` in TypePHP and `[1, [1]]` in PHP.
+
+  These rules apply to AOT-compiled code. Independent PHP code executed by ZendVM
+  follows its PHP runtime's parameter rules, without gaining access to the AOT
+  caller's parameters or local-variable context.
 - Reference parameters and write-back semantics are supported for ordinary
   functions, ordinary methods, and native direct calls with known signatures;
   do not mistakenly describe the compiler's internal cross-trait dynamic-dispatch
@@ -95,8 +121,18 @@ incompatible with or more restrictive than standard PHP.
   Closure invocation is dynamically dispatched, the caller must still mark
   reference arguments explicitly with `std::ref()` / `toRef()`; Zend callbacks
   use the generated Closure arginfo automatically.
-- Reference assignment cannot create a reference from a complex static-property
-  expression.
+- Static properties of ordinary Zend-backed classes support reference assignment,
+  including dynamic class expressions, dynamic property names, and late static
+  binding. Property type and visibility rules still apply. See the Native Class
+  object model for its separate static-member restrictions.
+- AOT code does not support direct calls to `extract()` or `get_defined_vars()`
+  to access local variables. `compact()` supports literal strings and recursively
+  nested name-array literals, such as `compact(['a', ['b']])`. Literal integer,
+  negative integer and string keys follow array overwrite and iteration-order
+  rules at compile time. Runtime name or array expressions, dynamic keys,
+  reference elements and unpacking are unsupported; an undefined variable is a
+  compile-time error. Independent ZendVM code can use these functions with its
+  own variables without gaining access to AOT caller locals.
 - Calls whose argument signature cannot be determined at compile time require
   explicit `std::ref()` or the equivalent keyword method `toRef()`. Variable
   method names, including nullsafe calls, follow the same rule. This is a settled
@@ -188,7 +224,9 @@ incompatible with or more restrictive than standard PHP.
   reproducing every Zend conversion, deprecation, and diagnostic detail.
 - TypePHP intentionally treats a null array key as an append operation rather
   than converting it to an empty-string key.
-- A `match` arm condition may not itself be a `match` expression.
+- `match` arm conditions support nested `match` expressions. Conditions are
+  evaluated lazily in source order, later conditions are skipped after a match,
+  and comparison retains PHP strict identity semantics.
 - The value target in a by-reference `foreach` may only be a variable.
 - `foreach` list destructuring does not support binding elements by reference.
 - On the non-`int/bool` lowering path, every non-empty `switch` case must end in
@@ -228,10 +266,10 @@ incompatible with or more restrictive than standard PHP.
   ```
 
 - Ordinary Zend objects and dynamic class expressions support runtime `::class`
-  and class-constant lookup. Native Classes still require the relevant class
-  target to be known at compile time.
-- `static::class` is not supported in positions that require a compile-time
-  constant class name.
+  and class-constant lookup, and runtime `static::class` supports late static
+  binding. Native Classes still require the relevant class target to be known at
+  compile time. Using `static::class` where a compile-time constant class name is
+  required is prohibited by PHP itself as well.
 - `__CLASS__` may only be used within a `class` definition (PHP allows
   it elsewhere and returns an empty string).
 - `__TRAIT__` may only be used within a `trait` definition (PHP allows

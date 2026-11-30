@@ -445,18 +445,81 @@ function main(): void
 PHP,
         ];
 
-        yield 'nested match arm condition' => [
+        yield 'compact runtime name array' => [
             'convert',
-            'Match expression cannot be used as a condition',
+            'compact() names must be literal strings or literal arrays of names',
             <<<'PHP'
 <?php
 function main(): void
 {
     $value = 1;
-    $result = match ($value) {
-        match ($value) { 1 => 1, default => 0 } => 'nested', // @diagnostic
-        default => 'default',
-    };
+    $names = ['value'];
+    compact($names); // @diagnostic
+}
+PHP,
+        ];
+
+        yield 'compact nested runtime name' => [
+            'convert',
+            'compact() names must be literal strings or literal arrays of names',
+            <<<'PHP'
+<?php
+function main(): void
+{
+    $value = 1;
+    $name = 'value';
+    compact([[$name]]); // @diagnostic
+}
+PHP,
+        ];
+
+        yield 'compact effectful key cannot be discarded' => [
+            'convert',
+            'compact() name array keys must be literal integers or strings',
+            <<<'PHP'
+<?php
+function makeKey(): string { echo 'key'; return 'name'; }
+function main(): void
+{
+    $value = 1;
+    compact([makeKey() => 'value']); // @diagnostic
+}
+PHP,
+        ];
+
+        yield 'compact literal unpack remains unsupported' => [
+            'convert',
+            'compact() name arrays cannot contain references, holes or unpacking',
+            <<<'PHP'
+<?php
+function main(): void
+{
+    $value = 1;
+    compact([...['value']]); // @diagnostic
+}
+PHP,
+        ];
+
+        yield 'compact nested undefined name' => [
+            'convert',
+            'Undefined variable `missing` in compact()',
+            <<<'PHP'
+<?php
+function main(): void
+{
+    compact([['missing']]); // @diagnostic
+}
+PHP,
+        ];
+
+        yield 'compact nested this outside class' => [
+            'convert',
+            'Cannot use compact("this") outside of class method',
+            <<<'PHP'
+<?php
+function main(): void
+{
+    compact([['this']]); // @diagnostic
 }
 PHP,
         ];

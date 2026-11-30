@@ -28,6 +28,16 @@ classified as Partial, an Intentional Rule, or a Hard Limit.
 - A new PHPX API must describe a general operation, fit the existing naming and
   ownership model, and remain useful outside one PHPT reproducer.
 - Emit a native fast path only when the compiler can prove it is safe.
+- Calls and parameter introspection use static signatures and parameter storage.
+  Required parameters cannot be omitted; optional defaults are filled according
+  to the declaration, and extra arguments require an explicit variadic parameter.
+  AOT bodies do not additionally retain original argument counts or argument
+  origins. The treatment of filled defaults and unknown named variadic arguments
+  by `func_num_args()` / `func_get_args()`, and the literal-integer-only index of
+  `func_get_arg()`, are intentional rules, not compatibility bugs or pending
+  features. Do not introduce argument-count or argument-origin tracking, hidden
+  parameters, dynamic runtime instrumentation, or Zend call-frame emulation for
+  this purpose unless the user explicitly changes the design.
 - Infer reference arguments only from parameter declarations accurately resolved
   at compile time. All other calls require explicit `std::ref()` (or equivalent
   `toRef()`). Runtime inference is outside the language design and must not be

@@ -73,7 +73,8 @@ These items should be documented with the exact boundary.
 | Reassigning a statically inferred native local to an incompatible type | Intentional Rule | This is the cost of native type optimization. Use dynamic zval variables when PHP-style type changes are required. |
 | Native `std::int` overflow and integer division behavior | Intentional Rule | Native numeric types trade PHP compatibility for performance and C++ storage. |
 | `__CLASS__` outside class context and `__TRAIT__` outside trait context | Intentional Rule | PHP returns an empty string for legacy compatibility. TypePHP rejects this as a clearer rule. |
-| Strict function argument counts | Intentional Rule | Non-variadic functions reject extra arguments. `func_get_args()` does not implicitly make a function variadic. |
+| Strict function argument counts | Intentional Rule | Required parameters cannot be omitted; optional defaults are filled at the call boundary. Non-variadic functions reject extra arguments. `func_get_args()` does not implicitly make a function variadic. |
+| Static parameter introspection | Intentional Rule | AOT bodies do not retain the original argument count or distinguish explicit arguments from filled defaults. `func_num_args()` and `func_get_args()` operate on fixed slots and the entire variadic array, including unknown named arguments. `func_get_arg()` requires a literal integer index. Argument tracking, hidden parameters, runtime instrumentation and Zend call-frame emulation are outside the design; these differences are not pending compatibility work. Independent ZendVM code follows its own PHP runtime rules without access to AOT caller state. |
 | Reserved keyword methods such as `toArray()` | Intentional Rule | Conversion keywords are resolved before ordinary object methods to keep conversion lowering static and predictable. |
 | Zero-initialized fixed typed property slots | Intentional Rule / Partial | Native fixed-layout slots use their type's zero value instead of preserving every Zend uninitialized-property transition. |
 | Structural mutation of `std` containers during `foreach` | Intentional Rule | Native C++ iterators may be invalidated by append, insertion, erase or whole-container replacement. TypePHP rejects these operations inside the active loop while allowing non-structural element updates. |
@@ -88,26 +89,27 @@ These items should be documented with the exact boundary.
 | Variable variables (`$$var`) | Pending | Add a function-local symbol table mirror for dynamic locals, and disable or synchronize native locals that escape into dynamic lookup. |
 | Closure or arrow function returning by reference | Pending | Closure metadata and wrappers must preserve return-by-reference and emit `ReturnRef`. |
 | PHP 8.5 closures in constants, parameter defaults or property defaults | Pending | Use context-aware runtime initializers: cache constants and property defaults per request, create parameter defaults per omitted call, and never place request-local zvals in persistent MINIT storage. |
-| Reference assignment from complex static property expressions | Pending | Static property reference targets need complete lowering and lifetime handling. |
-| Calls with unpack plus trailing named arguments staying native | Pending | Normalize and reorder call arguments in IR before native-call selection. |
-| Dynamic `parent::method()` name | Pending | Needs runtime parent method lookup with correct call scope. |
 | Private typed property access on cloned objects through variables | Pending / Partial | Requires a complete declaring-class-aware access resolver. |
-| `echo` with assignment expressions | Pending | Requires expression lowering that preserves evaluation order and returns the assigned value. |
-| Nested `match` expressions in arm conditions | Pending | Requires recursive match lowering and temporary value ordering. |
 | `foreach` by-reference value targets beyond simple variables | Pending | Requires explicit lvalue/reference target modeling. |
 | `foreach` list destructuring with by-reference items | Pending | Requires destructuring assignment to preserve references for selected list elements. |
-| Dynamic `ClassName::class` | Pending | Runtime class-name resolution can be used when the class expression is dynamic. |
-| `static::class` in runtime contexts | Pending / Partial | Runtime contexts can use called-class lookup. True compile-time constant contexts should remain unsupported. |
-| Dynamic property chains, class names, function names and callbacks in native-optimized paths | Partial | Supported through a Zend runtime fallback. Native dispatch is only an optimization; automatic by-reference argument conversion remains unsupported. |
-| First-class callable stored in nullable `Closure` typed property | Pending / Partial | Requires stable runtime lifetime, refcount and typed-property write handling. |
-| Static analysis of union, intersection and nullable types | Pending optimization | Requires a real union/intersection type lattice instead of treating these as `mixed/any` during static analysis. |
 
 ## Partial Support and Behavioral Differences
+
+Dynamic parent method names, assignment expressions in `echo`, runtime object
+`::class` / late-bound `static::class`, and first-class callables stored in
+nullable `Closure` properties are supported. They are not pending language
+features. Nested `match` arm conditions are also supported with lazy condition
+evaluation and strict identity comparisons. PHP itself prohibits `static::class`
+in compile-time constant contexts.
 
 | Feature | Classification | Boundary |
 |---|---|---|
 | `eval()` / `include` / `require`, including once variants | Partial / Intentional Rule | Execute independent PHP code through Zend VM. The only recommended interoperability pattern is returning a static closure and explicitly calling it from TypePHP with arguments. Caller-context capture, implicit local/parameter imports, scope propagation, shared `$GLOBALS` exchange, and reverse interaction with AOT execution state are outside the compatibility contract. |
 | Dynamic calls and callbacks | Partial | Zend runtime fallback handles dynamic calls and callbacks. By-reference arguments still need explicit `std::ref()` / `toRef()`, and native-call optimization is not guaranteed. |
+| Calls with unpack plus trailing named arguments | Partial optimization | Calls are supported through dynamic dispatch; retaining a native call is an optimization, not missing PHP execution support. |
+| Static property references | Partial | Ordinary Zend-backed classes support static, dynamic and late-bound reference targets, subject to property type and visibility checks. Native Class static-member restrictions still apply. |
+| Local symbol-table functions | Intentional Rule / Partial | Direct AOT calls to `extract()` and `get_defined_vars()` are unsupported. `compact()` expands literal strings and nested literal name arrays at compile time, preserving literal integer/string key overwrites and order. Runtime names/arrays, dynamic keys, reference items and unpacking remain unsupported; undefined locals are compile-time errors. Independent ZendVM code uses its own local context. |
+| Union, intersection and nullable type analysis | Partial optimization | Known expression types already support static rejection of definitely incompatible arguments, return values and property assignments. C++ storage remains `mixed/any`; dynamic values retain runtime checks. Richer native type representations remain an optimization opportunity. |
 | Dynamic properties and dynamic property chains | Partial | Dynamic property reads and writes use the runtime property API; native property optimization is not guaranteed. |
 | Native typed properties | Partial / Intentional Rule | Fast native paths may not preserve every PHP dynamic state transition. Unknown or incompatible values can fall back to `setProperty()`. |
 | Reflection metadata | Partial | Runtime declarations preserve constructor-promotion and asymmetric-visibility flags; other AOT-specific metadata may still be incomplete. |

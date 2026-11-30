@@ -34,6 +34,12 @@ function main(): void
     var_dump(is_float(nestedMixed(3, PHP_INT_MAX, true)));
     var_dump(is_float(nestedMixed(4, PHP_INT_MAX, true)));
     var_dump(nestedInt(10, true));
+    $max = PHP_INT_MAX;
+    echo match ($max + 1) {
+        PHP_INT_MAX => 'wrong-int',
+        match (true) { true => $max + 1 } => 'float-subject',
+        default => 'wrong',
+    }, "\n";
     try {
         nestedInt(PHP_INT_MAX, true);
         echo "FAIL: expected TypeError\n";
@@ -52,4 +58,5 @@ bool(true)
 bool(true)
 bool(true)
 int(11)
+float-subject
 nestedInt(): Return value must be of type int, float returned

@@ -1849,7 +1849,10 @@ trait AssignOpTrait
             $container = $this->genTmpVarName();
             $resolve[] = 'auto&& ' . $container . ' = ' . $base . ';';
             if ($receiver->dim === null) {
-                return [$container . '.newItem()', $before, $after, $resolve];
+                // FETCH_DIM_W can yield an object by value: its own offsetSet()
+                // can mutate it without replacing the outer ArrayAccess slot.
+                // A replacement-slot API would reject this valid PHP case.
+                return [$container . '.fetchAppendForWrite()', $before, $after, $resolve];
             }
             $this->assertNotNativeObjectArrayKey($receiver->dim);
             [$key, $keyBefore, $keyAfter] = $this->parseExprWithCapturedStmts($receiver->dim);

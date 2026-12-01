@@ -1,0 +1,6 @@
+name: fourth_hotpaths_audit
+mode: bin
+output: fourth_hotpaths_audit
+build-dir: build
+sources:
+  - benchmark.php

@@ -1,0 +1,472 @@
+{
+  "environment": {
+    "date": "2026-12-01",
+    "compiler_commit": "4fa2673fd9aedd8386a6a59ef9d16bfede41e1f6",
+    "phpx_commit": "32123669ce015d18a907b4856b8be41be1477998",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "phpx": {
+      "library_sha256": "8e742450430b4e8b38968ec6e291696a96d79a384991d322a07d8d98301bccd7",
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "source_sha256": {
+        "include/phpx.h": "07f8ca780ba6a5a6c033eca984e4c568747aeb5d5fcf14644378f1c378a5e288",
+        "include/phpx_helper.h": "63a6c5c0ae8bc3da60240ca87818135ccdb0b3eb4f512463a55eecee5566d4d9",
+        "src/core/array.cc": "60cf9844a846315469a978e4609e5d668eb10a5b27b2f2dca8b8130cc0f85713",
+        "src/core/base.cc": "acadaab490b2b6107c5061b9e74f77fc9b1b4984f7d97c4ad4880379cfd8f0f7"
+      },
+      "same_library_for_both_aot_engines": true
+    },
+    "prototype": "Audit-only generated C++ substitutions; production Compiler and PHPX are unchanged after the commits listed above.",
+    "helper_attributes": "GCC noinline,noipa; helpers still compiled in the benchmark TU, not a shipped PHPX shared-library API.",
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "cpu_quota": "100000/100000",
+      "build_jobs": 1,
+      "memory_peak_bytes": 363671552,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "measurement": {
+      "iterations": 1000000,
+      "warmup_iterations": 1000,
+      "discarded_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "metric": "Process CPU time, startup excluded; wall time also retained.",
+      "order_cycle": [
+        [
+          "before",
+          "prototype",
+          "zend"
+        ],
+        [
+          "prototype",
+          "zend",
+          "before"
+        ],
+        [
+          "zend",
+          "before",
+          "prototype"
+        ]
+      ],
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ]
+    },
+    "binary_sha256": {
+      "before": "0f0c80b763e4536b93ddf2e18be4251adac094a27bc234677dc7c51a86c3a854",
+      "prototype": "99229a076c447d63bf9ce1803f785849d7c1117ea9cc353c5154dea04e58751c"
+    },
+    "generated_source_sha256": {
+      "before": "80d22c17aa2fad576312b7bc67391acf1032d3ff003b267360409df518230b68",
+      "prototype": "37841bc741d82289d8f5c6cc7f9c7e9aa23762df989e25d3f7674af39b12c121"
+    },
+    "source_sha256": {
+      "benchmark.php": "37d7752abcfe398474be4fc9b88bf4d72d28519dfc4bc831dc841c102b3071ce",
+      "run.php": "6dafaf6fb05acc96c076ba0f91e2d775ff2170419d1796c426ba4c057bfa84e2",
+      "prototypes.h": "86d09b7e72d6fc71b2c688aa72008b03e2194f762193573fda91f6b27524d25a",
+      "measure.sh": "61a8b9dce14c1f2ff6666ad246c676b6019c8f8abc4a0fa06c9f034ac946d428",
+      "scan.php": "070399ec22789cbea87cb502899fa8f36fcc9eb2df6a95602ec1232587a44be9",
+      "build-prototype.py": "9a7f057d9b895b03e9ff11df98e6aad3688ba441bbbb3921ad6a1a3fe78faab4",
+      "project.yml": "bf25d6c695e71f097058990ceade33828264c551469f263adde999d3e5e846c6"
+    },
+    "raw_sample_sha256": {
+      "screen-samples.tsv": "76f2d71f509e2ecb2e0ac2b6f11331495be364599ae03eefdbae698df38c99f5",
+      "presence-only-samples.tsv": "556a007acde041ee9d0ba48fe435b732bd15bf8e6aa7b334feb0fafdc3782448",
+      "fused-200k-samples.tsv": "c63097c0c6973960540dd5fa0cd66ed97a3e7e768a403f9ea94fb6b87fcbf16c",
+      "prototype-samples.tsv": "767b09c2c67c84d8891d5cd14524ca0ade1114090b49d23ec3b7d63e1e72be62"
+    },
+    "validated_samples": {
+      "screen-samples.tsv": 220,
+      "presence-only-samples.tsv": 330,
+      "fused-200k-samples.tsv": 330,
+      "prototype-samples.tsv": 330
+    },
+    "historical_batches": {
+      "screen-samples.tsv": "200000 iterations; before vs Zend initial screen.",
+      "presence-only-samples.tsv": "200000 iterations; direct presence helpers, original two coalesce result temporaries; noinline helpers.",
+      "fused-200k-samples.tsv": "200000 iterations; one coalesce result temporary; noinline helpers.",
+      "prototype-samples.tsv": "FINAL: 1000000 iterations; one coalesce result temporary; noinline,noipa helpers."
+    },
+    "limitations": [
+      "Syntax counts are upper bounds; no runtime profile or proof that all sites use native Array/Int/String C++ storage.",
+      "Prototype checksums cover the listed payloads and hit/null/missing/zero cases, not a production semantic regression suite.",
+      "Integer stores measure existing buckets; missing/new-key insertion, typed references, destructor reentry and exceptions need separate validation before shipping.",
+      "Distinct nonnumeric literal string-key construction did not show stable gains and is deferred.",
+      "Shared-host warm microbenchmarks; percentages are CPU-time differences, not throughput or whole-application speedups.",
+      "Both unchanged controls and targets can move with code layout and shared-host effects; all cases and earlier batches are retained.",
+      "Earlier frozen membership, foreach, nested reads and native result-storage work is outside this round."
+    ]
+  },
+  "application_patterns": {
+    "coalesce": {
+      "total": 1249,
+      "in_loop": 588
+    },
+    "coalesce_array_dimension": {
+      "total": 1233,
+      "in_loop": 588
+    },
+    "coalesce_literal_key_dimension": {
+      "total": 975,
+      "in_loop": 457
+    },
+    "coalesce_simple_dimension_literal_key": {
+      "total": 838,
+      "in_loop": 405
+    },
+    "coalesce_nested_dimension": {
+      "total": 146,
+      "in_loop": 62
+    },
+    "runtime_string_key_array": {
+      "total": 841,
+      "in_loop": 356
+    },
+    "runtime_distinct_nonnumeric_string_key_array": {
+      "total": 841,
+      "in_loop": 356
+    },
+    "plus": {
+      "total": 2024,
+      "in_loop": 1078
+    },
+    "array_key_assignment": {
+      "total": 2231,
+      "in_loop": 1007
+    },
+    "array_simple_key_assignment": {
+      "total": 1086,
+      "in_loop": 546
+    },
+    "array_append_assignment": {
+      "total": 861,
+      "in_loop": 589
+    },
+    "empty": {
+      "total": 18,
+      "in_loop": 15
+    },
+    "array_literal_string_key_assignment": {
+      "total": 1199,
+      "in_loop": 328
+    },
+    "isset": {
+      "total": 852,
+      "in_loop": 318
+    },
+    "isset_array_dimension": {
+      "total": 873,
+      "in_loop": 330
+    },
+    "isset_simple_dimension_literal_key": {
+      "total": 220,
+      "in_loop": 85
+    },
+    "call_str_starts_with": {
+      "total": 25,
+      "in_loop": 10
+    },
+    "call_str_contains": {
+      "total": 48,
+      "in_loop": 11
+    },
+    "call_str_ends_with": {
+      "total": 13,
+      "in_loop": 5
+    },
+    "call_substr": {
+      "total": 83,
+      "in_loop": 24
+    },
+    "call_implode": {
+      "total": 17,
+      "in_loop": 3
+    },
+    "nested_dimension_presence": {
+      "total": 139,
+      "in_loop": 57
+    },
+    "array_assignment_literal_value": {
+      "total": 497,
+      "in_loop": 148
+    },
+    "runtime_mixed_or_integer_key_array": {
+      "total": 24,
+      "in_loop": 8
+    },
+    "array_compound_assignment": {
+      "total": 35,
+      "in_loop": 22
+    },
+    "call_array_key_exists": {
+      "total": 215,
+      "in_loop": 70
+    },
+    "call_sprintf": {
+      "total": 12,
+      "in_loop": 9
+    },
+    "call_explode": {
+      "total": 36,
+      "in_loop": 17
+    },
+    "instanceof": {
+      "total": 5,
+      "in_loop": 5
+    },
+    "call_array_merge": {
+      "total": 35,
+      "in_loop": 13
+    },
+    "call_strtoupper": {
+      "total": 61,
+      "in_loop": 19
+    },
+    "call_array_pop": {
+      "total": 11,
+      "in_loop": 4
+    },
+    "call_strtolower": {
+      "total": 46,
+      "in_loop": 15
+    },
+    "call_trim": {
+      "total": 7,
+      "in_loop": 6
+    },
+    "call_strpos": {
+      "total": 10,
+      "in_loop": 0
+    },
+    "call_str_replace": {
+      "total": 2,
+      "in_loop": 0
+    },
+    "coalesce_assignment": {
+      "total": 1,
+      "in_loop": 1
+    },
+    "coalesce_assignment_array_dimension": {
+      "total": 1,
+      "in_loop": 1
+    }
+  },
+  "cases": {
+    "coalesce_string": {
+      "median_cpu_ns": {
+        "before": 61866000,
+        "prototype": 45724000,
+        "zend": 26297000
+      },
+      "median_wall_ns": {
+        "before": 61963657,
+        "prototype": 45809589,
+        "zend": 26291356
+      },
+      "checksum": 6250000,
+      "prototype_cpu_time_reduction_percent": 26.091876,
+      "before_cpu_time_vs_zend_percent": 135.258775,
+      "prototype_cpu_time_vs_zend_percent": 73.875347,
+      "paired_improvements": 7
+    },
+    "coalesce_integer": {
+      "median_cpu_ns": {
+        "before": 55224000,
+        "prototype": 44649000,
+        "zend": 25811000
+      },
+      "median_wall_ns": {
+        "before": 55226565,
+        "prototype": 44693646,
+        "zend": 25805757
+      },
+      "checksum": 6250000,
+      "prototype_cpu_time_reduction_percent": 19.149283,
+      "before_cpu_time_vs_zend_percent": 113.95529,
+      "prototype_cpu_time_vs_zend_percent": 72.984387,
+      "paired_improvements": 8
+    },
+    "isset_string": {
+      "median_cpu_ns": {
+        "before": 48479000,
+        "prototype": 34056000,
+        "zend": 27235000
+      },
+      "median_wall_ns": {
+        "before": 48467154,
+        "prototype": 34042033,
+        "zend": 27323096
+      },
+      "checksum": 500000,
+      "prototype_cpu_time_reduction_percent": 29.751026,
+      "before_cpu_time_vs_zend_percent": 78.00257,
+      "prototype_cpu_time_vs_zend_percent": 25.044979,
+      "paired_improvements": 8
+    },
+    "key_exists_string": {
+      "median_cpu_ns": {
+        "before": 38205000,
+        "prototype": 36973000,
+        "zend": 31527000
+      },
+      "median_wall_ns": {
+        "before": 38271167,
+        "prototype": 36988559,
+        "zend": 31622444
+      },
+      "checksum": 750000,
+      "prototype_cpu_time_reduction_percent": 3.224709,
+      "before_cpu_time_vs_zend_percent": 21.181844,
+      "prototype_cpu_time_vs_zend_percent": 17.274083,
+      "paired_improvements": 7
+    },
+    "associative_three": {
+      "median_cpu_ns": {
+        "before": 91273000,
+        "prototype": 99421000,
+        "zend": 68144000
+      },
+      "median_wall_ns": {
+        "before": 92029449,
+        "prototype": 99421251,
+        "zend": 68205884
+      },
+      "checksum": 8500000,
+      "prototype_cpu_time_reduction_percent": -8.927065,
+      "before_cpu_time_vs_zend_percent": 33.941359,
+      "prototype_cpu_time_vs_zend_percent": 45.898392,
+      "paired_improvements": 4
+    },
+    "associative_eight": {
+      "median_cpu_ns": {
+        "before": 175593000,
+        "prototype": 176193000,
+        "zend": 122459000
+      },
+      "median_wall_ns": {
+        "before": 175666726,
+        "prototype": 178255137,
+        "zend": 123514928
+      },
+      "checksum": 14500000,
+      "prototype_cpu_time_reduction_percent": -0.341699,
+      "before_cpu_time_vs_zend_percent": 43.389216,
+      "prototype_cpu_time_vs_zend_percent": 43.879176,
+      "paired_improvements": 5
+    },
+    "append_sixteen": {
+      "median_cpu_ns": {
+        "before": 188764000,
+        "prototype": 160698000,
+        "zend": 204159000
+      },
+      "median_wall_ns": {
+        "before": 189047913,
+        "prototype": 161732412,
+        "zend": 205302432
+      },
+      "checksum": 7500000,
+      "prototype_cpu_time_reduction_percent": 14.868301,
+      "before_cpu_time_vs_zend_percent": -7.540691,
+      "prototype_cpu_time_vs_zend_percent": -21.28782,
+      "paired_improvements": 8
+    },
+    "fill_sixteen_control": {
+      "median_cpu_ns": {
+        "before": 107907000,
+        "prototype": 106047000,
+        "zend": 76392000
+      },
+      "median_wall_ns": {
+        "before": 109953313,
+        "prototype": 106235407,
+        "zend": 76426193
+      },
+      "checksum": 7500000,
+      "prototype_cpu_time_reduction_percent": 1.723707,
+      "before_cpu_time_vs_zend_percent": 41.25432,
+      "prototype_cpu_time_vs_zend_percent": 38.81951,
+      "paired_improvements": 5
+    },
+    "overwrite_string": {
+      "median_cpu_ns": {
+        "before": 318885000,
+        "prototype": 207656000,
+        "zend": 231795000
+      },
+      "median_wall_ns": {
+        "before": 320025331,
+        "prototype": 208806329,
+        "zend": 233934470
+      },
+      "checksum": 15000000,
+      "prototype_cpu_time_reduction_percent": 34.8806,
+      "before_cpu_time_vs_zend_percent": 37.571992,
+      "prototype_cpu_time_vs_zend_percent": -10.413943,
+      "paired_improvements": 9
+    },
+    "overwrite_integer": {
+      "median_cpu_ns": {
+        "before": 251638000,
+        "prototype": 186979000,
+        "zend": 202324000
+      },
+      "median_wall_ns": {
+        "before": 254741721,
+        "prototype": 189035886,
+        "zend": 202541046
+      },
+      "checksum": 15000000,
+      "prototype_cpu_time_reduction_percent": 25.695245,
+      "before_cpu_time_vs_zend_percent": 24.373777,
+      "prototype_cpu_time_vs_zend_percent": -7.58437,
+      "paired_improvements": 8
+    },
+    "scalar_control": {
+      "median_cpu_ns": {
+        "before": 741000,
+        "prototype": 733000,
+        "zend": 16238000
+      },
+      "median_wall_ns": {
+        "before": 727114,
+        "prototype": 722279,
+        "zend": 16219280
+      },
+      "checksum": 8500000,
+      "prototype_cpu_time_reduction_percent": 1.079622,
+      "before_cpu_time_vs_zend_percent": -95.43663,
+      "prototype_cpu_time_vs_zend_percent": -95.485897,
+      "paired_improvements": 6
+    }
+  }
+}

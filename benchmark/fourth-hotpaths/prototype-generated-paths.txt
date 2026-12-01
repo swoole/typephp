@@ -1,0 +1,120 @@
+php::Int php_coalescestring(php::Array values) {
+    php::Var tmp_var_0;
+    php::Int tmp_var_2 = 0;
+
+    if (!typephp_fourth_audit::present(values, get_str(0), tmp_var_0)) {
+        tmp_var_0 = 7L;
+    }
+    tmp_var_2 = (php::toInt(tmp_var_0));
+    return tmp_var_2;
+}
+
+php::Int php_coalesceinteger(php::Array values) {
+    php::Var tmp_var_0;
+    php::Int tmp_var_2 = 0;
+
+    if (!typephp_fourth_audit::present(values, 0L, tmp_var_0)) {
+        tmp_var_0 = 7L;
+    }
+    tmp_var_2 = (php::toInt(tmp_var_0));
+    return tmp_var_2;
+}
+
+php::Int php_issetstring(php::Array values) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(typephp_fourth_audit::present(values, get_str(0))));
+    return tmp_var_0;
+}
+
+php::Int php_keyexistsstring(php::Array values) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(values.offsetExists(get_str(0))));
+    return tmp_var_0;
+}
+
+php::Array php_associativethree(php::Int value) {
+    php::Array tmp_var_0;
+
+    tmp_var_0 = (typephp_fourth_audit::uniqueMap({
+        { get_str(0).str(), php::Var(value) },
+        { get_str(1).str(), php::Var(((value) + (1L))) },
+        { get_str(2).str(), php::Var(((value) + (2L))) }
+    }));
+    return tmp_var_0;
+}
+
+php::Array php_associativeeight(php::Int value) {
+    php::Array tmp_var_0;
+
+    tmp_var_0 = (typephp_fourth_audit::uniqueMap({
+        { get_str(0).str(), php::Var(value) },
+        { get_str(1).str(), php::Var(((value) + (1L))) },
+        { get_str(2).str(), php::Var(((value) + (2L))) },
+        { get_str(3).str(), php::Var(((value) + (3L))) },
+        { get_str(4).str(), php::Var(((value) + (4L))) },
+        { get_str(5).str(), php::Var(((value) + (5L))) },
+        { get_str(6).str(), php::Var(((value) + (6L))) },
+        { get_str(7).str(), php::Var(((value) + (7L))) }
+    }));
+    return tmp_var_0;
+}
+
+php::Array php_appendsixteen(php::Int value) {
+    php::Int i = 0;
+    php::Array values;
+
+    values = php::Array{};
+    i = php::toInt(0L);
+
+    for (;php::toBool(((i) < (16L))); ++i) {
+        typephp_fourth_audit::appendInteger(values, value);
+    }
+    return values;
+}
+
+php::Array php_fillsixteen(php::Int value) {
+    php::Array tmp_var_0;
+
+    tmp_var_0 = (php::fn::array_fill(0L, 16L, value));
+    return tmp_var_0;
+}
+
+php::Array php_overwritestring(php::Int value) {
+    php::Int i = 0;
+    php::Array values;
+
+    values = php::Array{
+        { get_str(0).str(), php::Var(value) }
+    };
+    i = php::toInt(0L);
+
+    for (;php::toBool(((i) < (16L))); ++i) {
+        typephp_fourth_audit::storeInteger(values, get_str(0), i);
+    }
+    return values;
+}
+
+php::Array php_overwriteinteger(php::Int value) {
+    php::Int i = 0;
+    php::Array values;
+
+    values = php::Array{
+        php::Var(value)
+    };
+    i = php::toInt(0L);
+
+    for (;php::toBool(((i) < (16L))); ++i) {
+        typephp_fourth_audit::storeInteger(values, 0L, i);
+    }
+    return values;
+}
+
+php::Int php_scalarcontrol(php::Int value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(((value) + (1L))));
+    return tmp_var_0;
+}
+

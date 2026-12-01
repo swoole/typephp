@@ -20,6 +20,8 @@ machine instead of committing absolute timing expectations.
   typed property arithmetic and nested reads to select further optimizations.
 - `third-hotpaths/` audits dynamic packed arrays, string concatenation and
   literal strict comparisons, retaining benchmark-only C++ prototypes.
+- `fourth-hotpaths/` audits keyed scalar writes, single-level coalesce and
+  presence checks, with frequency counts and benchmark-only prototypes.
 
 Run the property benchmark from the repository root:
 

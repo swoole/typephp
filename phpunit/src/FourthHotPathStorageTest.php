@@ -34,7 +34,7 @@ final class FourthHotPathStorageTest extends BaseTest
         self::assertStringContainsString('php::copyValue(', $this->body($code, 'mixedReceiverStore'));
     }
 
-    public function testDirectPresenceRetainsShortCircuitAndOneOwnedCoalesceResult(): void
+    public function testDirectPresenceAndIntegerConsumersPreserveStorageBoundaries(): void
     {
         $code = $this->generate();
         $body = $this->body($code, 'directPresence');
@@ -42,8 +42,13 @@ final class FourthHotPathStorageTest extends BaseTest
         self::assertStringContainsString('values.issetValue(key)', $body);
         self::assertStringContainsString('&&', $body);
         $body = $this->body($code, 'directCoalesce');
-        self::assertStringContainsString('values.issetValue(key, ', $body);
-        self::assertSame(1, preg_match_all('/php::Var tmp_var_\d+;/', $body));
+        self::assertStringContainsString('values.getInteger(key, ', $body);
+        self::assertSame(0, preg_match_all('/php::Var tmp_var_\d+;/', $body));
+        self::assertStringContainsString('values.issetValue(key, ', $this->body($code, 'directMixedCoalesce'));
+        self::assertStringContainsString('values.issetStringKey(', $this->body($code, 'literalPresence'));
+        self::assertStringContainsString('values.getIntegerStringKey(', $this->body($code, 'literalCoalesce'));
+        self::assertStringContainsString('values.getInteger(', $this->body($code, 'numericLiteralCoalesce'));
+        self::assertStringNotContainsString('.getInteger', $this->body($code, 'mixedDefaultCoalesce'));
         foreach (['mixedKeyCoalesce', 'mixedReceiverPresence', 'computedPresence'] as $name) {
             self::assertStringContainsString('php::exists(', $this->body($code, $name));
         }
@@ -54,5 +59,6 @@ final class FourthHotPathStorageTest extends BaseTest
         $code = $this->generate(true);
         self::assertStringNotContainsString('.assignInteger(', $code);
         self::assertStringNotContainsString('.issetValue(', $this->body($code, 'widenedPresence'));
+        self::assertStringNotContainsString('.getInteger', $this->body($code, 'widenedCoalesce'));
     }
 }

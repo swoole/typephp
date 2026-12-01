@@ -8,6 +8,7 @@
 
 namespace TypePhp\Parser;
 
+use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\NodeAbstract;
 use TypePhp\Transform\VoidCastValidationVisitor;
@@ -136,6 +137,21 @@ trait UnaryExpressionTrait
     protected function parseCastInt(Expr\Cast\Int_ $node): string
     {
         $this->assertExprCanBeUsedAsValue($node->expr, 'cast operand');
+        if ($this->usesNativeScalarStorage(Type::INT)
+            && $node->expr instanceof Expr\BinaryOp\Coalesce
+            && ($this->isVarExpr($node->expr->right) || $node->expr->right instanceof Node\Scalar\Int_)) {
+            $fallback = $this->parseIdentifier($node->expr->right);
+            if ($this->getDirectArrayOperandType($node->expr->right, $fallback) === Type::INT
+                && ($operands = $this->getDirectArrayPresenceOperands($node->expr->left)) !== null) {
+                [$array, $key, $exactStringKey] = $operands;
+                if ($exactStringKey) {
+                    $key = '(' . $key . ').str()';
+                }
+                $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return $array . '.' . ($exactStringKey ? 'getIntegerStringKey' : 'getInteger')
+                    . '(' . $key . ', ' . $fallback . ')';
+            }
+        }
         $native = $this->parseNativeObjectExplicitConversion($node->expr, 'toInt');
         if ($native !== null) {
             return $native;

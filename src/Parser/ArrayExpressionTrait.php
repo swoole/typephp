@@ -37,7 +37,8 @@ trait ArrayExpressionTrait
             || ($type === Type::INT && $this->usesNativeScalarStorage($type)) ? $type : null;
     }
 
-    protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
+    /** @return array{string, string, bool}|null */
+    protected function getDirectArrayPresenceOperands(NodeAbstract $expr): ?array
     {
         if (!$expr instanceof Expr\ArrayDimFetch || $expr->dim === null
             || !$this->isVarExpr($expr->var)
@@ -54,11 +55,29 @@ trait ArrayExpressionTrait
         if (!in_array($this->getDirectArrayOperandType($expr->dim, $key), [Type::INT, Type::STR], true)) {
             return null;
         }
+        // Integer-looking strings stay on Zend's normalization path, including
+        // values whose integer range depends on the target platform.
+        $exactStringKey = $expr->dim instanceof Node\Scalar\String_
+            && preg_match('/^(?:0|-?[1-9][0-9]*)$/D', $expr->dim->value) !== 1;
+        return [$array, $key, $exactStringKey];
+    }
+
+    protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
+    {
+        $operands = $this->getDirectArrayPresenceOperands($expr);
+        if ($operands === null) {
+            return null;
+        }
+        [$array, $key, $exactStringKey] = $operands;
+        $method = $exactStringKey ? 'issetStringKey' : 'issetValue';
+        if ($exactStringKey) {
+            $key = '(' . $key . ').str()';
+        }
         if ($getValue) {
             $result ??= $this->addTmpVar(Type::VAR);
             $expr->setAttribute('chainOpResult', $result);
         }
-        return $array . '.issetValue(' . $key . ($getValue ? ', ' . $result : '') . ')';
+        return $array . '.' . $method . '(' . $key . ($getValue ? ', ' . $result : '') . ')';
     }
 
     protected function prepareLiteralArrayShapes(NodeAbstract|array|null $body): void

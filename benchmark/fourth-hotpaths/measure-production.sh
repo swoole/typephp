@@ -11,6 +11,9 @@ typephp_cases='coalesce_string coalesce_integer isset_string key_exists_string a
 if [[ ${6:-} == write-edge ]]; then
     typephp_script="$typephp_dir/run-write-edge.php"
     typephp_cases='insert_integer insert_string'
+elif [[ ${6:-} == presence-edge ]]; then
+    typephp_script="$typephp_dir/run-presence-edge.php"
+    typephp_cases='mixed_string mixed_integer variable_isset numeric_string_isset'
 fi
 typephp_iterations=${TYPEPHP_BENCH_ITERATIONS:-1000000}
 typephp_affinity=()

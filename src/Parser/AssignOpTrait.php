@@ -63,6 +63,11 @@ trait AssignOpTrait
         if ($arrayType !== Type::ARRAY) {
             return $this->parseArrayDimAssignment($left, $right);
         }
+        // A computed key executes before the RHS and must own its value
+        // across casts/callbacks. Reuse the sequenced value-capture path.
+        if ($left->dim !== null && $this->shouldMaterializeOrderedOperand($left->dim)) {
+            return $this->parseArrayDimAssignment($left, $right);
+        }
         $value = $this->parseExprAsValue($right);
 
         if ($left->dim === null) {

@@ -1,0 +1,6 @@
+name: presence_edge
+mode: bin
+output: presence_edge
+build-dir: build-presence-edge
+sources:
+  - presence-edge.php

@@ -331,3 +331,123 @@ The insertion executable uses [write-edge.yml](write-edge.yml). Candidate C++:
 [optimized-generated-paths.txt](optimized-generated-paths.txt). Raw data:
 [optimized-samples.tsv](optimized-samples.tsv),
 [optimized-write-samples.tsv](optimized-write-samples.tsv).
+
+## Further presence optimization (2026-12-01)
+
+The preceding production changes are now committed locally as Compiler
+`a9f6b0da` and PHPX `b807a7e`. These commits are the baseline for this section.
+The following additional changes are in the working trees.
+
+The two coalesce workloads explicitly consume an integer:
+`(int)($values[$key] ?? 7)`. The compiler can fuse selection and conversion
+when the receiver has actual Array storage, the key has actual Int/String
+storage, and the default is a pure native integer variable or literal.
+Generated C++ calls `Array::getInteger()` / `getIntegerStringKey()` without
+creating a Variant for an integer payload. PHPX handles missing/null values,
+reference dereferencing and non-integer Zend conversions in `array.cc`.
+Conversions own a snapshot across callbacks; throwing error handlers and
+source mutation retain exception/destructor behavior. Impure or mixed defaults,
+widened integers and typed-array contracts retain the general lowering.
+
+For proven nonnumeric literal keys, `issetStringKey()` uses `zend_hash_find()`
+and the null/reference test directly. Its boolean path is a small inline
+method; result capture and integer conversion remain in `array.cc`.
+Integer-looking strings conservatively retain Zend key normalization, including
+out-of-range spellings whose treatment depends on the target integer width.
+Dynamic string keys also retain normalization. Existing exported boolean
+`issetValue()` symbols remain available to previously built binaries.
+
+An owned Variant array temporary can now initialize an Array by transferring
+its value, removing an extra reference-count operation on the argument path.
+Reference/indirect inputs still capture a dereferenced value, and non-array/null
+inputs keep the previous conversion and validation behavior. Array COW and
+shared element references remain intact. Generic mixed coalesce captures its
+output before destroying the previous result; reference/indirect output views
+retain the checked assignment path.
+
+A callback regression also exposed a pre-existing computed assignment-key
+ordering error in the simple Array write path. The old-version isolated probe
+reproduces it. Computed keys now use the existing sequenced assignment path:
+key value capture precedes RHS evaluation, and both operands retain
+`php::copyValue()` snapshots. Literal and plain-variable key fast paths are
+unchanged. Both benchmark generated sources were checked after regeneration
+against their measured SHA-256 values; both regenerated executables are also
+byte-for-byte identical to their measured versions.
+
+The environment and sampling method match the preceding section. Each engine
+runs one million iterations, rotating engine order over ten rounds and dropping
+round zero. Values below are medians of nine process CPU times, not wall time
+or throughput. Old executables use the saved old PHPX library; candidates use
+the new library. Zend is PHP 8.5.1 Release/NTS with OPcache enabled and JIT off.
+Positive `After / Zend − 1` means TypePHP takes more CPU time. The primary
+coalesce keys are literal `score` and `0`; the dynamic string-key edge workload
+returns mixed, so it does not measure dynamic string-key integer fusion.
+
+| Case | Before ms | After ms | Zend ms | Time reduction | After / Zend − 1 | Paired wins / 9 |
+|---|---:|---:|---:|---:|---:|---:|
+| `coalesce_string` | 43.354 | 27.606 | 25.751 | 36.32% | +7.20% | 9 |
+| `coalesce_integer` | 41.529 | 26.408 | 24.000 | 36.41% | +10.03% | 8 |
+| `isset_string` | 39.716 | 31.316 | 25.982 | 21.15% | +20.53% | 7 |
+| `key_exists_string` | 37.760 | 38.485 | 31.327 | -1.92% | +22.85% | 5 |
+| `associative_three` | 91.542 | 86.482 | 63.501 | 5.53% | +36.19% | 7 |
+| `associative_eight` | 160.592 | 163.235 | 105.889 | -1.65% | +54.16% | 3 |
+| `append_sixteen` | 165.553 | 154.854 | 187.911 | 6.46% | -17.59% | 7 |
+| `fill_sixteen_control` | 102.462 | 92.900 | 65.785 | 9.33% | +41.22% | 5 |
+| `overwrite_string` | 203.661 | 181.986 | 218.691 | 10.64% | -16.78% | 9 |
+| `overwrite_integer` | 129.397 | 135.835 | 183.818 | -4.98% | -26.10% | 2 |
+| `scalar_control` | 0.727 | 0.724 | 15.572 | 0.41% | -95.35% | 4 |
+| `mixed_string` | 56.807 | 53.227 | 29.412 | 6.30% | +80.97% | 7 |
+| `mixed_integer` | 50.679 | 45.945 | 28.526 | 9.34% | +61.06% | 8 |
+| `variable_isset` | 37.550 | 36.420 | 30.690 | 3.01% | +18.67% | 6 |
+| `numeric_string_isset` | 39.845 | 36.841 | 28.406 | 7.54% | +29.69% | 6 |
+
+The three targeted workloads reduce CPU time by **36.32%, 36.41%, 21.15%**,
+respectively. They still take **7.20%, 10.03%, 20.53%** more time than Zend.
+These coalesce gains describe integer consumers, not every mixed-result `??`.
+The separate mixed-result workloads improve by only 6.30% and 9.34% and still
+cost 80.97% and 61.06% more than Zend. Variable-key and numeric-string-key
+`isset` retain normalization and show smaller changes. The shared host also
+moves controls: array-fill takes 9.33% less time while integer overwrite takes
+4.98% more. Those changes are retained rather than attributed to the new
+presence helpers; no whole-application or cold-request gain is inferred.
+
+Validation of the final sources:
+
+- 17 PHPX native tests pass, covering direct stores/presence, owned result
+  replacement and reentry, reference/indirect outputs, integer conversions,
+  exact binary/string keys, Array argument ownership, COW and failure inputs.
+- All 106 affected PHPTs pass, including three new fixtures for integer
+  consumption, warning/throwing handlers and Array argument value transfer.
+  Four selected PHPT outputs independently match Zend, including lazy defaults
+  and computed assignment-key ordering.
+- The complete PHP 8.5 core run passes 3,701 tests / 11,846 assertions without
+  failures; it retains the baseline's 69 warnings, 40 deprecations and 8 skips.
+- PHP 8.4 affected coverage passes 136 tests / 342 assertions. `array.cc` passes
+  C++ syntax checking against PHP 8.4's actual headers.
+- The compiler self-build covers 195 translation units and passes the bootstrap
+  signature integration checks. Core, PHPT and self-build checks were repeated
+  after the computed-key ordering fix.
+- The old main binary loads the new PHPX library and returns the expected
+  checksum in the ABI smoke check. All work remains serial in the independent
+  4 GiB container, with a peak of 2,565,992,448 bytes (2.39 GiB) and zero
+  OOM/OOM-kill events. Failed exploratory logs remain
+  under `/tmp/typephp-hotpaths-20261130/presence-opt/` and are not counted as passes.
+
+[Source/runtime fingerprints and complete results](presence-results-x86_64.json),
+[generated paths](presence-generated-paths.txt),
+[primary raw samples](presence-samples.tsv), and
+[presence edge samples](presence-edge-samples.tsv) record this final batch.
+The additional workloads use [presence-edge.yml](presence-edge.yml):
+
+```sh
+TYPEPHP_BENCH_CPU=2 bash measure-production.sh /path/to/before /path/to/before-phpx/lib /path/to/after /path/to/after-phpx/lib /opt/php-8.5-nts/bin/php > /tmp/presence-samples.tsv
+TYPEPHP_BENCH_CPU=2 bash measure-production.sh /path/to/edge-before /path/to/before-phpx/lib /path/to/edge-after /path/to/after-phpx/lib /opt/php-8.5-nts/bin/php presence-edge > /tmp/presence-edge-samples.tsv
+```
+
+All 450 final checksums match. A first phase before the owned Array argument
+transfer is retained separately as [phase-one main samples](presence-phase1-samples.tsv)
+and [phase-one edge samples](presence-phase1-edge-samples.tsv), with another
+450 matching checksums. Its medians are not divided against the final batch.
+The edge baseline was built with the two baseline compiler traits before the
+ownership-transfer constructor was introduced, so its inline constructor
+behavior also matches the old version.

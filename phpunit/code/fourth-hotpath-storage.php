@@ -10,6 +10,11 @@ function mixedReceiverStore(mixed $values, string $key, int $value): mixed { $va
 function assignedStore(array $values, string $key, int $value): int { return $values[$key] = $value; }
 function directPresence(array $values, int $index, string $key): bool { return isset($values[$index], $values[$key]); }
 function directCoalesce(array $values, string $key): int { return (int)($values[$key] ?? 7); }
+function directMixedCoalesce(array $values, string $key): mixed { return $values[$key] ?? 7; }
+function literalPresence(array $values): bool { return isset($values['score']); }
+function literalCoalesce(array $values): int { return (int)($values['score'] ?? 7); }
+function numericLiteralCoalesce(array $values): int { return (int)($values['2'] ?? 7); }
+function mixedDefaultCoalesce(array $values, mixed $fallback): int { return (int)($values['score'] ?? $fallback); }
 function mixedKeyCoalesce(array $values, mixed $key): mixed { return $values[$key] ?? 'missing'; }
 function mixedReceiverPresence(mixed $values, string $key): bool { return isset($values[$key]); }
 function computedPresenceKey(): string { return 'score'; }

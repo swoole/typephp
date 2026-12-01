@@ -3,3 +3,5 @@
 /__pycache__/
 /build-write-edge/
 /fourth_write_edge
+/build-presence-edge/
+/presence_edge

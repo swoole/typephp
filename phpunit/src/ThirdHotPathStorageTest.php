@@ -41,6 +41,14 @@ final class ThirdHotPathStorageTest extends BaseTest
         self::assertStringContainsString('php::Str{ZEND_STRL(":")}', $this->body($code, 'concatProven'));
     }
 
+    public function testLoweredMethodResultBorrowsItsStringTemporary(): void
+    {
+        $body = $this->body($this->generate(), 'ThirdHotpathRoot__concatMethod');
+        self::assertStringContainsString('php::concatStrings({', $body);
+        self::assertMatchesRegularExpression('/php::Str tmp_var_\d+;/', $body);
+        self::assertStringNotContainsString('&(php::toString(', $body);
+    }
+
     public function testLiteralIdentityKeepsIntegerWideningAndNonliteralFallbacks(): void
     {
         $code = $this->generate();

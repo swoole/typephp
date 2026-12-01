@@ -1,6 +1,14 @@
 <?php
 
-class ThirdHotpathBox { public string $word = 'box'; }
+final class ThirdHotpathBox {
+    public string $word = 'box';
+    public function path(): string { return 'root'; }
+}
+final class ThirdHotpathRoot {
+    private ThirdHotpathBox $box;
+    public function __construct(ThirdHotpathBox $box) { $this->box = $box; }
+    public function concatMethod(string $name): string { return $this->box->path() . '/' . $name . '.php'; }
+}
 function concatProven(string $left, string $right): string { return $left . ':' . $right; }
 function concatNativeResult(string $left, string $right): string { return substr($left, 1) . ':' . $right; }
 function concatMixed(mixed $left, string $right): string { return $left . ':' . $right; }

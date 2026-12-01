@@ -1113,8 +1113,12 @@ trait BinaryOpTrait
                     && $index < $lastHoistingIndex
                     && $this->isSnapshotableVariableRead($item);
                 $parsed = $this->parseOrderedOperand($item, false, $snapshotEarlierRead);
-                $allStringValues = $allStringValues && $this->isConcatStringStorage($item, $parsed);
-                $argList[] = $this->prepareConcatOperand($parsed, $type);
+                $stringStorage = $this->isConcatStringStorage($item, $parsed);
+                $allStringValues = $allStringValues && $stringStorage;
+                // Lowering a call can reveal String storage after the initial
+                // type query. Borrow that lvalue without creating a conversion
+                // prvalue whose address cannot be taken by concatStrings().
+                $argList[] = $stringStorage ? $parsed : $this->prepareConcatOperand($parsed, $type);
             }
 
             if ($deferFirstItemSnapshot && $index === 1) {
@@ -1122,9 +1126,10 @@ trait BinaryOpTrait
                 // effects, and keep its leading position in the operand list.
                 $firstType = $this->detectTypeOfExpr($items[0]);
                 $firstParsed = $this->parseOrderedOperand($items[0], false, true);
-                $allStringValues = $allStringValues && $this->isConcatStringStorage($items[0], $firstParsed);
+                $firstStringStorage = $this->isConcatStringStorage($items[0], $firstParsed);
+                $allStringValues = $allStringValues && $firstStringStorage;
                 array_splice($argList, $entryPosition, 0, [
-                    $this->prepareConcatOperand($firstParsed, $firstType),
+                    $firstStringStorage ? $firstParsed : $this->prepareConcatOperand($firstParsed, $firstType),
                 ]);
             }
         }

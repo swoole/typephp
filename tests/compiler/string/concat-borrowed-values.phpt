@@ -9,6 +9,14 @@ class ConcatReadBox {
     public string $word { get { ++$this->reads; return 'boxed'; } }
 }
 function joinConcatProperty(ConcatReadBox $box, string $right): string { return $box->word . ':' . $right; }
+final class ConcatPathRoot {
+    public function path(): string { return "root\0dir"; }
+}
+final class ConcatPathBuilder {
+    private ConcatPathRoot $root;
+    public function __construct(ConcatPathRoot $root) { $this->root = $root; }
+    public function file(string $name): string { return $this->root->path() . '/' . $name . '.php'; }
+}
 function main(): void {
     $left = "a\0b";
     $joined = joinConcatWords($left, 'tail');
@@ -22,6 +30,8 @@ function main(): void {
     echo $joined, '/', $word, "\n";
     $box = new ConcatReadBox();
     echo joinConcatProperty($box, 'value'), '/', $box->reads, "\n";
+    $builder = new ConcatPathBuilder(new ConcatPathRoot());
+    echo bin2hex($builder->file('item')), "\n";
 }
 ?>
 --EXPECT--
@@ -29,3 +39,4 @@ function main(): void {
 old:tail/new
 newtail/new
 boxed:value/1
+726f6f74006469722f6974656d2e706870

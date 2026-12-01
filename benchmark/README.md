@@ -18,6 +18,8 @@ machine instead of committing absolute timing expectations.
   and native String/Array result storage against the compiler baseline and Zend PHP.
 - `next-hotpaths/` audits computed min/max, repeated literal construction,
   typed property arithmetic and nested reads to select further optimizations.
+- `third-hotpaths/` audits dynamic packed arrays, string concatenation and
+  literal strict comparisons, retaining benchmark-only C++ prototypes.
 
 Run the property benchmark from the repository root:
 

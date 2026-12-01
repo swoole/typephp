@@ -1083,6 +1083,7 @@ trait BinaryOpTrait
             && !($this->isScalarString($items[1]) && $items[1]->value === '');
 
         $argList = $prefixExpressions;
+        $allStringValues = $prefixExpressions === [];
         foreach ($items as $index => $item) {
             if ($deferFirstItemSnapshot && $index === 0) {
                 continue;
@@ -1098,6 +1099,7 @@ trait BinaryOpTrait
             $entryPosition = count($argList);
             $itemClass = $this->detectClassOfExpr($item);
             if ($this->isNativeObjectClass($itemClass)) {
+                $allStringValues = false;
                 $toString = new Expr\MethodCall($item, new Node\Identifier('toString'));
                 $argList[] = $this->parseOrderedOperand($toString, false);
             } else {
@@ -1111,6 +1113,7 @@ trait BinaryOpTrait
                     && $index < $lastHoistingIndex
                     && $this->isSnapshotableVariableRead($item);
                 $parsed = $this->parseOrderedOperand($item, false, $snapshotEarlierRead);
+                $allStringValues = $allStringValues && $this->isConcatStringStorage($item, $parsed);
                 $argList[] = $this->prepareConcatOperand($parsed, $type);
             }
 
@@ -1119,10 +1122,20 @@ trait BinaryOpTrait
                 // effects, and keep its leading position in the operand list.
                 $firstType = $this->detectTypeOfExpr($items[0]);
                 $firstParsed = $this->parseOrderedOperand($items[0], false, true);
+                $allStringValues = $allStringValues && $this->isConcatStringStorage($items[0], $firstParsed);
                 array_splice($argList, $entryPosition, 0, [
                     $this->prepareConcatOperand($firstParsed, $firstType),
                 ]);
             }
+        }
+
+        if ($allStringValues && count($argList) >= 3) {
+            // The existing snapshots retain each value at its PHP evaluation
+            // point. Borrow only actual String storage during the pure copy.
+            return 'php::concatStrings({' . implode(', ', array_map(
+                static fn(string $value): string => '&(' . $value . ')',
+                $argList,
+            )) . '})';
         }
 
         if ($useTwoOperandOverload && count($argList) === 2) {
@@ -1130,6 +1143,15 @@ trait BinaryOpTrait
         }
 
         return Symbol::concat() . '({' . implode(', ', $argList) . '})';
+    }
+
+    private function isConcatStringStorage(NodeAbstract $expr, string $value): bool
+    {
+        return ($this->isScalarString($expr)
+                && ($value === 'php::empty_string'
+                    || (!$this->noLiteralStrings && !$expr->hasAttribute('noLiteralString'))))
+            || ($this->hasVar($value) && $this->getRawVarType($value) === Type::STR
+                && !$this->hasScopeGlobalVar($value) && !$this->hasStaticVar($value));
     }
 
     /**
@@ -1361,6 +1383,20 @@ trait BinaryOpTrait
         }
         if ($optimized = $this->optimizeIdenticalOp($expr->left, $expr->right, $left, $right)) {
             return $optimized;
+        }
+        if ($expr->right instanceof Node\Scalar\String_) {
+            return 'php::sameString(' . $left . ', ' . $right . ')';
+        }
+        if ($expr->left instanceof Node\Scalar\String_) {
+            return 'php::sameString(' . $right . ', ' . $left . ')';
+        }
+        if ($this->usesNativeScalarStorage(Type::INT)) {
+            if ($expr->right instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr->right) === Type::INT) {
+                return 'php::sameInteger(' . $left . ', ' . $right . ')';
+            }
+            if ($expr->left instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr->left) === Type::INT) {
+                return 'php::sameInteger(' . $right . ', ' . $left . ')';
+            }
         }
         return 'php::same(' . $left . ', ' . $right . ')';
     }

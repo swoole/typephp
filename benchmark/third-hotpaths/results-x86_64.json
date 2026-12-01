@@ -1,0 +1,622 @@
+{
+  "environment": {
+    "date": "2026-11-30",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "phpx": {
+      "commit": "863a57ffcfc64d21d8684a788c0dd843e28ba02a",
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "library_sha256": "9bdc6d15afcac11d6979326391595334c28d3401860267a5d2b1efd6aef7fced",
+      "candidate_sources_sha256": {
+        "include/typephp_helper.h": "422c3d26a3ea82fb0569daaafb3b3cba7761f1a8d93b8f68ea28cc7f98b8e183",
+        "src/typephp/typephp_property.cc": "8a314f0e997b5fdb439c7cdf0d5a5ee7008caaaa70e2e8c2b6433f9e5b649d68"
+      },
+      "baseline_and_candidate_share_runtime": true
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "cpu_quota": "100000/100000",
+      "build_jobs": 1,
+      "memory_peak_bytes": 361234432,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "compiler_commit": "6640ae9fa18d518a92d89467aed5916918ade0ce",
+    "prototype": "Audit-only helper/header substitutions in the generated benchmark TU; compiler and PHPX production sources unchanged",
+    "measurement": {
+      "iterations": 1000000,
+      "warmup_iterations": 1000,
+      "discard_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "metric": "Process CPU nanoseconds; wall time is also retained. Startup excluded.",
+      "screen_order": "Alternate TypePHP/Zend order each round.",
+      "prototype_order_cycle": [
+        [
+          "before",
+          "prototype",
+          "zend"
+        ],
+        [
+          "prototype",
+          "zend",
+          "before"
+        ],
+        [
+          "zend",
+          "before",
+          "prototype"
+        ]
+      ],
+      "sequential": true,
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ]
+    },
+    "binary_sha256": {
+      "before": "e4a48ae09984c3a6b3a9525cb2a6d64b54bcad9192847601cec889910519d9b3",
+      "prototype": "4897034d36acb52c30ed8e48666329baf5ee9d6e7870fc7c08b21a817dbfccd9"
+    },
+    "benchmark_sources_sha256": {
+      "benchmark/third-hotpaths/benchmark.php": "1f8942409cae954902a29868ac9978cbd0e4d60876c06a3e57d1fb8229c916f6",
+      "benchmark/third-hotpaths/build-prototype.py": "67efb0668af0cd10a1530635c3e45813ea6f77e05c23cad2ffe3dcf8d3508862",
+      "benchmark/third-hotpaths/measure.sh": "44a03fe0771c9feb720fd871c4b2f9a304df43dc910f30f70e24118242460cfa",
+      "benchmark/third-hotpaths/project.yml": "58de13121f3ddb7a7b38b779a7a9ab22b2de4b9460a6e8d03395a14cb569a5b4",
+      "benchmark/third-hotpaths/prototypes.h": "fbc7fc1856877931319a5d3bda0763a3f7917ade29d4b27789a159050c315b39",
+      "benchmark/third-hotpaths/run.php": "6dafaf6fb05acc96c076ba0f91e2d775ff2170419d1796c426ba4c057bfa84e2",
+      "benchmark/third-hotpaths/scan.php": "ce040a3a1f80381bed59600c1680e8d47d7474fb762b75f9e999a5834beb7575"
+    },
+    "generated_sources_sha256": {
+      "baseline.cc": "af3cfb93f0c95bd6b4b29fc2344d59487bde7870d2064caeb55005c69ec71df1",
+      "prototype.cc": "dd637e27523aeafb85c84b4e9a85c1548c4cd9e7fbf0ba5828a19a567c27387f"
+    },
+    "validation": {
+      "screen_samples_checksums_passed": 340,
+      "prototype_samples_checksums_passed": 510,
+      "ast_files_parsed": 757,
+      "production_sources_modified": false,
+      "correctness_scope": "Workload checksum equivalence, not a production semantic regression suite for the prototypes.",
+      "measurement_script_smoke_samples_checksums_passed": 510,
+      "measurement_script_smoke_iterations": 16,
+      "retained_native_builds_completed": 2
+    },
+    "raw_artifacts_sha256": {
+      "screen-samples.tsv": "ddc5ae9d555c659c7569a6ca6790ab94b32a2ce67df4d913cc2e86f650340f27",
+      "prototype-samples.tsv": "902a816889f69f80139a3b755710018ebbe6b7f8350fe667f4d72aa842f321d5",
+      "usage-x86_64.json": "4cd870a57aad4d2b6261f426968e81f1fe365f127350fdab77699aefdb012161"
+    },
+    "limitations": [
+      "Shared host, synthetic warm-call loops, no cold-start or application speedup claims.",
+      "Prototype code is inlined within the generated benchmark TU; production PHPX ABI/inlining costs and full semantics require separate validation.",
+      "The string-concat prototype requires proven String operands. All 245 application concat sites are a syntax upper bound; their eligible subset is not established by this scan.",
+      "Integer comparison counts include already-native cases. Only 49 application integer-literal comparisons directly involve array reads, so 2720 sites is not an eligibility claim.",
+      "The prototype changes layout and inlining decisions. Untouched controls vary too, e.g. is_array, and are reported without attributing the variation to the targeted operations.",
+      "Packed-array prototype keeps existing argument and return temporary storage; payloads measured here are native integers.",
+      "Object coercion, callbacks, references, overflow/exception cases, COW and larger/mixed payloads need regression coverage before production adoption."
+    ]
+  },
+  "initial_screen": {
+    "strict_string": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 22050000,
+        "zend": 26847000
+      },
+      "median_wall_ns": {
+        "typephp": 22093943,
+        "zend": 26852187
+      },
+      "baseline_cpu_time_vs_zend_percent": -17.867918
+    },
+    "strict_string_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 20671000,
+        "zend": 37719000
+      },
+      "median_wall_ns": {
+        "typephp": 20660365,
+        "zend": 37946790
+      },
+      "baseline_cpu_time_vs_zend_percent": -45.197381
+    },
+    "strict_empty": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 18543000,
+        "zend": 26883000
+      },
+      "median_wall_ns": {
+        "typephp": 18539677,
+        "zend": 26881135
+      },
+      "baseline_cpu_time_vs_zend_percent": -31.023323
+    },
+    "strict_empty_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 15553000,
+        "zend": 27271000
+      },
+      "median_wall_ns": {
+        "typephp": 15564558,
+        "zend": 27262264
+      },
+      "baseline_cpu_time_vs_zend_percent": -42.968721
+    },
+    "strict_mixed_int": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "typephp": 20273000,
+        "zend": 23785000
+      },
+      "median_wall_ns": {
+        "typephp": 20441802,
+        "zend": 23775551
+      },
+      "baseline_cpu_time_vs_zend_percent": -14.765609
+    },
+    "strict_mixed_int_control": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "typephp": 15090000,
+        "zend": 25246000
+      },
+      "median_wall_ns": {
+        "typephp": 15079672,
+        "zend": 25290682
+      },
+      "baseline_cpu_time_vs_zend_percent": -40.228155
+    },
+    "strict_mixed_string": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "typephp": 16923000,
+        "zend": 23714000
+      },
+      "median_wall_ns": {
+        "typephp": 16994281,
+        "zend": 23703995
+      },
+      "baseline_cpu_time_vs_zend_percent": -28.637092
+    },
+    "strict_mixed_string_control": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "typephp": 19258000,
+        "zend": 31724000
+      },
+      "median_wall_ns": {
+        "typephp": 19247749,
+        "zend": 31714122
+      },
+      "baseline_cpu_time_vs_zend_percent": -39.295171
+    },
+    "property_compare": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 24162000,
+        "zend": 35755000
+      },
+      "median_wall_ns": {
+        "typephp": 24233496,
+        "zend": 36147157
+      },
+      "baseline_cpu_time_vs_zend_percent": -32.423437
+    },
+    "property_compare_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "typephp": 17760000,
+        "zend": 38883000
+      },
+      "median_wall_ns": {
+        "typephp": 17782205,
+        "zend": 39530997
+      },
+      "baseline_cpu_time_vs_zend_percent": -54.324512
+    },
+    "property_bool": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "typephp": 13293000,
+        "zend": 27237000
+      },
+      "median_wall_ns": {
+        "typephp": 13410953,
+        "zend": 27341273
+      },
+      "baseline_cpu_time_vs_zend_percent": -51.195066
+    },
+    "property_bool_control": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "typephp": 13381000,
+        "zend": 26330000
+      },
+      "median_wall_ns": {
+        "typephp": 13370738,
+        "zend": 26320101
+      },
+      "baseline_cpu_time_vs_zend_percent": -49.179643
+    },
+    "is_array": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "typephp": 5676000,
+        "zend": 16289000
+      },
+      "median_wall_ns": {
+        "typephp": 5662600,
+        "zend": 16403674
+      },
+      "baseline_cpu_time_vs_zend_percent": -65.154399
+    },
+    "is_array_control": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "typephp": 4757000,
+        "zend": 16824000
+      },
+      "median_wall_ns": {
+        "typephp": 4890984,
+        "zend": 16824590
+      },
+      "baseline_cpu_time_vs_zend_percent": -71.724917
+    },
+    "concat_three": {
+      "checksum": 10500000,
+      "median_cpu_ns": {
+        "typephp": 93838000,
+        "zend": 49544000
+      },
+      "median_wall_ns": {
+        "typephp": 93923878,
+        "zend": 49534047
+      },
+      "baseline_cpu_time_vs_zend_percent": 89.403359
+    },
+    "packed_dynamic": {
+      "checksum": 8500000,
+      "median_cpu_ns": {
+        "typephp": 76088000,
+        "zend": 55584000
+      },
+      "median_wall_ns": {
+        "typephp": 76074584,
+        "zend": 55582615
+      },
+      "baseline_cpu_time_vs_zend_percent": 36.888313
+    },
+    "ord_offset": {
+      "checksum": 98500000,
+      "median_cpu_ns": {
+        "typephp": 47579000,
+        "zend": 30074000
+      },
+      "median_wall_ns": {
+        "typephp": 47572494,
+        "zend": 30112633
+      },
+      "baseline_cpu_time_vs_zend_percent": 58.206424
+    }
+  },
+  "prototype_comparison": {
+    "strict_string": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 22054000,
+        "prototype": 18510000,
+        "zend": 29107000
+      },
+      "median_wall_ns": {
+        "before": 22160718,
+        "prototype": 18499882,
+        "zend": 29644055
+      },
+      "baseline_cpu_time_vs_zend_percent": -24.231285,
+      "prototype_cpu_time_reduction_percent": 16.069647,
+      "prototype_cpu_time_vs_zend_percent": -36.40705,
+      "paired_prototype_improvement_count": 9
+    },
+    "strict_string_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 21915000,
+        "prototype": 22371000,
+        "zend": 39203000
+      },
+      "median_wall_ns": {
+        "before": 21899864,
+        "prototype": 22378549,
+        "zend": 39851676
+      },
+      "baseline_cpu_time_vs_zend_percent": -44.098666,
+      "prototype_cpu_time_reduction_percent": -2.080767,
+      "prototype_cpu_time_vs_zend_percent": -42.93549,
+      "paired_prototype_improvement_count": 3
+    },
+    "strict_empty": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 20540000,
+        "prototype": 18843000,
+        "zend": 29838000
+      },
+      "median_wall_ns": {
+        "before": 20551455,
+        "prototype": 18826417,
+        "zend": 29826228
+      },
+      "baseline_cpu_time_vs_zend_percent": -31.161606,
+      "prototype_cpu_time_reduction_percent": 8.261928,
+      "prototype_cpu_time_vs_zend_percent": -36.848985,
+      "paired_prototype_improvement_count": 8
+    },
+    "strict_empty_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 16355000,
+        "prototype": 17156000,
+        "zend": 29486000
+      },
+      "median_wall_ns": {
+        "before": 16997080,
+        "prototype": 17143322,
+        "zend": 29493894
+      },
+      "baseline_cpu_time_vs_zend_percent": -44.532999,
+      "prototype_cpu_time_reduction_percent": -4.897585,
+      "prototype_cpu_time_vs_zend_percent": -41.816455,
+      "paired_prototype_improvement_count": 2
+    },
+    "strict_mixed_int": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "before": 21433000,
+        "prototype": 16096000,
+        "zend": 25171000
+      },
+      "median_wall_ns": {
+        "before": 21420306,
+        "prototype": 16082240,
+        "zend": 25161703
+      },
+      "baseline_cpu_time_vs_zend_percent": -14.850423,
+      "prototype_cpu_time_reduction_percent": 24.900854,
+      "prototype_cpu_time_vs_zend_percent": -36.053395,
+      "paired_prototype_improvement_count": 9
+    },
+    "strict_mixed_int_control": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "before": 16637000,
+        "prototype": 17397000,
+        "zend": 27647000
+      },
+      "median_wall_ns": {
+        "before": 17217477,
+        "prototype": 17385798,
+        "zend": 27668853
+      },
+      "baseline_cpu_time_vs_zend_percent": -39.823489,
+      "prototype_cpu_time_reduction_percent": -4.568131,
+      "prototype_cpu_time_vs_zend_percent": -37.074547,
+      "paired_prototype_improvement_count": 4
+    },
+    "strict_mixed_string": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "before": 18590000,
+        "prototype": 16683000,
+        "zend": 27603000
+      },
+      "median_wall_ns": {
+        "before": 18577417,
+        "prototype": 16685596,
+        "zend": 27630171
+      },
+      "baseline_cpu_time_vs_zend_percent": -32.652248,
+      "prototype_cpu_time_reduction_percent": 10.258203,
+      "prototype_cpu_time_vs_zend_percent": -39.560917,
+      "paired_prototype_improvement_count": 8
+    },
+    "strict_mixed_string_control": {
+      "checksum": 250000,
+      "median_cpu_ns": {
+        "before": 20539000,
+        "prototype": 20464000,
+        "zend": 34212000
+      },
+      "median_wall_ns": {
+        "before": 20527033,
+        "prototype": 20472344,
+        "zend": 34447076
+      },
+      "baseline_cpu_time_vs_zend_percent": -39.965509,
+      "prototype_cpu_time_reduction_percent": 0.365159,
+      "prototype_cpu_time_vs_zend_percent": -40.184731,
+      "paired_prototype_improvement_count": 3
+    },
+    "property_compare": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 26268000,
+        "prototype": 26946000,
+        "zend": 38295000
+      },
+      "median_wall_ns": {
+        "before": 26255982,
+        "prototype": 26996377,
+        "zend": 38293139
+      },
+      "baseline_cpu_time_vs_zend_percent": -31.406189,
+      "prototype_cpu_time_reduction_percent": -2.581087,
+      "prototype_cpu_time_vs_zend_percent": -29.635723,
+      "paired_prototype_improvement_count": 2
+    },
+    "property_compare_control": {
+      "checksum": 500000,
+      "median_cpu_ns": {
+        "before": 19188000,
+        "prototype": 18552000,
+        "zend": 42354000
+      },
+      "median_wall_ns": {
+        "before": 19181288,
+        "prototype": 18556983,
+        "zend": 42365565
+      },
+      "baseline_cpu_time_vs_zend_percent": -54.696133,
+      "prototype_cpu_time_reduction_percent": 3.314572,
+      "prototype_cpu_time_vs_zend_percent": -56.197762,
+      "paired_prototype_improvement_count": 6
+    },
+    "property_bool": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "before": 14870000,
+        "prototype": 14747000,
+        "zend": 29027000
+      },
+      "median_wall_ns": {
+        "before": 14880994,
+        "prototype": 14735024,
+        "zend": 29014549
+      },
+      "baseline_cpu_time_vs_zend_percent": -48.771833,
+      "prototype_cpu_time_reduction_percent": 0.827169,
+      "prototype_cpu_time_vs_zend_percent": -49.195577,
+      "paired_prototype_improvement_count": 2
+    },
+    "property_bool_control": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "before": 14921000,
+        "prototype": 15356000,
+        "zend": 29278000
+      },
+      "median_wall_ns": {
+        "before": 14906241,
+        "prototype": 15512734,
+        "zend": 29266436
+      },
+      "baseline_cpu_time_vs_zend_percent": -49.036819,
+      "prototype_cpu_time_reduction_percent": -2.915354,
+      "prototype_cpu_time_vs_zend_percent": -47.551062,
+      "paired_prototype_improvement_count": 1
+    },
+    "is_array": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "before": 5960000,
+        "prototype": 5097000,
+        "zend": 17323000
+      },
+      "median_wall_ns": {
+        "before": 5949062,
+        "prototype": 5173098,
+        "zend": 17313680
+      },
+      "baseline_cpu_time_vs_zend_percent": -65.594874,
+      "prototype_cpu_time_reduction_percent": 14.479866,
+      "prototype_cpu_time_vs_zend_percent": -70.57669,
+      "paired_prototype_improvement_count": 9
+    },
+    "is_array_control": {
+      "checksum": 7500000,
+      "median_cpu_ns": {
+        "before": 5044000,
+        "prototype": 5438000,
+        "zend": 18113000
+      },
+      "median_wall_ns": {
+        "before": 5124908,
+        "prototype": 5427745,
+        "zend": 18254644
+      },
+      "baseline_cpu_time_vs_zend_percent": -72.152598,
+      "prototype_cpu_time_reduction_percent": -7.811261,
+      "prototype_cpu_time_vs_zend_percent": -69.977364,
+      "paired_prototype_improvement_count": 0
+    },
+    "concat_three": {
+      "checksum": 10500000,
+      "median_cpu_ns": {
+        "before": 102514000,
+        "prototype": 63583000,
+        "zend": 54280000
+      },
+      "median_wall_ns": {
+        "before": 102528938,
+        "prototype": 63586865,
+        "zend": 54887086
+      },
+      "baseline_cpu_time_vs_zend_percent": 88.861459,
+      "prototype_cpu_time_reduction_percent": 37.976276,
+      "prototype_cpu_time_vs_zend_percent": 17.138909,
+      "paired_prototype_improvement_count": 9
+    },
+    "packed_dynamic": {
+      "checksum": 8500000,
+      "median_cpu_ns": {
+        "before": 81888000,
+        "prototype": 64177000,
+        "zend": 61905000
+      },
+      "median_wall_ns": {
+        "before": 83524073,
+        "prototype": 64168295,
+        "zend": 62011315
+      },
+      "baseline_cpu_time_vs_zend_percent": 32.280107,
+      "prototype_cpu_time_reduction_percent": 21.628322,
+      "prototype_cpu_time_vs_zend_percent": 3.67014,
+      "paired_prototype_improvement_count": 9
+    },
+    "ord_offset": {
+      "checksum": 98500000,
+      "median_cpu_ns": {
+        "before": 51862000,
+        "prototype": 52691000,
+        "zend": 32511000
+      },
+      "median_wall_ns": {
+        "before": 52200426,
+        "prototype": 52677292,
+        "zend": 32956676
+      },
+      "baseline_cpu_time_vs_zend_percent": 59.521393,
+      "prototype_cpu_time_reduction_percent": -1.598473,
+      "prototype_cpu_time_vs_zend_percent": 62.071299,
+      "paired_prototype_improvement_count": 5
+    }
+  }
+}

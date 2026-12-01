@@ -1,0 +1,47 @@
+Production candidate C++ excerpts. Trailing spaces normalized.
+
+php::Int php_strictword(php::Str word) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::sameString(word, get_str(0))));
+    return tmp_var_0;
+}
+
+php::Int php_strictempty(php::Str word) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(!(php::sameString(word, php::empty_string))));
+    return tmp_var_0;
+}
+
+php::Int php_strictinteger(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::sameInteger(value, 7L)));
+    return tmp_var_0;
+}
+
+php::Int php_strictmixedword(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::sameString(value, get_str(0))));
+    return tmp_var_0;
+}
+
+php::Str php_threestrings(php::Str left, php::Str right) {
+    php::Str tmp_var_0;
+
+    tmp_var_0 = (php::concatStrings({&(left), &(get_str(4)), &(right)}));
+    return tmp_var_0;
+}
+
+php::Array php_packeddynamic(php::Int value) {
+    php::Array tmp_var_0;
+
+    tmp_var_0 = (php::Array{
+        php::Var(value),
+        php::Var(((value) + (1L))),
+        php::Var(((value) + (2L)))
+    });
+    return tmp_var_0;
+}

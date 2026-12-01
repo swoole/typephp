@@ -133,7 +133,8 @@ and OOM-kill counters remained zero.
 ## Further literal array optimization
 
 The integer min/max and property arithmetic changes were committed separately:
-Compiler `c628a577`, PHPX `863a57f`. The array changes remain uncommitted.
+Compiler `c628a577`, PHPX `863a57f`. The array changes were uncommitted when
+this experiment was recorded.
 The following experiment compares the preceding request-cache implementation
 against constant propagation on top of that implementation. It is a new run;
 its baseline timings must not be combined with the earlier run's percentages.

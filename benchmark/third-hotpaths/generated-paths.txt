@@ -1,0 +1,104 @@
+Baseline Compiler 6640ae9fa18d518a92d89467aed5916918ade0ce; generated -O2 C++ excerpts.
+Trailing spaces normalized.
+
+php::Int php_strictword(php::Str word) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::same(word, get_str(0))));
+    return tmp_var_0;
+}
+
+php::Int php_strictempty(php::Str word) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(!(php::same(word, php::empty_string))));
+    return tmp_var_0;
+}
+
+php::Int php_strictinteger(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::same(value, 7L)));
+    return tmp_var_0;
+}
+
+php::Int php_strictmixedword(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::same(value, get_str(0))));
+    return tmp_var_0;
+}
+
+php::Int php_propertycompare(php::Object object, php::Int limit) {
+    php::Int tmp_var_0 = 0;
+    php::Bool tmp_var_1 = 0;
+    php::Var tmp_var_2;
+    php::Bool tmp_var_3 = 0;
+    php::Int tmp_var_4 = 0;
+
+    tmp_var_0 = php::toInt(typephp_read_integer_property(object, get_persistent_prop(PersistentPropertyId{0}, get_str(1), get_str(2)), get_persistent_class(PersistentClassId{0}, get_str(2)), get_str(1), nullptr));
+    tmp_var_1 = php::toBool(((tmp_var_0) < (limit)));
+    tmp_var_4 = (php::toInt([&]() -> bool {
+        if (php::toBool(tmp_var_1)) {
+            tmp_var_2 = object.attr(get_persistent_prop(PersistentPropertyId{0}, get_str(1), get_str(2)), php::AttrMode::Get);
+            tmp_var_3 = php::toBool(!((tmp_var_2) == (0L)));
+            tmp_var_2.unset();
+            return php::toBool(tmp_var_3);
+        }
+        return false;
+    }()));
+    return tmp_var_4;
+}
+
+php::Int php_propertycomparecontrol(php::Object object, php::Int limit) {
+    php::Int tmp_var_0 = 0;
+    php::Bool tmp_var_1 = 0;
+    php::Int tmp_var_2 = 0;
+    php::Int tmp_var_3 = 0;
+
+    tmp_var_0 = php::toInt(object.attr(get_persistent_prop(PersistentPropertyId{0}, get_str(1), get_str(2)), php::AttrMode::Get));
+    tmp_var_1 = php::toBool(((tmp_var_0) < (limit)));
+    tmp_var_3 = (php::toInt([&]() -> bool {
+        if (php::toBool(tmp_var_1)) {
+            tmp_var_2 = php::toInt(object.attr(get_persistent_prop(PersistentPropertyId{0}, get_str(1), get_str(2)), php::AttrMode::Get));
+            return php::toBool(!((tmp_var_2) == (0L)));
+        }
+        return false;
+    }()));
+    return tmp_var_3;
+}
+
+php::Int php_arraytype(php::Array values, php::Int value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt((php::toBool(php::fn::is_array(values))) ? (value) : (0L)));
+    return tmp_var_0;
+}
+
+php::Str php_threestrings(php::Str left, php::Str right) {
+    php::Str tmp_var_0;
+
+    tmp_var_0 = (php::concat({left, get_str(4), right}));
+    return tmp_var_0;
+}
+
+php::Array php_packeddynamic(php::Int value) {
+    php::Array tmp_var_0;
+
+    tmp_var_0 = (php::Array{
+        php::Var(value),
+        php::Var(((value) + (1L))),
+        php::Var(((value) + (2L)))
+    });
+    return tmp_var_0;
+}
+
+php::Int php_offsetbyte(php::Str word, php::Int index) {
+    php::Var tmp_var_0;
+    php::Int tmp_var_1 = 0;
+
+    tmp_var_0 = word.offsetGet(((index) & (3L)));
+    tmp_var_1 = (php::toInt(php::call(get_persistent_func(PersistentFuncId{0}, get_str(5)), php::VarList{php::deindirect(tmp_var_0)})));
+    tmp_var_0.unset();
+    return tmp_var_1;
+}

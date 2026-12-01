@@ -14,7 +14,7 @@ final class NativeConditionTemporaryTest extends BaseTest
         $compiler->prepareFile($source);
         $code = file_get_contents($compiler->convertFile($source));
 
-        preg_match_all('/(tmp_var_\d+) = php::toBool\(php::same\(/', $code, $matches);
+        preg_match_all('/(tmp_var_\d+) = php::toBool\(php::sameInteger\(/', $code, $matches);
         // The standalone comparison and both short-circuit operands need
         // native bool snapshots so operand cleanup can finish before use.
         self::assertCount(3, $matches[1]);

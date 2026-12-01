@@ -124,7 +124,7 @@ trait BinaryOpTrait
 
         if (in_array($op, ['==', '!=', '<', '<=', '>', '>='], true)) {
             if (!$this->hasOnlyNativeScalarOperands($leftType, $rightType)) {
-                return $this->emitDynamicBinaryOp($leftExpr, $rightExpr, $op);
+                return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $right);
             }
             // PHP compares a bool with another scalar as two booleans. This
             // differs from arithmetic, where C++ promotes bool to an integer.
@@ -140,7 +140,7 @@ trait BinaryOpTrait
         $this->guardLiteralDivisionByZero($left, $right, $op);
 
         if ($this->hasDynamicScalarOperand($leftType, $rightType)) {
-            return $this->emitDynamicBinaryOp($leftExpr, $rightExpr, $op);
+            return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $right);
         }
 
         // C++ integer-only operators require integral operands even when a
@@ -337,6 +337,19 @@ trait BinaryOpTrait
         return $op === '**'
             ? '(' . $left . ').pow(' . $right . ')'
             : '((' . $left . ') ' . $op . ' (' . $right . '))';
+    }
+
+    private function emitDynamicNumericBinaryOp(string $left, string $right, string $op, NodeAbstract $rightNode): string
+    {
+        $storage = $this->getNativeScalarOperandType($rightNode, $right);
+        $comparison = in_array($op, ['<', '<=', '>', '>='], true);
+        if (($comparison && in_array($storage, [Type::INT, Type::FLOAT], true))
+            || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
+            // Keep the LHS value capture and original operand evaluation points.
+            // The existing PHPX overloads retain widening and dynamic coercion.
+            return '((php::Var(' . $left . ')) ' . $op . ' (' . $right . '))';
+        }
+        return $this->emitDynamicBinaryOp($left, $right, $op);
     }
 
     protected function emitNativeIntegerBinaryOp(string $left, string $right, string $op): string

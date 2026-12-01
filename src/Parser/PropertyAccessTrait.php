@@ -23,6 +23,35 @@ use TypePhp\Generator\Symbol;
 
 trait PropertyAccessTrait
 {
+    private function emitDeclaredScalarPropertyWrite(Expr $left, Expr $right, string $value, PropertyDef $property): ?string
+    {
+        if (!$left instanceof Expr\PropertyFetch || !$this->isVarExpr($left->var)
+            || !$this->isIdExpr($left->name) || !$this->isNativePropertyAccess($left)
+            || $this->getNativePropertyVar($left) !== null
+            || !in_array($property->type, [Type::BOOL, Type::FLOAT], true)
+            || $property->nullable || $property->isStatic() || $property->isReadonly()
+            || $property->getter !== null || $property->setter !== null || $property->virtual
+            || $this->shouldMaterializeOrderedOperand($right)) {
+            return null;
+        }
+        $storage = $this->getNativeScalarOperandType($right, $value);
+        if ($storage !== $property->type && !($property->type === Type::FLOAT && $storage === Type::INT)) {
+            return null;
+        }
+        $object = $this->parseIdentifier($left->var);
+        $class = $this->detectDeclaredClassOfExpr($left->var);
+        if ($class === '' || $this->isNativeObjectClass($class) || $this->usesTraitPropertyScope($object)
+            || $this->hasScopeGlobalVar($object) || $this->hasStaticVar($object)
+            || ($object !== 'this_' && $this->getRawVarType($object) !== Type::OBJECT)) {
+            return null;
+        }
+        $offset = $this->getPropertyIdentifier($left, $left->var, $left->name);
+        $value = $this->convertNativePropertyWriteExpr($property->type, $storage, $value);
+        $helper = $property->type === Type::BOOL ? 'typephp_write_bool_property' : 'typephp_write_float_property';
+        return $helper . '(' . $object . ', ' . $offset . ', ' . $this->getClassEntryPtr($class)
+            . ', ' . $this->getLexicalPropertyScope() . ', ' . $value . ')';
+    }
+
     /**
      * Resolve a direct TypePHP magic-property body only for an exact, simple
      * compiled class. The runtime helper still rechecks handlers, lazy state,

@@ -16,7 +16,12 @@ function main(): void {
     $division = $scientific / 3;
     var_dump($division, "1e2" / 3, ("1.5" * 2) + identityNumber(1));
     var_dump("5" + 2, 2 + "5", "1.5" - 1, "2" ** -1);
+    set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+        echo $message, "\n";
+        return true;
+    }, E_DEPRECATED);
     var_dump("1.5" % 2, "1.0" & 1, "2e0" << 1, "5" & "3");
+    restore_error_handler();
     var_dump("-9223372036854775808" % 3);
     var_dump(false < "0.0", "0.0" && true);
     try {
@@ -48,6 +53,7 @@ int(7)
 int(7)
 float(0.5)
 float(0.5)
+Implicit conversion from float-string "1.5" to int loses precision
 int(1)
 int(1)
 int(4)

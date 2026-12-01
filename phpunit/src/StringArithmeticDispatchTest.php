@@ -15,7 +15,7 @@ final class StringArithmeticDispatchTest extends \BaseTest
         $code = file_get_contents($compiler->convertFile($source));
         self::assertIsString($code);
         self::assertStringContainsString('php::Var result;', $code);
-        self::assertStringContainsString('((php::Var(value)) * (php::Var(factor)))', $code);
+        self::assertStringContainsString('((php::Var(value)) * (factor))', $code);
         self::assertMatchesRegularExpression('/php::Var\(get_str\(\d+\)\)\) \/ \(php::Var\(3L+\)\)/', $code);
         self::assertStringContainsString('php::Int php_nativeboolsum(php::Bool left, php::Bool right)', $code);
         self::assertStringContainsString('((left) + (right))', $code);

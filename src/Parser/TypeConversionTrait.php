@@ -323,6 +323,24 @@ trait TypeConversionTrait
             && !($type === Type::INT && $this->varIntTypes);
     }
 
+    /** Actual scalar storage after ordered operands have been materialized. */
+    protected function getNativeScalarOperandType(NodeAbstract $expr, string $value): ?string
+    {
+        if ($this->hasVar($value) && !$this->hasScopeGlobalVar($value) && !$this->hasStaticVar($value)) {
+            $type = $this->getRawVarType($value);
+            return in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true)
+                && $this->usesNativeScalarStorage($type) ? $type : null;
+        }
+        $type = match (true) {
+            $expr instanceof \PhpParser\Node\Scalar\Int_ => Type::INT,
+            $expr instanceof \PhpParser\Node\Scalar\Float_ => Type::FLOAT,
+            $this->isScalarBool($expr) => Type::BOOL,
+            default => null,
+        };
+        return $type !== null && $this->getNativeType($type) === $type
+            && $this->detectTypeOfExpr($expr) === $type ? $type : null;
+    }
+
     protected function convertExprFromType(string $type, string $expr, ?string $fromStorage = null): string
     {
         $type = Type::getReferencedType($type);

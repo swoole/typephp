@@ -824,7 +824,8 @@ trait AssignOpTrait
             $effectiveRightType = $rightExprType === Type::VAR && $this->getFixedPropertyTypeCheckHelper($propertyDef) !== null
                 ? $propertyDef->type
                 : $this->resolveNativePropertyRightStorageType($right, $rightExpr, $rightExprType);
-            return $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
+            $scalarWrite = $this->emitDeclaredScalarPropertyWrite($left, $right, $rightExpr, $propertyDef);
+            return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
         }
         $rawAssignedType = $this->getRawVarType($var);
         if (Type::isTypedRefType($rawAssignedType)

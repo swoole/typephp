@@ -22,6 +22,9 @@ machine instead of committing absolute timing expectations.
   literal strict comparisons, retaining benchmark-only C++ prototypes.
 - `fourth-hotpaths/` audits keyed scalar writes, single-level coalesce and
   presence checks, with frequency counts and benchmark-only prototypes.
+- `fifth-hotpaths/` records mixed numeric operations and bool/float property-store
+  optimizations, with source-frequency evidence, historical prototypes and paired
+  before/after/Zend measurements.
 
 Run the property benchmark from the repository root:
 

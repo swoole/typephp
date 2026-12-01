@@ -1,0 +1,115 @@
+BEFORE
+
+php::Int php_fifthstoreinteger(php::Object box, php::Int value) {
+    box.attr(get_persistent_prop(PersistentPropertyId{0}, get_str(0), get_str(1)), php::AttrMode::Update) = value;
+    return php::toInt(value);
+}
+
+php::Int php_fifthstorefloat(php::Object box, php::Float value) {
+    php::Int tmp_var_0 = 0;
+
+    box.attr(get_persistent_prop(PersistentPropertyId{1}, get_str(2), get_str(1)), php::AttrMode::Update) = value;
+    tmp_var_0 = (php::toInt(value));
+    return tmp_var_0;
+}
+
+php::Int php_fifthstoreboolean(php::Object box, php::Bool value) {
+    php::Int tmp_var_0 = 0;
+
+    box.attr(get_persistent_prop(PersistentPropertyId{2}, get_str(61), get_str(1)), php::AttrMode::Update) = value;
+    tmp_var_0 = (php::toInt(value));
+    return tmp_var_0;
+}
+
+php::Int php_fifthmixedadd(php::Var value, php::Int delta) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(((php::Var(value)) + (php::Var(delta)))));
+    return tmp_var_0;
+}
+
+php::Int php_fifthmixedless(php::Var value, php::Int limit) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::toBool(((php::Var(value)) < (php::Var(limit))))));
+    return tmp_var_0;
+}
+
+php::Int php_fiftharrayless(php::Array values, php::Int limit) {
+    php::Var tmp_var_0;
+    php::Int tmp_var_1 = 0;
+
+    tmp_var_0 = values.get(get_str(0));
+    tmp_var_1 = (php::toInt(php::toBool(((php::Var(tmp_var_0)) < (php::Var(limit))))));
+    tmp_var_0.unset();
+    return tmp_var_1;
+}
+
+php::Str php_fifthinterpolate(php::Str first, php::Str second, php::Str third) {
+    return php::concat({first, get_str(3), second, get_str(3), third});
+}
+
+php::Int php_fifthinstanceof(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::instanceOf(value, get_persistent_class(PersistentClassId{0}, get_str(1)))));
+    return tmp_var_0;
+}
+
+AFTER
+
+php::Int php_fifthstoreinteger(php::Object box, php::Int value) {
+    box.attr(get_persistent_prop(PersistentPropertyId{0}, get_str(0), get_str(1)), php::AttrMode::Update) = value;
+    return php::toInt(value);
+}
+
+php::Int php_fifthstorefloat(php::Object box, php::Float value) {
+    php::Int tmp_var_0 = 0;
+
+    typephp_write_float_property(box, get_persistent_prop(PersistentPropertyId{1}, get_str(2), get_str(1)), get_persistent_class(PersistentClassId{0}, get_str(1)), nullptr, value);
+    tmp_var_0 = (php::toInt(value));
+    return tmp_var_0;
+}
+
+php::Int php_fifthstoreboolean(php::Object box, php::Bool value) {
+    php::Int tmp_var_0 = 0;
+
+    typephp_write_bool_property(box, get_persistent_prop(PersistentPropertyId{2}, get_str(3), get_str(1)), get_persistent_class(PersistentClassId{0}, get_str(1)), nullptr, value);
+    tmp_var_0 = (php::toInt(value));
+    return tmp_var_0;
+}
+
+php::Int php_fifthmixedadd(php::Var value, php::Int delta) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(((php::Var(value)) + (delta))));
+    return tmp_var_0;
+}
+
+php::Int php_fifthmixedless(php::Var value, php::Int limit) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::toBool(((php::Var(value)) < (limit)))));
+    return tmp_var_0;
+}
+
+php::Int php_fiftharrayless(php::Array values, php::Int limit) {
+    php::Var tmp_var_0;
+    php::Int tmp_var_1 = 0;
+
+    tmp_var_0 = values.get(get_str(0));
+    tmp_var_1 = (php::toInt(php::toBool(((php::Var(tmp_var_0)) < (limit)))));
+    tmp_var_0.unset();
+    return tmp_var_1;
+}
+
+php::Str php_fifthinterpolate(php::Str first, php::Str second, php::Str third) {
+    return php::concat({first, get_str(4), second, get_str(4), third});
+}
+
+php::Int php_fifthinstanceof(php::Var value) {
+    php::Int tmp_var_0 = 0;
+
+    tmp_var_0 = (php::toInt(php::instanceOf(value, get_persistent_class(PersistentClassId{0}, get_str(1)))));
+    return tmp_var_0;
+}

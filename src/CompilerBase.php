@@ -5354,6 +5354,11 @@ abstract class CompilerBase implements PropertyAccessContext
             }
         }
         if ($op === self::OP_ISSET
+            && ($directPresence = $this->parseDirectArrayPresence($node, $getValue)) !== null
+        ) {
+            return $directPresence;
+        }
+        if ($op === self::OP_ISSET
             && $node instanceof Expr\ArrayDimFetch
             && $node->dim !== null
             && $node->var instanceof Expr\StaticPropertyFetch

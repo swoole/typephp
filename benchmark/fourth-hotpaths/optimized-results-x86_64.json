@@ -1,0 +1,377 @@
+{
+  "environment": {
+    "date": "2026-12-01",
+    "php": {
+      "version": "8.5.1",
+      "debug": false,
+      "zts": false,
+      "sdk": "/opt/php-8.5-nts",
+      "binary_sha256": "bc4d48d07f97fc04f2c293d5700091ba44a76147aa97513f553499edfbcd07ad",
+      "library_sha256": "eac84c5db3d0a1c8260a3a6214e28d793f9e8dbfde97355c65734a887df50d4f"
+    },
+    "machine": {
+      "cpu": "Intel Core i7-8700K @ 3.70GHz",
+      "architecture": "x86_64",
+      "kernel": "Linux 6.8.0-149-generic",
+      "affinity_logical_cpu": 2,
+      "shared_host": true
+    },
+    "generated_cxx": {
+      "compiler": "g++ (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0",
+      "flags": "-O2 -Wall -std=c++17",
+      "lto": false
+    },
+    "baseline_compiler_commit": "4fa2673fd9aedd8386a6a59ef9d16bfede41e1f6",
+    "candidate_base_compiler_commit": "ac9649b1a5e93f1599f2a6401af17a7477f8a19e",
+    "candidate": "Uncommitted production Compiler/PHPX changes; no benchmark C++ substitutions.",
+    "compiler_source_sha256": {
+      "src/CompilerBase.php": "ace115452e641d06f5e23da8e1303e2f2d8de93ae3450f5f160c001f44a96385",
+      "src/Parser/ArrayExpressionTrait.php": "e0c6159098177c539c5af3ee92fb549169e77a92e36c0f34b0728ec2aa4f20af",
+      "src/Parser/AssignOpTrait.php": "4e72f03586547587436cac2f004dddbed07293d17ed1efb67b38d10775384399",
+      "src/Parser/SelectionExpressionTrait.php": "925a57328cdec319efd6711822df4c2a377bf57b3f8a67c0fdb6605d36cfc810"
+    },
+    "phpx": {
+      "baseline_commit": "32123669ce015d18a907b4856b8be41be1477998",
+      "baseline_library_sha256": "8e742450430b4e8b38968ec6e291696a96d79a384991d322a07d8d98301bccd7",
+      "candidate_library_sha256": "c609de0f771ff3547c814e18ebfa98a01bc6d3e9f5de67010ee284dddae24e8e",
+      "candidate_source_sha256": {
+        "include/phpx.h": "ce555d6fac5f66084a5c6264b60cfd4a52b40c3f1c2dc81c2274eceee79d8c8a",
+        "src/core/array.cc": "6e2f7bfb2a801a07f21823f833f2524b80a09b8287c8fdfee5eec1e161cc4846"
+      },
+      "mode": "Release",
+      "cxx_flags": "-O3 -DNDEBUG -fPIC -std=gnu++17",
+      "share_runtime": false
+    },
+    "binary_sha256": {
+      "before": "0f0c80b763e4536b93ddf2e18be4251adac094a27bc234677dc7c51a86c3a854",
+      "after": "98151a32f8d76dc5e4bc93cadf930ac9dbf522831bd1053e72d1d4634042621f",
+      "edge_before": "df1df55f0a997becb9d9328d2db28e4b7fe9671798526018a44ed1aa8b9df2d6",
+      "edge_after": "fa2ec96cd129418dca2d93800bcc7539da9ada137de7299ee1138e5a59b89c2b"
+    },
+    "benchmark_source_sha256": {
+      "benchmark.php": "37d7752abcfe398474be4fc9b88bf4d72d28519dfc4bc831dc841c102b3071ce",
+      "run.php": "6dafaf6fb05acc96c076ba0f91e2d775ff2170419d1796c426ba4c057bfa84e2",
+      "write-edge.php": "b7c3f9285f8968ed000dc44d928646779819a6e7f5846d3c6f60c9f908118b79",
+      "write-edge.yml": "d7c6564ae6d81224631ba7f2709c74ff8c1d1e5002331b321d48ec7caada2e05",
+      "run-write-edge.php": "80209408438399f80490fd9d1d6e937ca38bc7134cb2c4e647d801404d1f75f9",
+      "measure-production.sh": "af540341009fcd03692c33536b8c54ee25b6e3db2ec1e8b27f1a9f5d6829b4aa"
+    },
+    "generated_source_sha256": {
+      "after": "6496511fa94f462e12395b74dc4580b6999aea0aff5cee73f71728a43406ddbb",
+      "edge_before": "6e2c8bc760c56f380578cd54b403cb0d5f3467cb9ca3b8fa16d1b2ff5ab0ea08",
+      "edge_after": "606ead3627baa0c4386bda87aa29d0c2efe96326aeeffd6a8a2ced9295b46917"
+    },
+    "runtime_loader_evidence": {
+      "before": "\tlinux-vdso.so.1 (0x00007fff32ff6000)\n\tlibphpx.so => /tmp/typephp-hotpaths-20261130/fourth-opt/before-phpx/lib/libphpx.so (0x00007e50f98bf000)\n\tlibphp.so => /opt/php-8.5-nts/lib/libphp.so (0x00007e50f8000000)\n\tlibstdc++.so.6 => /opt/typephp-nts-runtime-libs/libstdc++.so.6 (0x00007e50f7dd4000)\n\tlibgcc_s.so.1 => /opt/typephp-nts-runtime-libs/libgcc_s.so.1 (0x00007e50f989f000)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007e50f7bab000)\n\tlibgmp.so.10 => /opt/typephp-nts-runtime-libs/libgmp.so.10 (0x00007e50f9819000)\n\tlibmpfr.so.6 => /opt/typephp-nts-runtime-libs/libmpfr.so.6 (0x00007e50f78fc000)\n\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007e50f7815000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007e50f99ac000)\n\tlibxml2.so.2 => /opt/typephp-nts-runtime-libs/libxml2.so.2 (0x00007e50f7633000)\n\tlibssl.so.3 => /opt/typephp-nts-runtime-libs/libssl.so.3 (0x00007e50f758e000)\n\tlibcrypto.so.3 => /opt/typephp-nts-runtime-libs/libcrypto.so.3 (0x00007e50f714a000)\n\tlibsqlite3.so.0 => /opt/typephp-nts-runtime-libs/libsqlite3.so.0 (0x00007e50f6ffd000)\n\tlibz.so.1 => /opt/typephp-nts-runtime-libs/libz.so.1 (0x00007e50f97fb000)\n\tlibcurl.so.4 => /opt/typephp-nts-runtime-libs/libcurl.so.4 (0x00007e50f6f56000)\n\tlibpng16.so.16 => /opt/typephp-nts-runtime-libs/libpng16.so.16 (0x00007e50f97c0000)\n\tlibwebp.so.7 => /opt/typephp-nts-runtime-libs/libwebp.so.7 (0x00007e50f6ee9000)\n\tlibjpeg.so.8 => /opt/typephp-nts-runtime-libs/libjpeg.so.8 (0x00007e50f6e68000)\n\tlibonig.so.5 => /opt/typephp-nts-runtime-libs/libonig.so.5 (0x00007e50f6dd5000)\n\tlibxslt.so.1 => /opt/typephp-nts-runtime-libs/libxslt.so.1 (0x00007e50f6d92000)\n\tlibexslt.so.0 => /opt/typephp-nts-runtime-libs/libexslt.so.0 (0x00007e50f6d79000)\n\tlibicuuc.so.70 => /opt/typephp-nts-runtime-libs/libicuuc.so.70 (0x00007e50f6b7e000)\n\tliblzma.so.5 => /opt/typephp-nts-runtime-libs/liblzma.so.5 (0x00007e50f6b53000)\n\tlibnghttp2.so.14 => /opt/typephp-nts-runtime-libs/libnghttp2.so.14 (0x00007e50f6b29000)\n\tlibidn2.so.0 => /opt/typephp-nts-runtime-libs/libidn2.so.0 (0x00007e50f6b08000)\n\tlibrtmp.so.1 => /opt/typephp-nts-runtime-libs/librtmp.so.1 (0x00007e50f6ae9000)\n\tlibssh.so.4 => /opt/typephp-nts-runtime-libs/libssh.so.4 (0x00007e50f6a7b000)\n\tlibpsl.so.5 => /opt/typephp-nts-runtime-libs/libpsl.so.5 (0x00007e50f6a67000)\n\tlibgssapi_krb5.so.2 => /opt/typephp-nts-runtime-libs/libgssapi_krb5.so.2 (0x00007e50f6a13000)\n\tlibldap-2.5.so.0 => /opt/typephp-nts-runtime-libs/libldap-2.5.so.0 (0x00007e50f69b3000)\n\tliblber-2.5.so.0 => /opt/typephp-nts-runtime-libs/liblber-2.5.so.0 (0x00007e50f69a2000)\n\tlibzstd.so.1 => /opt/typephp-nts-runtime-libs/libzstd.so.1 (0x00007e50f68d3000)\n\tlibbrotlidec.so.1 => /opt/typephp-nts-runtime-libs/libbrotlidec.so.1 (0x00007e50f97ac000)\n\tlibgcrypt.so.20 => /opt/typephp-nts-runtime-libs/libgcrypt.so.20 (0x00007e50f6793000)\n\tlibicudata.so.70 => /opt/typephp-nts-runtime-libs/libicudata.so.70 (0x00007e50f4b73000)\n\tlibunistring.so.2 => /opt/typephp-nts-runtime-libs/libunistring.so.2 (0x00007e50f49c9000)\n\tlibgnutls.so.30 => /opt/typephp-nts-runtime-libs/libgnutls.so.30 (0x00007e50f47dc000)\n\tlibhogweed.so.6 => /opt/typephp-nts-runtime-libs/libhogweed.so.6 (0x00007e50f4794000)\n\tlibnettle.so.8 => /opt/typephp-nts-runtime-libs/libnettle.so.8 (0x00007e50f474e000)\n\tlibkrb5.so.3 => /opt/typephp-nts-runtime-libs/libkrb5.so.3 (0x00007e50f4681000)\n\tlibk5crypto.so.3 => /opt/typephp-nts-runtime-libs/libk5crypto.so.3 (0x00007e50f4652000)\n\tlibcom_err.so.2 => /opt/typephp-nts-runtime-libs/libcom_err.so.2 (0x00007e50f464c000)\n\tlibkrb5support.so.0 => /opt/typephp-nts-runtime-libs/libkrb5support.so.0 (0x00007e50f463e000)\n\tlibsasl2.so.2 => /opt/typephp-nts-runtime-libs/libsasl2.so.2 (0x00007e50f4623000)\n\tlibbrotlicommon.so.1 => /opt/typephp-nts-runtime-libs/libbrotlicommon.so.1 (0x00007e50f4600000)\n\tlibgpg-error.so.0 => /opt/typephp-nts-runtime-libs/libgpg-error.so.0 (0x00007e50f45d8000)\n\tlibp11-kit.so.0 => /opt/typephp-nts-runtime-libs/libp11-kit.so.0 (0x00007e50f449d000)\n\tlibtasn1.so.6 => /opt/typephp-nts-runtime-libs/libtasn1.so.6 (0x00007e50f4485000)\n\tlibkeyutils.so.1 => /opt/typephp-nts-runtime-libs/libkeyutils.so.1 (0x00007e50f447e000)\n\tlibresolv.so.2 => /opt/typephp-nts-runtime-libs/libresolv.so.2 (0x00007e50f446b000)\n\tlibffi.so.8 => /opt/typephp-nts-runtime-libs/libffi.so.8 (0x00007e50f445c000)\n",
+      "after": "\tlinux-vdso.so.1 (0x00007ffd69eb8000)\n\tlibphpx.so => /tmp/typephp-hotpaths-20261130/phpx85nts/lib/libphpx.so (0x00007b9b1a99d000)\n\tlibphp.so => /opt/php-8.5-nts/lib/libphp.so (0x00007b9b19000000)\n\tlibstdc++.so.6 => /opt/typephp-nts-runtime-libs/libstdc++.so.6 (0x00007b9b18dd4000)\n\tlibgcc_s.so.1 => /opt/typephp-nts-runtime-libs/libgcc_s.so.1 (0x00007b9b1a97d000)\n\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6 (0x00007b9b18bab000)\n\tlibgmp.so.10 => /opt/typephp-nts-runtime-libs/libgmp.so.10 (0x00007b9b1a8f7000)\n\tlibmpfr.so.6 => /opt/typephp-nts-runtime-libs/libmpfr.so.6 (0x00007b9b188fc000)\n\tlibm.so.6 => /lib/x86_64-linux-gnu/libm.so.6 (0x00007b9b1a810000)\n\t/lib64/ld-linux-x86-64.so.2 (0x00007b9b1aa8b000)\n\tlibxml2.so.2 => /opt/typephp-nts-runtime-libs/libxml2.so.2 (0x00007b9b1871a000)\n\tlibssl.so.3 => /opt/typephp-nts-runtime-libs/libssl.so.3 (0x00007b9b18675000)\n\tlibcrypto.so.3 => /opt/typephp-nts-runtime-libs/libcrypto.so.3 (0x00007b9b18231000)\n\tlibsqlite3.so.0 => /opt/typephp-nts-runtime-libs/libsqlite3.so.0 (0x00007b9b180e4000)\n\tlibz.so.1 => /opt/typephp-nts-runtime-libs/libz.so.1 (0x00007b9b1a7f2000)\n\tlibcurl.so.4 => /opt/typephp-nts-runtime-libs/libcurl.so.4 (0x00007b9b1803d000)\n\tlibpng16.so.16 => /opt/typephp-nts-runtime-libs/libpng16.so.16 (0x00007b9b1a7b7000)\n\tlibwebp.so.7 => /opt/typephp-nts-runtime-libs/libwebp.so.7 (0x00007b9b17fd0000)\n\tlibjpeg.so.8 => /opt/typephp-nts-runtime-libs/libjpeg.so.8 (0x00007b9b17f4f000)\n\tlibonig.so.5 => /opt/typephp-nts-runtime-libs/libonig.so.5 (0x00007b9b17ebc000)\n\tlibxslt.so.1 => /opt/typephp-nts-runtime-libs/libxslt.so.1 (0x00007b9b17e79000)\n\tlibexslt.so.0 => /opt/typephp-nts-runtime-libs/libexslt.so.0 (0x00007b9b17e60000)\n\tlibicuuc.so.70 => /opt/typephp-nts-runtime-libs/libicuuc.so.70 (0x00007b9b17c65000)\n\tliblzma.so.5 => /opt/typephp-nts-runtime-libs/liblzma.so.5 (0x00007b9b17c3a000)\n\tlibnghttp2.so.14 => /opt/typephp-nts-runtime-libs/libnghttp2.so.14 (0x00007b9b17c10000)\n\tlibidn2.so.0 => /opt/typephp-nts-runtime-libs/libidn2.so.0 (0x00007b9b17bef000)\n\tlibrtmp.so.1 => /opt/typephp-nts-runtime-libs/librtmp.so.1 (0x00007b9b17bd0000)\n\tlibssh.so.4 => /opt/typephp-nts-runtime-libs/libssh.so.4 (0x00007b9b17b62000)\n\tlibpsl.so.5 => /opt/typephp-nts-runtime-libs/libpsl.so.5 (0x00007b9b17b4e000)\n\tlibgssapi_krb5.so.2 => /opt/typephp-nts-runtime-libs/libgssapi_krb5.so.2 (0x00007b9b17afa000)\n\tlibldap-2.5.so.0 => /opt/typephp-nts-runtime-libs/libldap-2.5.so.0 (0x00007b9b17a9a000)\n\tliblber-2.5.so.0 => /opt/typephp-nts-runtime-libs/liblber-2.5.so.0 (0x00007b9b17a89000)\n\tlibzstd.so.1 => /opt/typephp-nts-runtime-libs/libzstd.so.1 (0x00007b9b179ba000)\n\tlibbrotlidec.so.1 => /opt/typephp-nts-runtime-libs/libbrotlidec.so.1 (0x00007b9b179ac000)\n\tlibgcrypt.so.20 => /opt/typephp-nts-runtime-libs/libgcrypt.so.20 (0x00007b9b1786c000)\n\tlibicudata.so.70 => /opt/typephp-nts-runtime-libs/libicudata.so.70 (0x00007b9b15c4e000)\n\tlibunistring.so.2 => /opt/typephp-nts-runtime-libs/libunistring.so.2 (0x00007b9b15aa4000)\n\tlibgnutls.so.30 => /opt/typephp-nts-runtime-libs/libgnutls.so.30 (0x00007b9b158b7000)\n\tlibhogweed.so.6 => /opt/typephp-nts-runtime-libs/libhogweed.so.6 (0x00007b9b1586f000)\n\tlibnettle.so.8 => /opt/typephp-nts-runtime-libs/libnettle.so.8 (0x00007b9b15829000)\n\tlibkrb5.so.3 => /opt/typephp-nts-runtime-libs/libkrb5.so.3 (0x00007b9b1575e000)\n\tlibk5crypto.so.3 => /opt/typephp-nts-runtime-libs/libk5crypto.so.3 (0x00007b9b1572f000)\n\tlibcom_err.so.2 => /opt/typephp-nts-runtime-libs/libcom_err.so.2 (0x00007b9b15729000)\n\tlibkrb5support.so.0 => /opt/typephp-nts-runtime-libs/libkrb5support.so.0 (0x00007b9b1571b000)\n\tlibsasl2.so.2 => /opt/typephp-nts-runtime-libs/libsasl2.so.2 (0x00007b9b15700000)\n\tlibbrotlicommon.so.1 => /opt/typephp-nts-runtime-libs/libbrotlicommon.so.1 (0x00007b9b156dd000)\n\tlibgpg-error.so.0 => /opt/typephp-nts-runtime-libs/libgpg-error.so.0 (0x00007b9b156b5000)\n\tlibp11-kit.so.0 => /opt/typephp-nts-runtime-libs/libp11-kit.so.0 (0x00007b9b1557a000)\n\tlibtasn1.so.6 => /opt/typephp-nts-runtime-libs/libtasn1.so.6 (0x00007b9b15562000)\n\tlibkeyutils.so.1 => /opt/typephp-nts-runtime-libs/libkeyutils.so.1 (0x00007b9b1555b000)\n\tlibresolv.so.2 => /opt/typephp-nts-runtime-libs/libresolv.so.2 (0x00007b9b15548000)\n\tlibffi.so.8 => /opt/typephp-nts-runtime-libs/libffi.so.8 (0x00007b9b15539000)\n"
+    },
+    "edge_baseline": "Prior versions of exactly the four changed Compiler files were loaded from ac9649b1; other production compiler sources unchanged. Generated baseline has no new assignment API calls. Both versions built with identical O2 flags and current header declarations; the baseline runs with the saved old library.",
+    "measurement": {
+      "iterations": 1000000,
+      "warmup_iterations": 1000,
+      "discarded_rounds": [
+        0
+      ],
+      "measured_rounds": 9,
+      "main_samples": 330,
+      "new_key_samples": 60,
+      "metric": "Process CPU time, startup excluded; wall time retained.",
+      "order_cycle": [
+        [
+          "before",
+          "after",
+          "zend"
+        ],
+        [
+          "after",
+          "zend",
+          "before"
+        ],
+        [
+          "zend",
+          "before",
+          "after"
+        ]
+      ],
+      "zend_options": [
+        "-n",
+        "-d",
+        "opcache.enable_cli=1",
+        "-d",
+        "opcache.jit_buffer_size=0",
+        "-d",
+        "opcache.file_update_protection=0"
+      ]
+    },
+    "container": {
+      "memory_max_bytes": 4294967296,
+      "additional_swap_max_bytes": 0,
+      "build_jobs": 1,
+      "cpu_quota": "100000/100000",
+      "memory_peak_bytes": 2195333120,
+      "oom_events": 0,
+      "oom_kill_events": 0
+    },
+    "validation": {
+      "native_phpt_passed": 103,
+      "phpx_native_tests_passed": 11,
+      "new_phpx_native_tests": 6,
+      "new_phpt_zend_output_oracles_passed": 3,
+      "php84_frontend_tests": 136,
+      "php84_frontend_assertions": 330,
+      "php84_array_cc_syntax_passed": true,
+      "compiler_bootstrap_translation_units": 195,
+      "bootstrap_signatures_passed": true,
+      "php85_core_full_run_tests": 3701,
+      "php85_core_full_run_assertions": 11829,
+      "php85_core_full_run_failures": 1,
+      "php85_core_failure": "Only obsolete HotPathCodegenTest item() assertion; updated to assignInteger(). No production changes after this full run.",
+      "corrected_tests_passed": 8,
+      "corrected_test_assertions": 52,
+      "php85_existing_warnings": 69,
+      "php85_existing_deprecations": 40,
+      "php85_skipped": 8,
+      "expanded_presence_fallback_phpt_passed": true,
+      "expanded_presence_covers": [
+        "lazy unpack/named argument preludes",
+        "mixed reference writeback epilogues"
+      ]
+    },
+    "raw_sample_sha256": {
+      "optimized-samples.tsv": "a1415dec8734b62f9ab1e62fdcd717d470edd443a185fe596e058a6e4b4b44c7",
+      "optimized-write-samples.tsv": "61b67264cea044e71ba047b58a72ecf7cebf1e74e09bf13fe2878293f1de3340"
+    },
+    "limitations": [
+      "Warm microbenchmarks on a shared host; no whole-application speedup or cold request measurement.",
+      "Positive Zend percentage means more CPU time, not a throughput percentage.",
+      "Selection requires actual native Array/Int/String storage and side-effect-free variable/literal operands. Complex keys/RHS, mixed storage, globals/statics, typed-array contracts and widening retain existing paths.",
+      "Coalesce result sharing applies to Variant selections; the fetched value still owns a snapshot and fallback remains lazy.",
+      "Unchanged controls vary too; all 13 cases are retained and control changes are not attributed to the target helpers.",
+      "Old prototype data is a separate measurement batch and is not used to calculate production improvements.",
+      "Standalone native tests run through a Zend function frame, matching the SDK test harness; initial bare-embed and intermediate failed logs are retained. They are not counted as passes."
+    ]
+  },
+  "cases": {
+    "coalesce_string": {
+      "median_cpu_ns": {
+        "before": 62550000,
+        "after": 50840000,
+        "zend": 29028000
+      },
+      "median_wall_ns": {
+        "before": 63310638,
+        "after": 50848647,
+        "zend": 29022834
+      },
+      "checksum": 6250000,
+      "cpu_time_reduction_percent": 18.721023,
+      "before_cpu_time_vs_zend_percent": 115.481604,
+      "after_cpu_time_vs_zend_percent": 75.141243,
+      "paired_improvements": 8
+    },
+    "coalesce_integer": {
+      "median_cpu_ns": {
+        "before": 60108000,
+        "after": 48599000,
+        "zend": 29174000
+      },
+      "median_wall_ns": {
+        "before": 60098840,
+        "after": 50635830,
+        "zend": 29266708
+      },
+      "checksum": 6250000,
+      "cpu_time_reduction_percent": 19.147202,
+      "before_cpu_time_vs_zend_percent": 106.032769,
+      "after_cpu_time_vs_zend_percent": 66.583259,
+      "paired_improvements": 8
+    },
+    "isset_string": {
+      "median_cpu_ns": {
+        "before": 50714000,
+        "after": 36016000,
+        "zend": 27821000
+      },
+      "median_wall_ns": {
+        "before": 50704231,
+        "after": 36750560,
+        "zend": 27795141
+      },
+      "checksum": 500000,
+      "cpu_time_reduction_percent": 28.982135,
+      "before_cpu_time_vs_zend_percent": 82.286762,
+      "after_cpu_time_vs_zend_percent": 29.456166,
+      "paired_improvements": 8
+    },
+    "key_exists_string": {
+      "median_cpu_ns": {
+        "before": 40865000,
+        "after": 41243000,
+        "zend": 33433000
+      },
+      "median_wall_ns": {
+        "before": 40854501,
+        "after": 41989309,
+        "zend": 33516517
+      },
+      "checksum": 750000,
+      "cpu_time_reduction_percent": -0.924997,
+      "before_cpu_time_vs_zend_percent": 22.229534,
+      "after_cpu_time_vs_zend_percent": 23.360153,
+      "paired_improvements": 4
+    },
+    "associative_three": {
+      "median_cpu_ns": {
+        "before": 98464000,
+        "after": 98341000,
+        "zend": 69302000
+      },
+      "median_wall_ns": {
+        "before": 99417473,
+        "after": 99191274,
+        "zend": 71413438
+      },
+      "checksum": 8500000,
+      "cpu_time_reduction_percent": 0.124919,
+      "before_cpu_time_vs_zend_percent": 42.079594,
+      "after_cpu_time_vs_zend_percent": 41.90211,
+      "paired_improvements": 6
+    },
+    "associative_eight": {
+      "median_cpu_ns": {
+        "before": 181511000,
+        "after": 177969000,
+        "zend": 118595000
+      },
+      "median_wall_ns": {
+        "before": 183292369,
+        "after": 179832798,
+        "zend": 119341382
+      },
+      "checksum": 14500000,
+      "cpu_time_reduction_percent": 1.951397,
+      "before_cpu_time_vs_zend_percent": 53.05114,
+      "after_cpu_time_vs_zend_percent": 50.064505,
+      "paired_improvements": 8
+    },
+    "append_sixteen": {
+      "median_cpu_ns": {
+        "before": 212301000,
+        "after": 192549000,
+        "zend": 219199000
+      },
+      "median_wall_ns": {
+        "before": 213076779,
+        "after": 195323714,
+        "zend": 219221826
+      },
+      "checksum": 7500000,
+      "cpu_time_reduction_percent": 9.303772,
+      "before_cpu_time_vs_zend_percent": -3.146912,
+      "after_cpu_time_vs_zend_percent": -12.157902,
+      "paired_improvements": 6
+    },
+    "fill_sixteen_control": {
+      "median_cpu_ns": {
+        "before": 112483000,
+        "after": 105719000,
+        "zend": 72863000
+      },
+      "median_wall_ns": {
+        "before": 113356423,
+        "after": 105825549,
+        "zend": 72853195
+      },
+      "checksum": 7500000,
+      "cpu_time_reduction_percent": 6.013353,
+      "before_cpu_time_vs_zend_percent": 54.376021,
+      "after_cpu_time_vs_zend_percent": 45.092845,
+      "paired_improvements": 4
+    },
+    "overwrite_string": {
+      "median_cpu_ns": {
+        "before": 288210000,
+        "after": 229627000,
+        "zend": 258963000
+      },
+      "median_wall_ns": {
+        "before": 291768706,
+        "after": 231432165,
+        "zend": 260859813
+      },
+      "checksum": 15000000,
+      "cpu_time_reduction_percent": 20.326498,
+      "before_cpu_time_vs_zend_percent": 11.293891,
+      "after_cpu_time_vs_zend_percent": -11.328259,
+      "paired_improvements": 9
+    },
+    "overwrite_integer": {
+      "median_cpu_ns": {
+        "before": 248189000,
+        "after": 146345000,
+        "zend": 212453000
+      },
+      "median_wall_ns": {
+        "before": 248216085,
+        "after": 146345045,
+        "zend": 214023017
+      },
+      "checksum": 15000000,
+      "cpu_time_reduction_percent": 41.034857,
+      "before_cpu_time_vs_zend_percent": 16.820662,
+      "after_cpu_time_vs_zend_percent": -31.116529,
+      "paired_improvements": 9
+    },
+    "scalar_control": {
+      "median_cpu_ns": {
+        "before": 733000,
+        "after": 741000,
+        "zend": 17774000
+      },
+      "median_wall_ns": {
+        "before": 799211,
+        "after": 797155,
+        "zend": 17857634
+      },
+      "checksum": 8500000,
+      "cpu_time_reduction_percent": -1.091405,
+      "before_cpu_time_vs_zend_percent": -95.875999,
+      "after_cpu_time_vs_zend_percent": -95.830989,
+      "paired_improvements": 3
+    },
+    "insert_integer": {
+      "median_cpu_ns": {
+        "before": 339354000,
+        "after": 236693000,
+        "zend": 306314000
+      },
+      "median_wall_ns": {
+        "before": 341984344,
+        "after": 239233860,
+        "zend": 307123032
+      },
+      "checksum": 7500000,
+      "cpu_time_reduction_percent": 30.25189,
+      "before_cpu_time_vs_zend_percent": 10.786317,
+      "after_cpu_time_vs_zend_percent": -22.728638,
+      "paired_improvements": 8
+    },
+    "insert_string": {
+      "median_cpu_ns": {
+        "before": 115977000,
+        "after": 88905000,
+        "zend": 96284000
+      },
+      "median_wall_ns": {
+        "before": 117452724,
+        "after": 88997455,
+        "zend": 97058640
+      },
+      "checksum": 7500000,
+      "cpu_time_reduction_percent": 23.342559,
+      "before_cpu_time_vs_zend_percent": 20.453035,
+      "after_cpu_time_vs_zend_percent": -7.663786,
+      "paired_improvements": 9
+    }
+  }
+}

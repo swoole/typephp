@@ -18,6 +18,49 @@ trait ArrayExpressionTrait
 {
     private bool $loweringLiteralArrayTemplate = false;
 
+    /** Fixed C++ storage for side-effect-free operands of direct array APIs. */
+    protected function getDirectArrayOperandType(NodeAbstract $expr, string $value): ?string
+    {
+        if ($expr instanceof Node\Scalar\String_) {
+            return Type::STR;
+        }
+        if ($expr instanceof Node\Scalar\Int_) {
+            return $this->usesNativeScalarStorage(Type::INT) && $this->detectTypeOfExpr($expr) === Type::INT
+                ? Type::INT : null;
+        }
+        if (!$this->isVarExpr($expr) || !$this->hasVar($value)
+            || $this->hasScopeGlobalVar($value) || $this->hasStaticVar($value)) {
+            return null;
+        }
+        $type = $this->getRawVarType($value);
+        return in_array($type, [Type::ARRAY, Type::STR], true)
+            || ($type === Type::INT && $this->usesNativeScalarStorage($type)) ? $type : null;
+    }
+
+    protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
+    {
+        if (!$expr instanceof Expr\ArrayDimFetch || $expr->dim === null
+            || !$this->isVarExpr($expr->var)
+            || !($this->isVarExpr($expr->dim) || $expr->dim instanceof Node\Scalar\Int_
+                || $expr->dim instanceof Node\Scalar\String_)
+            || $this->getTypedArrayAccessDefinition($expr) !== null) {
+            return null;
+        }
+        $array = $this->parseIdentifier($expr->var);
+        if ($this->getDirectArrayOperandType($expr->var, $array) !== Type::ARRAY) {
+            return null;
+        }
+        $key = $this->parseIdentifier($expr->dim);
+        if (!in_array($this->getDirectArrayOperandType($expr->dim, $key), [Type::INT, Type::STR], true)) {
+            return null;
+        }
+        if ($getValue) {
+            $result ??= $this->addTmpVar(Type::VAR);
+            $expr->setAttribute('chainOpResult', $result);
+        }
+        return $array . '.issetValue(' . $key . ($getValue ? ', ' . $result : '') . ')';
+    }
+
     protected function prepareLiteralArrayShapes(NodeAbstract|array|null $body): void
     {
         $analyzer = new \TypePhp\Analysis\LiteralArrayAnalyzer();

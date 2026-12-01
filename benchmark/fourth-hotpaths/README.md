@@ -2,8 +2,9 @@
 
 The preceding production optimizations are committed as Compiler `4fa2673f`
 and PHPX `3212366`. This round adds audit workloads and generated-C++ prototypes
-to select the next work. Production Compiler and PHPX sources stay at those
-commits. Previously frozen membership, foreach, nested reads and native
+to select the next work. Production Compiler and PHPX sources stayed at those
+commits during the audit. The subsequent implementation is recorded below.
+Previously frozen membership, foreach, nested reads and native
 result-storage work remains outside this round.
 
 Recommended order: existing array-bucket integer writes, single-level array
@@ -213,3 +214,120 @@ Raw runs: [screen-samples.tsv](screen-samples.tsv),
 [presence-only-samples.tsv](presence-only-samples.tsv),
 [fused-200k-samples.tsv](fused-200k-samples.tsv),
 [prototype-samples.tsv](prototype-samples.tsv).
+
+## Production implementation and measurements (2026-12-01)
+
+The audit was committed as Compiler `ac9649b1`. The three optimizations are now
+implemented in the Compiler/PHPX working trees. These measurements use the
+actual PHPX library implementation, without benchmark C++ substitutions.
+
+- PHPX `Array::assignInteger()` lives in `src/core/array.cc`. It performs COW,
+  finds or creates an integer/string key, and uses Zend's assignment primitive
+  to update the slot. Typed reference checks follow the executing function's
+  strict policy. The replacement is installed before old-value destruction,
+  so destructors can reenter PHP without invalidating an unfinished write.
+- PHPX `Array::issetValue()` has native Int/String key overloads, with optional
+  owned result capture. It rejects null/undefined. Presence is computed before
+  releasing an old result that could mutate the source during destruction;
+  value capture copies the source before releasing the destination's old value.
+  The name avoids the system headers' `isset` macro.
+- The Compiler selects these methods from actual C++ storage for side-effect-free
+  variable/literal operands. Integer writes currently cover unused assignment
+  results with native Int RHS. Mixed, computed, reference-wrapper, global/static,
+  typed-array contract and widened-integer paths retain their established lowering
+  when native storage cannot be proved. Existing key/RHS value captures and
+  evaluation points remain intact.
+- A Variant-valued direct-array `??` uses its result as the fetched snapshot,
+  removing the second selection assignment. Its fallback and captured pre/post
+  statements remain inside the missing/null branch. Other selection types and
+  complex chains retain their existing lowering.
+
+The main benchmark source is unchanged from the audit. Baseline executable is
+Compiler `4fa2673f` with PHPX `3212366`; the candidate is `ac9649b1` plus the
+uncommitted implementation. The before executable loads its saved old PHPX
+library; the after executable loads the new library. Loader paths, executable
+and library hashes and source fingerprints are recorded in
+[optimized-results-x86_64.json](optimized-results-x86_64.json).
+
+New-key insertion was also measured in [write-edge.php](write-edge.php): sixteen
+integer-key inserts or three string-key inserts per call. Its baseline is built
+with the prior versions of the four changed Compiler files and uses the old
+runtime. The generated baseline has no `assignInteger()` calls; the candidate
+has four. Both compile with the same flags and declarations. The extra header
+declarations do not change existing Array layout or inline implementations.
+
+PHP 8.5.1 Release/NTS, PHPX Release `-O3`, GCC 11.4, generated code `-O2`, no
+LTO; same CPU 2 affinity and independent 4 GiB/one-CPU container, no extra swap.
+Zend uses OPcache with JIT disabled. Every process warms 1,000 calls. Ten
+rounds rotate before/after/Zend order; discard round zero and take nine CPU-time
+medians per million calls. All 330 main and 60 insertion outputs pass checksums.
+This is a new batch; earlier prototype numbers are not used in these ratios.
+
+| Case | Before ms | After ms | Zend ms | CPU time reduction | After vs Zend | Paired wins / 9 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `coalesce_string` | 62.550 | 50.840 | 29.028 | 18.72% | +75.14% | 8 |
+| `coalesce_integer` | 60.108 | 48.599 | 29.174 | 19.15% | +66.58% | 8 |
+| `isset_string` | 50.714 | 36.016 | 27.821 | 28.98% | +29.46% | 8 |
+| `key_exists_string` | 40.865 | 41.243 | 33.433 | -0.92% | +23.36% | 4 |
+| `associative_three` | 98.464 | 98.341 | 69.302 | 0.12% | +41.90% | 6 |
+| `associative_eight` | 181.511 | 177.969 | 118.595 | 1.95% | +50.06% | 8 |
+| `append_sixteen` | 212.301 | 192.549 | 219.199 | 9.30% | -12.16% | 6 |
+| `fill_sixteen_control` | 112.483 | 105.719 | 72.863 | 6.01% | +45.09% | 4 |
+| `overwrite_string` | 288.210 | 229.627 | 258.963 | 20.33% | -11.33% | 9 |
+| `overwrite_integer` | 248.189 | 146.345 | 212.453 | 41.03% | -31.12% | 9 |
+| `scalar_control` | 0.733 | 0.741 | 17.774 | -1.09% | -95.83% | 3 |
+| `insert_integer` | 339.354 | 236.693 | 306.314 | 30.25% | -22.73% | 8 |
+| `insert_string` | 115.977 | 88.905 | 96.284 | 23.34% | -7.66% | 9 |
+
+Reduction is `(1 - after / before) * 100%`; Zend difference is
+`(after / Zend - 1) * 100%`. Positive means more CPU time. Existing string/integer
+bucket writes now take 11.33%/31.12% less time than Zend. New string/integer key
+inserts take 7.66%/22.73% less time. Coalesce still takes 75.14%/66.58% more time,
+and isset takes 29.46% more. No claim of whole-application or cold-request gains
+is made.
+
+All controls are retained. The unchanged key-exists and scalar controls take
+0.92% and 1.09% more time; array-fill takes 6.01% less, and ordinary append takes
+9.30% less despite no append optimization in this change. Shared-host and code
+layout effects remain visible. These control changes are not attributed to
+the new helpers, and this report does not claim every path improves.
+
+Validation of the production implementation:
+
+- All 103 array/coalesce/isset-empty/reference/ArrayAccess/typed-array PHPTs pass,
+  with no skips or warnings. The three new fixtures also match independent
+  Release/NTS Zend output (removing only the TypePHP integer-widening directive
+  for the Zend oracle).
+- Eleven PHPX native tests pass, including six new tests for COW, numeric and
+  binary string keys, insertion/next-free index, references into typed properties,
+  destructor reentry and exceptions, and snapshots when old-result destruction
+  replaces the source. The standalone runner uses a real Zend function frame,
+  as the SDK test harness does. The initial bare-embed failure log is preserved.
+- The PHP 8.5 full core run covered 3,701 tests; the only failure was an obsolete
+  `item()` codegen assertion. It was updated to `assignInteger()` and the affected
+  eight tests / 52 assertions passed. Other core tests passed; no production
+  source changed after that full run. The environment still reports the baseline's
+  69 warnings, 40 deprecations and 8 skips. The failed full-run log is retained;
+  this is a full run plus a targeted assertion recheck, not a second full run.
+- PHP 8.4 affected frontend/codegen coverage passes 136 tests / 330 assertions;
+  the new `array.cc` also passes C++ syntax checking with PHP 8.4's actual headers.
+- Compiler self-build compiles and links 195 translation units, then passes
+  compiled interface, trait self, request autoload, diagnostic exception and
+  compiled completion callback signature checks.
+
+All native work was serial. Container peak was 2,195,333,120 bytes with zero
+OOM/OOM-kill events. Intermediate failed attempts are not counted as passes.
+The production changes remain uncommitted in both repositories.
+
+Reproduce using separately built executable/library pairs in the same protected
+environment:
+
+```sh
+TYPEPHP_BENCH_CPU=2 bash measure-production.sh /path/to/before /path/to/before-phpx/lib /path/to/after /path/to/after-phpx/lib /opt/php-8.5-nts/bin/php > /tmp/optimized-samples.tsv
+TYPEPHP_BENCH_CPU=2 bash measure-production.sh /path/to/edge-before /path/to/before-phpx/lib /path/to/edge-after /path/to/after-phpx/lib /opt/php-8.5-nts/bin/php write-edge > /tmp/optimized-write-samples.tsv
+```
+
+The insertion executable uses [write-edge.yml](write-edge.yml). Candidate C++:
+[optimized-generated-paths.txt](optimized-generated-paths.txt). Raw data:
+[optimized-samples.tsv](optimized-samples.tsv),
+[optimized-write-samples.tsv](optimized-write-samples.tsv).

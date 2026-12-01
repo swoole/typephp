@@ -80,6 +80,12 @@ trait AssignOpTrait
             && !$this->shouldMaterializeOrderedOperand($left->dim)
             && $this->canEmitDirectArrayWriteOperand($right)
         ) {
+            if ($this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
+                && $this->getDirectArrayOperandType($right, $value) === Type::INT
+                && in_array($this->getDirectArrayOperandType($left->dim, $dim), [Type::INT, Type::STR], true)
+                && $this->getTypedArrayAccessDefinition($left) === null) {
+                return $array . '.assignInteger(' . $dim . ', ' . $value . ')';
+            }
             return $array . '.item(' . $dim . ', true) = ' . $value;
         }
 

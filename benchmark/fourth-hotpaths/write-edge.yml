@@ -1,0 +1,6 @@
+name: fourth_write_edge
+mode: bin
+output: fourth_write_edge
+build-dir: build-write-edge
+sources:
+  - write-edge.php

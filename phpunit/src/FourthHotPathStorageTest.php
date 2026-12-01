@@ -1,0 +1,58 @@
+<?php
+
+use TypePhp\CompilerTest;
+
+final class FourthHotPathStorageTest extends BaseTest
+{
+    private function generate(bool $varint = false): string
+    {
+        global $translator;
+        $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $translator = $compiler;
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/'
+            . ($varint ? 'fourth-hotpath-varint.php' : 'fourth-hotpath-storage.php');
+        $compiler->addFiles([$source]);
+        $compiler->prepareFile($source);
+        return file_get_contents($compiler->convertFile($source));
+    }
+
+    private function body(string $code, string $name): string
+    {
+        self::assertSame(1, preg_match('/php::\w+ php_' . strtolower($name) . '\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        return $match[1];
+    }
+
+    public function testIntegerWritesRequireActualArrayAndScalarStorage(): void
+    {
+        $code = $this->generate();
+        $body = $this->body($code, 'directIntegerStore');
+        self::assertStringContainsString('values.assignInteger(index, value)', $body);
+        self::assertStringContainsString('values.assignInteger(key, value)', $body);
+        foreach (['mixedIntegerStore', 'mixedReceiverStore', 'assignedStore'] as $name) {
+            self::assertStringNotContainsString('.assignInteger(', $this->body($code, $name));
+        }
+        self::assertStringContainsString('php::copyValue(', $this->body($code, 'mixedReceiverStore'));
+    }
+
+    public function testDirectPresenceRetainsShortCircuitAndOneOwnedCoalesceResult(): void
+    {
+        $code = $this->generate();
+        $body = $this->body($code, 'directPresence');
+        self::assertStringContainsString('values.issetValue(index)', $body);
+        self::assertStringContainsString('values.issetValue(key)', $body);
+        self::assertStringContainsString('&&', $body);
+        $body = $this->body($code, 'directCoalesce');
+        self::assertStringContainsString('values.issetValue(key, ', $body);
+        self::assertSame(1, preg_match_all('/php::Var tmp_var_\d+;/', $body));
+        foreach (['mixedKeyCoalesce', 'mixedReceiverPresence', 'computedPresence'] as $name) {
+            self::assertStringContainsString('php::exists(', $this->body($code, $name));
+        }
+    }
+
+    public function testWidenedIntegerKeysAndValuesRetainGenericPaths(): void
+    {
+        $code = $this->generate(true);
+        self::assertStringNotContainsString('.assignInteger(', $code);
+        self::assertStringNotContainsString('.issetValue(', $this->body($code, 'widenedPresence'));
+    }
+}

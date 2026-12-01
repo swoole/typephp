@@ -167,8 +167,11 @@ trait SelectionExpressionTrait
             $this->addObject($result, $objectClass);
         }
         $presence = null;
-        [$left, $before, $after] = $this->captureStmtLines(function () use ($expr, &$presence): string {
+        [$left, $before, $after] = $this->captureStmtLines(function () use ($expr, $type, $result, &$presence): string {
             $left = $expr->left;
+            if ($type === Type::VAR && ($presence = $this->parseDirectArrayPresence($left, true, $result)) !== null) {
+                return $result;
+            }
             if ($left instanceof Expr\ArrayDimFetch
                 || ($left instanceof Expr\PropertyFetch
                     && !$this->containsNullsafeChain($left)
@@ -200,6 +203,18 @@ trait SelectionExpressionTrait
         $format = fn(string $value): string => $type === Type::OBJECT
             ? 'php::Object(' . $value . ')'
             : $this->convertExprFromType($type, $value);
+        if ($presence !== null && $left === $result) {
+            // The presence helper already captured the selected value. Reuse
+            // that owned snapshot and evaluate only the missing/null fallback.
+            $code = 'if (!(' . $presence . ')) {' . PHP_EOL;
+            $code .= $this->withIndentedBlock(fn() => $this->formatCapturedStmtLines($rightBefore)
+                . $this->getIndent() . $result . ' = ' . $format($right) . ';' . PHP_EOL
+                . $this->formatCapturedStmtLines($rightAfter));
+            $code .= $this->getIndent() . '}';
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);
+            $this->context->registerMaterializedExpression($expr, $result, $code);
+            return $result;
+        }
         if (!$expr->left instanceof Expr\PropertyFetch && !$expr->left instanceof Expr\StaticPropertyFetch
             && !$expr->left instanceof Expr\ArrayDimFetch && !$this->containsNullsafeChain($expr->left)
             && in_array($this->detectTypeOfExpr($expr->left), [Type::INT, Type::FLOAT, Type::BOOL, Type::STR, Type::ARRAY], true)) {

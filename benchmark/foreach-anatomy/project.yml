@@ -1,0 +1,4 @@
+name: foreach_anatomy
+build-mode: bin
+sources:
+  - ./benchmark.php

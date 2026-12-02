@@ -26,6 +26,9 @@ machine instead of committing absolute timing expectations.
   optimizations, with source-frequency evidence, historical prototypes and paired
   before/after/Zend measurements.
 
+`opcode-workers/` records end-to-end opcode worker measurements and a reproducible
+comparison with the previous per-file process model.
+
 Run the property benchmark from the repository root:
 
 ```bash

@@ -199,6 +199,22 @@ OPcache 无法编译且预期不会被 `require` 的 PHP 文件会显示
 `Skipping non-executable embedded PHP file`，文件原始内容仍会被打包。若程序实际会
 加载该文件，应修复构建错误，不能忽略这条日志。
 
+## opcode worker 与 `--job`
+
+`--job N` 同时控制 C/C++ 编译和 opcode 生成的并发上限，两个阶段分别执行，
+不会叠乘。opcode 阶段最多启动 N 个常驻 worker；每个 worker 只初始化一次
+PHP/扩展，并为每个文件独立执行请求启动和关闭，避免同名函数、类或错误状态
+影响后续文件。`--job 1` 也会复用单个进程，无需逐文件重启 PHP。
+
+只有缓存未命中的文件进入任务清单；全部命中时不会启动 worker。各 worker
+使用独立临时 OPcache 目录，父构建进程在收到成功结果后原子发布到原有持久
+缓存，再按稳定顺序打包。可跳过 vendor 文件仍保留源码及跳过标记；匿名类
+源码编译失败仍会终止构建。
+
+失败任务的清单、逐文件标准输出／错误输出和协调进程日志保留在
+`build-dir/cache/opcache/jobs-*`，成功批次会清理临时目录。构建取消或 worker
+异常退出时，协调进程负责终止并回收其余 worker。
+
 ## vendor opcode 缓存
 
 只有目录名为 `vendor` 且根目录存在 `autoload.php` 时，TypePHP 才启用持久 opcode

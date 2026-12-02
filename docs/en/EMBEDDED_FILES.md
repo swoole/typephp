@@ -220,6 +220,26 @@ reported as `Skipping non-executable embedded PHP file`; its original bytes are
 still archived. If the application can load that file, fix the build error
 instead of ignoring the message.
 
+## Opcode workers and `--job`
+
+`--job N` controls the concurrency limit for both C/C++ compilation and opcode
+generation. The stages run separately, so their concurrency does not multiply.
+The opcode stage starts at most N persistent workers. Each initializes PHP and
+extensions once, then starts and shuts down a separate request for each file.
+Duplicate declarations and failed compilation cannot leak into later files.
+`--job 1` also reuses a single process rather than restarting PHP per file.
+
+Only cache misses enter the manifest; a fully cached batch starts no workers.
+Workers use separate temporary OPcache directories. The parent publishes
+completed blobs atomically to the existing persistent cache, then packs them in
+stable order. Skipped vendor sources and skip markers retain their existing
+behavior; an anonymous-source compile error still fails the build.
+
+Failed manifests, per-file stdout/stderr and coordinator diagnostics remain in
+`build-dir/cache/opcache/jobs-*`. Successful staging directories are removed.
+On cancellation or an abnormal worker exit, the coordinator terminates and
+reaps the remaining workers.
+
 ## Vendor opcode cache
 
 Persistent opcode caching is enabled only for a directory named `vendor` whose

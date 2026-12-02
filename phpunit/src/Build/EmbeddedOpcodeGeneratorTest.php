@@ -228,7 +228,7 @@ PHP);
         copy(dirname(__DIR__, 2) . '/code/embedded-opcode-indirect-variables.php', $this->ordinaryFile);
         touch($this->ordinaryFile, time() - 10);
         $generator = $this->generator(false, [...$arguments, '-d', 'opcache.opt_debug_level=131072']);
-        $batch = $generator->prepare([$this->ordinaryFile], []);
+        $batch = $generator->prepare([$this->vendorFile, $this->ordinaryFile], []);
         mkdir($batch->cacheDirectory($this->ordinaryFile), 0777, true);
         [$status, $version, $dump] = (new \ReflectionMethod($generator, 'compileFile'))->invoke(
             $generator, $this->ordinaryFile, $batch->cacheDirectory($this->ordinaryFile),
@@ -400,7 +400,7 @@ return 'cached';
 PHP);
         touch($this->anonymousFile, time() - 10);
         $generator = $this->generator(false, [...$extensionArguments, '-d', 'opcache.opt_debug_level=131072']);
-        $batch = $generator->prepare([$this->anonymousFile], [$this->anonymousFile => '@typephp:anon:test']);
+        $batch = $generator->prepare([$this->vendorFile, $this->anonymousFile], [$this->anonymousFile => '@typephp:anon:test']);
         mkdir($batch->cacheDirectory($this->anonymousFile), 0777, true);
         [$status, $version, $dump] = (new \ReflectionMethod($generator, 'compileFile'))->invoke(
             $generator, $this->anonymousFile, $batch->cacheDirectory($this->anonymousFile),
@@ -507,8 +507,88 @@ PHP);
         return [proc_close($process), (string) $stdout, (string) $stderr];
     }
 
+    public function testWorkerCountAndRequestIsolation(): void
+    {
+        $generator = $this->generator(false, $this->opcacheArguments(), 3);
+        $files = [];
+        for ($index = 0; $index < 9; ++$index) {
+            $file = dirname($this->vendorFile) . '/'
+                . ($index === 0 ? "worker 雪 ' 0.php" : 'worker-' . $index . '.php');
+            file_put_contents($file, '<?php function repeatedWorkerFunction(): int { return 1; } class RepeatedWorkerClass {}');
+            $files[] = $file;
+        }
+        $batch = $generator->prepare($files, []);
+        $trace = $this->directory . '/worker-pids.txt';
+        $driver = $this->buildDirectory . '/cache/opcache/compile-embedded-opcodes.php';
+        file_put_contents($driver, '<?php echo PHP_VERSION, "\\n"; '
+            . 'file_put_contents(' . var_export($trace, true) . ', getmypid() . "\\n", FILE_APPEND | LOCK_EX); '
+            . 'if (!opcache_compile_file($argv[1])) throw new RuntimeException("OPcache could not compile: " . $argv[1]);');
+        $progress = [];
+        $blobs = $generator->compile($batch, null,
+            static function (int $completed, int $total, string $file) use (&$progress): void {
+                $progress[] = [$completed, $total, $file];
+            });
+        self::assertCount(9, $blobs);
+        self::assertSame(range(1, 9), array_column($progress, 0));
+        self::assertSame([9], array_values(array_unique(array_column($progress, 1))));
+        $pids = array_count_values(file($trace, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES));
+        self::assertCount(3, $pids);
+        self::assertSame([3, 3, 3], array_values($pids));
+        foreach ($blobs as $blob) {
+            self::assertFileExists($blob);
+            self::assertStringNotContainsString('/jobs-', $blob);
+        }
+        self::assertSame([], glob($this->buildDirectory . '/cache/opcache/jobs-*'));
+    }
+
+    public function testBadVendorFileDoesNotPoisonTheNextRequest(): void
+    {
+        $generator = $this->generator(false, $this->opcacheArguments());
+        $bad = dirname($this->vendorFile) . '/bad.php';
+        $last = dirname($this->vendorFile) . '/last.php';
+        file_put_contents($this->vendorFile, '<?php function isolatedDeclaration(): int { return 1; }');
+        file_put_contents($bad, '<?php invalid PHP syntax !!!');
+        file_put_contents($last, '<?php function isolatedDeclaration(): int { return 2; }');
+        $files = [$this->vendorFile, $bad, $last];
+        $skipped = [];
+        $blobs = $generator->compile($generator->prepare($files, []),
+            static function (string $file) use (&$skipped): void { $skipped[] = $file; });
+        self::assertCount(2, $blobs);
+        self::assertSame([$bad], $skipped);
+        $warm = $generator->prepare($files, []);
+        self::assertSame([], $warm->pendingFiles());
+        self::assertSame(2, $warm->vendorHits());
+        self::assertSame(1, $warm->skippedVendorCount());
+    }
+
+    public function testWarmBatchDoesNotPrepareAWorker(): void
+    {
+        $generator = $this->generator();
+        $batch = $generator->prepare([$this->vendorFile], []);
+        $blob = $this->writeBlob($batch->cacheDirectory($this->vendorFile), $this->vendorFile, 'cached');
+        (new \ReflectionProperty($generator, 'nativeCompiler'))->setValue($generator,
+            static fn (): string => throw new \RuntimeException('Warm cache must not start a worker'));
+        self::assertSame([$this->vendorFile => $blob], $generator->compile($generator->prepare([$this->vendorFile], [])));
+    }
+
+    public function testAnonymousCompileFailureRetainsWorkerDiagnostics(): void
+    {
+        $generator = $this->generator(false, $this->opcacheArguments(), 2);
+        file_put_contents($this->anonymousFile, '<?php invalid syntax !!!');
+        $batch = $generator->prepare([$this->anonymousFile, $this->vendorFile], [$this->anonymousFile => 'anonymous']);
+        try {
+            $generator->compile($batch);
+            self::fail('Invalid anonymous source must fail the build');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString($this->anonymousFile, $error->getMessage());
+            self::assertStringContainsString('OPcache could not compile:', $error->getMessage());
+        }
+        self::assertNotEmpty(glob($this->buildDirectory . '/cache/opcache/jobs-*/*.log'));
+        self::assertSame([], glob($batch->cacheDirectory($this->anonymousFile) . '/skipped-*'));
+    }
+
     /** @param list<string> $extensionArguments */
-    private function generator(bool $force = false, array $extensionArguments = []): EmbeddedOpcodeGenerator
+    private function generator(bool $force = false, array $extensionArguments = [], int $jobs = 1): EmbeddedOpcodeGenerator
     {
         return new EmbeddedOpcodeGenerator(
             $this->buildDirectory,
@@ -532,6 +612,7 @@ PHP);
                     putenv($previous === false ? 'PHP_HOME' : 'PHP_HOME=' . $previous);
                 }
             },
+            $jobs,
         );
     }
 

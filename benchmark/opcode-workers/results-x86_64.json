@@ -1,0 +1,168 @@
+{
+  "date": "2026-12-02",
+  "compiler_baseline": "d301dba3d8824efbb72b33b93df9c05969c1c6aa",
+  "production_worktree": true,
+  "environment": {
+    "php": "8.5.1 Release/NTS",
+    "native_helper": "GCC 11.4, C++17, -O0 -fPIC (matching original helper build flags)",
+    "memory_bytes": 4294967296,
+    "swap_bytes": 0,
+    "cpu_quota": 1,
+    "native_cpp_jobs": 1,
+    "opcode_worker_counts_tested": [
+      1,
+      3
+    ],
+    "shared_host": true,
+    "filesystem_page_cache_flushed": false
+  },
+  "sample_batches": {
+    "a": {
+      "samples": 384,
+      "php": "8.5.1",
+      "cpu_quota": 1,
+      "note": "End-to-end cache-miss stage including publication and cleanup; single exploratory run, CPU=1 does not measure multi-core scaling.",
+      "cases": {
+        "legacy": {
+          "wall_ms": 5305.821777,
+          "compiled": 383,
+          "skipped": 1
+        },
+        "jobs-1": {
+          "wall_ms": 254.351553,
+          "compiled": 383,
+          "skipped": 1,
+          "warm_ms": 12.381739
+        },
+        "jobs-3": {
+          "wall_ms": 898.282483,
+          "compiled": 383,
+          "skipped": 1,
+          "warm_ms": 12.286854
+        }
+      },
+      "time_reduction_percent": {
+        "jobs-1": 95.20617985883773,
+        "jobs-3": 83.06987078054658
+      }
+    },
+    "b": {
+      "samples": 384,
+      "php": "8.5.1",
+      "note": "End-to-end cache-miss stage including publication and cleanup; verify CPU quota and resource limits externally.",
+      "cases": {
+        "legacy": {
+          "wall_ms": 5891.72497,
+          "compiled": 383,
+          "skipped": 1
+        },
+        "jobs-1": {
+          "wall_ms": 273.106264,
+          "compiled": 383,
+          "skipped": 1,
+          "warm_ms": 14.433631
+        },
+        "jobs-3": {
+          "wall_ms": 425.608486,
+          "compiled": 383,
+          "skipped": 1,
+          "warm_ms": 13.844433
+        }
+      },
+      "time_reduction_percent": {
+        "jobs-1": 95.36457887306983,
+        "jobs-3": 92.77616507615086
+      }
+    }
+  },
+  "full_vendor": [
+    {
+      "jobs": 1,
+      "files": 2965,
+      "compiled": 2949,
+      "skipped": 16,
+      "wall_ms": 2362.636888,
+      "warm_misses": 0
+    },
+    {
+      "jobs": 3,
+      "files": 2965,
+      "compiled": 2949,
+      "skipped": 16,
+      "wall_ms": 2495.937327,
+      "warm_misses": 0
+    }
+  ],
+  "validation": {
+    "php85_full_unit": {
+      "tests": 3787,
+      "assertions": 12529,
+      "failures": 0,
+      "warnings": 69,
+      "deprecations": 40,
+      "skips": 12
+    },
+    "php85_targeted": {
+      "tests": 22,
+      "assertions": 180,
+      "skips": 3,
+      "skip_reason": "Optional FFI layout simulations; actual embed-to-CLI replay tests pass"
+    },
+    "php84_targeted": {
+      "php": "8.4.14 Debug/ZTS",
+      "tests": 22,
+      "assertions": 218,
+      "skips": 0
+    },
+    "bootstrap": {
+      "translation_units": 196,
+      "signatures": "pass"
+    },
+    "worker_reuse": {
+      "workers": 3,
+      "requests_per_worker": 3,
+      "duplicate_function_and_class_declarations": "pass",
+      "unicode_space_and_quote_paths": "pass"
+    },
+    "cancellation_and_crash": [
+      {
+        "mode": "cancel",
+        "workers": 3,
+        "status": 255,
+        "all_children_reaped": true
+      },
+      {
+        "mode": "worker-crash",
+        "workers": 3,
+        "status": 255,
+        "all_children_reaped": true
+      }
+    ],
+    "end_to_end": {
+      "compiled_compiler_builds_embedded_vendor_and_anonymous_class": "pass",
+      "stdout": "abz\nopcode-pool\n"
+    },
+    "windows": "Implemented with kill-on-close Job Object; not executed on this Linux host"
+  },
+  "limitations": [
+    "Times cover opcode cache misses including publication and staging cleanup, not whole builds or native-helper compilation.",
+    "One run per case in each exploratory batch; cache directories fresh, filesystem pages may be warm.",
+    "CPU quota is one: these results do not establish multicore scaling; all measured multi-worker costs are retained.",
+    "No complete legacy-per-file timing was collected for all 2965 files."
+  ],
+  "source_sha256": {
+    "native/embedded_opcode_compiler.cc": "f22e58b967b24f88f239dbafd25e5c571fa326960ccf74039376e48856cb07a3",
+    "src/Build/EmbeddedOpcodeGenerator.php": "7ea89a491a69f3767d55b4c96cb575fc7dac9a7bd0a3bb0a2edb217da2f0f202",
+    "src/Build/EmbeddedOpcodeProcessPool.php": "d3d08ef53328b640db194fae663c472711d21a2723e98d87c2941b35e995cee6",
+    "src/Build/SourcePipelineTrait.php": "282ea4ee571d991d28c50c92444840eb77f4f7db96fab64a5a3a70770c1d9580",
+    "benchmark/opcode-workers/run.php": "225d588911052f268a38969d5d2b49875686d9dcd49abfd5c57538cf3300126b",
+    "benchmark/opcode-workers/files.json": "578b6bb6e1cd29493aff94441e1da831216e7de293e4775790abe797383cc9ab"
+  },
+  "logs_directory": "/tmp/typephp-hotpaths-20261130/opcode-pool-20261202",
+  "resource_validation": {
+    "memory_peak_bytes": 2675335168,
+    "oom": 0,
+    "oom_kill": 0,
+    "container_stopped": true
+  }
+}

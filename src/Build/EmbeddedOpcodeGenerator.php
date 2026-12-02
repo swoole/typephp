@@ -21,7 +21,12 @@ foreach ($argv as $index => $path) {
     if ($index === 0) {
         continue;
     }
-    if (!opcache_compile_file($path)) {
+    try {
+        $compiled = opcache_compile_file($path);
+    } catch (Throwable $error) {
+        throw new RuntimeException("OPcache could not compile: {$path}", 0, $error);
+    }
+    if (!$compiled) {
         throw new RuntimeException("OPcache could not compile: {$path}");
     }
 }
@@ -37,6 +42,7 @@ PHP;
         private string $buildSignature,
         private bool $force,
         ?callable $nativeCompiler = null,
+        private int $jobs = 1,
     ) {
         $this->nativeCompiler = $nativeCompiler === null ? null : \Closure::fromCallable($nativeCompiler);
     }
@@ -49,6 +55,7 @@ PHP;
      */
     public function prepare(array $files, array $anonymousKeys): EmbeddedOpcodeBatch
     {
+        $files = array_values(array_unique($files));
         $cacheDirectories = [];
         $vendorGroups = [];
         $vendorFiles = [];
@@ -114,39 +121,62 @@ PHP;
     ): array {
         $blobs = $batch->cachedBlobs();
         $total = $batch->pendingCount();
-        foreach ($batch->pendingFiles() as $index => $file) {
-            $cacheDirectory = $batch->cacheDirectory($file);
-            $this->ensureDirectory($cacheDirectory);
-            [$status, $stdout, $stderr] = $this->compileFile($file, $cacheDirectory);
-
-            if ($status !== 0) {
-                if ($batch->isAnonymousFile($file)
-                    || !str_contains($stderr, "OPcache could not compile: {$file}")) {
-                    throw new \RuntimeException("Cannot compile embedded opcode {$file}:\n{$stderr}");
-                }
-                if ($batch->isVendorFile($file)) {
-                    AtomicFile::write($this->skippedMarker($cacheDirectory, $file), $file . PHP_EOL, '.skip-');
-                }
-                if ($onSkipped !== null) {
-                    $onSkipped($file);
-                }
-            } else {
-                // Compiled files may emit PHP deprecation notices after the
-                // version line printed by the driver.
-                if (strtok($stdout, "\r\n") !== $this->phpVersion) {
-                    throw new \RuntimeException("Build PHP version changed while compiling {$file}");
-                }
-                $blob = $this->findBlob($cacheDirectory, $file);
-                if ($blob === null) {
-                    throw new \RuntimeException("Missing OPcache blob for {$file}");
-                }
-                $blobs[$file] = $blob;
-            }
-
-            if ($onProgress !== null) {
-                $onProgress($index + 1, $total, $file);
-            }
+        if ($total === 0) {
+            uksort($blobs, static fn (string $left, string $right): int => strcmp($left, $right));
+            return $blobs;
         }
+        $compiler = $this->nativeCompilerPath ??= ($this->nativeCompiler
+            ?? throw new \RuntimeException('The native embedded opcode compiler is not configured'))();
+        $completed = 0;
+        (new EmbeddedOpcodeProcessPool($this->buildDirectory))->run(
+            [$compiler, '-c', $this->compileConfiguration(), $this->driverPath()],
+            $this->compileEnvironment(),
+            $batch->pendingFiles(),
+            $this->jobs,
+            function (string $file, int $status, string $stdout, string $stderr, string $workerCache) use (
+                $batch, &$blobs, &$completed, $total, $onSkipped, $onProgress,
+            ): void {
+                $cacheDirectory = $batch->cacheDirectory($file);
+                $output = $stdout . $stderr;
+                if ($status !== 0) {
+                    if ($batch->isAnonymousFile($file)
+                        || !str_contains($output, "OPcache could not compile: {$file}")) {
+                        throw new \RuntimeException("Cannot compile embedded opcode {$file}:\n{$output}");
+                    }
+                    if ($batch->isVendorFile($file)) {
+                        AtomicFile::write($this->skippedMarker($cacheDirectory, $file), $file . PHP_EOL, '.skip-');
+                    }
+                    if ($onSkipped !== null) {
+                        $onSkipped($file);
+                    }
+                } else {
+                    if (strtok($stdout, "\r\n") !== $this->phpVersion) {
+                        throw new \RuntimeException("Build PHP version changed while compiling {$file}");
+                    }
+                    $blob = $this->findBlob($workerCache, $file);
+                    if ($blob === null) {
+                        throw new \RuntimeException("Missing OPcache blob for {$file}");
+                    }
+                    $destination = $cacheDirectory . substr($blob, strlen($workerCache));
+                    $this->ensureDirectory(dirname($destination));
+                    // Worker staging and the durable cache normally share a
+                    // filesystem. Publish only complete files, including when
+                    // Windows cannot rename over another builder's result.
+                    if (!@rename($blob, $destination)) {
+                        $bytes = file_get_contents($blob);
+                        if ($bytes === false) {
+                            throw new \RuntimeException("Cannot read OPcache blob for {$file}");
+                        }
+                        AtomicFile::write($destination, $bytes, '.opcode-');
+                    }
+                    $blobs[$file] = $destination;
+                }
+                ++$completed;
+                if ($onProgress !== null) {
+                    $onProgress($completed, $total, $file);
+                }
+            },
+        );
 
         uksort($blobs, static fn (string $left, string $right): int => strcmp($left, $right));
         return $blobs;
@@ -245,13 +275,20 @@ PHP;
             $this->driverPath(),
             $file,
         ];
+        $environment = $this->compileEnvironment();
+        $environment['TYPEPHP_OPCACHE_FILE_CACHE'] = $cacheDirectory;
+        return $this->runPhp($command, $environment);
+    }
+
+    /** @return array<string, string> */
+    private function compileEnvironment(): array
+    {
         // proc_open() drops empty environment values, which would restore
         // PHP's default INI scan directory instead of disabling it.
         $scanDirectory = $this->buildDirectory . '/cache/opcache/php-ini-scan-empty';
         $this->ensureDirectory($scanDirectory);
         $environment = getenv();
         $environment['PHP_INI_SCAN_DIR'] = $scanDirectory;
-        $environment['TYPEPHP_OPCACHE_FILE_CACHE'] = $cacheDirectory;
         if (PHP_OS_FAMILY === 'Windows') {
             // The helper lives in the build cache; PHP's DLLs live beside the
             // SDK's php.exe rather than beside that auxiliary executable.
@@ -264,7 +301,7 @@ PHP;
             }
             $environment['PATH'] = dirname($this->php) . PATH_SEPARATOR . $path;
         }
-        return $this->runPhp($command, $environment);
+        return $environment;
     }
 
     /**

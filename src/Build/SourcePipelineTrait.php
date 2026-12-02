@@ -388,9 +388,13 @@ trait SourcePipelineTrait
             $this->opcodeBuildSignature,
             $this->climate->arguments->defined('force'),
             fn (): string => $this->prepareEmbeddedOpcodeCompiler(),
+            $this->maxJob,
         );
         $batch = $generator->prepare($files, $this->anonymousOpcodeKeys);
         $this->reportEmbeddedOpcodeCache($batch);
+        if ($batch->pendingCount() > 0) {
+            $this->output('Opcode workers: ' . min($batch->pendingCount(), max(1, $this->maxJob)), 'lightBlue');
+        }
 
         $progress = $this->startOpcodeProgress('Opcodes', $batch->pendingCount());
         $blobs = $generator->compile(

@@ -217,12 +217,50 @@ trait ArrayExpressionTrait
         return true;
     }
 
+    private function predictedArrayCapacity(Expr\Array_ $node): ?string
+    {
+        $hint = $node->getAttribute('aotArrayCapacityHint');
+        if (!is_array($hint) || $this->bigintTypes || $this->decimalTypes || $this->inGeneratorBody) {
+            return null;
+        }
+        $target = $this->escapeVarName($hint['target']);
+        if ($this->hasScopeGlobalVar($target) || $this->hasStaticVar($target)
+            || ($this->hasVar($target) && $this->getRawVarType($target) !== Type::ARRAY)
+            || $this->context->getTypedArrayContract($target) !== null) {
+            return null;
+        }
+        if ($hint['kind'] === 'foreach') {
+            $source = $this->escapeVarName($hint['source']);
+            if (!$this->hasVar($source) || $this->getRawVarType($source) !== Type::ARRAY
+                || $this->hasScopeGlobalVar($source) || $this->hasStaticVar($source)) {
+                return null;
+            }
+            return 'php::Array::withCapacityHint(' . $source . '.count())';
+        }
+        $counter = $this->escapeVarName($hint['counter']);
+        if ($this->hasArgument($counter) || $this->hasScopeGlobalVar($counter) || $this->hasStaticVar($counter)
+            || ($this->hasVar($counter) && $this->getRawVarType($counter) !== Type::INT)) {
+            return null;
+        }
+        if (is_int($hint['bound'])) {
+            return $hint['bound'] > 8 && $hint['bound'] <= 1048576
+                ? 'php::Array::withCapacityHint(' . $hint['bound'] . 'L)' : null;
+        }
+        $bound = $this->escapeVarName($hint['bound']);
+        if (!$this->usesNativeScalarStorage(Type::INT) || !$this->hasVar($bound)
+            || $this->getRawVarType($bound) !== Type::INT
+            || $this->hasScopeGlobalVar($bound) || $this->hasStaticVar($bound)) {
+            return null;
+        }
+        return 'php::Array::withCapacityHint(' . $bound . ')';
+    }
+
     private function parseUncachedArray(Expr\Array_ $node): string
     {
         $items = $node->items;
         // Share Zend's immutable empty value; the first write separates it.
         if (count($items) === 0) {
-            return Type::ARRAY . '::emptyValue()';
+            return $this->predictedArrayCapacity($node) ?? Type::ARRAY . '::emptyValue()';
         }
 
         $hasKey = false;

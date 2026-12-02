@@ -2425,6 +2425,7 @@ abstract class CompilerBase implements PropertyAccessContext
 
     private function parseScopedStmts(array $stmts): string
     {
+        (new \TypePhp\Analysis\ArrayCapacityAnalyzer())->annotate($stmts);
         $lines     = [];
         $last = array_key_last($stmts);
         foreach ($stmts as $i => $v) {

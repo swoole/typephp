@@ -53,6 +53,8 @@ content hashes so changes to those inputs remain visible.
 - `eighth-hotpaths/` audits empty-array initialization and packed array fill,
   with filename-filtered source counts, identical-binary factory comparisons,
   and rejected substring/hex prototypes.
+- `array-capacity/` measures append-count predictions for simple array builders,
+  including resize counts, conservative eligibility and before/after/Zend data.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

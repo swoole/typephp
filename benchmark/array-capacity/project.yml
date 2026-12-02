@@ -1,0 +1,4 @@
+name: array_capacity
+build-mode: bin
+sources:
+  - ./benchmark.php

@@ -47,6 +47,9 @@ content hashes so changes to those inputs remain visible.
 - `sixth-hotpaths/` audits native math-call ABIs, prioritizing integer division
   and numeric rounding with source counts, C++/assembly inspection and prototype
   comparisons against Zend PHP.
+- `seventh-hotpaths/` audits native scalar returns and array-property counts,
+  retaining min/max prototypes, rejected scalar-property-read candidates and
+  explicit Zend dispatch edge-case comparisons.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

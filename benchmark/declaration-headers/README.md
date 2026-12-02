@@ -1,5 +1,9 @@
 # Declaration header generation benchmark
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 Creates 300 PHP source files with 6,001 functions, each ordinary function
 having a default parameter. It prepares and converts the project, then measures
 six calls to the real declaration-header generator and discards the first as

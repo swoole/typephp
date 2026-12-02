@@ -1,5 +1,9 @@
 # Integer min/max benchmark
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 This benchmark repeatedly clamps integer values and accumulates a checksum. It
 isolates two-argument integer `min()` / `max()` calls; it is not representative
 of every PHP workload. It emits one line after the loop, so terminal output is

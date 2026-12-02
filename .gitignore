@@ -38,3 +38,13 @@ tests/**/*.sh
 /ide-helper/
 /debug/
 /tools/typephp-mcp/build/
+
+# Generated benchmark measurements and source inventories (kept locally).
+/benchmark/**/results*.json
+/benchmark/**/*-results*.json
+/benchmark/**/usage*.json
+/benchmark/**/*-validation.json
+/benchmark/opcode-workers/files.json
+/benchmark/**/sample-files.json
+/benchmark/**/measurements.json
+/benchmark/**/artifacts/

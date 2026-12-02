@@ -5,6 +5,25 @@ verify compiler/runtime optimizations. Benchmark results depend on the CPU,
 PHP build, compiler, and system load, so compare PHP and TypePHP on the same
 machine instead of committing absolute timing expectations.
 
+Keep workload sources, runners, configuration and concise measurement summaries
+in Git. Generated JSON results, source inventories and validation reports are
+local artifacts excluded by `.gitignore`; preserve raw runs in an external work
+directory or CI artifacts. Earlier recorded reports remain in Git history.
+Composer/npm configuration and application/test JSON fixtures are independent
+of this policy and remain versioned.
+
+Source-frequency scanners accept an explicit manifest. Generate one for the
+source trees being analyzed rather than depending on a previous local report:
+
+```sh
+php benchmark/create-source-manifest.php /tmp/typephp-sources.json compiler=src
+php benchmark/third-hotpaths/scan.php /tmp/typephp-sources.json /tmp/third-usage.json
+```
+
+Pass additional `label=directory` or `label=file.php` arguments to include other
+projects. Reusing a manifest fixes the input paths; scanners record current
+content hashes so changes to those inputs remain visible.
+
 - `bench.php` and `micro_bench.php` are the original general workloads moved
   from `examples/`.
 - `bridge/` measures calls, property operations, and container operations that
@@ -25,6 +44,9 @@ machine instead of committing absolute timing expectations.
 - `fifth-hotpaths/` records mixed numeric operations and bool/float property-store
   optimizations, with source-frequency evidence, historical prototypes and paired
   before/after/Zend measurements.
+- `sixth-hotpaths/` audits native math-call ABIs, prioritizing integer division
+  and numeric rounding with source counts, C++/assembly inspection and prototype
+  comparisons against Zend PHP.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

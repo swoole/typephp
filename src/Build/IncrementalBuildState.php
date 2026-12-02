@@ -12,7 +12,7 @@ namespace TypePhp\Build;
  */
 final class IncrementalBuildState
 {
-    private const int SCHEMA_VERSION = 1;
+    private const int SCHEMA_VERSION = 2;
 
     /** @var array<string, array<string, mixed>> */
     private array $files = [];
@@ -27,6 +27,11 @@ final class IncrementalBuildState
     public function metadata(string $source): ?array
     {
         return $this->files[$source] ?? null;
+    }
+
+    public function matchesGeneratorFingerprint(string $fingerprint): bool
+    {
+        return $this->generatorFingerprint === $fingerprint;
     }
 
     /**

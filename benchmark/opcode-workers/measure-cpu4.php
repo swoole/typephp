@@ -1,9 +1,10 @@
 <?php
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
+require __DIR__ . '/inputs.php';
 use TypePhp\Build\EmbeddedOpcodeGenerator;
 $root=dirname(__DIR__, 2);
 $helper=$argv[1]??'';
-if(!is_file($helper)){fwrite(STDERR,"Usage: php measure-cpu4.php <matching-opcode-compiler> <fresh-work-directory>\n");exit(2);}
+if(!is_file($helper)){fwrite(STDERR,"Usage: php measure-cpu4.php <matching-opcode-compiler> <fresh-work-directory> [manifest.json]\n");exit(2);}
 $work=$argv[2]??(sys_get_temp_dir().'/typephp-opcode-cpu4-'.bin2hex(random_bytes(8)));
 if(!is_readable('/sys/fs/cgroup/cpu.max')||trim(file_get_contents('/sys/fs/cgroup/cpu.max'))!=='400000 100000')throw new RuntimeException('Incorrect CPU quota');
 function makeGenerator(string $directory,string $helper,int $jobs):EmbeddedOpcodeGenerator {
@@ -30,7 +31,8 @@ $blobs=$g->compile($batch);$pids=array_count_values(file($probe.'/pids',FILE_IGN
 if(count($blobs)!==8||count($pids)!==4||array_values($pids)!==[2,2,2,2])throw new RuntimeException('Four-worker reuse probe failed');
 $report=['environment'=>['php'=>PHP_VERSION,'debug'=>(bool)PHP_DEBUG,'zts'=>(bool)PHP_ZTS,'cpu_quota'=>4,'cpu_max'=>trim(file_get_contents('/sys/fs/cgroup/cpu.max')),'memory_max'=>trim(file_get_contents('/sys/fs/cgroup/memory.max')),'memory_swap_max'=>trim(file_get_contents('/sys/fs/cgroup/memory.swap.max')),'helper'=>$helper,'helper_sha256'=>hash_file('sha256',$helper),'source_sha256'=>hash_file('sha256',$root.'/native/embedded_opcode_compiler.cc'),'shared_host'=>true,'filesystem_page_cache_flushed'=>false],
  'worker_probe'=>['workers'=>count($pids),'requests_per_worker'=>array_values($pids),'compiled'=>count($blobs)],'rounds'=>7,'discard_round_zero'=>true,'cases'=>[]];
-$sample=array_map(static fn(string$p):string=>$root.'/'.$p,json_decode(file_get_contents($root.'/benchmark/opcode-workers/files.json'),true,512,JSON_THROW_ON_ERROR));
+$sample=opcodeBenchmarkFiles($root,$argv[3]??null);
+file_put_contents($work.'/sample-files.json',json_encode($sample,JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES)."\n");
 $all=[];$it=new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/vendor',FilesystemIterator::SKIP_DOTS));foreach($it as$f)if($f->isFile()&&$f->getExtension()==='php')$all[]=$f->getPathname();sort($all);
 foreach(['sample384'=>$sample,'full_vendor'=>$all]as$name=>$files){
  $expected=null;

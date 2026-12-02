@@ -1,5 +1,9 @@
 # Next optimization candidates
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 This directory records the audit and subsequent optimizations following compiler
 commit `9d2e0ed0`. The initial measurements below identify the candidates; the
 implemented results are reported separately at the end.
@@ -23,7 +27,7 @@ Release/NTS, PHPX `788531f` built with `-O3`, GCC 11.4, generated code `-O2`
 without LTO; Intel i7-8700K, logical CPU 2, Linux x86-64. The independent
 container has a 4 GiB limit, no additional swap, and one CPU. All compilation
 is serial. Zend has OPcache enabled and JIT disabled. Source hashes and
-individual samples are recorded in [results-x86_64.json](results-x86_64.json).
+individual samples are recorded in `results-x86_64.json` (local report).
 
 | Case | TypePHP CPU ms | Zend CPU ms | TypePHP time vs Zend | Checksum at 1M iterations |
 | --- | ---: | ---: | ---: | ---: |
@@ -116,8 +120,8 @@ that implementation was discarded. The final version limits the new path to
 arithmetic and proven integer min/max operands.
 
 Complete samples, source fingerprints and runtime hashes are in
-[optimized-results-x86_64.json](optimized-results-x86_64.json). The original
-[results-x86_64.json](results-x86_64.json) remains the initial audit snapshot.
+`optimized-results-x86_64.json` (local report). The original
+`results-x86_64.json` (local report) remains the initial audit snapshot.
 
 Validation: 226 frontend tests / 923 assertions passed on PHP 8.4.14 and
 8.5.1 Release/NTS; PHP 8.5 emits three existing `setAccessible()` test
@@ -208,6 +212,6 @@ rebuild produces exactly the measured binary hash. Peak container memory is
 689,152,000 bytes, with no OOM events.
 
 Raw samples, source/binary hashes and optimizer controls:
-[array-constant-results-x86_64.json](array-constant-results-x86_64.json).
+`array-constant-results-x86_64.json` (local report).
 Exact SDK opcode excerpts, generated C++ and array storage observations:
 [array-constant-opcodes.txt](array-constant-opcodes.txt).

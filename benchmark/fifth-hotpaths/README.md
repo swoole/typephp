@@ -1,5 +1,9 @@
 # Scalar writes and mixed numeric operations audit
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 Original audit baseline: Compiler `5173db1d`, PHPX `1965a42`. The first sections
 retain the source-frequency audit and benchmark-only C++ prototypes. Completed
 implementation, actual gains and validation are recorded under
@@ -16,9 +20,23 @@ integer-consuming array reads and integer-only property stores remain deferred.
 [scan.php](scan.php) re-parses the same 757-file manifest used by the preceding
 audit: 534 application files (shop, PAL, RA2) and 223 compiler files. All files
 parse successfully. Current contents are fingerprinted in
-[usage-x86_64.json](usage-x86_64.json). A function starts a new lexical loop
+`usage-x86_64.json` (local report). A function starts a new lexical loop
 context. Counts include loop headers; they are syntax frequencies, not runtime
 profiles or proof that each site has eligible C++ storage.
+
+To scan a fresh checkout from the repository root:
+
+```sh
+php benchmark/create-source-manifest.php /tmp/typephp-sources.json compiler=src
+php benchmark/fifth-hotpaths/scan.php /tmp/typephp-sources.json /tmp/fifth-usage.json
+```
+
+Production summaries consume an explicit baseline report and write their results
+outside the source directory:
+
+```sh
+python3 benchmark/fifth-hotpaths/summarize-production.py /tmp/fifth-work /tmp/baseline-report.json /tmp/fifth-work/artifacts
+```
 
 | Syntax or conservative subset | Applications | In loops | Compiler | In loops |
 |---|---:|---:|---:|---:|
@@ -139,7 +157,7 @@ to a helper. Intermediate screening batches and the failed cached-log
 preparation attempt are retained under
 `/tmp/typephp-hotpaths-20261130/fifth-audit/`. They are not mixed into the final
 statistics. The final helper/header and generated-source fingerprints are in
-[results-x86_64.json](results-x86_64.json).
+`results-x86_64.json` (local report).
 
 ## Deferred work
 
@@ -253,9 +271,9 @@ Validation: 21 PHPX native tests; 153 operator/property PHPTs plus a separate
 floating-boundary PHPT; full PHP 8.5 unit suite and compiler bootstrap/signatures;
 Nano standalone link/execution; PHP 8.4 targeted tests and property/variant source
 syntax checks. Exact final counts and logs are in
-[optimized-validation.json](optimized-validation.json).
+`optimized-validation.json` (local report).
 
-Production data: [results](optimized-results-x86_64.json),
+Production data: `optimized-results-x86_64.json` (local report),
 [batch A](optimized-samples-a.tsv), [batch B](optimized-samples-b.tsv),
 [generated paths](optimized-generated-paths.txt).
 Both Compiler and PHPX changes are required; publish PHPX before a Compiler-only

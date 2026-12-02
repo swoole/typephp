@@ -1,18 +1,19 @@
 <?php
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
+require __DIR__ . '/inputs.php';
 use TypePhp\Build\EmbeddedOpcodeGenerator;
 $helper = $argv[1] ?? '';
 if (!is_file($helper)) {
-    fwrite(STDERR, "Usage: php run.php <matching-opcode-compiler> <fresh-work-directory> [jobs=1]\n");
+    fwrite(STDERR, "Usage: php run.php <matching-opcode-compiler> <fresh-work-directory> [jobs=1] [manifest.json]\n");
     exit(2);
 }
 $work = $argv[2] ?? (sys_get_temp_dir() . '/typephp-opcode-benchmark-' . bin2hex(random_bytes(6)));
 $jobs = max(1, (int) ($argv[3] ?? 1));
-$files = array_map(static fn (string $file): string => dirname(__DIR__, 2) . '/' . $file,
-    json_decode(file_get_contents(__DIR__ . '/files.json'), true, 512, JSON_THROW_ON_ERROR));
-foreach ($files as $file) {
-    if (!is_file($file)) { throw new RuntimeException('Missing benchmark input: ' . $file); }
+$files = opcodeBenchmarkFiles(dirname(__DIR__, 2), $argv[4] ?? null);
+if (!is_dir($work) && !mkdir($work, 0777, true) && !is_dir($work)) {
+    throw new RuntimeException('Cannot create benchmark output directory: ' . $work);
 }
+file_put_contents($work . '/sample-files.json', json_encode($files, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
 function generator(string $directory, string $helper, int $jobs): EmbeddedOpcodeGenerator {
     return new EmbeddedOpcodeGenerator($directory, 'probe', PHP_BINARY, [], PHP_VERSION, 'pool-benchmark', false,
         static fn (): string => $helper, $jobs);

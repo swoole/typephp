@@ -32,10 +32,9 @@ class RoundModeTest extends TestCase
     {
         $cpp = $this->compileToCpp('round-with-legacy-mode.php');
 
-        // The Native wrapper calls _php_math_round() directly and never
-        // validates the mode, so an out-of-range integer aborts the process
-        // instead of raising ValueError. A statically typed int proves
-        // nothing about the runtime value, so every explicit mode is dynamic.
+        // Explicit modes keep Zend's parameter/union dispatch. Native scalar
+        // overloads optimize the one/two-argument calls; they do not widen the
+        // compiler's handling of legacy integer or enum mode arguments.
         self::assertStringNotContainsString('php::fn::round(', $cpp);
     }
 

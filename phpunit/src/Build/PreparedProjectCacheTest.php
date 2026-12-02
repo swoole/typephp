@@ -79,6 +79,120 @@ PHP);
         self::assertNotSame($key, $this->invoke($compiler, 'preparedProjectKey', [$file]));
     }
 
+    public function testSnapshotPrunesComposedBodiesButRetainsTemplatesDefaultsAndLiveBodies(): void
+    {
+        $file = $this->directory . '/source.php';
+        file_put_contents($file, <<<'PHP'
+<?php
+namespace Prepared;
+trait Inner { public function value(int $number = 42): int { return $number; } }
+trait Helper { use Inner; }
+class Child { use Helper { value as aliasValue; } public function own(int $number = 7): int { return $number + 1; } }
+PHP);
+        $first = $this->compiler();
+        $key = $this->invoke($first, 'preparedProjectKey', [$file]);
+        $first->prepareFile($file);
+        $first->composeTraitDeclarations([$file]);
+        $class = $this->invoke($first, 'getClass', 'Prepared\\Child');
+        $body = $class->getMethod('value')->node->stmts;
+        $ownBody = $class->getMethod('own')->node->stmts;
+        self::assertNotEmpty($body);
+        $this->invoke($first, 'storePreparedProject', $key);
+        // Snapshot serialization must restore shared objects in the live graph.
+        self::assertSame($body, $class->getMethod('value')->node->stmts);
+        self::assertSame($ownBody, $class->getMethod('own')->node->stmts);
+        $first->convert([$file]);
+        $cpp = $this->invoke($first, 'getCppFile', $file);
+        $code = file_get_contents($cpp);
+        $header = file_get_contents($first->getArgInfoHeaderFile($file));
+
+        $second = $this->compiler();
+        self::assertTrue($this->invoke($second, 'restorePreparedProject', $key));
+        $restored = $this->invoke($second, 'getClass', 'Prepared\\Child');
+        foreach (['value', 'aliasValue', 'own'] as $method) {
+            self::assertSame([], $restored->getMethod($method)->node->stmts);
+            self::assertSame($class->getMethod($method)->node->getStartLine(), $restored->getMethod($method)->node->getStartLine());
+        }
+        $trait = $this->invoke($second, 'getClass', 'Prepared\\Inner');
+        self::assertNotEmpty($trait->getMethod('value')->node->stmts);
+        self::assertNotEmpty($trait->trait->getMethods()[0]->stmts);
+        // The second compiler must regenerate this missing output using the
+        // cached nested Trait template, including its alias/default argument.
+        unlink($cpp);
+        $second->convert([$file]);
+        self::assertSame($code, file_get_contents($cpp));
+        self::assertSame($header, file_get_contents($second->getArgInfoHeaderFile($file)));
+    }
+
+    public function testSnapshotRetainsNativeBodiesForReceiverAnalysis(): void
+    {
+        $file = $this->directory . '/source.php';
+        copy(TYPEPHP_ROOT_PATH . '/phpunit/code/native-stack-promotion.php', $file);
+        file_put_contents($file, <<<'PHP'
+
+#[Native]
+class PreparedEscapingNative
+{
+    public function __construct() { acceptPreparedNative($this); }
+    public function value(): int { return 17; }
+}
+function acceptPreparedNative(PreparedEscapingNative $value): void {}
+function constructPreparedEscaper(): int
+{
+    $object = new PreparedEscapingNative();
+    return $object->value();
+}
+PHP, FILE_APPEND);
+        $first = $this->compiler();
+        $key = $this->invoke($first, 'preparedProjectKey', [$file]);
+        $first->prepareFile($file);
+        $first->composeTraitDeclarations([$file]);
+        $this->invoke($first, 'storePreparedProject', $key);
+        $first->convert([$file]);
+        $cpp = $this->invoke($first, 'getCppFile', $file);
+        $cold = file_get_contents($cpp);
+        self::assertStringContainsString('php::NativeStackSlot<', $cold);
+        self::assertSame(1, preg_match('/php_constructpreparedescaper\(\) \{(?<body>.*?)\n\}/s', $cold, $escaping));
+        self::assertStringContainsString('php::nativeConstructObject<', $escaping['body']);
+        self::assertStringNotContainsString('php::NativeStackSlot<', $escaping['body']);
+
+        $second = $this->compiler();
+        self::assertTrue($this->invoke($second, 'restorePreparedProject', $key));
+        $native = $this->invoke($second, 'getClass', 'NativeStackPromotionFixture');
+        self::assertNotEmpty($native->getMethod('__construct')->node->stmts);
+        self::assertNotEmpty($native->getMethod('read')->node->stmts);
+        unlink($cpp);
+        $second->convert([$file]);
+        self::assertSame($cold, file_get_contents($cpp));
+    }
+
+    public function testSnapshotWriteFailureRestoresTheLiveMethodBodies(): void
+    {
+        $file = $this->directory . '/source.php';
+        $compiler = $this->compiler();
+        $key = $this->invoke($compiler, 'preparedProjectKey', [$file]);
+        $compiler->prepareFile($file);
+        $compiler->composeTraitDeclarations([$file]);
+        $class = $this->invoke($compiler, 'getClass', 'Prepared\\Child');
+        $body = $class->getMethod('value')->node->stmts;
+        // Prevent creation of the snapshot directory without affecting AST or
+        // generated-output storage. A failed optional cache must not strip the
+        // active compiler's shared nodes or stop subsequent conversion.
+        file_put_contents($this->directory . '/build/cache/prepared', 'blocked');
+        set_error_handler(static function (int $severity, string $message): never {
+            throw new \ErrorException($message, 0, $severity);
+        }, E_WARNING);
+        try {
+            $this->invoke($compiler, 'storePreparedProject', $key);
+        } finally {
+            restore_error_handler();
+        }
+        self::assertSame($body, $class->getMethod('value')->node->stmts);
+        self::assertNotEmpty($body);
+        $compiler->convert([$file]);
+        self::assertFileExists($this->invoke($compiler, 'getCppFile', $file));
+    }
+
     public function testDependencyRecordsRoundTripWithoutSerializingTheMembershipIndex(): void
     {
         $file = $this->directory . '/source.php';

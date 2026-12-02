@@ -9,6 +9,8 @@ trait IncrementalCompilationTrait
     private string $incrementalBuildStateFile = '';
     /** @var array<string, string> */
     private array $incrementalSourceHashes = [];
+    /** @var array<string, list<string>> Dependencies found before body conversion. */
+    private array $incrementalPreparedSymbolUses = [];
     /** @var array<string, list<string>> */
     private array $incrementalDependencies = [];
     /** @var array<string, true> */
@@ -47,6 +49,7 @@ trait IncrementalCompilationTrait
         $this->incrementalFileMetadata = [];
         $this->incrementalTranslationUnits = [];
         $this->incrementalDirtyFiles = [];
+        $this->incrementalPreparedSymbolUses = [];
 
         $phpFiles = [];
         foreach ($this->getDeclarationInputFiles($files) as $file) {
@@ -69,9 +72,10 @@ trait IncrementalCompilationTrait
             $this->incrementalSourceHashes[$file] = $hash;
         }
         $state = $this->getIncrementalBuildState();
+        $this->incrementalGeneratorFingerprint = $this->getIncrementalGeneratorFingerprint();
+        $this->restoreConversionSymbolUsesForPlanning($phpFiles, $state);
         $this->restoreGlobalDependencyOwnersForPlanning($phpFiles, $state);
         $this->incrementalDependencies = $this->buildPhpFileDependencyGraph($phpFiles);
-        $this->incrementalGeneratorFingerprint = $this->getIncrementalGeneratorFingerprint();
         $this->incrementalDirtyFiles = $state->dirtyFiles(
             $this->incrementalSourceHashes,
             $this->incrementalDependencies,
@@ -106,7 +110,38 @@ trait IncrementalCompilationTrait
             },
             $this->climate->arguments->defined('force'),
         );
+        // Re-resolve dirty bodies from the current declarations. Cached body
+        // edges are needed for planning, but must not survive regeneration if
+        // a changed dependency now resolves a call to a different declaration.
+        foreach ($this->incrementalDirtyFiles as $file => $_) {
+            $this->clearFileSymbolUses($file);
+            foreach ($this->incrementalPreparedSymbolUses[$file] as $symbol) {
+                $this->recordSymbolUse($file, $symbol);
+            }
+        }
         $this->incrementalPlanInitialized = true;
+    }
+
+    /** @param list<string> $files */
+    private function restoreConversionSymbolUsesForPlanning(array $files, IncrementalBuildState $state): void
+    {
+        $reuse = !$this->climate->arguments->defined('force')
+            && $state->matchesGeneratorFingerprint($this->incrementalGeneratorFingerprint);
+        foreach ($files as $file) {
+            $this->incrementalPreparedSymbolUses[$file] = $this->getFileSymbolUses($file);
+            $metadata = $reuse ? $state->metadata($file) : null;
+            if (($metadata['hash'] ?? null) !== $this->incrementalSourceHashes[$file]
+                || !is_array($metadata['conversionSymbolsUsed'] ?? null)) {
+                continue;
+            }
+            // Resolve symbol ownership through the current declaration table;
+            // moving/removing a declaration must still invalidate its callers.
+            foreach ($metadata['conversionSymbolsUsed'] as $symbol) {
+                if (is_string($symbol)) {
+                    $this->recordSymbolUse($file, $symbol);
+                }
+            }
+        }
     }
 
     protected function shouldRegeneratePhpFile(string $file): bool
@@ -253,6 +288,7 @@ trait IncrementalCompilationTrait
             $declared = $this->getFileDeclaredSymbols($path);
             sort($declared, SORT_STRING);
             $used = $this->getFileSymbolUses($path);
+            $conversionUses = array_values(array_diff($used, $this->incrementalPreparedSymbolUses[$path]));
             sort($used, SORT_STRING);
             $dependencies = $this->incrementalDependencies[$path] ?? [];
             sort($dependencies, SORT_STRING);
@@ -269,6 +305,7 @@ trait IncrementalCompilationTrait
                 'dependencies' => $dependencies,
                 'symbolsDeclared' => $declared,
                 'symbolsUsed' => $used,
+                'conversionSymbolsUsed' => $conversionUses,
                 'emitsTranslationUnit' => $emits,
                 'generatedHashes' => $hashes,
                 'header' => $this->getDeclarationHeaderFile($path),

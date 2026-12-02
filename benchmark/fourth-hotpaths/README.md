@@ -1,5 +1,9 @@
 # Fourth hotpath audit
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 The preceding production optimizations are committed as Compiler `4fa2673f`
 and PHPX `3212366`. This round adds audit workloads and generated-C++ prototypes
 to select the next work. Production Compiler and PHPX sources stayed at those
@@ -48,8 +52,13 @@ The scan also found relatively few application `substr` (83), `str_contains`
 (7) calls. These rank below the frequent array paths. Native scalar arithmetic,
 known-array count, already optimized min/max and intdiv remain deferred.
 
-Per-file fingerprints, examples and complete counts: [usage-x86_64.json](usage-x86_64.json).
-Rescan with `php scan.php ../third-hotpaths/usage-x86_64.json /tmp/fourth-usage.json`.
+Per-file fingerprints, examples and complete counts: `usage-x86_64.json` (local report).
+To scan a fresh checkout from the repository root:
+
+```sh
+php benchmark/create-source-manifest.php /tmp/typephp-sources.json compiler=src
+php benchmark/fourth-hotpaths/scan.php /tmp/typephp-sources.json /tmp/fourth-usage.json
+```
 
 ## Generated code and prototypes
 
@@ -209,7 +218,7 @@ then execute `bash -e commands.txt` inside the capped environment. The script
 asserts the expected generated expressions before replacing them. Set
 `TYPEPHP_BENCH_ITERATIONS=200000` to reproduce an earlier batch's iteration count.
 
-Full metadata, hashes and medians: [results-x86_64.json](results-x86_64.json).
+Full metadata, hashes and medians: `results-x86_64.json` (local report).
 Raw runs: [screen-samples.tsv](screen-samples.tsv),
 [presence-only-samples.tsv](presence-only-samples.tsv),
 [fused-200k-samples.tsv](fused-200k-samples.tsv),
@@ -247,7 +256,7 @@ Compiler `4fa2673f` with PHPX `3212366`; the candidate is `ac9649b1` plus the
 uncommitted implementation. The before executable loads its saved old PHPX
 library; the after executable loads the new library. Loader paths, executable
 and library hashes and source fingerprints are recorded in
-[optimized-results-x86_64.json](optimized-results-x86_64.json).
+`optimized-results-x86_64.json` (local report).
 
 New-key insertion was also measured in [write-edge.php](write-edge.php): sixteen
 integer-key inserts or three string-key inserts per call. Its baseline is built
@@ -433,7 +442,7 @@ Validation of the final sources:
   OOM/OOM-kill events. Failed exploratory logs remain
   under `/tmp/typephp-hotpaths-20261130/presence-opt/` and are not counted as passes.
 
-[Source/runtime fingerprints and complete results](presence-results-x86_64.json),
+`presence-results-x86_64.json` (local report),
 [generated paths](presence-generated-paths.txt),
 [primary raw samples](presence-samples.tsv), and
 [presence edge samples](presence-edge-samples.tsv) record this final batch.

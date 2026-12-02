@@ -1,5 +1,9 @@
 # Known-array count benchmark
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 Each iteration updates one of 100 array keys and adds `count($items)` to a
 checksum. Mutation prevents measuring only a loop-invariant count. This is
 an isolated array-update/count workload, not an application-wide benchmark.

@@ -7,9 +7,13 @@ import pathlib
 import statistics
 import sys
 
+if not 3 <= len(sys.argv) <= 4:
+    sys.exit('Usage: summarize-production.py WORK_DIRECTORY BASELINE_REPORT.json [OUTPUT_DIRECTORY]')
 work = pathlib.Path(sys.argv[1])
+output = pathlib.Path(sys.argv[3]) if len(sys.argv) == 4 else work
+output.mkdir(parents=True, exist_ok=True)
 root = pathlib.Path(__file__).resolve().parent
-reference = json.loads((root / 'results-x86_64.json').read_text())
+reference = json.loads(pathlib.Path(sys.argv[2]).read_text())
 expected = {r['case']: r['checksum'] for r in reference['batches']['b']['results']}
 result = {'environment': dict(reference['environment']), 'batches': {}}
 result['environment'].update(production_changes=True, uncommitted=True)
@@ -60,12 +64,12 @@ for batch in ('a', 'b'):
                      'before_vs_zend_percent': (cpu['before'] / cpu['zend'] - 1) * 100,
                      'paired_after_wins': sum(samples[case]['after'][r]['cpu_ns'] < samples[case]['before'][r]['cpu_ns'] for r in range(1, 10))})
     result['batches'][batch] = {'samples': 450, 'measured_rounds': 9, 'results': rows}
-    (root / ('optimized-samples-' + batch + '.tsv')).write_text(raw)
+    (output / ('optimized-samples-' + batch + '.tsv')).write_text(raw)
 result['limitations'] = ['CPU time; positive relative-to-Zend means slower.',
     'Two batches reuse the same binaries; shared host and layout variation remain.',
     'Microbenchmarks do not establish whole-application or cold-request gains.',
     'Integer stores, ordinary array reads, interpolation and instanceof are controls; their lowering is unchanged.']
-(root / 'optimized-results-x86_64.json').write_text(json.dumps(result, indent=2) + '\n')
+(output / 'optimized-results-x86_64.json').write_text(json.dumps(result, indent=2) + '\n')
 for row in result['batches']['b']['results']:
     c = row['cpu_ms']
     print(f"{row['case']:20s} {c['before']:7.3f} {c['after']:7.3f} {c['zend']:7.3f} {row['time_reduction_percent']:7.2f}% {row['after_vs_zend_percent']:+7.2f}%")

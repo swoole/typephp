@@ -36,7 +36,7 @@ trait PreparedProjectCacheTrait
             ];
         }
         return hash('sha256', serialize([
-            3, $this->getIncrementalGeneratorFingerprint(), $sources, PHP_VERSION,
+            4, $this->getIncrementalGeneratorFingerprint(), $sources, PHP_VERSION,
             $extensions, get_defined_constants(), $this->linkLibs,
             $this->varIntTypes, $this->decimalTypes, $this->bigintTypes, $initialState, $runtimeConstants,
         ]));
@@ -122,33 +122,7 @@ trait PreparedProjectCacheTrait
         }
         $bodies = [];
         try {
-            // Conversion always loads a fresh pristine AST. The prepared tree
-            // is needed only for declaration expressions, not ordinary bodies.
-            // Keep trait templates intact: a missing output may require their
-            // bodies to be composed into a dirty consuming class on a cache hit.
-            $stack = [];
-            foreach ($this->preparedFileAsts as $statements) {
-                array_push($stack, ...$statements);
-            }
-            while ($stack !== []) {
-                $node = array_pop($stack);
-                if (!($node instanceof \PhpParser\Node) || $node instanceof \PhpParser\Node\Stmt\Trait_) {
-                    continue;
-                }
-                if (($node instanceof \PhpParser\Node\Stmt\Function_ || $node instanceof \PhpParser\Node\Stmt\ClassMethod)
-                    && $node->stmts !== null) {
-                    $bodies[] = [$node, $node->stmts];
-                    $node->stmts = [];
-                }
-                foreach ($node->getSubNodeNames() as $name) {
-                    $child = $node->{$name};
-                    if (is_array($child)) {
-                        array_push($stack, ...$child);
-                    } elseif ($child instanceof \PhpParser\Node) {
-                        $stack[] = $child;
-                    }
-                }
-            }
+            $this->prunePreparedProjectBodies($bodies);
             $state = $this->capturePreparedProjectState();
             $file = $this->preparedProjectCacheFile();
             AtomicFile::write($file, $key . "\n" . serialize($state), '.prepared-');
@@ -157,6 +131,61 @@ trait PreparedProjectCacheTrait
         } finally {
             foreach ($bodies as [$node, $statements]) {
                 $node->stmts = $statements;
+            }
+        }
+    }
+
+    /** @param array<int, array{\PhpParser\Node, array}> $bodies */
+    private function prunePreparedProjectBodies(array &$bodies): void
+    {
+        $stack = [];
+        foreach ($this->preparedFileAsts as $statements) {
+            array_push($stack, ...$statements);
+        }
+        $retained = [];
+        foreach ($this->symbols->classes() as $class) {
+            foreach ([$class->methods, $class->abstractMethodDefs] as $methods) {
+                foreach ($methods as $method) {
+                    if ($method->node === null) {
+                        continue;
+                    }
+                    if ($class->nativeObject || $class->trait !== null) {
+                        // Native receiver escape analysis needs bodies even
+                        // when its defining translation unit is cached. Trait
+                        // templates also need full bodies for dirty consumers.
+                        $retained[spl_object_id($method->node)] = true;
+                    } else {
+                        // Trait composition clones methods into the symbol
+                        // graph. They are not necessarily reachable from the
+                        // prepared file ASTs; conversion reloads their bodies.
+                        $stack[] = $method->node;
+                    }
+                }
+            }
+        }
+        $visited = [];
+        while ($stack !== []) {
+            $node = array_pop($stack);
+            if (!($node instanceof \PhpParser\Node) || $node instanceof \PhpParser\Node\Stmt\Trait_) {
+                continue;
+            }
+            $id = spl_object_id($node);
+            if (isset($retained[$id]) || isset($visited[$id])) {
+                continue;
+            }
+            $visited[$id] = true;
+            if (($node instanceof \PhpParser\Node\Stmt\Function_ || $node instanceof \PhpParser\Node\Stmt\ClassMethod)
+                && $node->stmts !== null && $node->stmts !== []) {
+                $bodies[$id] = [$node, $node->stmts];
+                $node->stmts = [];
+            }
+            foreach ($node->getSubNodeNames() as $name) {
+                $child = $node->{$name};
+                if (is_array($child)) {
+                    array_push($stack, ...$child);
+                } elseif ($child instanceof \PhpParser\Node) {
+                    $stack[] = $child;
+                }
             }
         }
     }

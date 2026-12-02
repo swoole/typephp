@@ -1,5 +1,9 @@
 # Literal membership, expression iteration and native result storage
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 These workloads cover three common compiler paths: strict membership in small
 literal sets, iteration over array-valued expressions, and nested calls that
 return native String/Array values. Build the same source with the baseline and
@@ -59,7 +63,7 @@ independent Docker container limited to one CPU, 4 GiB and zero additional swap.
 Each cell is median process CPU milliseconds for 1,000,000 iterations, after
 discarding round zero. All 210 samples passed checksum validation. Complete
 samples, wall-clock timings and source hashes are in
-[results-x86_64.json](results-x86_64.json).
+`results-x86_64.json` (local report).
 
 | Case | Before | After | CPU time reduction | Zend PHP | After vs Zend CPU time |
 | --- | ---: | ---: | ---: | ---: | ---: |

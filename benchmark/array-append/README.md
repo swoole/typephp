@@ -1,5 +1,9 @@
 # Known-array append benchmark
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 This benchmark appends a function result to a known array, 1,000 times per
 round, and accumulates a checksum. It isolates the append fallback that must
 materialize its RHS before writing. It does not represent every PHP workload.

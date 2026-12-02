@@ -1,5 +1,9 @@
 # Third hotpath audit
 
+Generated JSON data is kept locally or as CI artifacts and is not tracked in
+Git. Historical summaries below describe the recorded runs; their original
+reports can be retrieved from Git history.
+
 Baseline Compiler: `6640ae9f` (literal array caching and constant-prefix folding
 committed). PHPX: `863a57f`. This audit adds benchmark-only C++ prototypes;
 compiler and PHPX production sources are unchanged.
@@ -39,10 +43,12 @@ comparisons against array reads occur 349 times, including 262 inside loops.
 The string cases therefore matter when evaluating the comparison candidate.
 
 The scan and per-file fingerprints are retained in
-[usage-x86_64.json](usage-x86_64.json). To rescan the same paths:
+`usage-x86_64.json` (local report). To scan a fresh checkout, generate an external
+manifest for the desired source trees (commands run from the repository root):
 
 ```sh
-php scan.php usage-x86_64.json /tmp/third-usage.json
+php benchmark/create-source-manifest.php /tmp/typephp-sources.json compiler=src
+php benchmark/third-hotpaths/scan.php /tmp/typephp-sources.json /tmp/third-usage.json
 ```
 
 ## Generated code and removable work
@@ -172,7 +178,7 @@ container peak, with no OOM or OOM-kill events.
 The prototypes have workload checksum validation, not a production regression
 suite. Before shipping, each needs targeted semantic and real-application
 validation. Source fingerprints, binary hashes, all medians and limitations:
-[results-x86_64.json](results-x86_64.json). Raw runs:
+`results-x86_64.json` (local report). Raw runs:
 [screen-samples.tsv](screen-samples.tsv),
 [prototype-samples.tsv](prototype-samples.tsv).
 
@@ -183,7 +189,7 @@ trees. These results measure the production implementation, separately from the
 earlier C++ prototypes. The compiler baseline is `6640ae9f`; the candidate uses
 the CI repair `22debe5d` plus the uncommitted performance changes. Baseline PHPX
 is `863a57f`, with a separate library for the candidate. Both source and library
-fingerprints are recorded in [optimized-results-x86_64.json](optimized-results-x86_64.json).
+fingerprints are recorded in `optimized-results-x86_64.json` (local report).
 
 The implementation changes these paths:
 
@@ -290,5 +296,5 @@ TYPEPHP_BENCH_CPU=2 bash measure-optimized.sh /path/to/before /path/to/before-ph
 
 Generated C++ excerpts: [optimized-generated-paths.txt](optimized-generated-paths.txt).
 Final raw data: [optimized-samples.tsv](optimized-samples.tsv).
-Full medians, hashes and scope: [optimized-results-x86_64.json](optimized-results-x86_64.json).
+Full medians, hashes and scope: `optimized-results-x86_64.json` (local report).
 Do not combine these production measurements with the earlier prototype batch.

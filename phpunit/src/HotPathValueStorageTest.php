@@ -66,7 +66,7 @@ final class HotPathValueStorageTest extends BaseTest
             self::assertStringContainsString('.nextValue(value)', $body);
             self::assertStringNotContainsString('.value()', $body);
             self::assertMatchesRegularExpression('/php::Array tmp_var_\d+ = /', $body);
-            self::assertStringContainsString('ZVAL_EMPTY_ARRAY(&value)', $body);
+            self::assertStringContainsString('php::Array::emptyValue()', $body);
         }
         self::assertStringContainsString('.nextKeyValue(key, value)', $this->body('expressionKeys'));
         $dynamic = $this->body('dynamicExpression');
@@ -84,7 +84,7 @@ final class HotPathValueStorageTest extends BaseTest
         }
         $array = $this->body('storedArray');
         self::assertMatchesRegularExpression('/php::Array tmp_var_\d+ = /', $array);
-        self::assertStringContainsString('ZVAL_EMPTY_ARRAY(&value)', $array);
+        self::assertStringContainsString('php::Array::emptyValue()', $array);
         self::assertStringNotContainsString('php::toArray(', $array);
         $hash = $this->body('storedHash');
         self::assertStringContainsString('php::Var tmp_var_', $hash);

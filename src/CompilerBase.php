@@ -6270,6 +6270,8 @@ abstract class CompilerBase implements PropertyAccessContext
                 $code .= $type . ' ' . $name;
                 if (array_key_exists($name, $this->context->localVarInitializers)) {
                     $code .= ' = ' . $this->context->localVarInitializers[$name];
+                } elseif ($type === Type::ARRAY) {
+                    $code .= ' = php::Array::emptyValue()';
                 } elseif ($this->isNativeObjectVar($name)) {
                     $code .= ' = nullptr';
                 } elseif ($type === Type::INT or $type === Type::FLOAT or $type === Type::BOOL) {

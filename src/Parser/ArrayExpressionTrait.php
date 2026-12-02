@@ -220,9 +220,9 @@ trait ArrayExpressionTrait
     private function parseUncachedArray(Expr\Array_ $node): string
     {
         $items = $node->items;
-        // Optimize code style: return {} directly for an empty array, otherwise it would produce empty entries
+        // Share Zend's immutable empty value; the first write separates it.
         if (count($items) === 0) {
-            return Type::ARRAY . '{}';
+            return Type::ARRAY . '::emptyValue()';
         }
 
         $hasKey = false;

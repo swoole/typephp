@@ -341,7 +341,7 @@ final class PythonModuleTest extends TestCase
         $cpp = file_get_contents($compiler->convertFile($source));
         $extension = file_get_contents($compiler->genExtension());
 
-        $this->assertStringContainsString('php::Array array;', $cpp);
+        $this->assertStringContainsString('php::Array array = php::Array::emptyValue();', $cpp);
         $this->assertStringContainsString('php::Var value;', $cpp);
         $this->assertStringNotContainsString('php::toArray(', $cpp);
         $this->assertStringContainsString('php::python::toArray(', $cpp);
@@ -362,7 +362,7 @@ final class PythonModuleTest extends TestCase
         self::assertStringContainsString('php::Int count = 0;', $cpp);
         self::assertStringContainsString('php::Bool contains = 0;', $cpp);
         self::assertStringContainsString('php::Bool member = 0;', $cpp);
-        self::assertStringContainsString('php::Array slice;', $cpp);
+        self::assertStringContainsString('php::Array slice = php::Array::emptyValue();', $cpp);
         self::assertStringContainsString('php::python::toArray(', $cpp);
         self::assertStringNotContainsString('php::python::callMember(', $cpp);
     }

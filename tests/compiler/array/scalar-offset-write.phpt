@@ -17,7 +17,8 @@ function main(): void
 {
     expectOffsetWriteError(1, 'int');
     expectOffsetWriteError(1.5, 'float');
-    expectOffsetWriteError(false, 'bool');
+    // PHP promotes false to an array; true is the invalid boolean case.
+    expectOffsetWriteError(true, 'bool');
     expectOffsetWriteError(new stdClass(), 'object');
 
     $value = null;

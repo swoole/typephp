@@ -1,0 +1,4 @@
+name: eighth_hotpaths_audit
+build-mode: bin
+sources:
+  - ./benchmark.php

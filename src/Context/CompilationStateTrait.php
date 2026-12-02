@@ -136,7 +136,7 @@ trait CompilationStateTrait
         // This slot will receive an owned array result. PHPX's default Array
         // constructor allocates a HashTable that would immediately be freed.
         // Start with the same immutable empty value used by Array::unset().
-        $this->context->localVarInitializers[$var] = '[]() { zval value{}; ZVAL_EMPTY_ARRAY(&value); return php::Array(&value); }()';
+        $this->context->localVarInitializers[$var] = 'php::Array::emptyValue()';
     }
 
     /** Keep Native pointer storage separate from Zend-backed object temporaries. */

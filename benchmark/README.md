@@ -50,6 +50,9 @@ content hashes so changes to those inputs remain visible.
 - `seventh-hotpaths/` audits native scalar returns and array-property counts,
   retaining min/max prototypes, rejected scalar-property-read candidates and
   explicit Zend dispatch edge-case comparisons.
+- `eighth-hotpaths/` audits empty-array initialization and packed array fill,
+  with filename-filtered source counts, identical-binary factory comparisons,
+  and rejected substring/hex prototypes.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

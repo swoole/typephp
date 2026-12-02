@@ -1,5 +1,10 @@
 # Known-array append benchmark
 
+For the 2026-12-02 general PHPX append backend optimization, see
+[implementation, validation and runtime measurements](RUNTIME_OPTIMIZATION.md).
+That report uses the foreach and capacity workloads, independently of the
+historical function-result benchmark below.
+
 Generated JSON data is kept locally or as CI artifacts and is not tracked in
 Git. Historical summaries below describe the recorded runs; their original
 reports can be retrieved from Git history.
@@ -35,5 +40,5 @@ Nine measured runs per binary after one discarded pair, 100,000 rounds:
 Elapsed time decreased by 42.54% for this append-heavy microbenchmark; all
 nine paired runs were faster. This is not an application-wide speedup or a
 comparison against native PHP. Measurements include process startup and were
-collected on a shared development machine. Raw times in seconds are in
-`results-arm64.json`; its `count` field is the number of rounds.
+collected on a shared development machine. The historical report's `count`
+field is the number of rounds; generated result files remain outside Git.

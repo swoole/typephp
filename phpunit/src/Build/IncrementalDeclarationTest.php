@@ -335,7 +335,10 @@ PHP);
         $consumerCpp = $this->invoke($compiler, 'getCppFile', $this->consumer);
         $consumerObject = $compiler->getObjectFile($consumerCpp);
         $sourceTimestamp = 1_600_000_000;
-        $objectTimestamp = $sourceTimestamp + 10;
+        $objectTimestamp = max(
+            $sourceTimestamp + 10,
+            $this->invoke($compiler, 'getGeneratedRuntimeHeaderMtime') + 10,
+        );
 
         file_put_contents($consumerObject, 'object');
         touch($consumerCpp, $sourceTimestamp);
@@ -378,6 +381,33 @@ PHP);
         self::assertFalse(
             $this->invoke($compiler, 'hasGeneratedObjectFileCache', $consumerCpp, $consumerObject),
         );
+    }
+
+    public function testSdkHeaderUpdatesInvalidateGeneratedObjectsWithoutChangingProjectCode(): void
+    {
+        $compiler = $this->convertProject();
+        $source = $this->invoke($compiler, 'getCppFile', $this->consumer);
+        $object = $compiler->getObjectFile($source);
+        $sdk = $this->directory . '/sdk';
+        mkdir($sdk . '/include', 0777, true);
+        $header = $sdk . '/include/phpx.h';
+        file_put_contents($header, '// SDK inline implementation');
+        touch($header, 1_600_000_000);
+        file_put_contents($object, 'object');
+        touch($object, 1_600_000_010);
+        $previous = getenv('PHPX_HOME');
+        putenv('PHPX_HOME=' . $sdk);
+        try {
+            clearstatcache();
+            $this->invoke($compiler, 'writeGeneratedObjectCacheMetadata', $source, $object);
+            self::assertTrue($this->invoke($compiler, 'hasGeneratedObjectFileCache', $source, $object));
+            file_put_contents($header, '// changed SDK inline implementation');
+            touch($header, 1_600_000_011);
+            clearstatcache();
+            self::assertFalse($this->invoke($compiler, 'hasGeneratedObjectFileCache', $source, $object));
+        } finally {
+            putenv($previous === false ? 'PHPX_HOME' : 'PHPX_HOME=' . $previous);
+        }
     }
 
     public function testLinkCacheRequiresEveryObjectAndAnUpToDateTarget(): void

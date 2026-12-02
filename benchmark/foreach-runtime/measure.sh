@@ -34,7 +34,9 @@ for ((round = 0; round < rounds; ++round)); do
             else
                 lib=$before_lib
                 if [[ $engine == after ]]; then lib=$after_lib; fi
-                taskset -c "$cpu" env LD_LIBRARY_PATH="$lib:${LD_LIBRARY_PATH:-}" "$native" "$name" "$kind" "$shape" "$size" "$((items / size))"
+                binary=$native
+                if [[ $engine == after ]]; then binary=${TYPEPHP_BENCH_AFTER_BINARY:-$native}; fi
+                taskset -c "$cpu" env LD_LIBRARY_PATH="$lib:${LD_LIBRARY_PATH:-}" "$binary" "$name" "$kind" "$shape" "$size" "$((items / size))"
             fi
         done
     done

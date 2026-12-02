@@ -2286,6 +2286,7 @@ CODE;
         return hash_final($context);
     }
     private bool $memoizeGeneratedCompileInputs = false;
+    private ?int $generatedSdkHeaderMtime = null;
 
     /** @var array<string, array{digest: string, headers: array}> */
     private array $generatedCompileInputCache = [];
@@ -2351,12 +2352,36 @@ CODE;
             || trim($key) !== $this->getGeneratedObjectCacheKey($sourceFile, $objectFile)) {
             return false;
         }
+        $objectMtime = @filemtime($objectFile);
+        if ($objectMtime === false || $objectMtime < $this->getGeneratedRuntimeHeaderMtime()) {
+            return false;
+        }
         // The key covers the compile command, source contents, and all generated
         // project headers recursively. A regenerated file may have a newer
         // timestamp while retaining byte-identical contents; rejecting that
         // object would turn a generator-fingerprint change into a full native
         // rebuild and defeat the content-addressed cache.
         return true;
+    }
+
+    private function getGeneratedRuntimeHeaderMtime(): int
+    {
+        if ($this->isNanoMode()) {
+            return $this->nanoRuntimeHeaderMtime;
+        }
+        if ($this->memoizeGeneratedCompileInputs && $this->generatedSdkHeaderMtime !== null) {
+            return $this->generatedSdkHeaderMtime;
+        }
+        $phpxDir = $this->getPhpxDir();
+        $sdkDir = $this->getTargetSdkDir();
+        $mtime = $this->latestNativeHeaderMtime([
+            $sdkDir === null ? $phpxDir . '/include' : $sdkDir . '/include',
+            $phpxDir . '/src/misc',
+        ]);
+        if ($this->memoizeGeneratedCompileInputs) {
+            $this->generatedSdkHeaderMtime = $mtime;
+        }
+        return $mtime;
     }
 
     private function writeGeneratedObjectCacheMetadata(string $sourceFile, string $objectFile): void
@@ -2672,7 +2697,7 @@ CODE;
         $this->nanoRuntimeIncludePaths = $composition['includeDirs'];
         $this->nanoRuntimeDefines = $composition['defines'];
         $this->nanoRuntimeSources = array_fill_keys($composition['packageSources'], true);
-        $this->nanoRuntimeHeaderMtime = $this->latestNanoHeaderMtime(
+        $this->nanoRuntimeHeaderMtime = $this->latestNativeHeaderMtime(
             $this->nanoRuntimeIncludePaths,
         );
 
@@ -2684,7 +2709,7 @@ CODE;
     }
 
     /** @param list<string> $directories */
-    private function latestNanoHeaderMtime(array $directories): int
+    private function latestNativeHeaderMtime(array $directories): int
     {
         $latest = 0;
         foreach ($directories as $directory) {
@@ -2747,11 +2772,13 @@ CODE;
     {
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
+        $this->generatedSdkHeaderMtime = null;
         try {
             return $this->compileSourceFileUncached($sourceFiles);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
+            $this->generatedSdkHeaderMtime = null;
         }
     }
 
@@ -2806,11 +2833,13 @@ CODE;
         // for this native build, including completion callbacks, then discard.
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
+        $this->generatedSdkHeaderMtime = null;
         try {
             return $this->compileWithProcessPoolUncached($sourceFiles, $job);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
+            $this->generatedSdkHeaderMtime = null;
         }
     }
 

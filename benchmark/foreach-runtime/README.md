@@ -152,7 +152,9 @@ python3 benchmark/foreach-runtime/summarize.py "$EXTERNAL_RESULTS/samples.tsv"
 ```
 
 `TYPEPHP_BENCH_CPU`、`TYPEPHP_BENCH_ROUNDS`、`TYPEPHP_BENCH_ITEMS` 可调整
-固定 CPU、轮数和每轮元素数。仓库只保留源码和报告；原始结果、绑定日志、
+固定 CPU、轮数和每轮元素数。若优化修改了内联头文件，可用
+`TYPEPHP_BENCH_AFTER_BINARY` 指定按新版头文件重新编译的程序；默认仍用
+同一可执行文件。仓库只保留源码和报告；原始结果、绑定日志、
 汇编、构建日志及失败记录均在仓库外：
 `/tmp/typephp-hotpaths-20261130/foreach-opt-20261202/`。
 

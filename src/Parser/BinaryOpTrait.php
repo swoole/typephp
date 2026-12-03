@@ -332,8 +332,8 @@ trait BinaryOpTrait
 
     protected function emitDynamicBinaryOp(string $left, string $right, string $op): string
     {
-        $left = 'php::Var(' . $left . ')';
-        $right = 'php::Var(' . $right . ')';
+        $left = $this->captureDynamicOperand($left);
+        $right = $this->captureDynamicOperand($right);
         return $op === '**'
             ? '(' . $left . ').pow(' . $right . ')'
             : '((' . $left . ') ' . $op . ' (' . $right . '))';
@@ -347,9 +347,16 @@ trait BinaryOpTrait
             || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
             // Keep the LHS value capture and original operand evaluation points.
             // The existing PHPX overloads retain widening and dynamic coercion.
-            return '((php::Var(' . $left . ')) ' . $op . ' (' . $right . '))';
+            return '((' . $this->captureDynamicOperand($left) . ') ' . $op . ' (' . $right . '))';
         }
         return $this->emitDynamicBinaryOp($left, $right, $op);
+    }
+
+    private function captureDynamicOperand(string $expression): string
+    {
+        // Keep the existing Variant construction and full-expression lifetime.
+        // The SDK capture only skips destructor calls for non-owning values.
+        return 'php::detail::ValueCapture{{php::Var(' . $expression . ')}}.get()';
     }
 
     protected function emitNativeIntegerBinaryOp(string $left, string $right, string $op): string

@@ -1,5 +1,8 @@
 # Foreach runtime audit
 
+The next implementation is documented in
+[general expression value-capture optimization](VALUE_CAPTURE_OPTIMIZATION.md).
+
 For the follow-up after the general assignment/iterator and append changes,
 see [remaining map overhead and lifetime analysis](REMAINING_GAP.md).
 The historical measurements below precede those changes.

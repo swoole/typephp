@@ -87,7 +87,7 @@ class OperatorTest extends \BaseTest
     {
         $cpp = $this->compileToCpp('divide-by-zero-any.php');
         $this->assertMatchesRegularExpression(
-            '/\(\(php::Var\(value\)\) \/ \(php::Var\(0L{1,2}\)\)\)/',
+            '/\(\(php::detail::ValueCapture\{\{php::Var\(value\)\}\}\.get\(\)\) \/ \(php::detail::ValueCapture\{\{php::Var\(0L{1,2}\)\}\}\.get\(\)\)\)/',
             $cpp,
         );
     }

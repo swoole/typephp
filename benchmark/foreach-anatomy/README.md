@@ -1,5 +1,9 @@
 # Foreach runtime audit
 
+For the follow-up after the general assignment/iterator and append changes,
+see [remaining map overhead and lifetime analysis](REMAINING_GAP.md).
+The historical measurements below precede those changes.
+
 This audit follows TypePHP `c8bb97e1` and PHPX capacity commit `c276f9d`. It investigates the
 integer-array map benchmark that remained slower than Zend after append
 capacity prediction. It changes no production compiler or runtime code.

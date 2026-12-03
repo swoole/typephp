@@ -1,0 +1,4 @@
+name: numeric_arithmetic
+build-mode: bin
+sources:
+  - ./benchmark.php

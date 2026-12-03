@@ -1,5 +1,9 @@
 # Foreach runtime audit
 
+The latest follow-up is the
+[numeric-string arithmetic optimization](../numeric-arithmetic/README.md),
+prioritized under the 30% Zend runtime-gap rule.
+
 The next implementation is documented in
 [general expression value-capture optimization](VALUE_CAPTURE_OPTIMIZATION.md).
 

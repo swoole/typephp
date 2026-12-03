@@ -300,7 +300,17 @@ trait ArrayExpressionTrait
             return $this->parseArrayMixed($node);
         }
 
-        $list = $this->withIndentedBlock(function () use ($items): array {
+        $captureStringValues = $hasStrKey && !$hasIntKey && !$this->loweringLiteralArrayTemplate;
+        $keys = [];
+        foreach ($items as $item) {
+            if (!$item->key instanceof Node\Scalar\String_ || isset($keys[$item->key->value])) {
+                $captureStringValues = false;
+                break;
+            }
+            $keys[$item->key->value] = true;
+        }
+        $keyBindings = [];
+        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, &$keyBindings): array {
             $list = [];
             foreach ($items as $item) {
                 $this->assertExprCanBeUsedAsValue($item->value, 'array value');
@@ -316,8 +326,15 @@ trait ArrayExpressionTrait
                 );
                 if ($item->key) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');
-                    $key = $this->parseArrayKey($item->key);
-                    $list[] = $this->getIndent() . '{ ' . $key . ', ' . Type::VAR . '(' . $value . ') }';
+                    $key = $this->parseArrayKey($item->key, $captureStringValues);
+                    if ($captureStringValues) {
+                        $keyReference = $this->newArrayLiteralStorageName();
+                        $keyBindings[] = 'const php::Str &' . $keyReference . ' = ' . $key . ';';
+                        $key = $keyReference . '.str()';
+                    }
+                    $captured = Type::VAR . '(' . $value . ')';
+                    $list[] = $this->getIndent() . '{ ' . $key . ', '
+                        . ($captureStringValues ? $value : $captured) . ' }';
                 } else {
                     $list[] = $this->getIndent() . Type::VAR . '(' . $value . ')';
                 }
@@ -325,10 +342,47 @@ trait ArrayExpressionTrait
             return $list;
         });
 
+        if ($captureStringValues) {
+            return $this->formatCapturedStringArray($keyBindings, $list);
+        }
         return Type::ARRAY . '{' . PHP_EOL .
             implode(', ' . PHP_EOL, $list) . PHP_EOL .
             $this->getIndent() .
             '}';
+    }
+
+    /**
+     * @param list<string> $keys
+     * @param list<string> $entries
+     */
+    private function formatCapturedStringArray(array $keys, array $entries): string
+    {
+        $name = $this->newArrayLiteralStorageName();
+        return '([&]() -> php::Array {' . PHP_EOL
+            . $this->withIndentedBlock(function () use ($keys, $entries, $name): string {
+                $code = '';
+                // Reference binding extends inline/Nano String-key temporaries
+                // while pool literals stay borrowed without refcount churn.
+                foreach ($keys as $key) {
+                    $code .= $this->getIndent() . $key . PHP_EOL;
+                }
+                // Named storage also ensures partial-initializer cleanup on
+                // GCC versions affected by anonymous initializer_list EH bugs.
+                $code .= $this->getIndent() . 'php::detail::StringKeyValueCapture ' . $name . '[] = {' . PHP_EOL;
+                $code .= $this->withIndentedBlock(fn(): string => implode(', ' . PHP_EOL,
+                    array_map(fn(string $entry): string => $this->getIndent() . ltrim($entry), $entries)) . PHP_EOL);
+                $code .= $this->getIndent() . '};' . PHP_EOL;
+                return $code . $this->getIndent() . 'return php::detail::arrayFromStringEntries('
+                    . $name . ', ' . count($entries) . ');' . PHP_EOL;
+            }) . $this->getIndent() . '}())';
+    }
+
+    private function newArrayLiteralStorageName(): string
+    {
+        do {
+            $name = $this->genTmpVarName();
+        } while ($this->hasVar($name));
+        return $name;
     }
 
     /**

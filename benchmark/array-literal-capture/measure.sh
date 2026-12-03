@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+typephp_before=$1
+typephp_before_library=$2
+typephp_after=$3
+typephp_after_library=$4
+typephp_zend=$5
+typephp_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+typephp_script="$typephp_dir/run.php"
+typephp_cases='int string array object'
+typephp_default_iterations=1048576
+if [[ ${6:-} == literal ]]; then
+    typephp_script="$typephp_dir/../fourth-hotpaths/run.php"
+    typephp_cases='associative_three associative_eight append_sixteen fill_sixteen_control'
+    typephp_default_iterations=4194304
+fi
+typephp_iterations=${TYPEPHP_BENCH_ITERATIONS:-$typephp_default_iterations}
+typephp_affinity=()
+if [[ -n ${TYPEPHP_BENCH_CPU:-} ]]; then typephp_affinity=(taskset -c "$TYPEPHP_BENCH_CPU"); fi
+for typephp_round in {0..9}; do
+    case $((typephp_round % 3)) in
+        0) typephp_order='before after zend';;
+        1) typephp_order='after zend before';;
+        2) typephp_order='zend before after';;
+    esac
+    for typephp_case in $typephp_cases; do
+        for typephp_engine in $typephp_order; do
+            printf '%s\t%s\t' "$typephp_round" "$typephp_engine"
+            if [[ $typephp_engine == zend ]]; then
+                "${typephp_affinity[@]}" "$typephp_zend" -n -d opcache.enable_cli=1 -d opcache.jit_buffer_size=0 -d opcache.file_update_protection=0 "$typephp_script" "$typephp_case" "$typephp_iterations"
+            elif [[ $typephp_engine == before ]]; then
+                LD_LIBRARY_PATH="$typephp_before_library:${LD_LIBRARY_PATH:-}" "${typephp_affinity[@]}" "$typephp_before" "$typephp_case" "$typephp_iterations"
+            else
+                LD_LIBRARY_PATH="$typephp_after_library:${LD_LIBRARY_PATH:-}" "${typephp_affinity[@]}" "$typephp_after" "$typephp_case" "$typephp_iterations"
+            fi
+        done
+    done
+done

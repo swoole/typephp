@@ -42,7 +42,7 @@ PHP);
         self::assertStringContainsString('m_ref.offsetSet(', $code);
         self::assertStringContainsString('o_ref.offsetSet(', $code);
         self::assertStringContainsString('l = php::Array{', $code);
-        self::assertStringContainsString('d = php::Array{', $code);
+        self::assertStringContainsString('d = ([&]() -> php::Array {', $code);
     }
 
     #[DataProvider('invalidInitializers')]

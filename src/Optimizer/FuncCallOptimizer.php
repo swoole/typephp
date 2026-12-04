@@ -111,6 +111,8 @@ trait FuncCallOptimizer
 
             'strlen'            => ['constFold' => self::FOLD_STRING_LEN],
             'ord'               => ['handler' => 'genOrd'],
+            'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
+            'unpack'            => ['handler' => 'genUnpack'],
             'ucfirst'           => [],
             'lcfirst'           => [],
             'strtolower'        => ['constFold' => self::FOLD_STRING_CASE],

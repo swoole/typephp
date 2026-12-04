@@ -1067,6 +1067,9 @@ trait BinaryOpTrait
     {
         $items = [];
         $this->flattenConcatExpr($expr, $items);
+        if ($prefixExpressions === [] && ($packed = $this->tryPackConcat($items)) !== null) {
+            return $packed;
+        }
 
         // C++ does not order regular function arguments. The two-argument
         // overload is therefore only safe for scalar operands whose parsing

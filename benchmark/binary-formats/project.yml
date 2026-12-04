@@ -1,0 +1,4 @@
+name: binary_formats
+build-mode: bin
+sources:
+  - ./benchmark.php

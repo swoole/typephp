@@ -104,6 +104,7 @@ trait FuncCallOptimizer
         $extra = [
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
+            'dirname' => ['handler' => 'genDirnameContext'],
 
             // Aliases (PHP function name → C++ target name)
             'join'             => 'implode',
@@ -324,7 +325,7 @@ trait FuncCallOptimizer
             'round'              => ['handler' => 'genRound'],
             // count() is also a language-level Native operation when its
             // concrete receiver implements Countable.
-            'count'              => ['handler' => 'genCount', 'nativeReceiver' => true],
+            'count'              => ['handler' => 'genCountContext', 'nativeReceiver' => true],
             'define'             => ['handler' => 'genDefine'],
             'is_callable'        => ['handler' => 'genIsCallable'],
         ];

@@ -60,6 +60,7 @@ use TypePhp\NativeClass\NativeClassSupportTrait;
 use TypePhp\NativeClass\NativeGlobalTypeResolver;
 use TypePhp\Optimizer\FuncCallOptimizer;
 use TypePhp\Optimizer\BinaryFormatOptimizer;
+use TypePhp\Optimizer\BuiltinContextOptimizer;
 use TypePhp\Optimizer\LoopVarOptimizer;
 use TypePhp\Optimizer\SsaPropOptimizer;
 use TypePhp\Optimizer\SsaTypeOptimizer;
@@ -151,6 +152,7 @@ abstract class CompilerBase implements PropertyAccessContext
     use AstNodeType;
     use FuncCallOptimizer;
     use BinaryFormatOptimizer;
+    use BuiltinContextOptimizer;
     use AnonClassGenerator;
     use CallArgumentGenerator;
     use ClosureGenerator;

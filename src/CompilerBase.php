@@ -198,6 +198,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected const string ATTR_SCOPED_CALLBACK = 'aotScopedCallback';
     protected const string ATTR_FORCE_FLOAT_LITERAL = 'aotForceFloatLiteral';
     protected const string ATTR_LOWERED_TYPE = 'aotLoweredType';
+    protected const string ATTR_KNOWN_RESULT_KINDS = 'aotKnownResultKinds';
 
     /**
      * Built-in keyword methods with mandated return types.
@@ -3368,7 +3369,9 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($this->shouldCheckClosureReturnType()) {
             [$code, $tmpVar] = $this->genClosureCheckedReturnAssignment($exprCode);
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
-        } elseif ($this->functionDef->returnTypeCheck && !$this->context->inClosure && !$provenObjectReturn) {
+        } elseif ($this->functionDef->returnTypeCheck && !$this->context->inClosure && !$provenObjectReturn
+            && !($v->expr->getAttribute(self::ATTR_KNOWN_RESULT_KINDS)
+                && $this->compositeTypeRelation($v->expr, $this->functionDef->returnTypeCheck) === self::COMPOSITE_TYPE_MATCH)) {
             [$code, $tmpVar] = $this->genUnionCheckedReturnAssignment($exprCode);
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
         } elseif (!$this->isVarExpr($v->expr) and !$this->isScalar($v->expr)) {

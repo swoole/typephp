@@ -23,3 +23,9 @@ function wireText(string $data): string { return pack('a*Z*', $data, $data); }
 class WireFormat { public const string HEADER = 'NN'; }
 function wireClassConstant(int $a, int $b): string { return pack(WireFormat::HEADER, $a, $b); }
 function wireValueExpression(int $a): string { return pack('N', $a + 1); }
+
+function wireUnpackDuplicate(string $data): array|false { return unpack('Na/Na', $data); }
+function wireUnpackNumeric(string $data): array|false { return unpack('a*1', $data); }
+function wireUnpackLeadingZero(string $data): array|false { return unpack('a*01', $data); }
+function wireUnpackNarrow(string $data): array|string { return unpack('Nfield', $data); }
+function wireUnpackDynamicNarrow(string $format, string $data): array|false { return unpack($format, $data); }

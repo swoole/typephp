@@ -71,8 +71,32 @@ final class BinaryFormatOptimizationTest extends BaseTest
         foreach (['wireUnpack', 'wireUnpackStar'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringContainsString('readInteger<uint32_t, php::binary::Order::Big, false>', $body);
+            self::assertStringContainsString('php::binary::snapshot(', $body);
+            self::assertSame(1, substr_count($body, 'result.table()'));
+            self::assertStringNotContainsString('php::binary::put(result,', $body);
             self::assertStringNotContainsString('php::call(', $body);
         }
+    }
+
+    public function testDirectLayoutsRequireDistinctNonNumericKeys(): void
+    {
+        $code = $this->generate();
+        foreach (['wireUnpack', 'wireUnpackLeadingZero'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('php::binary::putUnique(', $body);
+            self::assertStringContainsString('return result.release();', $body);
+        }
+        foreach (['wireUnpackDuplicate', 'wireUnpackNumeric', 'wireUnpackStar'] as $name) {
+            self::assertStringNotContainsString('php::binary::putUnique(', $this->body($code, $name));
+        }
+    }
+
+    public function testKnownReturnKindsOnlyRemoveFullyCoveredChecks(): void
+    {
+        $code = $this->generate();
+        self::assertStringNotContainsString('php::throwReturnTypeError(', $this->body($code, 'wireUnpack'));
+        self::assertStringContainsString('php::throwReturnTypeError(', $this->body($code, 'wireUnpackNarrow'));
+        self::assertStringContainsString('php::throwReturnTypeError(', $this->body($code, 'wireUnpackDynamicNarrow'));
     }
 
     public function testMalformedAndLargeLayoutsRetainNativeDiagnostics(): void

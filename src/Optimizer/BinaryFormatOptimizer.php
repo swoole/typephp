@@ -75,13 +75,14 @@ trait BinaryFormatOptimizer
     }
 
     /** Keep argument snapshots and their cleanup at ordinary call boundaries. */
-    private function binaryArgument(Node\Arg $arg, string $type): string
+    private function binaryArgument(Node\Arg $arg, string $type, bool $snapshotString = false): string
     {
         [$value, $before, $after] = $this->captureStmtLines(fn () => $this->parseCallArgValue($arg));
         $this->appendCapturedStmtLinesToContext($before);
         $temporary = $this->addTmpVar($type);
-        $this->materializeStatementTemporary($temporary,
-            $type === Type::VAR ? 'php::copyValue(' . $value . ')' : $this->convertExprFromType($type, $value), $after);
+        $capturedValue = $type === Type::VAR ? 'php::copyValue(' . $value . ')'
+            : ($snapshotString ? 'php::binary::snapshot(' . $value . ')' : $this->convertExprFromType($type, $value));
+        $this->materializeStatementTemporary($temporary, $capturedValue, $after);
         return $temporary;
     }
 
@@ -346,6 +347,34 @@ trait BinaryFormatOptimizer
         return $code;
     }
 
+    /** Every output key must be fixed, distinct and remain a PHP string key. */
+    private function unpackStringLayout(array $ops): bool
+    {
+        $keys = [];
+        foreach ($ops as $op) {
+            if (str_contains('xX@', $op['code'])) {
+                continue;
+            }
+            $numeric = str_contains(BinaryFormat::NUMERIC, $op['code']);
+            if ($numeric && $op['count'] < 0) {
+                return false;
+            }
+            $count = $numeric ? $op['count'] : 1;
+            for ($i = 0; $i < $count; $i++) {
+                $name = $op['name'];
+                if ($name === '') {
+                    return false;
+                }
+                $key = $numeric && $count !== 1 ? $name . ($i + 1) : $name;
+                if ((string) (int) $key === $key || isset($keys[$key])) {
+                    return false;
+                }
+                $keys[$key] = true;
+            }
+        }
+        return $keys !== [];
+    }
+
     protected function genUnpack(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isWasiTarget() || PHP_INT_SIZE !== 8 || count($expr->args) < 2 || count($expr->args) > 3) {
@@ -361,15 +390,17 @@ trait BinaryFormatOptimizer
         if (!$expr->args[0]->value instanceof Node\Scalar\String_) {
             $this->parseCallArgValue($expr->args[0]);
         }
-        $data = $this->binaryArgument($expr->args[1], Type::STR);
+        $data = $this->binaryArgument($expr->args[1], Type::STR, true);
         $offset = isset($expr->args[2]) ? $this->binaryArgument($expr->args[2], Type::INT) : '0';
         $capacity = 0;
         foreach ($ops as $op) {
             $capacity += str_contains(BinaryFormat::NUMERIC, $op['code']) ? max(0, $op['count']) : (str_contains(BinaryFormat::TEXT, $op['code']) ? 1 : 0);
         }
+        $stringLayout = $this->unpackStringLayout($ops);
         $code = ['php::binary::Reader reader(' . $data . ', ' . $offset . ');',
-            'php::Array result(static_cast<size_t>(' . $capacity . '));'];
-        foreach ($ops as $op) {
+            'php::binary::Result result(' . $capacity . ', ' . ($stringLayout ? 'true' : 'false') . ');',
+            'zend_array *table = result.table();'];
+        foreach ($ops as $fieldIndex => $op) {
             $c = $op['code'];
             $n = $op['count'];
             $key = $op['name'];
@@ -392,7 +423,7 @@ trait BinaryFormatOptimizer
                 $value = str_contains('hH', $c)
                     ? 'reader.hex(' . ($n < 0 ? 'reader.remaining() * 2' : $n) . ', ' . ($c === 'H' ? 'true' : 'false') . ')'
                     : "reader.text({$textWidth}, '{$c}')";
-                $code[] = $this->unpackPut($key === '' ? 1 : $key, $value);
+                $code[] = $this->unpackPut($key === '' ? 1 : $key, $value, $stringLayout);
                 continue;
             }
             $width = BinaryFormat::width($c);
@@ -400,32 +431,37 @@ trait BinaryFormatOptimizer
             $value = 'php::binary::read' . ($float ? 'Float' : 'Integer') . '<' . $this->binaryCodec($c)
                 . ($float ? '' : (str_contains('csilq', $c) ? ', true' : ', false')) . '>(reader.current())';
             if ($n < 0) {
+                if ($key !== '') {
+                    $code[] = 'zend_string *prefix_' . $fieldIndex . ' = (' . $this->getLiteralString($key) . ').str();';
+                }
                 $code[] = 'for (size_t index = 1; ; ++index) {';
                 $code[] = "if (!reader.range({$width}, '{$c}')) { return false; }";
                 $code[] = 'if (reader.remaining() < ' . $width . ') { break; }';
                 if ($key === '') {
-                    $code[] = 'php::binary::put(result, static_cast<zend_ulong>(index), ' . $value . ');';
+                    $code[] = 'php::binary::put(table, static_cast<zend_ulong>(index), ' . $value . ');';
                 } else {
-                    $code[] = 'php::Str key = php::binary::numberedKey(' . $this->getLiteralString($key) . ', index);';
-                    $code[] = 'php::binary::put(result, key.str(), ' . $value . ');';
+                    $code[] = 'zend_string *key = php::binary::numberedKey(prefix_' . $fieldIndex . ', index);';
+                    $code[] = 'php::binary::put(table, key, ' . $value . ');';
+                    $code[] = 'zend_string_release(key);';
                 }
                 $code[] = 'reader.advance(' . $width . '); }';
             } else {
                 for ($i = 0; $i < $n; $i++) {
                     $code[] = "if (!reader.need({$width}, '{$c}')) { return false; }";
-                    $code[] = $this->unpackPut($key === '' ? $i + 1 : ($n === 1 ? $key : $key . ($i + 1)), $value);
+                    $code[] = $this->unpackPut($key === '' ? $i + 1 : ($n === 1 ? $key : $key . ($i + 1)), $value, $stringLayout);
                     $code[] = 'reader.advance(' . $width . ');';
                 }
             }
         }
-        $code[] = 'return result;';
+        $code[] = 'return result.release();';
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $expr->setAttribute(self::ATTR_KNOWN_RESULT_KINDS, ['isArray', 'isFalse']);
         return '([&]() -> php::Var {' . implode("\n", $code) . '})()';
     }
 
-    private function unpackPut(string|int $key, string $value): string
+    private function unpackPut(string|int $key, string $value, bool $unique = false): string
     {
         $keyCode = is_int($key) ? 'static_cast<zend_ulong>(' . $key . ')' : '(' . $this->getLiteralString($key) . ').str()';
-        return 'php::binary::put(result, ' . $keyCode . ', ' . $value . ');';
+        return 'php::binary::' . ($unique ? 'putUnique' : 'put') . '(table, ' . $keyCode . ', ' . $value . ');';
     }
 }

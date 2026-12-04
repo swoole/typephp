@@ -33,6 +33,29 @@ trait CompositeTypeCheckerTrait
 
     protected function compositeTypeRelation(NodeAbstract $value, array $clauses): int
     {
+        // Lowerings can prove a boxed result's alternatives even though its
+        // C++ storage remains Variant. All alternatives must be accepted;
+        // otherwise preserve the existing dynamic validation path.
+        $known = $value->getAttribute(self::ATTR_KNOWN_RESULT_KINDS);
+        if ($known !== null && $known !== []) {
+            $covered = true;
+            foreach ($known as $kind) {
+                $found = false;
+                foreach ($clauses as $clause) {
+                    if (($clause['kind'] ?? '') === $kind) {
+                        $found = true;
+                        break;
+                    }
+                }
+                if (!$found) {
+                    $covered = false;
+                    break;
+                }
+            }
+            if ($covered) {
+                return self::COMPOSITE_TYPE_MATCH;
+            }
+        }
         // TYPE_VAR means that the expression is dynamic or its result cannot
         // be represented by the current scalar type system. It must retain the
         // runtime type check.

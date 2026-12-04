@@ -46,12 +46,16 @@ The ord result is captured before a diagnostic can replace its source. PHP
 - All three new PHPT bodies also match native Zend output directly.
 - Clang -O0 self-bootstrap builds all 197 translation units; signature checks
   pass. The resulting native tpc passes all three new byte PHPTs.
-- Expanded stdlib/lifetime batch: PHP 8.5 passes 82/83. bindec_edge fails
-  because its expected output omits invalid-input deprecation messages;
-  the unchanged old PHPX SDK reproduces the same failure. It is outside this
-  optimization. The first PHP 8.4 batch also reused incompatible conversion
-  state from 8.5; isolated 8.4 byte regression above passes. Failed logs are
-  retained and those initial batches are not reported as fully passing.
+- The initial expanded batch passed 82/83 on PHP 8.5: bindec_edge omitted
+  invalid-input deprecations from its expected output. The subsequent fix
+  explicitly checks diagnostic levels/messages and bridges handler exceptions
+  in PHPX's four base-conversion wrappers, including base_convert's infinite
+  result ValueError. The expanded stdlib/lifetime suite now passes **84/84 on
+  both PHP 8.5 NTS and PHP 8.4 ZTS**; GCC/Clang math native suites pass 28 tests
+  each on both versions. These follow-up changes are separate from the byte
+  optimization measurements below. The initial PHP 8.4 attempt also reused
+  incompatible conversion state from 8.5; final runs use isolated directories.
+  Earlier failed logs remain preserved.
 
 Windows/macOS and PHP 8.5 ZTS CI have not been run for this working tree.
 

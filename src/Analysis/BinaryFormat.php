@@ -89,6 +89,33 @@ final class BinaryFormat
         return $ops;
     }
 
+    /** Maximum cursor/read boundary for validated fixed unpack operations. */
+    public static function unpackReadExtent(array $ops): ?int
+    {
+        $position = 0;
+        $extent = 0;
+        foreach ($ops as $op) {
+            $count = $op['count'];
+            $code = $op['code'];
+            if ($count < 0) {
+                return null;
+            }
+            if ($code === 'X') {
+                $position = max(0, $position - $count);
+            } elseif ($code === '@') {
+                // PHP unpack treats @0 as a no-op, unlike a positive seek.
+                if ($count > 0) {
+                    $position = $count;
+                }
+            } else {
+                $position += str_contains(self::NUMERIC, $code) ? self::width($code) * $count
+                    : (str_contains('hH', $code) ? intdiv($count + 1, 2) : $count);
+            }
+            $extent = max($extent, $position);
+        }
+        return $extent;
+    }
+
     private static function count(string $format, int &$position): ?int
     {
         if ($position < strlen($format) && $format[$position] === '*') {

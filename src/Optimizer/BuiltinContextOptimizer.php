@@ -10,6 +10,7 @@ namespace TypePhp\Optimizer;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\BinaryFormat;
 use TypePhp\Type;
 
 /** Reduce builtin compositions through ordinary, already-supported AST calls. */
@@ -80,5 +81,101 @@ trait BuiltinContextOptimizer
         }
         $rewritten = new Expr\FuncCall(new Node\Name\FullyQualified('count'), [new Node\Arg($input)], $expr->getAttributes());
         return $this->parseExpr($rewritten);
+    }
+
+    protected function genUnpackContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $slice = $expr->args[1]->value ?? null;
+        $format = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || PHP_INT_SIZE !== 8 || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, 'unpack', 2, 2)
+            || !$slice instanceof Expr || !$this->isContextBuiltinCall($slice, 'substr', 2, 3)
+            || !$format instanceof Node\Scalar\String_
+            || ($ops = BinaryFormat::unpack($format->value)) === null) {
+            return $this->genUnpack($name, $expr, $config);
+        }
+        $bound = $slice->args[2]->value ?? null;
+        if ($bound !== null && (!$bound instanceof Node\Scalar\Int_ || $bound->value < 0
+            || ($extent = BinaryFormat::unpackReadExtent($ops)) === null || $extent > $bound->value)) {
+            return $this->genUnpack($name, $expr, $config);
+        }
+        $input = $slice->args[0]->value;
+        $offset = $slice->args[1]->value;
+        if (!$this->argumentAlreadyHasExactType($input, Type::STR)
+            || ($input instanceof Expr\Variable && ($this->getRawVarType($input->name) !== Type::STR
+                || $this->hasScopeGlobalVar($input->name) || $this->hasStaticVar($input->name)))
+            || !$this->isUnpackContextOffset($offset)) {
+            return $this->genUnpack($name, $expr, $config);
+        }
+
+        $normalized = $offset;
+        if (!$offset instanceof Node\Scalar\Int_ || $offset->value !== 0) {
+            // Only repeat reads of fixed local variables. Neither data nor
+            // offset may be re-evaluated calls, properties or writable views.
+            if (!$input instanceof Expr\Variable) {
+                return $this->genUnpack($name, $expr, $config);
+            }
+            $length = new Expr\FuncCall(new Node\Name\FullyQualified('strlen'), [new Node\Arg(clone $input)]);
+            if (!$this->isContextBuiltinCall($length, 'strlen', 1, 1)) {
+                return $this->genUnpack($name, $expr, $config);
+            }
+            $positive = new Expr\Ternary(new Expr\BinaryOp\Smaller(clone $length, clone $offset),
+                clone $length, clone $offset);
+            if ($offset instanceof Node\Scalar\Int_) {
+                $normalized = $positive;
+            } else {
+                // len + offset only executes for negative offsets, where
+                // the sum cannot overflow. This also handles PHP_INT_MIN.
+                $relative = new Expr\BinaryOp\Plus(clone $length, clone $offset);
+                $negative = new Expr\Ternary(new Expr\BinaryOp\Smaller(clone $relative, new Node\Scalar\Int_(0)),
+                    new Node\Scalar\Int_(0), $relative);
+                $normalized = new Expr\Ternary(new Expr\BinaryOp\Smaller(clone $offset, new Node\Scalar\Int_(0)),
+                    $negative, $positive);
+            }
+        }
+        $rewritten = new Expr\FuncCall(new Node\Name\FullyQualified('unpack'), [
+            new Node\Arg(clone $format), new Node\Arg($input), new Node\Arg($normalized),
+        ], $expr->getAttributes());
+        $code = $this->parseExpr($rewritten);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getLoweredExpressionType($rewritten));
+        $expr->setAttribute(self::ATTR_KNOWN_RESULT_KINDS, $rewritten->getAttribute(self::ATTR_KNOWN_RESULT_KINDS));
+        return $code;
+    }
+
+    private function isUnpackContextOffset(Expr $offset): bool
+    {
+        return $offset instanceof Node\Scalar\Int_ && $offset->value >= 0
+            || ($offset instanceof Expr\Variable && is_string($offset->name) && $this->hasVar($offset->name)
+                && $this->getRawVarType($offset->name) === Type::INT
+                && !$this->hasScopeGlobalVar($offset->name) && !$this->hasStaticVar($offset->name));
+    }
+
+    protected function genUnserializeContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $slice = $expr->args[0]->value ?? null;
+        $consumer = clone $expr;
+        $consumer->args[0] = new Node\Arg(new Node\Scalar\String_(''));
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, 'unserialize', 1, 2)
+            || !$slice instanceof Expr || !$this->isContextBuiltinCall($slice, 'substr', 2, 3)
+            // The parser's scanner needs the original terminating NUL. Only
+            // an omitted or literal-null length statically proves a suffix.
+            || (isset($slice->args[2]) && !$this->isNull($slice->args[2]->value))
+            || !$this->hasOptimizerSafeReflectedArguments('substr', $slice, [])
+            || !$this->hasOptimizerSafeReflectedArguments($name, $consumer, $config)) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+
+        // Capture substr's operands before evaluating the consumer's options;
+        // an option expression may replace the original input.
+        $arguments = [
+            $this->binaryArgument($slice->args[0], Type::STR, true),
+            $this->binaryArgument($slice->args[1], Type::INT),
+        ];
+        if (isset($expr->args[1])) {
+            $arguments[] = $this->binaryArgument($expr->args[1], Type::ARRAY);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        return 'php::fn::unserialize_substr(' . implode(', ', $arguments) . ')';
     }
 }

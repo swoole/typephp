@@ -105,6 +105,7 @@ trait FuncCallOptimizer
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
             'dirname' => ['handler' => 'genDirnameContext'],
+            'unserialize' => ['handler' => 'genUnserializeContext'],
 
             // Aliases (PHP function name → C++ target name)
             'join'             => 'implode',
@@ -113,7 +114,7 @@ trait FuncCallOptimizer
             'strlen'            => ['constFold' => self::FOLD_STRING_LEN],
             'ord'               => ['handler' => 'genOrd'],
             'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
-            'unpack'            => ['handler' => 'genUnpack'],
+            'unpack'            => ['handler' => 'genUnpackContext'],
             'ucfirst'           => [],
             'lcfirst'           => [],
             'strtolower'        => ['constFold' => self::FOLD_STRING_CASE],

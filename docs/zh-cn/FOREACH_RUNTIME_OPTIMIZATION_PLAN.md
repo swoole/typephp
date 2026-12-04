@@ -19,6 +19,13 @@
 运行时数组构造的值捕获、所有权转移、回归与配对测量见
 [字符串键数组构造优化](../../benchmark/array-literal-capture/README.md)。
 
+明确 String 存储的 `ord($string[$index])` 字节读取融合，以及 mixed
+参数的 `chr()` 整数快路径已完成实现。运行时主体放在 PHPX `.cc` 中，
+保留求值顺序、按值参数快照，并补齐 PHP 8.5 的相关诊断。
+回归、自举与正式配对测量见
+[字符串字节优化](../../benchmark/ninth-hotpaths/PRODUCTION.md)；
+前期频率审查与原型数据保留于同目录。
+
 ## 目标与准入原则
 
 当前优先级按相对 Zend 的耗时差距决定：可复测且持续超过 30% 的高频

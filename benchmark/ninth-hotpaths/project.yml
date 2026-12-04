@@ -1,0 +1,4 @@
+name: ninth_hotpaths
+build-mode: bin
+sources:
+  - ./benchmark.php

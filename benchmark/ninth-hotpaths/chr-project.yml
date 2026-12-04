@@ -1,0 +1,4 @@
+name: chr_protocol
+build-mode: bin
+sources:
+  - ./chr-benchmark.php

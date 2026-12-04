@@ -486,6 +486,21 @@ trait ArrayExpressionTrait
         return $this->parseArrayDimFetchWithUpdate($node, false);
     }
 
+    protected function isNativeStringByteOffset(NodeAbstract $expr, string $value): bool
+    {
+        if (!$this->usesNativeScalarStorage(Type::INT)) {
+            return false;
+        }
+        if ($this->getNativeScalarOperandType($expr, $value) === Type::INT
+            || $this->getLoweredExpressionType($expr) === Type::INT) {
+            return true;
+        }
+        return ($expr instanceof Expr\PostInc || $expr instanceof Expr\PostDec
+                || $expr instanceof Expr\PreInc || $expr instanceof Expr\PreDec)
+            && $this->isVarExpr($expr->var)
+            && $this->getDirectArrayOperandType($expr->var, $this->parseIdentifier($expr->var)) === Type::INT;
+    }
+
     protected function parseArrayDimFetchUpdate(Expr\ArrayDimFetch $node): string
     {
         return $this->parseArrayDimFetchWithUpdate($node, true);
@@ -636,6 +651,12 @@ trait ArrayExpressionTrait
                 $dimType = $this->detectTypeOfExpr($node->dim);
                 if ($receiverType === Type::STR) {
                     $offset = $dimType === Type::INT ? $dim : 'php::toInt(' . $dim . ')';
+                    if ($node->getAttribute('aotOrdStringOffset', false)
+                        && $this->getDirectArrayOperandType($node->var, $var) === Type::STR
+                        && $this->isNativeStringByteOffset($node->dim, $dim)) {
+                        $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                        return $var . '.byteAt(php::toInt(' . $dim . '))';
+                    }
                     return $var . '.offsetGet(' . $offset . ')';
                 }
                 if ($receiverType === Type::ARRAY) {

@@ -110,13 +110,13 @@ trait FuncCallOptimizer
             'stristr'          => 'stristr',
 
             'strlen'            => ['constFold' => self::FOLD_STRING_LEN],
-            'ord'               => [],
+            'ord'               => ['handler' => 'genOrd'],
             'ucfirst'           => [],
             'lcfirst'           => [],
             'strtolower'        => ['constFold' => self::FOLD_STRING_CASE],
             'strtoupper'        => ['constFold' => self::FOLD_STRING_CASE],
             'crc32'             => [],
-            'chr'               => [],
+            'chr'               => ['handler' => 'genChr'],
             'strcmp'            => ['constFold' => self::FOLD_CMP2],
             'strcasecmp'        => ['constFold' => self::FOLD_CMP2],
             'str_starts_with'   => [],
@@ -1197,6 +1197,42 @@ trait FuncCallOptimizer
             if ($cls && !$cls->extends) return 'false';
         }
         return 'php::fn::get_parent_class(' . $this->parseIdentifier($arg) . ')';
+    }
+
+    protected function genOrd(string $name, Node\Expr\FuncCall $expr, array $config): string|false
+    {
+        $access = $expr->args[0]->value ?? null;
+        if (count($expr->args) !== 1
+            || !$access instanceof Node\Expr\ArrayDimFetch || $access->dim === null
+            || !$this->isVarExpr($access->var)
+            || $this->getDirectArrayOperandType($access->var, $this->parseIdentifier($access->var)) !== Type::STR
+            || !$this->usesNativeScalarStorage(Type::INT)
+            || ($this->detectTypeOfExpr($access->dim) !== Type::INT
+                && !$this->isNativeStringByteOffset($access->dim, ''))) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+
+        // Reuse the ordinary dimension reader and its capture/cleanup point.
+        // Only a proven native String receiver may select the byte API.
+        $access = clone $access;
+        $access->setAttribute('aotOrdStringOffset', true);
+        $value = $this->parseOrderedOperand($access, false);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return $this->getLoweredExpressionType($access) === Type::INT
+            ? $value : 'php::fn::ord(php::toString(' . $value . '))';
+    }
+
+    protected function genChr(string $name, Node\Expr\FuncCall $expr, array $config): string|false
+    {
+        if (count($expr->args) !== 1 || $this->hasOptimizerSafeReflectedArguments($name, $expr, $config)) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        if (!in_array($this->detectTypeOfExpr($expr->args[0]->value), [Type::VAR, Type::REF], true)) {
+            return false;
+        }
+        $value = $this->parseCallArgValue($expr->args[0]);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::chrChecked(' . $value . ')';
     }
 
     protected function genArrayKeys(string $n, Node\Expr\FuncCall $e, array $c): string|false

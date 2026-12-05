@@ -375,6 +375,32 @@ trait BinaryFormatOptimizer
         return $keys !== [];
     }
 
+    /** Every emitted key must be the next integer, starting at PHP's key 1. */
+    private function unpackPackedLayout(array $ops): bool
+    {
+        $next = 1;
+        foreach ($ops as $op) {
+            if (str_contains('xX@', $op['code'])) {
+                continue;
+            }
+            $numeric = str_contains(BinaryFormat::NUMERIC, $op['code']);
+            $count = $numeric ? $op['count'] : 1;
+            if ($count === 0) {
+                continue;
+            }
+            if ($op['name'] !== '' || $count < 0) {
+                return false;
+            }
+            // Each unnamed format field restarts its keys at one. A second
+            // nonempty field therefore overlaps the existing result keys.
+            if ($next !== 1) {
+                return false;
+            }
+            $next += $count;
+        }
+        return $next > 1;
+    }
+
     protected function genUnpack(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isWasiTarget() || PHP_INT_SIZE !== 8 || count($expr->args) < 2 || count($expr->args) > 3) {
@@ -397,8 +423,9 @@ trait BinaryFormatOptimizer
             $capacity += str_contains(BinaryFormat::NUMERIC, $op['code']) ? max(0, $op['count']) : (str_contains(BinaryFormat::TEXT, $op['code']) ? 1 : 0);
         }
         $stringLayout = $this->unpackStringLayout($ops);
+        $packedLayout = $this->unpackPackedLayout($ops);
         $code = ['php::binary::Reader reader(' . $data . ', ' . $offset . ');',
-            'php::binary::Result result(' . $capacity . ', ' . ($stringLayout ? 'true' : 'false') . ');',
+            'php::binary::Result result(' . ($capacity + ($packedLayout ? 1 : 0)) . ', ' . ($stringLayout ? 'true' : 'false') . ');',
             'zend_array *table = result.table();'];
         foreach ($ops as $fieldIndex => $op) {
             $c = $op['code'];
@@ -423,7 +450,7 @@ trait BinaryFormatOptimizer
                 $value = str_contains('hH', $c)
                     ? 'reader.hex(' . ($n < 0 ? 'reader.remaining() * 2' : $n) . ', ' . ($c === 'H' ? 'true' : 'false') . ')'
                     : "reader.text({$textWidth}, '{$c}')";
-                $code[] = $this->unpackPut($key === '' ? 1 : $key, $value, $stringLayout);
+                $code[] = $this->unpackPut($key === '' ? 1 : $key, $value, $stringLayout, $packedLayout);
                 continue;
             }
             $width = BinaryFormat::width($c);
@@ -448,7 +475,7 @@ trait BinaryFormatOptimizer
             } else {
                 for ($i = 0; $i < $n; $i++) {
                     $code[] = "if (!reader.need({$width}, '{$c}')) { return false; }";
-                    $code[] = $this->unpackPut($key === '' ? $i + 1 : ($n === 1 ? $key : $key . ($i + 1)), $value, $stringLayout);
+                    $code[] = $this->unpackPut($key === '' ? $i + 1 : ($n === 1 ? $key : $key . ($i + 1)), $value, $stringLayout, $packedLayout);
                     $code[] = 'reader.advance(' . $width . ');';
                 }
             }
@@ -459,8 +486,11 @@ trait BinaryFormatOptimizer
         return '([&]() -> php::Var {' . implode("\n", $code) . '})()';
     }
 
-    private function unpackPut(string|int $key, string $value, bool $unique = false): string
+    private function unpackPut(string|int $key, string $value, bool $unique = false, bool $packed = false): string
     {
+        if ($packed) {
+            return 'php::binary::putPacked<' . $key . '>(table, ' . $value . ');';
+        }
         $keyCode = is_int($key) ? 'static_cast<zend_ulong>(' . $key . ')' : '(' . $this->getLiteralString($key) . ').str()';
         return 'php::binary::' . ($unique ? 'putUnique' : 'put') . '(table, ' . $keyCode . ', ' . $value . ');';
     }

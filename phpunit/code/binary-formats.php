@@ -29,3 +29,13 @@ function wireUnpackNumeric(string $data): array|false { return unpack('a*1', $da
 function wireUnpackLeadingZero(string $data): array|false { return unpack('a*01', $data); }
 function wireUnpackNarrow(string $data): array|string { return unpack('Nfield', $data); }
 function wireUnpackDynamicNarrow(string $format, string $data): array|false { return unpack($format, $data); }
+
+function wireUnpackBytes(string $data): array|false { return unpack('C4', $data); }
+function wireUnpackLongs(string $data): array|false { return unpack('N8', $data); }
+function wireUnpackFloats(string $data): array|false { return unpack('g4', $data); }
+function wireUnpackText(string $data): array|false { return unpack('a*', $data); }
+function wireUnpackCursor(string $data): array|false { return unpack('x/C0/@1/C4/X2', $data); }
+function wireUnpackOverlap(string $data): array|false { return unpack('C4/C2', $data); }
+function wireUnpackUnnamedStar(string $data): array|false { return unpack('C*', $data); }
+function wireUnpackNamedBytes(string $data): array|false { return unpack('C4value', $data); }
+function wireUnpackEmpty(string $data): array|false { return unpack('C0', $data); }

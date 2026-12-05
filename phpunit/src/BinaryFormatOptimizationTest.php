@@ -91,6 +91,22 @@ final class BinaryFormatOptimizationTest extends BaseTest
         }
     }
 
+    public function testOnlyConsecutiveUniqueIntegerKeysUsePackedWrites(): void
+    {
+        $code = $this->generate();
+        foreach (['wireUnpackBytes', 'wireUnpackLongs', 'wireUnpackFloats', 'wireUnpackText', 'wireUnpackCursor'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('php::binary::putPacked<1>', $body);
+            self::assertStringNotContainsString('php::binary::put(table,', $body);
+            self::assertStringContainsString('reader.need(', $body);
+        }
+        self::assertStringContainsString('Result result(5, false)', $this->body($code, 'wireUnpackBytes'));
+        self::assertStringContainsString('php::binary::putPacked<8>', $this->body($code, 'wireUnpackLongs'));
+        foreach (['wireUnpackOverlap', 'wireUnpackUnnamedStar', 'wireUnpackNamedBytes', 'wireUnpackNumeric', 'wireUnpackEmpty'] as $name) {
+            self::assertStringNotContainsString('php::binary::putPacked<', $this->body($code, $name));
+        }
+    }
+
     public function testKnownReturnKindsOnlyRemoveFullyCoveredChecks(): void
     {
         $code = $this->generate();

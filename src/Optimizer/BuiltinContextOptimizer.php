@@ -236,4 +236,41 @@ trait BuiltinContextOptimizer
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
         return 'php::fn::explodeJoin(' . implode(', ', $arguments) . ')';
     }
+
+    protected function genTrimConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $trim = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 1 || !$trim instanceof Expr
+            || ($name === 'strlen' && !$this->usesNativeScalarStorage(Type::INT))) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        $mode = 0;
+        foreach (['ltrim' => 1, 'rtrim' => 2, 'trim' => 3] as $builtin => $candidate) {
+            if ($this->isContextBuiltinCall($trim, $builtin, 1, 1)
+                && $this->hasOptimizerSafeReflectedArguments($builtin, $trim, [])) {
+                $mode = $candidate;
+                break;
+            }
+        }
+        if ($mode === 0) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        // A fixed local String can be borrowed by this read-only unary helper:
+        // neither trim nor case conversion can invoke a user callback. Other
+        // expressions retain the producer's argument snapshot/cleanup boundary.
+        $source = $trim->args[0]->value;
+        if ($source instanceof Expr\Variable && is_string($source->name)
+            && $this->hasVar($source->name) && $this->getRawVarType($source->name) === Type::STR
+            && !$this->hasScopeGlobalVar($source->name) && !$this->hasStaticVar($source->name)) {
+            $input = $this->parseExpr($source);
+        } else {
+            $input = $this->binaryArgument($trim->args[0], Type::STR, true);
+        }
+        if ($name === 'strlen') {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'php::fn::trimLength(' . $input . ', ' . $mode . ')';
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::trimCase(' . $input . ', ' . $mode . ', ' . ($name === 'strtoupper' ? 'true' : 'false') . ')';
+    }
 }

@@ -52,11 +52,23 @@ final class TrimContextOptimizationTest extends BaseTest
     public function testMasksCoercionsAndResolutionRemainOnExistingPaths(): void
     {
         $code = $this->generate();
-        foreach (['mixedTrim', 'maskedTrim', 'namedTrim', 'ordinaryLower', 'ordinaryLength', 'ordinaryTrim', 'trimshadow__size', 'trimshadow__normalize'] as $name) {
+        foreach (['mixedTrim', 'dynamicMaskTrim', 'invalidMaskTrim', 'namedTrim', 'ordinaryLower', 'ordinaryLength', 'ordinaryTrim', 'trimshadow__size', 'trimshadow__normalize'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringNotContainsString('php::fn::trimLength(', $body);
             self::assertStringNotContainsString('php::fn::trimCase(', $body);
         }
         self::assertStringContainsString('php::fn::strtolower(', $this->body($code, 'ordinaryLower'));
+    }
+
+    public function testLiteralMasksAreConstantDataAndNeverParsedAtRuntime(): void
+    {
+        $code = $this->generate();
+        foreach (['maskedTrim', 'rangeTrim', 'emptyMaskTrim', 'twoMaskTrims'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('static constexpr php::fn::TrimMask ', $body);
+            self::assertStringContainsString('php::fn::trim', $body);
+            self::assertStringNotContainsString('php::call(', $body);
+        }
+        self::assertSame(2, substr_count($this->body($code, 'twoMaskTrims'), 'static constexpr php::fn::TrimMask '));
     }
 }

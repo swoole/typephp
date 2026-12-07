@@ -11,6 +11,7 @@ namespace TypePhp\Optimizer;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use TypePhp\Analysis\BinaryFormat;
+use TypePhp\Analysis\CharacterMask;
 use TypePhp\Type;
 
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
@@ -245,9 +246,32 @@ trait BuiltinContextOptimizer
             return $this->dispatchFuncCall($name, $expr, $config);
         }
         $mode = 0;
+        $mask = null;
         foreach (['ltrim' => 1, 'rtrim' => 2, 'trim' => 3] as $builtin => $candidate) {
-            if ($this->isContextBuiltinCall($trim, $builtin, 1, 1)
+            if ($this->isContextBuiltinCall($trim, $builtin, 1, 2)
                 && $this->hasOptimizerSafeReflectedArguments($builtin, $trim, [])) {
+                if (isset($trim->args[1])) {
+                    $characters = $trim->args[1]->value;
+                    if (($config['literalTrimMask'] ?? false) && PHP_VERSION_ID >= 80400 && $builtin === 'trim'
+                        && $trim->args[0]->value instanceof Expr\Variable
+                        && $this->shouldMaterializeOrderedOperand($characters)) {
+                        // Frameless trim reads a bare CV after evaluating its
+                        // second operand. Materialize that operand first, then
+                        // keep the ordinary call with an already-pure mask read.
+                        $maskValue = $this->binaryArgument($trim->args[1], Type::STR, true);
+                        $inner = new Expr\FuncCall(new Node\Name\FullyQualified('trim'), [
+                            clone $trim->args[0], new Node\Arg(new Expr\Variable($maskValue)),
+                        ], $trim->getAttributes());
+                        $rewritten = new Expr\FuncCall(clone $expr->name, [new Node\Arg($inner)], $expr->getAttributes());
+                        $code = $this->parseExpr($rewritten);
+                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getLoweredExpressionType($rewritten));
+                        return $code;
+                    }
+                    if (!($config['literalTrimMask'] ?? false) || !$characters instanceof Node\Scalar\String_
+                        || ($mask = CharacterMask::parse($characters->value)) === null) {
+                        break;
+                    }
+                }
                 $mode = $candidate;
                 break;
             }
@@ -266,11 +290,23 @@ trait BuiltinContextOptimizer
         } else {
             $input = $this->binaryArgument($trim->args[0], Type::STR, true);
         }
+        $extra = '';
+        if ($mask !== null) {
+            // Literal masks have no argument effects or warnings. Constant
+            // initialization needs neither a runtime parser nor a static guard.
+            $words = [];
+            for ($word = 0; $word < 4; $word++) {
+                $words[] = 'UINT64_C(0x' . bin2hex(strrev(substr($mask, $word * 8, 8))) . ')';
+            }
+            $maskVar = $this->genTmpVarName();
+            $this->addBeforeStmtLine('static constexpr php::fn::TrimMask ' . $maskVar . '(' . implode(', ', $words) . ');');
+            $extra = ', ' . $maskVar;
+        }
         if ($name === 'strlen') {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'php::fn::trimLength(' . $input . ', ' . $mode . ')';
+            return 'php::fn::trimLength(' . $input . ', ' . $mode . $extra . ')';
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
-        return 'php::fn::trimCase(' . $input . ', ' . $mode . ', ' . ($name === 'strtoupper' ? 'true' : 'false') . ')';
+        return 'php::fn::trimCase(' . $input . ', ' . $mode . ', ' . ($name === 'strtoupper' ? 'true' : 'false') . $extra . ')';
     }
 }

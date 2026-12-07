@@ -59,6 +59,26 @@ namespace {
     {
         return strtolower(trim($s, '[]'));
     }
+    function rangeTrim(string $s): int
+    {
+        return strlen(trim($s, '0..9'));
+    }
+    function emptyMaskTrim(string $s): string
+    {
+        return strtoupper(trim($s, ''));
+    }
+    function twoMaskTrims(string $s): string
+    {
+        return strtolower(trim($s, '[]')) . strtolower(trim($s, '[]'));
+    }
+    function dynamicMaskTrim(string $s, string $mask): string
+    {
+        return strtolower(trim($s, $mask));
+    }
+    function invalidMaskTrim(string $s): string
+    {
+        return strtolower(trim($s, 'z..a'));
+    }
     function namedTrim(string $s): int
     {
         return strlen(trim(string: $s));

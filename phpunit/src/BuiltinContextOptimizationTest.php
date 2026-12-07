@@ -49,7 +49,7 @@ final class BuiltinContextOptimizationTest extends BaseTest
     public function testCountsDoNotConstructUnusedKeyArrays(): void
     {
         $code = $this->generate();
-        foreach (['contextKeys', 'contextimports__entries'] as $name) {
+        foreach (['contextKeys', 'contextNamedKeys', 'contextimports__entries'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringNotContainsString('php::fn::array_keys(', $body);
             self::assertStringContainsString('.count()', $body);
@@ -59,14 +59,15 @@ final class BuiltinContextOptimizationTest extends BaseTest
     public function testUnsupportedModesAndCallResolutionArePreserved(): void
     {
         $code = $this->generate();
-        foreach (['contextDynamicLevels', 'contextInvalidLevels', 'contextNamedParent', 'contextMixedParent',
+        foreach (['contextDynamicLevels', 'contextInvalidLevels', 'contextMixedParent',
             'contextshadow__parents', 'contextambient__parents'] as $name) {
             self::assertStringNotContainsString(', 2L)', $this->body($code, $name));
         }
+        self::assertStringContainsString(', 2L)', $this->body($code, 'contextNamedParent'));
         foreach (['contextFiltered', 'contextRecursive'] as $name) {
             self::assertStringContainsString('php::fn::array_keys', $this->body($code, $name));
         }
-        foreach (['contextMixedKeys', 'contextNamedKeys', 'contextshadow__entries', 'contextambient__entries'] as $name) {
+        foreach (['contextMixedKeys', 'contextshadow__entries', 'contextambient__entries'] as $name) {
             self::assertStringNotContainsString('map.count()', $this->body($code, $name));
         }
     }

@@ -34,13 +34,13 @@ final class ExplodeContextOptimizationTest extends BaseTest
     public function testCountConsumersDoNotMaterializeTokenArrays(): void
     {
         $code = $this->generate();
-        foreach (['countSplit', 'countLimited', 'splitimported__size'] as $name) {
+        foreach (['countSplit', 'countLimited', 'countNamed', 'splitimported__size'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringContainsString('php::fn::explodeCount(', $body);
             self::assertStringNotContainsString('php::fn::explode(', $body);
             self::assertStringContainsString('php::binary::snapshot(', $body);
         }
-        foreach (['countMixed', 'countRecursive', 'countNamed', 'splitshadow__size'] as $name) {
+        foreach (['countMixed', 'countRecursive', 'splitshadow__size'] as $name) {
             self::assertStringNotContainsString('php::fn::explodeCount(', $this->body($code, $name));
         }
     }

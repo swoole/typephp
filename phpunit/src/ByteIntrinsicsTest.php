@@ -37,7 +37,7 @@ final class ByteIntrinsicsTest extends BaseTest
     public function testUnknownOrBorrowedReceiversKeepTheirExistingReader(): void
     {
         $code = $this->generate();
-        foreach (['byteMixed', 'byteArray', 'byteReference', 'byteGlobal', 'byteStatic', 'byteDynamicIndex', 'byteNamed'] as $name) {
+        foreach (['byteMixed', 'byteArray', 'byteReference', 'byteGlobal', 'byteStatic', 'byteDynamicIndex'] as $name) {
             self::assertStringNotContainsString('.byteAt(', $this->body($code, $name));
         }
     }
@@ -45,9 +45,11 @@ final class ByteIntrinsicsTest extends BaseTest
     public function testChrOnlySpecializesTheSupportedCallForms(): void
     {
         $code = $this->generate();
+        self::assertStringContainsString('.byteAt(', $this->body($code, 'byteNamed'));
+        self::assertStringContainsString('php::fn::chrChecked(', $this->body($code, 'chrNamed'));
         self::assertStringContainsString('php::fn::chr(', $this->body($code, 'chrNative'));
         self::assertStringContainsString('php::fn::chrChecked(', $this->body($code, 'chrMixed'));
-        foreach (['chrNamed', 'chrUnpacked'] as $name) {
+        foreach (['chrUnpacked'] as $name) {
             self::assertStringNotContainsString('php::fn::chrChecked(', $this->body($code, $name));
             self::assertStringContainsString('php::call(', $this->body($code, $name));
         }

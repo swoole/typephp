@@ -302,6 +302,10 @@ trait FunctionCallTrait
         $runtimeCallScope = null;
         $runtimeResultType = null;
         $this->validateImmutableCall($expr);
+        $normalized = $this->parseNormalizedBuiltinSyntax($expr);
+        if ($normalized !== false) {
+            return $normalized;
+        }
         $pythonCall = $this->parsePythonFunctionCall($expr);
         if ($pythonCall !== null) {
             return $pythonCall;

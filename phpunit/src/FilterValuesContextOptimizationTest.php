@@ -34,7 +34,7 @@ final class FilterValuesContextOptimizationTest extends BaseTest
     public function testArrayCompositionsConsumeAnOwnedSnapshot(): void
     {
         $code = $this->generate();
-        foreach (['filteredValues', 'nullFilteredValues', 'temporaryFilteredValues', 'filtervaluesimported__compacted'] as $name) {
+        foreach (['filteredValues', 'nullFilteredValues', 'namedFilteredValues', 'namedOuterValues', 'temporaryFilteredValues', 'filtervaluesimported__compacted'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringContainsString('php::fn::filterValues(php::Array(std::move(', $body);
             self::assertStringContainsString('php::copyValue(', $body);
@@ -45,7 +45,7 @@ final class FilterValuesContextOptimizationTest extends BaseTest
     public function testCallbacksCoercionsAndUnprovenResolutionUseOrdinaryCalls(): void
     {
         $code = $this->generate();
-        foreach (['callbackFilteredValues', 'modeFilteredValues', 'mixedFilteredValues', 'namedFilteredValues', 'namedOuterValues', 'ordinaryValues', 'filtervaluesshadow__compacted'] as $name) {
+        foreach (['callbackFilteredValues', 'modeFilteredValues', 'mixedFilteredValues', 'ordinaryValues', 'filtervaluesshadow__compacted'] as $name) {
             self::assertStringNotContainsString('php::fn::filterValues(', $this->body($code, $name));
         }
     }

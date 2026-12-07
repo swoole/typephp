@@ -62,7 +62,7 @@ class UniversalMethodCallTest extends \BaseTest
 
         self::assertIsString($code);
         // The skipped pad_string is filled with its default and pad_type follows it.
-        self::assertMatchesRegularExpression('/ArgList\{s, 6L, [^}]*0L\}/', $code);
+        self::assertMatchesRegularExpression('/(?:Arg|Var)List\{s, 6L, [^}]*0L\}/', $code);
     }
 
     public function testUnknownNamedArgumentIsRejected(): void

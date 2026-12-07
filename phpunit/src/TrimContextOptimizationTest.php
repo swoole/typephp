@@ -52,11 +52,12 @@ final class TrimContextOptimizationTest extends BaseTest
     public function testMasksCoercionsAndResolutionRemainOnExistingPaths(): void
     {
         $code = $this->generate();
-        foreach (['mixedTrim', 'dynamicMaskTrim', 'invalidMaskTrim', 'namedTrim', 'ordinaryLower', 'ordinaryLength', 'ordinaryTrim', 'trimshadow__size', 'trimshadow__normalize'] as $name) {
+        foreach (['mixedTrim', 'dynamicMaskTrim', 'invalidMaskTrim', 'ordinaryLower', 'ordinaryLength', 'ordinaryTrim', 'trimshadow__size', 'trimshadow__normalize'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringNotContainsString('php::fn::trimLength(', $body);
             self::assertStringNotContainsString('php::fn::trimCase(', $body);
         }
+        self::assertStringContainsString('php::fn::trimLength(', $this->body($code, 'namedTrim'));
         self::assertStringContainsString('php::fn::strtolower(', $this->body($code, 'ordinaryLower'));
     }
 

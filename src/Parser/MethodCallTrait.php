@@ -604,6 +604,10 @@ trait MethodCallTrait
         if ($this->containsNullsafeChain($expr->var)) {
             return $this->parseNullsafeExpr($expr);
         }
+        $normalized = $this->parseNormalizedBuiltinSyntax($expr);
+        if ($normalized !== false) {
+            return $normalized;
+        }
         if ($this->isNamedMethod($expr->name)
             && in_array($expr->name->toString(), ['toStdList', 'toStdDict'], true)) {
             return $this->parseTypedArrayConversionCall($expr);

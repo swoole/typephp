@@ -56,14 +56,14 @@ final class SliceConsumerOptimizationTest extends BaseTest
     public function testOnlyProvenSuffixesUseTheUnserializeHelper(): void
     {
         $code = $this->generate();
-        foreach (['sliceUnserialize', 'sliceUnserializeNull', 'sliceimported__packet'] as $name) {
+        foreach (['sliceUnserialize', 'sliceUnserializeNull', 'sliceUnserializeNamed', 'sliceimported__packet'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringContainsString('php::fn::unserialize_substr(', $body);
             self::assertStringNotContainsString('php::fn::substr(', $body);
             self::assertStringContainsString('php::binary::snapshot(', $body);
         }
         foreach (['sliceUnserializeBounded', 'sliceUnserializeNegative', 'sliceUnserializeMixed',
-            'sliceUnserializeNullable', 'sliceUnserializeNamed', 'sliceshadow__packet'] as $name) {
+            'sliceUnserializeNullable', 'sliceshadow__packet'] as $name) {
             self::assertStringNotContainsString('php::fn::unserialize_substr(', $this->body($code, $name));
         }
         self::assertStringNotContainsString('json_decode_substr', $code);

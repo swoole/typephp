@@ -39,7 +39,7 @@ final class CompositionConsumersTest extends BaseTest
             self::assertStringContainsString('php::fn::substrTrim(', $body);
             self::assertStringNotContainsString('php::binary::snapshot(', $body);
         }
-        foreach (['spanLower', 'spanUpper', 'compositionimported__value'] as $name) {
+        foreach (['spanLower', 'spanUpper', 'spanNamed', 'compositionimported__value'] as $name) {
             self::assertStringContainsString('php::fn::substrCase(', $this->body($code, $name));
         }
         self::assertStringContainsString('static constexpr php::fn::TrimMask ', $this->body($code, 'spanMask'));
@@ -78,7 +78,7 @@ final class CompositionConsumersTest extends BaseTest
     public function testUnprovenModesAndEffectsKeepExistingCalls(): void
     {
         $code=$this->generate();
-        foreach (['spanMixed', 'spanDynamicMask', 'spanInvalidMask', 'spanNullable', 'spanNamed', 'spanSideEffect', 'compositionshadow__value'] as $name) {
+        foreach (['spanMixed', 'spanDynamicMask', 'spanInvalidMask', 'spanNullable', 'spanSideEffect', 'compositionshadow__value'] as $name) {
             $body=$this->body($code, $name);
             self::assertStringNotContainsString('php::fn::substrTrim(', $body);
             self::assertStringNotContainsString('php::fn::substrCase(', $body);

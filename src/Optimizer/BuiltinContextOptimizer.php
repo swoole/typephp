@@ -17,6 +17,161 @@ use TypePhp\Type;
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
+    /** Lower only registry-proven scalar/array methods and safely bound names. */
+    protected function parseNormalizedBuiltinSyntax(Expr $expr): string|false
+    {
+        if ($this->isWasiTarget()) {
+            return false;
+        }
+        $normalized = $this->normalizeBuiltinSyntax($expr);
+        if ($normalized === $expr) {
+            return false;
+        }
+        $code = $this->parseExpr($normalized);
+        foreach ([self::ATTR_LOWERED_TYPE, self::ATTR_KNOWN_RESULT_KINDS] as $attribute) {
+            $expr->setAttribute($attribute, $normalized->getAttribute($attribute));
+        }
+        return $code;
+    }
+
+    private function normalizeBuiltinSyntax(Expr $expr): Expr
+    {
+        if ($expr instanceof Expr\MethodCall) {
+            if (!$expr->name instanceof Node\Identifier || $this->containsNullsafeChain($expr->var)) {
+                return $expr;
+            }
+            $type = $this->detectTypeOfExpr($expr->var);
+            $method = $this->canonicalUniversalMethodName($expr->name->toString());
+            $definition = self::UNIVERSAL_METHODS[$type][$method] ?? null;
+            if (!in_array($type, [Type::STR, Type::ARRAY], true)
+                || ($definition['handler'] ?? '') !== 'php_fn'
+                || !empty($definition['const_args']) || isset($definition['result_wrapper'])
+                || $this->findKeywordExtensionMethod($method)
+                || $this->getTypedArrayDefinition($expr->var) !== null
+                || ($expr->var instanceof Expr\Variable
+                    && !$this->isPureCompositionValue($expr->var, $type))) {
+                return $expr;
+            }
+            foreach ($expr->args as $arg) {
+                if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
+                    || !$this->isPureSyntaxOperand($arg->value)) {
+                    return $expr;
+                }
+            }
+            $position = max(0, ($definition['receiver_pos'] ?? 0) - 1);
+            // A later receiver slot must not move an effectful receiver behind
+            // local argument reads. First-slot consumers preserve that order.
+            if ($position !== 0 && !$this->isPureSyntaxOperand($expr->var)) {
+                foreach ($expr->args as $arg) {
+                    if (!$arg->value instanceof Node\Scalar) {
+                        return $expr;
+                    }
+                }
+            }
+            if (!$this->isInternalFunction($definition['fn']) || $this->findNativeFunction($definition['fn'])) {
+                return $expr;
+            }
+            $this->validateUniversalMethodArgs($expr, $method, $definition, $expr->var instanceof Expr\Variable);
+            $args = $this->normalizeUniversalNamedArgs($expr, $method, $definition);
+            $this->assertUniversalArgumentTypes($method, $definition, $args);
+            array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var))]);
+            foreach (\TypePhp\Resolver\Reflection::getFunction($definition['fn'])?->getParameters() ?? [] as $parameter) {
+                if ($parameter->isPassedByReference()) {
+                    return $expr;
+                }
+            }
+            $call = new Expr\FuncCall(new Node\Name\FullyQualified($definition['fn']), $args, $expr->getAttributes());
+            return $this->hasOptimizerSafeReflectedArguments($definition['fn'], $call, []) ? $call : $expr;
+        }
+        if (!$expr instanceof Expr\FuncCall || !$expr->name instanceof Node\Name || $expr->isFirstClassCallable()) {
+            return $expr;
+        }
+        $result = $expr;
+        foreach ($expr->args as $index => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->unpack) {
+                return $expr;
+            }
+            $value = $this->normalizeBuiltinSyntax($arg->value);
+            if ($value !== $arg->value) {
+                if ($result === $expr) {
+                    $result = clone $expr;
+                }
+                $result->args[$index] = clone $arg;
+                $result->args[$index]->value = $value;
+            }
+        }
+        return $this->normalizeBuiltinNamedArguments($result);
+    }
+
+    private function isPureSyntaxOperand(Expr $expr): bool
+    {
+        return $this->isPureCompositionValue($expr, $this->detectTypeOfExpr($expr));
+    }
+
+    private function normalizeBuiltinNamedArguments(Expr\FuncCall $expr): Expr\FuncCall
+    {
+        $hasNames = false;
+        foreach ($expr->args as $arg) {
+            $hasNames = $hasNames || $arg->name !== null;
+            if ($arg->byRef || $arg->unpack
+                || (count($expr->args) > 1 && !$this->isPureSyntaxOperand($arg->value))) {
+                return $expr;
+            }
+        }
+        $target = $this->resolveStaticFunctionCallTarget($expr->name);
+        if (!$hasNames || !$target['definitelyGlobal'] || !$this->isInternalFunction($target['lower'])
+            || $this->findNativeFunction($target['nativeLookup'])) {
+            return $expr;
+        }
+        $reflection = \TypePhp\Resolver\Reflection::getFunction($target['lower']);
+        if ($reflection === null || $reflection->isVariadic()) {
+            return $expr;
+        }
+        $parameters = $reflection->getParameters();
+        $positions = [];
+        foreach ($parameters as $index => $parameter) {
+            if ($parameter->isPassedByReference()) {
+                return $expr;
+            }
+            $positions[$parameter->getName()] = $index;
+        }
+        $slots = [];
+        $named = false;
+        foreach ($expr->args as $index => $arg) {
+            if ($arg->name !== null) {
+                $named = true;
+                $index = $positions[$arg->name->toString()] ?? -1;
+            } elseif ($named) {
+                return $expr;
+            }
+            if ($index < 0 || $index >= count($parameters) || isset($slots[$index])) {
+                return $expr;
+            }
+            $slots[$index] = clone $arg;
+            $slots[$index]->name = null;
+        }
+        $args = [];
+        $last = max(array_keys($slots));
+        for ($index = 0; $index <= $last; $index++) {
+            if (isset($slots[$index])) {
+                $args[] = $slots[$index];
+            } else {
+                $parameter = $parameters[$index];
+                if (!$parameter->isDefaultValueAvailable()) {
+                    return $expr;
+                }
+                $default = $parameter->getDefaultValue();
+                if ($default !== null && !is_scalar($default)) {
+                    return $expr;
+                }
+                $args[] = new Node\Arg(\PhpParser\BuilderHelpers::normalizeValue($default));
+            }
+        }
+        $result = clone $expr;
+        $result->args = $args;
+        return $result;
+    }
+
     /** Read-only, fixed-storage operands cannot overtake a frameless CV read. */
     private function isPureCompositionValue(Expr $value, string $type): bool
     {
@@ -161,8 +316,51 @@ trait BuiltinContextOptimizer
         return 'php::fn::' . $name . 'Parts(' . implode(', ', $arguments) . ')';
     }
 
+    /** Reuse existing SSA predicate metadata; no callback-name fast-path list. */
+    protected function genTypeFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $filter = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 1 || !$filter instanceof Expr
+            || !$this->isContextBuiltinCall($filter, 'array_filter', 2, 2)
+            || !$filter->args[1]->value instanceof Node\Scalar\String_
+            || !$this->hasOptimizerSafeReflectedArguments('array_filter', $filter, [])
+            || $this->detectTypeOfExpr($filter->args[0]->value) !== Type::ARRAY
+            || $this->getTypedArrayDefinition($filter->args[0]->value) !== null
+            || ($filter->args[0]->value instanceof Expr\Variable
+                && !$this->isPureCompositionValue($filter->args[0]->value, Type::ARRAY))) {
+            return false;
+        }
+        $callback = $filter->args[1]->value->value;
+        if (str_starts_with($callback, '\\')) {
+            $callback = substr($callback, 1);
+        }
+        $callback = strtolower($callback);
+        $metadata = $this->getFuncCallConfig()[$callback] ?? [];
+        if (!is_array($metadata) || ($metadata['constFold'] ?? null) !== self::FOLD_SSA_TYPE
+            || !$this->isInternalFunction($callback) || $this->findNativeFunction('\\' . $callback)) {
+            return false;
+        }
+        $mask = match ($metadata['constFoldExtra'] ?? '') {
+            Type::INT => '(1U << IS_LONG)',
+            Type::FLOAT => '(1U << IS_DOUBLE)',
+            Type::BOOL => '((1U << IS_FALSE) | (1U << IS_TRUE))',
+            default => null,
+        };
+        if ($mask === null) {
+            return false;
+        }
+        $input = $this->binaryArgument($filter->args[0], Type::VAR);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        return 'php::fn::filterTypeValues(php::Array(std::move(' . $input . ')), ' . $mask . ', '
+            . $this->parseExpr($filter->args[1]->value) . ')';
+    }
+
     protected function genFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        $typed = $this->genTypeFilteredValues($name, $expr, $config);
+        if ($typed !== false) {
+            return $typed;
+        }
         $filter = $expr->args[0]->value ?? null;
         if ($this->isWasiTarget() || count($expr->args) !== 1 || !$filter instanceof Expr
             || !$this->isContextBuiltinCall($filter, 'array_filter', 1, 2)

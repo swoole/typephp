@@ -17,6 +17,150 @@ use TypePhp\Type;
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
+    /** Read-only, fixed-storage operands cannot overtake a frameless CV read. */
+    private function isPureCompositionValue(Expr $value, string $type): bool
+    {
+        if ($value instanceof Expr\Variable && is_string($value->name)) {
+            return $this->hasVar($value->name) && $this->getRawVarType($value->name) === $type
+                && !$this->hasScopeGlobalVar($value->name) && !$this->hasStaticVar($value->name)
+                && !$this->isStdContainer($value->name);
+        }
+        if ($value instanceof Node\Scalar || $value instanceof Expr\ConstFetch) {
+            return !$this->shouldMaterializeOrderedOperand($value) && $this->detectTypeOfExpr($value) === $type;
+        }
+        if ($type === Type::INT && ($value instanceof Expr\UnaryMinus || $value instanceof Expr\UnaryPlus)) {
+            return $this->isPureCompositionValue($value->expr, $type);
+        }
+        if ($type === Type::INT && ($value instanceof Expr\BinaryOp\Plus || $value instanceof Expr\BinaryOp\Minus)) {
+            return $this->isPureCompositionValue($value->left, $type)
+                && $this->isPureCompositionValue($value->right, $type);
+        }
+        return false;
+    }
+
+    private function compositionMask(string $bits): string
+    {
+        $words = [];
+        for ($word = 0; $word < 4; $word++) {
+            $words[] = 'UINT64_C(0x' . bin2hex(strrev(substr($bits, $word * 8, 8))) . ')';
+        }
+        $mask = $this->genTmpVarName();
+        $this->addBeforeStmtLine('static constexpr php::fn::TrimMask ' . $mask . '(' . implode(', ', $words) . ');');
+        return $mask;
+    }
+
+    /** All operands are pure: preserve PHP's late frameless CV reads by borrowing. */
+    protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $replace = $name === 'str_replace';
+        $case = $name === 'strtolower' || $name === 'strtoupper';
+        $slice = $expr->args[$replace ? 2 : 0]->value ?? null;
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, $name, $replace ? 3 : 1, $replace ? 3 : ($case ? 1 : 2))
+            || !$slice instanceof Expr || !$this->isContextBuiltinCall($slice, 'substr', 2, 3)
+            || !$this->isPureCompositionValue($slice->args[0]->value, Type::STR)
+            || !$this->isPureCompositionValue($slice->args[1]->value, Type::INT)
+            || (isset($slice->args[2]) && !$this->isNull($slice->args[2]->value)
+                && !$this->isPureCompositionValue($slice->args[2]->value, Type::INT))) {
+            return $case ? $this->genTrimConsumer($name, $expr, $config) : false;
+        }
+        $mask = null;
+        if (!$case && !$replace && isset($expr->args[1])) {
+            $characters = $expr->args[1]->value;
+            if (!$characters instanceof Node\Scalar\String_ || ($mask = CharacterMask::parse($characters->value)) === null) {
+                return false;
+            }
+        }
+        if ($replace && (!$this->isPureCompositionValue($expr->args[0]->value, Type::STR)
+                || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR))) {
+            return false;
+        }
+        $arguments = [
+            $this->parseExpr($slice->args[0]->value),
+            $this->parseExpr($slice->args[1]->value),
+            isset($slice->args[2]) && !$this->isNull($slice->args[2]->value)
+                ? $this->parseExpr($slice->args[2]->value) : 'std::nullopt',
+        ];
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        if ($replace) {
+            $expr->setAttribute(self::ATTR_KNOWN_RESULT_KINDS, ['isString']);
+            array_unshift($arguments, $this->parseExpr($expr->args[0]->value), $this->parseExpr($expr->args[1]->value));
+            return 'php::fn::substrReplace(' . implode(', ', $arguments) . ')';
+        }
+        if ($case) {
+            $arguments[] = $name === 'strtoupper' ? 'true' : 'false';
+            return 'php::fn::substrCase(' . implode(', ', $arguments) . ')';
+        }
+        $arguments[] = match ($name) {
+            'ltrim' => '1', 'rtrim' => '2', default => '3',
+        };
+        if ($mask !== null) {
+            $arguments[] = '&' . $this->compositionMask($mask);
+        }
+        return 'php::fn::substrTrim(' . implode(', ', $arguments) . ')';
+    }
+
+    protected function genKeyJoinContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $keys = $expr->args[1]->value ?? null;
+        $glue = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 2 || !$glue instanceof Expr
+            || !$keys instanceof Expr || !$this->isContextBuiltinCall($keys, 'array_keys', 1, 1)
+            || !$this->hasOptimizerSafeReflectedArguments('array_keys', $keys, [])
+            || $this->detectTypeOfExpr($keys->args[0]->value) !== Type::ARRAY
+            || ($keys->args[0]->value instanceof Expr\Variable && is_string($keys->args[0]->value->name)
+                && $this->isStdContainer($keys->args[0]->value->name))
+            || $this->isNativeObjectClass($this->detectClassOfExpr($keys->args[0]->value))
+            || !$this->isPureCompositionValue($glue, Type::STR)
+            || (!$glue instanceof Node\Scalar\String_
+                && !$this->isPureCompositionValue($keys->args[0]->value, Type::ARRAY))) {
+            return $this->genExplodeJoinContext($name, $expr, $config);
+        }
+        $separator = $this->parseExpr($expr->args[0]->value);
+        $source = $this->binaryArgument($keys->args[0], Type::VAR);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::implodeKeys(' . $separator . ', php::Array(std::move(' . $source . ')))';
+    }
+
+    protected function genDigestComposition(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $hash = $name === 'hash';
+        $data = $expr->args[$hash ? 1 : 0]->value ?? null;
+        $rawIndex = $hash ? 2 : 1;
+        if ($this->isWasiTarget() || !$data instanceof Expr\BinaryOp\Concat
+            || !$this->isContextBuiltinCall($expr, $name, $hash ? 2 : 1, $hash ? 3 : 2)
+            || (isset($expr->args[$rawIndex]) && !$this->isPureCompositionValue($expr->args[$rawIndex]->value, Type::BOOL))) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        if ($hash && (!$expr->args[0]->value instanceof Node\Scalar\String_
+                || !in_array(strtolower($expr->args[0]->value->value), hash_algos(), true))) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        $parts = [];
+        $this->flattenConcatExpr($data, $parts);
+        foreach ($parts as $part) {
+            if ((!$part instanceof Node\Scalar\String_ && !$part instanceof Expr\Variable)
+                || !$this->isPureCompositionValue($part, Type::STR)) {
+                return $this->dispatchFuncCall($name, $expr, $config);
+            }
+        }
+        $arguments = [];
+        if ($hash) {
+            $arguments[] = $this->parseExpr($expr->args[0]->value);
+        }
+        // Extension hash ops may reenter PHP. Aggregate initialization owns
+        // each dereferenced input until the call ends, without statement temps.
+        $pointers = [];
+        foreach ($parts as $part) {
+            $value = $this->parseExpr($part);
+            $pointers[] = $hash ? 'php::Str(' . $value . '.str())' : '&' . $value;
+        }
+        $arguments[] = '{' . implode(', ', $pointers) . '}';
+        $arguments[] = isset($expr->args[$rawIndex]) ? $this->resolveArg($expr, $rawIndex, self::ARG_TYPE_BOOL) : 'false';
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::' . $name . 'Parts(' . implode(', ', $arguments) . ')';
+    }
+
     protected function genFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $filter = $expr->args[0]->value ?? null;

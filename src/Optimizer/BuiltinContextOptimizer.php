@@ -13,7 +13,7 @@ use PhpParser\Node\Expr;
 use TypePhp\Analysis\BinaryFormat;
 use TypePhp\Type;
 
-/** Reduce builtin compositions through ordinary, already-supported AST calls. */
+/** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
     private function isContextBuiltinCall(Expr $expr, string $name, int $min, int $max): bool
@@ -177,5 +177,63 @@ trait BuiltinContextOptimizer
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         return 'php::fn::unserialize_substr(' . implode(', ', $arguments) . ')';
+    }
+
+    protected function genExplodeCountContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $split = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || count($expr->args) !== 1 || !$split instanceof Expr
+            || !$this->isContextBuiltinCall($split, 'explode', 2, 3)
+            || !$this->hasOptimizerSafeReflectedArguments('explode', $split, [])) {
+            return $this->genCountContext($name, $expr, $config);
+        }
+        $arguments = [
+            $this->binaryArgument($split->args[0], Type::STR, true),
+            $this->binaryArgument($split->args[1], Type::STR, true),
+        ];
+        if (isset($split->args[2])) {
+            $arguments[] = $this->binaryArgument($split->args[2], Type::INT);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return 'php::fn::explodeCount(' . implode(', ', $arguments) . ')';
+    }
+
+    protected function genExplodeJoinContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $split = $expr->args[1]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 2
+            || !$split instanceof Expr || !$this->isContextBuiltinCall($split, 'explode', 2, 2)
+            || !$this->hasOptimizerSafeReflectedArguments('explode', $split, [])
+            || !$this->argumentAlreadyHasExactType($expr->args[0]->value, Type::STR)) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        // Frameless implode may read a CV glue after evaluating explode. Do
+        // not turn that late read into an early snapshot when inner expressions
+        // could mutate it; keep the existing call lowering for those cases.
+        if (!$expr->args[0]->value instanceof Node\Scalar\String_) {
+            foreach ($split->args as $arg) {
+                $value = $arg->value;
+                if ($value instanceof Node\Scalar\String_) {
+                    continue;
+                }
+                if (!$value instanceof Expr\Variable || !is_string($value->name)) {
+                    return $this->dispatchFuncCall($name, $expr, $config);
+                }
+                $local = $this->parseIdentifier($value);
+                if ($this->getRawVarType($local) !== Type::STR
+                    || $this->hasScopeGlobalVar($local) || $this->hasStaticVar($local)) {
+                    return $this->dispatchFuncCall($name, $expr, $config);
+                }
+            }
+        }
+        // Literal glue or pure inner reads make this capture order unambiguous.
+        $arguments = [
+            $this->binaryArgument($expr->args[0], Type::STR, true),
+            $this->binaryArgument($split->args[0], Type::STR, true),
+            $this->binaryArgument($split->args[1], Type::STR, true),
+        ];
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::explodeJoin(' . implode(', ', $arguments) . ')';
     }
 }

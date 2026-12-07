@@ -17,6 +17,28 @@ use TypePhp\Type;
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
+    protected function genFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $filter = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 1 || !$filter instanceof Expr
+            || !$this->isContextBuiltinCall($filter, 'array_filter', 1, 2)
+            || (isset($filter->args[1]) && !$this->isNull($filter->args[1]->value))
+            || !$this->hasOptimizerSafeReflectedArguments('array_filter', $filter, [])
+            || $this->detectTypeOfExpr($filter->args[0]->value) !== Type::ARRAY
+            || ($filter->args[0]->value instanceof Expr\Variable
+                && is_string($filter->args[0]->value->name)
+                && $this->isStdContainer($filter->args[0]->value->name))
+            || $this->isNativeObjectClass($this->detectClassOfExpr($filter->args[0]->value))) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        // copyValue strips writable views/references at the argument's original
+        // read point. Move the owned array into the consumer so the producer can
+        // be released before array_values' single-reference normalization.
+        $input = $this->binaryArgument($filter->args[0], Type::VAR);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        return 'php::fn::filterValues(php::Array(std::move(' . $input . ')))';
+    }
+
     private function isContextBuiltinCall(Expr $expr, string $name, int $min, int $max): bool
     {
         if (!$expr instanceof Expr\FuncCall || !$expr->name instanceof Node\Name

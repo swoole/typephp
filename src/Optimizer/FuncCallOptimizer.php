@@ -102,6 +102,7 @@ trait FuncCallOptimizer
         ];
 
         $extra = [
+            'array_values' => ['handler' => 'genFilteredValues'],
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
             'dirname' => ['handler' => 'genDirnameContext'],

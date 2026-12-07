@@ -108,15 +108,20 @@ function main(): void
 }
 
 ?>
---EXPECT--
+--EXPECTF--
+Deprecated: Use of "self" in callables is deprecated in %s on line %d
 array(1) {
   [0]=>
   string(27) "ComplexScopeChild:private:1"
 }
+
+Deprecated: Use of "static" in callables is deprecated in %s on line %d
 array(1) {
   [0]=>
   string(29) "ComplexScopeChild:protected:2"
 }
+
+Deprecated: Use of "parent" in callables is deprecated in %s on line %d
 array(1) {
   [0]=>
   string(29) "ComplexScopeChild:protected:3"

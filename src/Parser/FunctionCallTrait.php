@@ -526,6 +526,16 @@ trait FunctionCallTrait
             $placeHolder = $fn = $tmpVar;
             $name = '';
         }
+        // Capture a proven array result directly, without a Variant conversion.
+        if ($runtimeResultType === Type::ARRAY && $runtimeCallScope === null) {
+            try {
+                $args = $expr->args === [] ? '' : ', ' . $this->parseCallArgs($expr->args, $name);
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+                return 'php::callArray(' . $fn . $args . ')';
+            } catch (PlaceHolder) {
+                return $this->genPlaceHolder($placeHolder);
+            }
+        }
         if (empty($expr->args)) {
             if ($name === '' && $runtimeCallScope === null) {
                 return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ')';

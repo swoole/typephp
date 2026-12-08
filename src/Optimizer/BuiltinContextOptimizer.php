@@ -429,8 +429,43 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
+    protected function genFilteredCount(Expr\FuncCall $expr): string|false
+    {
+        $filter = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || count($expr->args) !== 1 || !$filter instanceof Expr
+            || !$this->hasOptimizerSafeReflectedArguments('count', $expr, [])
+            || !$this->isContextBuiltinCall($filter, 'array_filter', 1, 2)
+            || (isset($filter->args[1]) && !$this->isNull($filter->args[1]->value))
+            || !$this->hasOptimizerSafeReflectedArguments('array_filter', $filter, [])
+            || $this->detectTypeOfExpr($filter->args[0]->value) !== Type::ARRAY
+            || ($filter->args[0]->value instanceof Expr\Variable
+                && is_string($filter->args[0]->value->name)
+                && $this->isStdContainer($filter->args[0]->value->name))
+            || $this->isNativeObjectClass($this->detectClassOfExpr($filter->args[0]->value))) {
+            return false;
+        }
+        $source = $filter->args[0]->value;
+        if ($source instanceof Expr\Variable && is_string($source->name)
+            && $this->hasVar($source->name) && $this->getRawVarType($source->name) === Type::ARRAY
+            && !$this->hasScopeGlobalVar($source->name) && !$this->hasStaticVar($source->name)) {
+            // This lvalue is copied into the helper's Array parameter. It cannot
+            // elide a writable-view snapshot as a property/item prvalue could.
+            $input = $this->parseExpr($source);
+        } else {
+            $temporary = $this->binaryArgument($filter->args[0], Type::VAR);
+            $input = 'php::Array(std::move(' . $temporary . '))';
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return 'php::fn::countFilteredValues(' . $this->getFuncPtr('array_filter') . ', ' . $input
+            . (isset($filter->args[1]) ? ', true' : '') . ')';
+    }
+
     protected function genCountContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        $filtered = $this->genFilteredCount($expr);
+        if ($filtered !== false) {
+            return $filtered;
+        }
         $keys = $expr->args[0]->value ?? null;
         if (count($expr->args) !== 1 || !$keys instanceof Expr
             || !$this->isContextBuiltinCall($keys, 'array_keys', 1, 1)) {

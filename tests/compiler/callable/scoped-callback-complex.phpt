@@ -92,6 +92,9 @@ class NestedScopeInner
 
 function main(): void
 {
+    // This test asserts deprecations even when the runner INI disables them.
+    error_reporting(E_ALL);
+
     $object = new ComplexScopeChild();
     $object->dynamicRelativeCallbacks();
     $object->parentCallback();

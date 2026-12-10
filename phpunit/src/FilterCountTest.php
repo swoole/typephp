@@ -47,8 +47,30 @@ final class FilterCountTest extends BaseTest
     public function testOtherCallbacksModesAndNamespaceTargetsKeepExistingCalls(): void
     {
         $code=$this->generate();
-        foreach (['countUnpackedRows', 'countExplicitMode', 'countCallbackRows', 'countDynamicRows', 'countFilterMode', 'countfiltershadow__rows', 'countfilterambient__rows', 'countfiltercountshadow__rows'] as $name) {
+        foreach (['countUnpackedRows', 'countExplicitMode', 'countDynamicRows', 'countFilterMode', 'countfiltershadow__rows', 'countfilterambient__rows', 'countfiltercountshadow__rows'] as $name) {
             self::assertStringNotContainsString('php::fn::countFilteredValues(', $this->body($code, $name));
+        }
+    }
+
+    public function testStaticTypeCountsReusePredicateMetadataAndValueSnapshots(): void
+    {
+        $code=$this->generate();
+        foreach (['countCallbackRows', 'countStringRows', 'countArrayRows', 'countNullPredicateRows', 'countKeyPredicateRows', 'countFloatRows', 'countBoolRows', 'countPredicateMethod', 'countPredicateNamed', 'countPredicateGenerated', 'countPredicateProperty', 'countfilterimport__typed'] as $name) {
+            $body=$this->body($code, $name);
+            self::assertStringContainsString('php::fn::countTypeFilteredValues(', $body);
+            self::assertStringNotContainsString('php::callArray(', $body);
+        }
+        self::assertStringContainsString('IS_STRING', $this->body($code, 'countStringRows'));
+        self::assertStringContainsString('IS_ARRAY', $this->body($code, 'countArrayRows'));
+        self::assertStringContainsString('IS_NULL', $this->body($code, 'countNullPredicateRows'));
+        self::assertStringNotContainsString('filterTypeValues(', $this->body($code, 'stringPredicateValues'));
+        self::assertStringContainsString('IS_DOUBLE', $this->body($code, 'countFloatRows'));
+        self::assertStringContainsString('IS_FALSE', $this->body($code, 'countBoolRows'));
+        self::assertStringContainsString('IS_TRUE', $this->body($code, 'countBoolRows'));
+        self::assertStringContainsString('php::copyValue(', $this->body($code, 'countPredicateGenerated'));
+        self::assertStringContainsString('php::copyValue(', $this->body($code, 'countPredicateProperty'));
+        foreach (['countPredicateAlias', 'countPredicateInvalid', 'countPredicateKeyMode', 'countPredicateUnpacked', 'countPredicateRecursive', 'countPredicateCustom', 'countDynamicRows', 'countfiltershadow__typed', 'countfilterambient__typed'] as $name) {
+            self::assertStringNotContainsString('php::fn::countTypeFilteredValues(', $this->body($code, $name));
         }
     }
 }

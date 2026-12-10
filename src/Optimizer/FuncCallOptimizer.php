@@ -319,8 +319,12 @@ trait FuncCallOptimizer
             'is_float'  => ['constFold' => self::FOLD_SSA_TYPE, 'constFoldExtra' => Type::FLOAT],
             'is_bool'   => ['constFold' => self::FOLD_SSA_TYPE, 'constFoldExtra' => Type::BOOL],
 
+            // Exact zval predicates; metadata is consumed by count-only fusion.
+            'is_string' => ['predicateType' => Type::STR],
+            'is_array' => ['predicateType' => Type::ARRAY],
+
             // Custom handlers
-            'is_null'            => ['handler' => 'genIsNull', 'nativeReceiver' => true],
+            'is_null'            => ['handler' => 'genIsNull', 'nativeReceiver' => true, 'predicateType' => 'null'],
             'get_class'          => ['handler' => 'genGetClassOptimized', 'nativeReceiver' => true],
             'get_parent_class'   => ['handler' => 'genGetParentClass', 'nativeReceiver' => true],
             'function_exists'    => ['handler' => 'genFunctionExists'],

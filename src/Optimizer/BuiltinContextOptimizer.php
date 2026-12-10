@@ -316,6 +316,34 @@ trait BuiltinContextOptimizer
         return 'php::fn::' . $name . 'Parts(' . implode(', ', $arguments) . ')';
     }
 
+    private function typeFilterMask(Expr\FuncCall $filter, bool $allowPredicateMetadata = false): ?string
+    {
+        if (!isset($filter->args[1]) || !$filter->args[1]->value instanceof Node\Scalar\String_) {
+            return null;
+        }
+        $callback = $filter->args[1]->value->value;
+        if (str_starts_with($callback, '\\')) {
+            $callback = substr($callback, 1);
+        }
+        $callback = strtolower($callback);
+        $metadata = $this->getFuncCallConfig()[$callback] ?? [];
+        if (!is_array($metadata)
+            || (($metadata['constFold'] ?? null) !== self::FOLD_SSA_TYPE
+                && (!$allowPredicateMetadata || !isset($metadata['predicateType'])))
+            || !$this->isInternalFunction($callback) || $this->findNativeFunction('\\' . $callback)) {
+            return null;
+        }
+        return match ($metadata['predicateType'] ?? $metadata['constFoldExtra'] ?? '') {
+            Type::INT => '(1U << IS_LONG)',
+            Type::FLOAT => '(1U << IS_DOUBLE)',
+            Type::BOOL => '((1U << IS_FALSE) | (1U << IS_TRUE))',
+            Type::STR => '(1U << IS_STRING)',
+            Type::ARRAY => '(1U << IS_ARRAY)',
+            'null' => '(1U << IS_NULL)',
+            default => null,
+        };
+    }
+
     /** Reuse existing SSA predicate metadata; no callback-name fast-path list. */
     protected function genTypeFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
     {
@@ -330,22 +358,7 @@ trait BuiltinContextOptimizer
                 && !$this->isPureCompositionValue($filter->args[0]->value, Type::ARRAY))) {
             return false;
         }
-        $callback = $filter->args[1]->value->value;
-        if (str_starts_with($callback, '\\')) {
-            $callback = substr($callback, 1);
-        }
-        $callback = strtolower($callback);
-        $metadata = $this->getFuncCallConfig()[$callback] ?? [];
-        if (!is_array($metadata) || ($metadata['constFold'] ?? null) !== self::FOLD_SSA_TYPE
-            || !$this->isInternalFunction($callback) || $this->findNativeFunction('\\' . $callback)) {
-            return false;
-        }
-        $mask = match ($metadata['constFoldExtra'] ?? '') {
-            Type::INT => '(1U << IS_LONG)',
-            Type::FLOAT => '(1U << IS_DOUBLE)',
-            Type::BOOL => '((1U << IS_FALSE) | (1U << IS_TRUE))',
-            default => null,
-        };
+        $mask = $this->typeFilterMask($filter);
         if ($mask === null) {
             return false;
         }
@@ -435,13 +448,17 @@ trait BuiltinContextOptimizer
         if ($this->isWasiTarget() || count($expr->args) !== 1 || !$filter instanceof Expr
             || !$this->hasOptimizerSafeReflectedArguments('count', $expr, [])
             || !$this->isContextBuiltinCall($filter, 'array_filter', 1, 2)
-            || (isset($filter->args[1]) && !$this->isNull($filter->args[1]->value))
             || !$this->hasOptimizerSafeReflectedArguments('array_filter', $filter, [])
             || $this->detectTypeOfExpr($filter->args[0]->value) !== Type::ARRAY
             || ($filter->args[0]->value instanceof Expr\Variable
                 && is_string($filter->args[0]->value->name)
                 && $this->isStdContainer($filter->args[0]->value->name))
             || $this->isNativeObjectClass($this->detectClassOfExpr($filter->args[0]->value))) {
+            return false;
+        }
+        $mask = $this->typeFilterMask($filter, true);
+        if ((isset($filter->args[1]) && !$this->isNull($filter->args[1]->value) && $mask === null)
+            || ($mask !== null && $this->getTypedArrayDefinition($filter->args[0]->value) !== null)) {
             return false;
         }
         $source = $filter->args[0]->value;
@@ -456,6 +473,10 @@ trait BuiltinContextOptimizer
             $input = 'php::Array(std::move(' . $temporary . '))';
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        if ($mask !== null) {
+            return 'php::fn::countTypeFilteredValues(' . $this->getFuncPtr('array_filter') . ', ' . $input . ', '
+                . $mask . ', ' . $this->parseExpr($filter->args[1]->value) . ')';
+        }
         return 'php::fn::countFilteredValues(' . $this->getFuncPtr('array_filter') . ', ' . $input
             . (isset($filter->args[1]) ? ', true' : '') . ')';
     }

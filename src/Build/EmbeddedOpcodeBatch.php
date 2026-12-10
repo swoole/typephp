@@ -8,7 +8,7 @@
 
 namespace TypePhp\Build;
 
-final readonly class EmbeddedOpcodeBatch
+final class EmbeddedOpcodeBatch
 {
     /**
      * @param array<string, string> $cachedBlobs
@@ -25,7 +25,20 @@ final readonly class EmbeddedOpcodeBatch
         private array $vendorFiles,
         private array $anonymousFiles,
         private array $skippedVendorFiles,
+        private array $sourceDigests = [],
+        private ?CacheDirectoryLease $cacheLease = null,
     ) {
+    }
+
+    /** @return array<string, string> */
+    public function sourceDigests(): array
+    {
+        return $this->sourceDigests;
+    }
+
+    public function sourceDigest(string $file): ?string
+    {
+        return $this->sourceDigests[$file] ?? null;
     }
 
     /** @return array<string, string> */

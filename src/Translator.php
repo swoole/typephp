@@ -2752,6 +2752,7 @@ CODE;
                 $this->getBuildDir() . '/cache/pch',
                 $this->getPrecompiledHeaderCompileCommandOptions(),
             );
+            $this->precompiledHeaderLease = $result['lease'];
             $this->precompiledHeader = [
                 'header' => $result['header'],
                 'artifact' => $result['artifact'],
@@ -2764,6 +2765,7 @@ CODE;
             // PCH is an optimization. A compiler-specific failure must not make
             // an otherwise valid TypePHP project unbuildable.
             $this->precompiledHeader = null;
+            $this->precompiledHeaderLease = null;
             $this->climate->out('[pch] disabled: ' . $e->getMessage());
         }
     }

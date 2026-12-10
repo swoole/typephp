@@ -10,6 +10,10 @@ namespace TypePhp\Build;
 
 final class EmbeddedOpcodeGenerator
 {
+    private const int MAX_VENDOR_ROOTS = 8;
+    private const int MAX_FILE_VERSIONS = 2;
+    private const int MAX_CACHE_AGE = 30 * 86400;
+
     private ?string $compileIniPath = null;
     private ?string $nativeCompilerPath = null;
     private ?\Closure $nativeCompiler;
@@ -61,13 +65,13 @@ PHP;
         $vendorFiles = [];
         $anonymousFiles = [];
         $otherFiles = [];
+        $sourceDigests = [];
+        $activeVendorRoots = [];
 
         foreach ($files as $file) {
             if (isset($anonymousKeys[$file])) {
-                $cacheDirectory = $this->anonymousCacheDirectory($file);
-                if ($this->force) {
-                    $this->clearDirectory($cacheDirectory);
-                }
+                $sourceDigests[$file] = $this->sourceDigest($file);
+                $cacheDirectory = $this->anonymousCacheDirectory($file, $sourceDigests[$file]);
                 $cacheDirectories[$file] = $cacheDirectory;
                 $anonymousFiles[$file] = true;
                 continue;
@@ -84,11 +88,11 @@ PHP;
 
         foreach ($vendorGroups as $vendorRoot => $vendorGroup) {
             $cacheDirectory = $this->vendorCacheDirectory($vendorRoot);
-            if ($this->force) {
-                $this->clearDirectory($cacheDirectory);
-            }
+            $activeVendorRoots[$cacheDirectory] = true;
             foreach ($vendorGroup as $file) {
-                $cacheDirectories[$file] = $cacheDirectory;
+                $sourceDigests[$file] = $this->sourceDigest($file);
+                $cacheDirectories[$file] = $cacheDirectory . '/files/' . substr(hash('sha256', $file), 0, 20)
+                    . '/' . $sourceDigests[$file];
             }
         }
 
@@ -103,8 +107,33 @@ PHP;
             }
         }
 
+        $cacheRoot = $this->buildDirectory . '/cache/opcache';
+        $this->ensureDirectory($cacheRoot);
+        $lockFile = $cacheRoot . '/vendor-cache.lock';
+        $maintenance = CacheDirectoryLease::acquire($lockFile, LOCK_EX | LOCK_NB);
+        if ($maintenance !== null) {
+            try {
+                $this->pruneVendorCaches($activeVendorRoots, $cacheDirectories);
+            } catch (\Throwable) {
+                // Maintenance must not invalidate a usable cache or fail a build.
+            }
+            unset($maintenance);
+        }
+        $lease = CacheDirectoryLease::acquire($lockFile, LOCK_SH);
+        if ($lease === null) {
+            throw new \RuntimeException('Cannot acquire opcode cache lease');
+        }
+        foreach ($activeVendorRoots as $directory => $_) {
+            $this->ensureDirectory($directory);
+            @touch($directory);
+        }
+        foreach ($cacheDirectories as $directory) {
+            if (is_dir($directory)) {
+                @touch($directory);
+            }
+        }
         $this->writeDriver();
-        return $this->resolve($files, $cacheDirectories, $vendorFiles, $anonymousFiles);
+        return $this->resolve($files, $cacheDirectories, $vendorFiles, $anonymousFiles, $sourceDigests, $lease);
     }
 
     /**
@@ -119,6 +148,9 @@ PHP;
         ?callable $onSkipped = null,
         ?callable $onProgress = null,
     ): array {
+        foreach ($batch->sourceDigests() as $file => $_) {
+            $this->verifySource($batch, $file);
+        }
         $blobs = $batch->cachedBlobs();
         $total = $batch->pendingCount();
         if ($total === 0) {
@@ -136,6 +168,7 @@ PHP;
             function (string $file, int $status, string $stdout, string $stderr, string $workerCache) use (
                 $batch, &$blobs, &$completed, $total, $onSkipped, $onProgress,
             ): void {
+                $this->verifySource($batch, $file);
                 $cacheDirectory = $batch->cacheDirectory($file);
                 $output = $stdout . $stderr;
                 if ($status !== 0) {
@@ -169,6 +202,7 @@ PHP;
                         }
                         AtomicFile::write($destination, $bytes, '.opcode-');
                     }
+                    @unlink($this->skippedMarker($cacheDirectory, $file));
                     $blobs[$file] = $destination;
                 }
                 ++$completed;
@@ -178,6 +212,9 @@ PHP;
             },
         );
 
+        foreach ($batch->sourceDigests() as $file => $_) {
+            $this->verifySource($batch, $file);
+        }
         uksort($blobs, static fn (string $left, string $right): int => strcmp($left, $right));
         return $blobs;
     }
@@ -193,18 +230,20 @@ PHP;
         array $cacheDirectories,
         array $vendorFiles,
         array $anonymousFiles,
+        array $sourceDigests,
+        CacheDirectoryLease $lease,
     ): EmbeddedOpcodeBatch {
         $cachedBlobs = [];
         $pendingFiles = [];
         $skippedVendorFiles = [];
         foreach ($files as $file) {
             $cacheDirectory = $cacheDirectories[$file];
-            if (isset($vendorFiles[$file])
+            if (!$this->force && isset($vendorFiles[$file])
                 && is_file($this->skippedMarker($cacheDirectory, $file))) {
                 $skippedVendorFiles[$file] = true;
                 continue;
             }
-            if ((isset($vendorFiles[$file]) || isset($anonymousFiles[$file]))
+            if (!$this->force && (isset($vendorFiles[$file]) || isset($anonymousFiles[$file]))
                 && ($blob = $this->findBlob($cacheDirectory, $file)) !== null) {
                 $cachedBlobs[$file] = $blob;
                 continue;
@@ -219,15 +258,13 @@ PHP;
             $vendorFiles,
             $anonymousFiles,
             $skippedVendorFiles,
+            $sourceDigests,
+            $lease,
         );
     }
 
-    private function anonymousCacheDirectory(string $file): string
+    private function anonymousCacheDirectory(string $file, string $fileHash): string
     {
-        $fileHash = hash_file('sha256', $file);
-        if (!is_string($fileHash)) {
-            throw new \RuntimeException("Cannot hash anonymous class source: {$file}");
-        }
         $key = hash('sha256', implode("\n", [
             'anonymous-opcodes-v3-native-framed-calls',
             $file,
@@ -239,18 +276,83 @@ PHP;
 
     private function vendorCacheDirectory(string $vendorRoot): string
     {
-        clearstatcache(true, $vendorRoot);
-        $mtime = filemtime($vendorRoot);
-        if ($mtime === false) {
-            throw new \RuntimeException("Cannot read vendor directory mtime: {$vendorRoot}");
-        }
         $key = hash('sha256', implode("\n", [
-            'vendor-directory-mtime-opcodes-v4-native-framed-calls',
+            'vendor-content-opcodes-v5-native-framed-calls',
             $vendorRoot,
-            (string) $mtime,
             $this->buildSignature,
         ]));
         return $this->buildDirectory . '/cache/opcache/vendor-' . substr($key, 0, 20);
+    }
+
+    private function sourceDigest(string $file): string
+    {
+        $digest = @hash_file('sha256', $file);
+        if (!is_string($digest)) {
+            throw new \RuntimeException('Cannot hash embedded source: ' . $file);
+        }
+        return $digest;
+    }
+
+    private function verifySource(EmbeddedOpcodeBatch $batch, string $file): void
+    {
+        $expected = $batch->sourceDigest($file);
+        if ($expected !== null && $this->sourceDigest($file) !== $expected) {
+            throw new \RuntimeException('Embedded source changed during compilation: ' . $file);
+        }
+    }
+
+    /** @param array<string, true> $activeRoots @param array<string, string> $activeEntries */
+    private function pruneVendorCaches(array $activeRoots, array $activeEntries): void
+    {
+        $root = $this->buildDirectory . '/cache/opcache';
+        $entries = [];
+        foreach (new \FilesystemIterator($root, \FilesystemIterator::SKIP_DOTS) as $entry) {
+            if ($entry->isDir() && !$entry->isLink()
+                && preg_match('/^vendor-[a-f0-9]{20}$/D', $entry->getFilename()) === 1) {
+                $entries[] = ['path' => $entry->getPathname(), 'mtime' => $entry->getMTime()];
+            }
+        }
+        usort($entries, static fn(array $a, array $b): int => $b['mtime'] <=> $a['mtime']);
+        $remaining = max(0, self::MAX_VENDOR_ROOTS - count($activeRoots));
+        $active = array_fill_keys(array_values($activeEntries), true);
+        $activeCounts = [];
+        foreach ($active as $path => $_) {
+            $parent = dirname($path);
+            $activeCounts[$parent] = ($activeCounts[$parent] ?? 0) + 1;
+        }
+        foreach ($entries as $entry) {
+            $directory = $entry['path'];
+            if (!isset($activeRoots[$directory])) {
+                if ($entry['mtime'] < time() - self::MAX_CACHE_AGE || $remaining-- <= 0) {
+                    $this->clearDirectory($directory);
+                    continue;
+                }
+            }
+            if (is_link($directory . '/files')) {
+                continue;
+            }
+            foreach (glob($directory . '/files/*', GLOB_ONLYDIR) ?: [] as $fileDirectory) {
+                if (is_link($fileDirectory)
+                    || preg_match('/^[a-f0-9]{20}$/D', basename($fileDirectory)) !== 1) {
+                    continue;
+                }
+                $versions = [];
+                foreach (new \FilesystemIterator($fileDirectory, \FilesystemIterator::SKIP_DOTS) as $version) {
+                    if ($version->isDir() && !$version->isLink()
+                        && preg_match('/^[a-f0-9]{64}$/D', $version->getFilename()) === 1) {
+                        $versions[] = ['path' => $version->getPathname(), 'mtime' => $version->getMTime()];
+                    }
+                }
+                usort($versions, static fn(array $a, array $b): int => $b['mtime'] <=> $a['mtime']);
+                $slots = self::MAX_FILE_VERSIONS - ($activeCounts[$fileDirectory] ?? 0);
+                foreach ($versions as $version) {
+                    if (!isset($active[$version['path']])
+                        && ($version['mtime'] < time() - self::MAX_CACHE_AGE || $slots-- <= 0)) {
+                        $this->clearDirectory($version['path']);
+                    }
+                }
+            }
+        }
     }
 
     /** Only files under a vendor directory with autoload.php use the persistent cache. */
@@ -455,7 +557,7 @@ PHP;
         );
         foreach ($iterator as $entry) {
             $path = $entry->getPathname();
-            if ($entry->isDir() ? !rmdir($path) : !unlink($path)) {
+            if (($entry->isDir() && !$entry->isLink()) ? !rmdir($path) : !unlink($path)) {
                 throw new \RuntimeException("Cannot clear opcode build directory: {$path}");
             }
         }

@@ -14,6 +14,7 @@ trait NativeCommandOptionsTrait
 {
     /** @var null|array{header: string, artifact: string} */
     protected ?array $precompiledHeader = null;
+    protected ?CacheDirectoryLease $precompiledHeaderLease = null;
 
     protected function getCommonCompileCommandOptions(): CompileOptions
     {

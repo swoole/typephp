@@ -309,12 +309,20 @@ trait SourcePipelineTrait
         sort($files, SORT_STRING);
 
         $blobs = [];
+        $generated = [];
         $phpVersion = PHP_VERSION;
         if ($files !== []) {
-            ['blobs' => $blobs, 'phpVersion' => $phpVersion] = $this->generateEmbeddedOpcodeBlobs($files);
+            // Keep the batch's shared cache lease until archive emission has read the blobs.
+            $generated = $this->generateEmbeddedOpcodeBlobs($files);
+            $blobs = $generated['blobs'];
+            $phpVersion = $generated['phpVersion'];
         }
 
-        $sources = $this->emitEmbeddedArchiveSources($output, $files, $blobs, $phpVersion);
+        try {
+            $sources = $this->emitEmbeddedArchiveSources($output, $files, $blobs, $phpVersion);
+        } finally {
+            unset($generated);
+        }
         $this->removeLegacyAnonymousArtifacts();
         return $sources;
     }
@@ -371,7 +379,7 @@ trait SourcePipelineTrait
         ))->prepare();
     }
 
-    /** @param list<string> $files @return array{blobs: array<string, string>, phpVersion: string} */
+    /** @param list<string> $files @return array{blobs: array<string, string>, phpVersion: string, batch: EmbeddedOpcodeBatch} */
     private function generateEmbeddedOpcodeBlobs(array $files): array
     {
         if ($this->isIosTarget() || $this->isAndroidTarget() || $this->isWasiTarget()) {
@@ -413,7 +421,7 @@ trait SourcePipelineTrait
         if ($progress !== null) {
             echo PHP_EOL;
         }
-        return ['blobs' => $blobs, 'phpVersion' => $this->opcodeBuildPhpVersion];
+        return ['blobs' => $blobs, 'phpVersion' => $this->opcodeBuildPhpVersion, 'batch' => $batch];
     }
 
     private function reportEmbeddedOpcodeCache(EmbeddedOpcodeBatch $batch): void

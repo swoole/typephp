@@ -587,6 +587,105 @@ PHP);
         self::assertSame([], glob($batch->cacheDirectory($this->anonymousFile) . '/skipped-*'));
     }
 
+    public function testVendorFileContentChangesInvalidateOnlyThatFile(): void
+    {
+        $other = dirname($this->vendorFile) . '/other.php';
+        file_put_contents($other, '<?php return 9;');
+        $generator = $this->generator();
+        $first = $generator->prepare([$this->vendorFile, $other], []);
+        $this->writeBlob($first->cacheDirectory($this->vendorFile), $this->vendorFile, 'old');
+        $otherBlob = $this->writeBlob($first->cacheDirectory($other), $other, 'unchanged');
+        $vendor = dirname($this->vendorFile, 2);
+        $mtime = filemtime($vendor);
+        $sourceMtime = filemtime($this->vendorFile);
+        file_put_contents($this->vendorFile, '<?php return 2;');
+        touch($this->vendorFile, $sourceMtime);
+        touch($vendor, $mtime);
+        $changed = $generator->prepare([$this->vendorFile, $other], []);
+        self::assertSame([$this->vendorFile], $changed->pendingFiles());
+        self::assertSame([$other => $otherBlob], $changed->cachedBlobs());
+        self::assertNotSame($first->cacheDirectory($this->vendorFile), $changed->cacheDirectory($this->vendorFile));
+        touch($vendor, $mtime + 20);
+        $touched = $generator->prepare([$this->vendorFile, $other], []);
+        self::assertSame($changed->cacheDirectory($this->vendorFile), $touched->cacheDirectory($this->vendorFile));
+        self::assertSame([$other => $otherBlob], $touched->cachedBlobs());
+    }
+
+    public function testChangedSkippedVendorSourceIsRetried(): void
+    {
+        $generator = $this->generator();
+        $first = $generator->prepare([$this->vendorFile], []);
+        $directory = $first->cacheDirectory($this->vendorFile);
+        mkdir($directory, 0777, true);
+        file_put_contents($directory . '/skipped-' . hash('sha256', $this->vendorFile) . '.txt', 'skipped');
+        file_put_contents($this->vendorFile, '<?php return 22;');
+        $next = $generator->prepare([$this->vendorFile], []);
+        self::assertSame([$this->vendorFile], $next->pendingFiles());
+        self::assertSame(0, $next->skippedVendorCount());
+    }
+
+    public function testSourceChangeBetweenPrepareAndCompileIsRejected(): void
+    {
+        $generator = $this->generator();
+        $first = $generator->prepare([$this->vendorFile], []);
+        $this->writeBlob($first->cacheDirectory($this->vendorFile), $this->vendorFile, 'cached');
+        $warm = $generator->prepare([$this->vendorFile], []);
+        file_put_contents($this->vendorFile, '<?php return 33;');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('Embedded source changed during compilation:');
+        $generator->compile($warm);
+    }
+
+    public function testPruningKeepsActiveReadersAndBoundsInactiveVersions(): void
+    {
+        $generator = $this->generator();
+        $first = $generator->prepare([$this->vendorFile], []);
+        $oldBlob = $this->writeBlob($first->cacheDirectory($this->vendorFile), $this->vendorFile, 'active');
+        touch($first->cacheDirectory($this->vendorFile), time() - 40 * 86400);
+        file_put_contents($this->vendorFile, '<?php return 2;');
+        $next = $generator->prepare([$this->vendorFile], []);
+        self::assertFileExists($oldBlob);
+        unset($first, $next);
+        for ($i = 3; $i < 7; ++$i) {
+            file_put_contents($this->vendorFile, '<?php return ' . $i . ';');
+            $batch = $generator->prepare([$this->vendorFile], []);
+            $this->writeBlob($batch->cacheDirectory($this->vendorFile), $this->vendorFile, 'current');
+            $fileDirectory = dirname($batch->cacheDirectory($this->vendorFile));
+            unset($batch);
+        }
+        self::assertFileDoesNotExist($oldBlob);
+        self::assertLessThanOrEqual(2, count(glob($fileDirectory . '/*', GLOB_ONLYDIR)));
+        $unmanaged = $this->buildDirectory . '/cache/opcache/unmanaged';
+        mkdir($unmanaged);
+        for ($i = 1; $i <= 10; ++$i) {
+            $old = $this->buildDirectory . '/cache/opcache/vendor-' . sprintf('%020x', $i);
+            mkdir($old);
+            touch($old, time() - $i);
+        }
+        $batch = $generator->prepare([$this->vendorFile], []);
+        self::assertCount(8, glob($this->buildDirectory . '/cache/opcache/vendor-*', GLOB_ONLYDIR));
+        self::assertDirectoryExists($unmanaged);
+    }
+
+    public function testVendorContentRefreshLoadsNewOpcodes(): void
+    {
+        $arguments = $this->opcacheArguments();
+        $generator = $this->generator(false, $arguments);
+        file_put_contents($this->vendorFile, '<?php function cacheValue(): int { return 1; }' . str_repeat(' ', 100));
+        $first = $generator->prepare([$this->vendorFile], []);
+        $generator->compile($first);
+        file_put_contents($this->vendorFile, '<?php function cacheValue(): int { return 2; }' . str_repeat(' ', 100));
+        $second = $generator->prepare([$this->vendorFile], []);
+        self::assertSame([$this->vendorFile], $second->pendingFiles());
+        $generator->compile($second);
+        [$status, $stdout, $stderr] = $this->runCachedFile($this->vendorFile,
+            $second->cacheDirectory($this->vendorFile), $arguments, 'require $argv[1]; echo cacheValue();');
+        self::assertSame(0, $status, $stderr);
+        self::assertSame('2', $stdout);
+        self::assertSame('', $stderr);
+        self::assertSame([], $generator->prepare([$this->vendorFile], [])->pendingFiles());
+    }
+
     /** @param list<string> $extensionArguments */
     private function generator(bool $force = false, array $extensionArguments = [], int $jobs = 1): EmbeddedOpcodeGenerator
     {

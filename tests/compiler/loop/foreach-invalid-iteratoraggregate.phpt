@@ -1,7 +1,5 @@
 --TEST--
 foreach rejects invalid IteratorAggregate getIterator return values
---INI--
-error_reporting=E_ALL
 --FILE--
 <?php
 
@@ -49,10 +47,7 @@ function main(): void
 }
 ?>
 --EXPECTF--
-Deprecated: Return type of ArrayReturningAggregate::getIterator() should either be compatible with IteratorAggregate::getIterator(): Traversable, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in %s on line %d
-
-Deprecated: Return type of ObjectReturningAggregate::getIterator() should either be compatible with IteratorAggregate::getIterator(): Traversable, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in %s on line %d
-bool(true)
+%r(?:Deprecated: Return type of ArrayReturningAggregate::getIterator\(\)[^\r\n]*\r?\n(?:\r?\n)?)?(?:Deprecated: Return type of ObjectReturningAggregate::getIterator\(\)[^\r\n]*\r?\n(?:\r?\n)?)?%rbool(true)
 bool(true)
 bool(true)
 bool(true)

@@ -33,6 +33,8 @@ final class LocalClosureCodegenTest extends BaseTest
         self::assertStringNotContainsString('auto fallback = [', $code);
         self::assertStringNotContainsString('auto escaping = [', $code);
         self::assertSame(2, substr_count($code, 'php::newCompiledClosure('));
+        self::assertSame(2, substr_count($code, '{ [](INTERNAL_FUNCTION_PARAMETERS) {'));
+        self::assertStringNotContainsString('+[](INTERNAL_FUNCTION_PARAMETERS)', $code);
     }
 
     public function testOnlyProvenLocalClosuresUseConcreteCppLambdas(): void

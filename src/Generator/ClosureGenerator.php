@@ -593,8 +593,10 @@ trait ClosureGenerator
         }
         $contextRequired = $uses !== [] || (bool) $this->class || $this->methodDef !== null;
         if ($compiled) {
+            // Let the target zif_handler type select the calling convention.
+            // Unary + forces __cdecl on MSVC, but Zend uses __vectorcall.
             $code = $this->getIndent() . 'static const php::CompiledClosureSignature ' . $tmpVar
-                . '{ +[](INTERNAL_FUNCTION_PARAMETERS) {' . PHP_EOL
+                . '{ [](INTERNAL_FUNCTION_PARAMETERS) {' . PHP_EOL
                 . 'try {' . PHP_EOL;
             if ($contextRequired) {
                 $code .= 'auto &context_ = php::getCompiledClosureContext(execute_data, ' . $tmpVar . ');' . PHP_EOL

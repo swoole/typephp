@@ -3388,6 +3388,13 @@ abstract class CompilerBase implements PropertyAccessContext
                 && $this->compositeTypeRelation($v->expr, $this->functionDef->returnTypeCheck) === self::COMPOSITE_TYPE_MATCH)) {
             [$code, $tmpVar] = $this->genUnionCheckedReturnAssignment($exprCode);
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
+        } elseif ($returnType === Type::OBJECT
+            && ($v->expr instanceof Expr\New_ || $v->expr instanceof Expr\Closure || $v->expr instanceof Expr\ArrowFunction)
+            && $this->context->statements->afterCount() === 0) {
+            // Construction produces an owning object prvalue. With no pending
+            // reference commits it can initialize the return slot directly;
+            // item/property reads must retain their existing snapshots.
+            $code = 'return ' . $exprCode . ';';
         } elseif (!$this->isVarExpr($v->expr) and !$this->isScalar($v->expr)) {
             // If return uses an Indirect statement, the variable may be
             // destructed early, producing a dangling pointer. Assign the

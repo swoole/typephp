@@ -178,7 +178,8 @@ trait TypeConversionTrait
     /** Prove non-null at compile time; an Object handle alone is not proof. */
     protected function isObjectExpressionKnownNonNull(NodeAbstract $expr, array $visiting = []): bool
     {
-        if ($expr instanceof Node\Expr\New_ || $expr instanceof Node\Expr\Cast\Object_) {
+        if ($expr instanceof Node\Expr\New_ || $expr instanceof Node\Expr\Cast\Object_
+            || $expr instanceof Node\Expr\Closure || $expr instanceof Node\Expr\ArrowFunction) {
             return true;
         }
         if ($expr instanceof Node\Expr\ErrorSuppress || $expr instanceof Node\Expr\Clone_) {

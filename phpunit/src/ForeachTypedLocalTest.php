@@ -20,7 +20,7 @@ final class ForeachTypedLocalTest extends BaseTest
             $translator->addFiles([$file]);
             $translator->prepareFile($file);
             $output = file_get_contents($translator->convertFile($file));
-            self::assertStringContainsString('php::ForeachIterator', $output);
+            self::assertStringContainsString('php::ArraySnapshotIterator', $output);
             $assignment = $helper === '' ? 'tmp_var_\d+' : 'php::' . $helper . '\(tmp_var_\d+\)';
             self::assertMatchesRegularExpression('/value = ' . $assignment . ';/', $output);
             self::assertSame(1, substr_count($output, $keyTarget ? '.key()' : '.value()'));

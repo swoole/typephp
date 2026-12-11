@@ -1,5 +1,7 @@
 --TEST--
 foreach rejects invalid IteratorAggregate getIterator return values
+--INI--
+error_reporting=E_ALL
 --FILE--
 <?php
 
@@ -46,7 +48,10 @@ function main(): void
     check(new NestedInvalidAggregate());
 }
 ?>
---EXPECT--
+--EXPECTF--
+Deprecated: Return type of ArrayReturningAggregate::getIterator() should either be compatible with IteratorAggregate::getIterator(): Traversable, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in %s on line %d
+
+Deprecated: Return type of ObjectReturningAggregate::getIterator() should either be compatible with IteratorAggregate::getIterator(): Traversable, or the #[\ReturnTypeWillChange] attribute should be used to temporarily suppress the notice in %s on line %d
 bool(true)
 bool(true)
 bool(true)

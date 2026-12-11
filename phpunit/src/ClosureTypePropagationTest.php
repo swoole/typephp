@@ -15,8 +15,8 @@ final class ClosureTypePropagationTest extends BaseTest
     public function testEscapingClosureRetainsCheckedParametersAndValueCaptures(): void
     {
         $code = $this->generated();
-        self::assertStringContainsString('php::Object value = php::Object(vars_.get(', $code);
-        self::assertStringContainsString('php::Int amount = php::toInt(vars_.get(', $code);
+        self::assertStringContainsString('php::Object value = vars_.getValue<php::Object>(', $code);
+        self::assertStringContainsString('php::Int amount = vars_.getValue<php::Int>(', $code);
         self::assertStringContainsString('php_closuretypevalue__value(input)', $code);
         self::assertStringContainsString('throwArgumentTypeError(', $code);
         self::assertStringContainsString('throwReturnTypeError(', $code);

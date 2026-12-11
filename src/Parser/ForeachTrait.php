@@ -190,9 +190,13 @@ trait ForeachTrait
         } else {
             $next = "{$iterator}.next()";
         }
+        $arraySnapshot = $allowDirectArrayTargets && !$node->byRef;
         $code = '{' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $iterableVar, $byRef, $scope, $next, $directValue): string {
-            $code = $this->getIndent() . "php::ForeachIterator {$iterator}{{$iterableVar}, {$byRef}, {$scope}};" . PHP_EOL;
+        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $iterableVar, $byRef, $scope, $next, $directValue, $arraySnapshot): string {
+            $declaration = $arraySnapshot
+                ? "php::ArraySnapshotIterator {$iterator}{{$iterableVar}, {$scope}};"
+                : "php::ForeachIterator {$iterator}{{$iterableVar}, {$byRef}, {$scope}};";
+            $code = $this->getIndent() . $declaration . PHP_EOL;
             $code .= $this->getIndent() . "while ({$next}) {" . PHP_EOL;
             [$assignments, $body] = $this->withIndentedBlock(function () use ($node, $iterator, $directValue): array {
                 $assignments = '';

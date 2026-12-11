@@ -24,7 +24,7 @@ use PhpParser\Node\Expr\Variable;
 
 trait ClosureGenerator
 {
-    protected function genNewClosure(string $callback, string $uses, bool $hasThis, array $params = []): string
+    protected function genNewClosure(string $callback, string $uses, bool $hasThis, array $params = [], bool $compiled = false): string
     {
         $thisArg = $hasThis ? 'this_' : '{}';
         if ($this->classDef?->trait !== null) {
@@ -37,19 +37,27 @@ trait ClosureGenerator
                 ? $this->getClassEntryPtr($this->getFullClassName())
                 : 'nullptr';
         }
-        $parameterDescriptors = [];
+        if ($compiled) {
+            return 'php::newCompiledClosure(' . $callback . ', ' . $uses . ', ' . $thisArg . ', ' . $scope . ')';
+        }
+        return 'php::newClosureWithParameters(' . $callback . ', ' . $uses . ', ' . $thisArg . ', ' . $scope
+            . ', { ' . $this->genClosureParameterDescriptors($params) . ' }, php::ClosureStrictTypes::Enabled)';
+    }
+
+    private function genClosureParameterDescriptors(array $params): string
+    {
+        $descriptors = [];
         foreach ($params as $param) {
             $name = is_string($param->var->name)
                 ? $param->var->name
                 : $this->unescapeVarName($this->parseIdentifier($param->var));
-            $parameterDescriptors[] = 'php::ClosureParameter{'
+            $descriptors[] = 'php::ClosureParameter{'
                 . $this->genCharPtr($name, true) . ', '
                 . $this->escapeBool($param->byRef) . ', '
                 . $this->escapeBool($param->variadic) . ', '
                 . $this->escapeBool(!$param->variadic && $param->default === null) . '}';
         }
-        return 'php::newClosureWithParameters(' . $callback . ', ' . $uses . ', ' . $thisArg . ', ' . $scope
-            . ', { ' . implode(', ', $parameterDescriptors) . ' }, php::ClosureStrictTypes::Enabled)';
+        return implode(', ', $descriptors);
     }
 
     protected function parseArrowFunction(Expr\ArrowFunction $expr): string
@@ -105,7 +113,7 @@ trait ClosureGenerator
         $uses = $expr instanceof Expr\ArrowFunction
             ? $this->collectArrowFunctionUses($expr)
             : $expr->uses;
-        $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses);
+        $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
         if ($capturePlan === null) {
             return null;
         }
@@ -166,11 +174,18 @@ trait ClosureGenerator
                 $parameterChecks .= $initialization;
             }
 
+            $captureCopies = '';
             foreach ($capturePlan['bindings'] as $binding) {
                 if ($binding['typedArray'] !== null && isset($this->context->varTypeDegradations[$binding['name']])) {
                     $this->fatalError($expr, 'Typed arrays cannot be captured by reference');
                 }
                 $this->addArgument($binding['name'], $binding['type']);
+                if ($binding['snapshot'] !== null) {
+                    // PHP copies a by-value lexical variable into each invocation.
+                    // Mutating one call must not change the creation-site snapshot.
+                    $captureCopies .= $this->getIndent() . $this->getRawVarType($binding['name']) . ' ' . $binding['name']
+                        . ' = ' . $binding['snapshot'] . ';' . PHP_EOL;
+                }
                 if ($binding['typedArray'] !== null) {
                     $this->context->registerTypedArrayContract($binding['name'], $binding['typedArray']);
                 }
@@ -189,7 +204,7 @@ trait ClosureGenerator
             if ($this->context->needsUserCodeCallableScope()) {
                 $body = $this->genUserCodeCallableScopeGuard() . $body;
             }
-            $code = $this->genScopeVarDecl() . $parameterChecks . $body;
+            $code = $this->genScopeVarDecl() . $parameterChecks . $captureCopies . $body;
             if (!str_ends_with($code, PHP_EOL)) {
                 $code .= PHP_EOL;
             }
@@ -242,8 +257,8 @@ trait ClosureGenerator
         return ['type' => $storage, 'class' => $class === 'static' ? '' : $class];
     }
 
-    /** @return array{string, string} Raw ABI name and checked typed initialization. */
-    private function prepareClosureParameterStorage(Node\Param $param, int $index): array
+    /** @return array{string, string, bool} Raw ABI name, checked initialization, borrowed input. */
+    private function prepareClosureParameterStorage(Node\Param $param, int $index, bool $fromZendFrame = false): array
     {
         $name = $this->parseIdentifier($param->var);
         $storage = $this->getClosureDeclaredStorage($param->type);
@@ -252,6 +267,13 @@ trait ClosureGenerator
             && $this->context->getObjectBindingWriteCount($name) > 0) {
             $type = Type::VAR;
         }
+        // The temporary view is read only until a checked owning/native
+        // local exists. Float normalization and reference/default parameters
+        // retain an owning input because their checks can write the value.
+        $borrowed = $fromZendFrame && $param->default === null
+            && $param->type instanceof Node\Identifier
+            && in_array(strtolower($param->type->name), ['int', 'bool', 'string'], true)
+            && in_array($type, [Type::INT, Type::BOOL, Type::STR], true);
         $input = $type === Type::VAR ? $name : $this->genTmpVarName();
         $this->addArgument($name, $type);
         $code = $this->genNativeLocalClosureParamTypeCheck($param, $input, $index);
@@ -259,7 +281,9 @@ trait ClosureGenerator
             $value = $type === Type::OBJECT ? 'php::Object(' . $input . ')' : $this->convertExprFromType($type, $input);
             $code .= $this->getIndent() . $type . ' ' . $name . ' = ' . $value . ';' . PHP_EOL;
             // The typed value owns the original argument before user code runs.
-            $code .= $this->getIndent() . $input . '.unset();' . PHP_EOL;
+            if (!$borrowed) {
+                $code .= $this->getIndent() . $input . '.unset();' . PHP_EOL;
+            }
         }
         if ($type === Type::OBJECT && $storage['class'] !== '') {
             $this->context->declareObjectClass($name, $storage['class']);
@@ -267,10 +291,10 @@ trait ClosureGenerator
                 $this->addObject($name, $storage['class']);
             }
         }
-        return [$input, $code];
+        return [$input, $code, $borrowed];
     }
 
-    private function importCapturedClosureValue(FunctionContext $outer, string $name, string $value, bool $byRef): string
+    private function importCapturedClosureValue(FunctionContext $outer, string $name, string $value, bool $byRef, ?int $captureIndex = null): string
     {
         $type = Type::getReferencedType($outer->localVars[$name] ?? Type::VAR);
         $class = $outer->declaredObjects[$name] ?? $outer->objects[$name] ?? $outer->stableObjects[$name] ?? '';
@@ -288,7 +312,9 @@ trait ClosureGenerator
                 }
             }
         }
-        $converted = $type === Type::OBJECT ? 'php::Object(' . $value . ')' : $this->convertExprFromType($type, $value);
+        $converted = $captureIndex !== null && $type !== Type::VAR
+            ? 'vars_.getValue<' . $type . '>(' . $captureIndex . ')'
+            : ($type === Type::OBJECT ? 'php::Object(' . $value . ')' : $this->convertExprFromType($type, $value));
         return $this->getIndent() . $type . ' ' . $name . ' = ' . $converted . ';' . PHP_EOL;
     }
 
@@ -296,13 +322,19 @@ trait ClosureGenerator
      * @param list<Node\ClosureUse> $uses
      * @return array{
      *     cpp: list<string>,
-     *     bindings: list<array{name: string, type: string, class: string, immutable: bool, immutableObject: bool, typedArray: ?array}>
+     *     bindings: list<array{name: string, type: string, snapshot: ?string, class: string, immutable: bool, immutableObject: bool, typedArray: ?array}>
      * }|null
      */
-    private function buildNativeLocalClosureCapturePlan(array $uses): ?array
+    private function buildNativeLocalClosureCapturePlan(array $uses, Expr\Closure|Expr\ArrowFunction $expr): ?array
     {
         $cpp = [];
         $bindings = [];
+        $reserved = [];
+        foreach ((new NodeFinder())->findInstanceOf($expr, Variable::class) as $variable) {
+            if (is_string($variable->name)) {
+                $reserved[$this->escapeVarName($variable->name)] = true;
+            }
+        }
         foreach ($uses as $useItem) {
             if (!$this->isVarExpr($useItem->var) || !is_string($useItem->var->name)) {
                 return null;
@@ -317,6 +349,7 @@ trait ClosureGenerator
 
             $rawType = $this->getRawVarType($name);
             $valueType = Type::getReferencedType($rawType);
+            $snapshot = null;
             if ($useItem->byRef) {
                 // Reference-captured locals are pre-degraded to php::Var. A
                 // native, non-escaping lambda can bind that slot directly;
@@ -341,11 +374,15 @@ trait ClosureGenerator
                     return null;
                 }
                 $captureType = $valueType;
-                $cpp[] = $name . ' = ' . $name;
+                do {
+                    $snapshot = $this->genTmpVarName() . '_capture';
+                } while (isset($reserved[$snapshot]));
+                $cpp[] = $snapshot . ' = ' . ($valueType === Type::VAR ? 'php::copyValue(' . $name . ')' : $name);
             }
 
             $bindings[] = [
                 'name' => $name,
+                'snapshot' => $snapshot,
                 'type' => $captureType,
                 'class' => $valueType === Type::OBJECT ? $this->getDeclaredObjectType($name) : '',
                 'immutable' => isset($this->context->immutableVars[$name]),
@@ -546,18 +583,39 @@ trait ClosureGenerator
         }
         $tmpVar = $this->genTmpVarName();
 
-        $code = $this->getIndent() .
-            'php::ClosureFn ' . $tmpVar . ' = []('
-            . 'INTERNAL_FUNCTION_PARAMETERS, '
-            . Type::OBJECT . ' &this_, '
-            . Type::ARGS . ' &vars_) ' .
-            '-> ' . Type::VAR . ' {' . PHP_EOL;
+        // Generator factories keep their existing resumable adapter. Ordinary
+        // closures expose a direct Zend handler with a statically shared signature.
+        $compiled = !$isGenerator;
+        $nativeReturn = $compiled ? $this->getClosureDeclaredStorage($expr->returnType)['type'] : Type::VAR;
+        if (!in_array($nativeReturn, [Type::INT, Type::FLOAT, Type::BOOL], true)
+            || $this->getNativeType($nativeReturn) !== $nativeReturn) {
+            $nativeReturn = null;
+        }
+        $contextRequired = $uses !== [] || (bool) $this->class || $this->methodDef !== null;
+        if ($compiled) {
+            $code = $this->getIndent() . 'static const php::CompiledClosureSignature ' . $tmpVar
+                . '{ +[](INTERNAL_FUNCTION_PARAMETERS) {' . PHP_EOL
+                . 'try {' . PHP_EOL;
+            if ($contextRequired) {
+                $code .= 'auto &context_ = php::getCompiledClosureContext(execute_data, ' . $tmpVar . ');' . PHP_EOL
+                    . '[[maybe_unused]] auto &this_ = context_.this_;' . PHP_EOL
+                    . '[[maybe_unused]] auto &vars_ = context_.vars_;' . PHP_EOL;
+            } else {
+                $code .= 'php::checkUnboundCompiledClosure(execute_data);' . PHP_EOL;
+            }
+            $code .= 'auto result_ = [&]() -> ' . ($nativeReturn ?? Type::VAR) . ' {' . PHP_EOL;
+        } else {
+            $code = $this->getIndent() . 'php::ClosureFn ' . $tmpVar . ' = []('
+                . 'INTERNAL_FUNCTION_PARAMETERS, ' . Type::OBJECT . ' &this_, '
+                . Type::ARGS . ' &vars_) -> ' . Type::VAR . ' {' . PHP_EOL;
+        }
 
         $closureMagicName = $this->getClosureMagicName($expr);
         $oriContext = $this->context;
-        $code .= $this->withFunctionContext(new FunctionContext(), function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext): string {
+        $code .= $this->withFunctionContext(new FunctionContext(), function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext, $compiled, $nativeReturn): string {
             $code = '';
             $this->context->inClosure = true;
+            $this->context->closureNativeReturnType = $nativeReturn;
             $this->context->closureMagicName = $closureMagicName;
             $body = $expr instanceof Expr\ArrowFunction ? $expr->expr : $expr->stmts;
             $this->prepareReferenceCaptureDegradations($body);
@@ -614,7 +672,10 @@ trait ClosureGenerator
                     $argExpr = $param->default === null
                         ? 'php::getCallArg(' . $i . ')'
                         : 'php::getCallArg(' . $i . ', ' . $this->parseParamDefaultValue($param->default) . ')';
-                    [$input, $initialization] = $this->prepareClosureParameterStorage($param, $i);
+                    [$input, $initialization, $borrowed] = $this->prepareClosureParameterStorage($param, $i, $compiled);
+                    if ($borrowed) {
+                        $argExpr = 'php::getCallArgView(' . $i . ')';
+                    }
                     $code .= $this->getIndent() . 'auto ' . $input . ' = ' . $argExpr . ';' . PHP_EOL;
                     $code .= $initialization;
                 }
@@ -632,11 +693,11 @@ trait ClosureGenerator
                     if ($useItem->byRef || isset($this->context->varTypeDegradations[$var])) {
                         $this->fatalError($useItem, 'Typed arrays cannot be captured by reference');
                     }
-                    $code .= 'php::Array ' . $var . ' = php::toArray(vars_.get(' . $i . '));' . PHP_EOL;
+                    $code .= 'php::Array ' . $var . ' = vars_.getValue<php::Array>(' . $i . ');' . PHP_EOL;
                     $this->addArgument($var, Type::ARRAY);
                     $this->context->importTypedArrayContract($oriContext, $var);
                 } else {
-                    $code .= $this->importCapturedClosureValue($oriContext, $var, 'vars_.get(' . $i . ')', $useItem->byRef);
+                    $code .= $this->importCapturedClosureValue($oriContext, $var, 'vars_.get(' . $i . ')', $useItem->byRef, $i);
                 }
                 $this->context->importImmutableBinding($oriContext, $var);
             }
@@ -656,9 +717,26 @@ trait ClosureGenerator
 
             $this->indentLevel--;
             $this->context->inClosure = false;
-            $code .= '};' . PHP_EOL;
+            if (!$compiled) {
+                $code .= '};' . PHP_EOL;
+            }
             return $code;
         });
+        if ($compiled) {
+            $writeReturn = match ($nativeReturn) {
+                Type::INT => 'ZVAL_LONG(return_value, result_);',
+                Type::FLOAT => 'ZVAL_DOUBLE(return_value, result_);',
+                Type::BOOL => 'ZVAL_BOOL(return_value, result_);',
+                default => 'result_.returnValueTo(return_value);',
+            };
+            $code .= PHP_EOL . '}();' . PHP_EOL
+                . $writeReturn . PHP_EOL
+                . '} catch (zend_object *) {' . PHP_EOL
+                . '    // Zend releases the callback frame before the outer PHPX boundary rethrows.' . PHP_EOL
+                . '}' . PHP_EOL
+                . '}, { ' . $this->genClosureParameterDescriptors($params)
+                . ' }, php::ClosureStrictTypes::Enabled, ' . $this->escapeBool($contextRequired) . ' };' . PHP_EOL;
+        }
 
         // Capture expressions belong to the restored enclosing context. Its
         // type table must validate references before importing captured values
@@ -691,7 +769,8 @@ trait ClosureGenerator
             $tmpVar,
             '{ ' . implode(', ', $useVars) . ' }',
             $this->methodDef !== null,
-            $params
+            $params,
+            $compiled,
         );
     }
 
@@ -861,7 +940,9 @@ trait ClosureGenerator
         if ($this->detectTypeOfExpr($expr->expr) === Type::VOID) {
             return $this->genArrowFunctionVoidReturn($beforeCode, $code);
         }
-        return $beforeCode . PHP_EOL . $this->genClosureReturnValue($code);
+        return $beforeCode . PHP_EOL . ($this->isClosureScalarReturnProven($expr->expr)
+            ? 'return ' . $code . ';'
+            : $this->genClosureReturnValue($code));
     }
 
     protected function genArrowFunctionVoidReturn(string $beforeCode, string $exprCode): string

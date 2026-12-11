@@ -19,13 +19,13 @@ class ClosureTest extends \BaseTest
         self::assertIsString($code);
         self::assertStringContainsString('php::Var arr;', $code);
         self::assertStringContainsString('php::Var value;', $code);
-        self::assertStringContainsString('auto copy = [arr = arr]() mutable -> php::Var {', $code);
+        self::assertMatchesRegularExpression('/auto copy = \[tmp_var_\d+_capture = php::copyValue\(arr\)\]\(\) mutable -> php::Var \{/', $code);
         self::assertStringContainsString('auto ref = [&arr]() mutable -> php::Var {', $code);
         self::assertStringContainsString(
             'auto returnCapturedRef = [&value]() mutable -> php::Var {',
             $code,
         );
-        self::assertStringNotContainsString('php::newClosureWithParameters(', $code);
+        self::assertStringNotContainsString('php::newCompiledClosure(', $code);
     }
 
     public function testClosureRebindingIsRejectedAtCompileTime(): void

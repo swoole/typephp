@@ -52,7 +52,7 @@ final class FixedReferenceStorageTest extends BaseTest
 
         self::assertStringContainsString('php::Var value;', $code);
         self::assertStringContainsString($capture, $code);
-        self::assertStringNotContainsString('php::newClosureWithParameters(', $code);
+        self::assertStringNotContainsString('php::newCompiledClosure(', $code);
     }
 
     public static function localClosureFixedReferenceProvider(): iterable
@@ -143,7 +143,7 @@ final class FixedReferenceStorageTest extends BaseTest
 
         self::assertStringContainsString('php::Var value;', $code);
         self::assertStringContainsString('{ value.toReference() }', $code);
-        self::assertStringContainsString('php::newClosureWithParameters(', $code);
+        self::assertStringContainsString('php::newCompiledClosure(', $code);
         self::assertStringContainsString(
             'php::Str __typephp_captured_arg_value',
             $code,

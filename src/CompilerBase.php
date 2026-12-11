@@ -3331,6 +3331,18 @@ abstract class CompilerBase implements PropertyAccessContext
             return $code;
         }
 
+        if ($this->isClosureScalarReturnProven($v->expr)) {
+            // Capture the result before pending statements using native scalar
+            // storage. A proven scalar needs neither an owning Variant slot
+            // nor a runtime check of its already known tag.
+            if ($this->isVarExpr($v->expr) || $this->isScalar($v->expr)) {
+                return 'return ' . $expr . ';';
+            }
+            $tmpVar = $this->addTmpVar($type);
+            $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
+            return $tmpVar . ' = (' . $expr . ');' . PHP_EOL;
+        }
+
         $returnObjectCheckClass = '';
         // The return-value expression is an instance of a class.
         $objectClass = $this->detectDeclaredClassOfExpr($v->expr);
@@ -3370,7 +3382,7 @@ abstract class CompilerBase implements PropertyAccessContext
         // Union/nullable return type: always use tmpVar for runtime check
         if ($this->shouldCheckClosureReturnType()) {
             [$code, $tmpVar] = $this->genClosureCheckedReturnAssignment($exprCode);
-            $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
+            $this->addAfterStmtLine($this->getIndent() . 'return ' . $this->genClosureReturnResult($tmpVar) . ';');
         } elseif ($this->functionDef->returnTypeCheck && !$this->context->inClosure && !$provenObjectReturn
             && !($v->expr->getAttribute(self::ATTR_KNOWN_RESULT_KINDS)
                 && $this->compositeTypeRelation($v->expr, $this->functionDef->returnTypeCheck) === self::COMPOSITE_TYPE_MATCH)) {
@@ -3401,10 +3413,27 @@ abstract class CompilerBase implements PropertyAccessContext
         return self::MULTI_RETURN_NAMESPACE . '::' . self::PREFIX . $nativeName;
     }
 
+    protected function isClosureScalarReturnProven(NodeAbstract $expr): bool
+    {
+        $type = $this->detectTypeOfExpr($expr);
+        return $this->context->inClosure
+            && in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true)
+            // Boxed numeric modes may widen or use non-native arithmetic.
+            && $this->getNativeType($type) === $type
+            && (!$this->context->closureReturnTypeCheck
+                || $this->compositeTypeRelation($expr, $this->context->closureReturnTypeCheck) === self::COMPOSITE_TYPE_MATCH);
+    }
+
     protected function genClosureCheckedReturn(string $exprCode): string
     {
         [$code, $tmpVar] = $this->genClosureCheckedReturnAssignment($exprCode);
-        return $code . $this->getIndent() . 'return ' . $tmpVar . ';';
+        return $code . $this->getIndent() . 'return ' . $this->genClosureReturnResult($tmpVar) . ';';
+    }
+
+    private function genClosureReturnResult(string $value): string
+    {
+        $nativeType = $this->context->closureNativeReturnType;
+        return $nativeType === null ? $value : $this->convertExprFromType($nativeType, $value);
     }
 
     protected function genClosureReturnValue(string $exprCode): string

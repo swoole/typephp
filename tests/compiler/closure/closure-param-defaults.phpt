@@ -48,6 +48,6 @@ array(3) {
   NULL
 }
 string(18) "ArgumentCountError"
-string(57) "stdClass::{closure}() expects exactly 1 argument, 0 given"
+string(47) "{closure}() expects exactly 1 argument, 0 given"
 string(18) "ArgumentCountError"
-string(58) "stdClass::{closure}() expects at least 1 argument, 0 given"
+string(48) "{closure}() expects at least 1 argument, 0 given"

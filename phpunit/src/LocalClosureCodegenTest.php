@@ -32,7 +32,7 @@ final class LocalClosureCodegenTest extends BaseTest
         self::assertStringNotContainsString('php::Object _php__var__class;', $code);
         self::assertStringNotContainsString('auto fallback = [', $code);
         self::assertStringNotContainsString('auto escaping = [', $code);
-        self::assertSame(2, substr_count($code, 'php::newClosureWithParameters('));
+        self::assertSame(2, substr_count($code, 'php::newCompiledClosure('));
     }
 
     public function testOnlyProvenLocalClosuresUseConcreteCppLambdas(): void
@@ -49,7 +49,7 @@ final class LocalClosureCodegenTest extends BaseTest
 
         self::assertIsString($code);
         self::assertMatchesRegularExpression(
-            '/auto direct = \[base = base\]\(php::Var tmp_var_\d+\) mutable -> php::Var \{/',
+            '/auto direct = \[tmp_var_\d+_capture = base\]\(php::Var tmp_var_\d+\) mutable -> php::Var \{/',
             $code,
         );
         self::assertStringContainsString('php::Int value = php::toInt(', $code);
@@ -58,7 +58,7 @@ final class LocalClosureCodegenTest extends BaseTest
 
         // Only the escaping closure needs a real Zend Closure. The local reference
         // capture uses the storage selected by the function degradation table.
-        self::assertSame(1, substr_count($code, 'php::newClosureWithParameters('));
+        self::assertSame(1, substr_count($code, 'php::newCompiledClosure('));
         self::assertStringContainsString(
             'auto dynamicRef = [&dynamic]() mutable -> php::Var {',
             $code,

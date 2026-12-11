@@ -151,6 +151,7 @@ class FunctionContext
     public ?string $closureMagicName = null;
     public ?array $closureReturnTypeCheck = null;
     public string $closureReturnTypeStr = '';
+    public ?string $closureNativeReturnType = null;
 
     /** True if any break N (N > 1) appears in this function. */
     public bool $hasMultiLevelBreak = false;
@@ -222,6 +223,7 @@ class FunctionContext
         $this->closureMagicName = null;
         $this->closureReturnTypeCheck = null;
         $this->closureReturnTypeStr = '';
+        $this->closureNativeReturnType = null;
     }
 
     public function addLocalVar(string $name, string $type): void

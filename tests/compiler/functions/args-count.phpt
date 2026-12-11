@@ -99,12 +99,12 @@ function main()
 --EXPECT--
 string(45) "noArgs() expects exactly 0 arguments, 1 given"
 string(43) "hello() expects exactly 1 argument, 2 given"
-string(58) "stdClass::{closure}() expects exactly 0 arguments, 1 given"
+string(48) "{closure}() expects exactly 0 arguments, 1 given"
 string(43) "hello() expects exactly 1 argument, 0 given"
 string(53) "Greeter::hello() expects at least 1 argument, 0 given"
 string(53) "Greeter::hello() expects at most 2 arguments, 3 given"
 string(58) "Greeter::staticHello() expects exactly 1 argument, 0 given"
-string(58) "stdClass::{closure}() expects exactly 2 arguments, 1 given"
+string(48) "{closure}() expects exactly 2 arguments, 1 given"
 string(47) "variadic() expects at least 1 argument, 0 given"
 string(1) "1"
 array(5) {

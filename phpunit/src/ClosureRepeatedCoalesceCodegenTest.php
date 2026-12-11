@@ -5,7 +5,7 @@ use TypePhp\CompilerTest;
 /**
  * An outer `??` re-parses its left operand (the preg_replace_callback call),
  * so the callback closure used to be emitted several times. Only the last
- * emission is wired into newClosureWithParameters(); the earlier generations
+ * emission is wired into newCompiledClosure(); the earlier generations
  * were discarded, and with them the materialized `tmp = php::exists(...)`
  * statement of the inner `??` guard, leaving the live copy reading an
  * uninitialized temporary (guard always true). Every emitted closure must
@@ -19,7 +19,7 @@ final class ClosureRepeatedCoalesceCodegenTest extends \BaseTest
 
         // Repeated parsing may emit several closures. Their number is an
         // implementation detail; every emitted body needs its own assignment.
-        $generations = substr_count($code, 'php::ClosureFn');
+        $generations = substr_count($code, 'static const php::CompiledClosureSignature');
         self::assertGreaterThan(0, $generations);
 
         self::assertSame(

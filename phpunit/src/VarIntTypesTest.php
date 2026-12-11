@@ -90,7 +90,7 @@ final class VarIntTypesTest extends BaseTest
             'auto set = [&changed]() mutable -> php::Var {',
             $code,
         );
-        self::assertStringNotContainsString('php::newClosureWithParameters(', $code);
+        self::assertStringNotContainsString('php::newCompiledClosure(', $code);
     }
 
     public function testExplicitAnyUsesDirectReferenceCaptureInNonEscapingClosure(): void
@@ -105,7 +105,7 @@ final class VarIntTypesTest extends BaseTest
             'auto set = [&changed]() mutable -> php::Var {',
             $code,
         );
-        self::assertStringNotContainsString('php::newClosureWithParameters(', $code);
+        self::assertStringNotContainsString('php::newCompiledClosure(', $code);
     }
 
     public function testDestructuringKeepsNativeTargetsAndConvertsDynamicItems(): void

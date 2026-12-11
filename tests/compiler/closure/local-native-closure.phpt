@@ -52,7 +52,7 @@ function main(): void
 ?>
 --EXPECT--
 int(12)
-int(13)
+int(12)
 int(100)
 int(2)
 string(2) "a!"

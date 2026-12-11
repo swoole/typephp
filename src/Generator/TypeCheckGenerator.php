@@ -539,7 +539,7 @@ trait TypeCheckGenerator
         $code .= $this->getIndent() . 'if (UNEXPECTED(!(' . $orExpr . '))) {' . PHP_EOL;
         $this->indentLevel++;
         $code .= $this->getIndent() . $throwExpr . ';' . PHP_EOL;
-        $code .= $this->getIndent() . 'return php::null;' . PHP_EOL;
+        $code .= $this->getIndent() . 'return {};' . PHP_EOL;
         $this->indentLevel--;
         $code .= $this->getIndent() . '}' . PHP_EOL;
 
@@ -581,7 +581,7 @@ trait TypeCheckGenerator
         $code .= $this->getIndent() . 'if (UNEXPECTED(!(' . $orExpr . '))) {' . PHP_EOL;
         $this->indentLevel++;
         $code .= $this->getIndent() . $throwExpr . ';' . PHP_EOL;
-        $code .= $this->getIndent() . 'return php::null;' . PHP_EOL;
+        $code .= $this->getIndent() . 'return {};' . PHP_EOL;
         $this->indentLevel--;
         $code .= $this->getIndent() . '}' . PHP_EOL;
         $this->indentLevel--;
@@ -624,7 +624,7 @@ trait TypeCheckGenerator
         $code .= $this->getIndent() . 'php::throwReturnTypeError(' . $varName . ', '
             . $this->getLiteralString('{closure}') . ', ' . $this->getLiteralString($typeStr) . ', '
             . $this->escapeBool(false) . ');' . PHP_EOL;
-        $code .= $this->getIndent() . 'return php::null;' . PHP_EOL;
+        $code .= $this->getIndent() . 'return {};' . PHP_EOL;
         $this->indentLevel--;
         $code .= $this->getIndent() . '}' . PHP_EOL;
 

@@ -17,6 +17,180 @@ use TypePhp\Type;
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
+    /** Consume a strict predicate without creating a position/substr result. */
+    protected function genBuiltinPredicateComparison(Expr\BinaryOp $expr): string|false
+    {
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)) {
+            return false;
+        }
+        foreach ([[$expr->left, $expr->right], [$expr->right, $expr->left]] as [$call, $literal]) {
+            if (!$call instanceof Expr\FuncCall) { continue; }
+            $target = null;
+            $arguments = [];
+            if ($literal instanceof Node\Scalar\Int_ && $literal->value === 0) {
+                foreach (['strpos', 'stripos'] as $function) {
+                    if (!$this->isContextBuiltinCall($call, $function, 2, 3)
+                        || (isset($call->args[2]) && (!$call->args[2]->value instanceof Node\Scalar\Int_
+                            || $call->args[2]->value->value !== 0))
+                        || !$this->isPureCompositionValue($call->args[0]->value, Type::STR)
+                        || !$this->isPureCompositionValue($call->args[1]->value, Type::STR)) { continue; }
+                    if ($function === 'strpos') {
+                        $target = 'str_starts_with';
+                        $arguments = [new Node\Arg($call->args[0]->value), new Node\Arg($call->args[1]->value)];
+                    } else {
+                        if (!$this->isInternalFunction('strncasecmp') || $this->findNativeFunction('\\strncasecmp')) { continue; }
+                        $length = new Expr\FuncCall(new Node\Name\FullyQualified('strlen'), [new Node\Arg($call->args[1]->value)]);
+                        $compare = new Expr\FuncCall(new Node\Name\FullyQualified('strncasecmp'), [
+                            new Node\Arg($call->args[0]->value), new Node\Arg($call->args[1]->value), new Node\Arg($length),
+                        ]);
+                        $code = $this->parseExpr(new Expr\BinaryOp\Identical($compare, new Node\Scalar\Int_(0)));
+                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                        return $code;
+                    }
+                    break;
+                }
+            } elseif ($literal instanceof Node\Scalar\String_
+                && $this->isContextBuiltinCall($call, 'substr', 2, 3)
+                && $this->isPureCompositionValue($call->args[0]->value, Type::STR)) {
+                $offset = $call->args[1]->value;
+                $width = $call->args[2]->value ?? null;
+                if ($offset instanceof Node\Scalar\Int_ && $offset->value === 0
+                    && $width instanceof Node\Scalar\Int_ && $width->value === strlen($literal->value)) {
+                    $target = 'str_starts_with';
+                } elseif (count($call->args) === 2 && $literal->value !== ''
+                    && $offset instanceof Expr\UnaryMinus && $offset->expr instanceof Node\Scalar\Int_
+                    && $offset->expr->value === strlen($literal->value)) {
+                    $target = 'str_ends_with';
+                }
+                $arguments = [new Node\Arg($call->args[0]->value), new Node\Arg($literal)];
+            }
+            if ($target !== null && $this->isInternalFunction($target) && !$this->findNativeFunction('\\' . $target)) {
+                $rewritten = new Expr\FuncCall(new Node\Name\FullyQualified($target), $arguments);
+                $code = $this->parseExpr($rewritten);
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $code;
+            }
+        }
+        return false;
+    }
+
+    /** Resolve only a compiled lexical class's literal data, preserving visibility checks. */
+    private function membershipConstantLiteral(?Expr $value): ?Expr\Array_
+    {
+        if ($this->context->inClosure || !$value instanceof Expr\ClassConstFetch
+            || !$value->class instanceof Node\Name || strtolower($value->class->toString()) !== 'self'
+            || !$value->name instanceof Node\Identifier || $this->classDef === null
+            || !$this->classDef->hasConstant($value->name->toString())) { return null; }
+        $constant = $this->classDef->getConstant($value->name->toString());
+        $array = $constant->valueExpr;
+        if (!$array instanceof Expr\Array_ || count($array->items) === 0 || count($array->items) > 8) { return null; }
+        foreach ($array->items as $item) {
+            if ($item === null || $item->byRef || $item->unpack || $item->key !== null
+                || !($item->value instanceof Node\Scalar\String_ || $item->value instanceof Node\Scalar\Int_)) { return null; }
+        }
+        if ($this->findNativeClassConst($value, '\\' . $this->getFullClassName(), $value->name->toString()) === false) { return null; }
+        return clone $array;
+    }
+
+    private function genByteDeletion(Expr\FuncCall $expr): string|false
+    {
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, 'str_replace', 3, 3)
+            || !$expr->args[0]->value instanceof Expr\Array_
+            || !$expr->args[1]->value instanceof Node\Scalar\String_ || $expr->args[1]->value->value !== ''
+            || !$this->isPureCompositionValue($expr->args[2]->value, Type::STR)) { return false; }
+        $bits = str_repeat("\0", 32);
+        $characters = '';
+        foreach ($expr->args[0]->value->items as $item) {
+            if ($item === null || $item->byRef || $item->unpack || $item->key !== null
+                || !$item->value instanceof Node\Scalar\String_ || strlen($item->value->value) !== 1) { return false; }
+            $byte = ord($item->value->value);
+            if ((ord($bits[$byte >> 3]) & (1 << ($byte & 7))) === 0) {
+                $bits[$byte >> 3] = chr(ord($bits[$byte >> 3]) | (1 << ($byte & 7)));
+                $characters .= $item->value->value;
+            }
+        }
+        if ($characters === '') { return false; }
+        $mask = $this->compositionMask($bits);
+        $source = $this->parseExpr($expr->args[2]->value);
+        $set = $this->parseExpr(new Node\Scalar\String_($characters));
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        return 'php::fn::deleteBytes(' . $source . ', ' . $mask . ', ' . $set . ')';
+    }
+
+    /** Read any integer-indexed explode token, retaining validation before an effectful index. */
+    protected function genExplodeItem(Expr\ArrayDimFetch $expr): string|false
+    {
+        $split = $expr->var;
+        $index = $expr->dim;
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT) || !$index instanceof Expr
+            || !$this->isContextBuiltinCall($split, 'explode', 2, 3)
+            || !$this->isPureCompositionValue($split->args[0]->value, Type::STR)
+            || !$this->isPureCompositionValue($split->args[1]->value, Type::STR)
+            || (isset($split->args[2]) && !$this->isExactExplodeLimit($split->args[2]->value))
+            || $this->isNativeObjectClass($this->detectClassOfExpr($index))) { return false; }
+        $delimiter = $this->parseExpr($split->args[0]->value);
+        $source = $this->parseExpr($split->args[1]->value);
+        $limit = isset($split->args[2]) ? $this->parseExpr($split->args[2]->value) : 'ZEND_LONG_MAX';
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        if (!$index instanceof Expr\BinaryOp && !$index instanceof Expr\UnaryMinus && !$index instanceof Expr\UnaryPlus
+            && $this->isPureSyntaxOperand($index)) {
+            $key = $this->parseExpr($index);
+            if ($this->detectTypeOfExpr($index) !== Type::INT) { $key = 'php::copyValue(' . $key . ')'; }
+            return 'php::fn::explodeItem(' . $delimiter . ', ' . $source . ', ' . $key . ', ' . $limit . ')';
+        }
+        [$offset, $before, $after] = $this->parseExprWithCapturedStmts($index);
+        $tokens = $this->genTmpVarName();
+        $captured = $this->genTmpVarName();
+        return '([&]() -> php::Var { php::fn::ExplodeTokens ' . $tokens . '(' . $delimiter . ', ' . $source . ', ' . $limit . '); '
+            . implode(' ', $before) . ' php::Var ' . $captured . ' = php::copyValue(' . $offset . '); '
+            . implode(' ', $after) . ' return ' . $tokens . '.item(' . $captured . '); }())';
+    }
+
+    /** Keep overflow-prone limit arithmetic on the ordinary lowering path. */
+    private function isExactExplodeLimit(Expr $limit): bool
+    {
+        if (!$this->isPureCompositionValue($limit, Type::INT) || $limit instanceof Expr\BinaryOp) {
+            return false;
+        }
+        if ($limit instanceof Expr\UnaryMinus || $limit instanceof Expr\UnaryPlus) {
+            return $limit->expr instanceof Node\Scalar\Int_ && $limit->expr->value >= 0;
+        }
+        return true;
+    }
+
+    protected function markMergeAssignment(Expr\Assign $assignment): void
+    {
+        $call = $assignment->expr;
+        if ($call instanceof Expr\FuncCall) { $call->setAttribute('aotMergeTarget', null); }
+        if (!$assignment->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) || $this->context->inClosure
+            || !$assignment->var instanceof Expr\Variable || !is_string($assignment->var->name)
+            || !$this->isContextBuiltinCall($call, 'array_merge', 2, 2)
+            || !$call->args[0]->value instanceof Expr\Variable || $call->args[0]->value->name !== $assignment->var->name) { return; }
+        $name = $assignment->var->name;
+        if (!$this->hasVar($name) || $this->getRawVarType($name) !== Type::ARRAY || $this->hasArgument($name)
+            || $this->hasScopeGlobalVar($name) || $this->hasStaticVar($name) || $this->isStdContainer($name)
+            || $this->getTypedArrayDefinition($assignment->var) !== null) { return; }
+        $other = $call->args[1]->value;
+        $pure = $this->isPureCompositionValue($other, Type::ARRAY);
+        if ($other instanceof Expr\Array_) {
+            $pure = true;
+            foreach ($other->items as $item) {
+                if ($item === null || $item->byRef || $item->unpack || $item->key !== null
+                    || !$this->isPureSyntaxOperand($item->value)) { $pure = false; break; }
+            }
+        }
+        if ($pure) { $call->setAttribute('aotMergeTarget', $name); }
+    }
+
+    protected function genArrayMergeContext(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $target = $expr->getAttribute('aotMergeTarget');
+        if ($this->isWasiTarget() || !is_string($target)) { return $this->dispatchFuncCall($name, $expr, $config); }
+        $other = $this->parseExpr($expr->args[1]->value);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
+    }
+
     /** Lower only registry-proven scalar/array methods and safely bound names. */
     protected function parseNormalizedBuiltinSyntax(Expr $expr): string|false
     {
@@ -209,6 +383,20 @@ trait BuiltinContextOptimizer
     {
         $replace = $name === 'str_replace';
         $case = $name === 'strtolower' || $name === 'strtoupper';
+        if ($replace && ($deletion = $this->genByteDeletion($expr)) !== false) { return $deletion; }
+        if (!$this->isWasiTarget() && $name === 'trim' && $this->isContextBuiltinCall($expr, 'trim', 1, 1)) {
+            $inner = $expr->args[0]->value;
+            foreach (['strtolower', 'strtoupper'] as $conversion) {
+                if ($this->isContextBuiltinCall($inner, $conversion, 1, 1)
+                    && $this->isPureCompositionValue($inner->args[0]->value, Type::STR)) {
+                    $trim = new Expr\FuncCall(new Node\Name\FullyQualified('trim'), [new Node\Arg($inner->args[0]->value)]);
+                    $rewritten = new Expr\FuncCall(new Node\Name\FullyQualified($conversion), [new Node\Arg($trim)]);
+                    $code = $this->parseExpr($rewritten);
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                    return $code;
+                }
+            }
+        }
         $slice = $expr->args[$replace ? 2 : 0]->value ?? null;
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
             || !$this->isContextBuiltinCall($expr, $name, $replace ? 3 : 1, $replace ? 3 : ($case ? 1 : 2))
@@ -462,6 +650,26 @@ trait BuiltinContextOptimizer
             return false;
         }
         $source = $filter->args[0]->value;
+        // Pure predicates can consume key types without building the key array.
+        // Keep source ownership/cleanup at array_keys' original argument boundary.
+        if ($mask !== null && $this->isContextBuiltinCall($source, 'array_keys', 1, 1)
+            && $this->hasOptimizerSafeReflectedArguments('array_keys', $source, [])
+            && $this->detectTypeOfExpr($source->args[0]->value) === Type::ARRAY
+            && $this->getTypedArrayDefinition($source->args[0]->value) === null
+            && !$this->isNativeObjectClass($this->detectClassOfExpr($source->args[0]->value))
+            && (!$source->args[0]->value instanceof Expr\Variable
+                || $this->isPureCompositionValue($source->args[0]->value, Type::ARRAY))) {
+            $value = $source->args[0]->value;
+            if ($value instanceof Expr\Variable && is_string($value->name)
+                && $this->hasVar($value->name) && $this->getRawVarType($value->name) === Type::ARRAY
+                && !$this->hasScopeGlobalVar($value->name) && !$this->hasStaticVar($value->name)) {
+                $input = $this->parseExpr($value);
+            } else {
+                $input = 'php::Array(std::move(' . $this->binaryArgument($source->args[0], Type::VAR) . '))';
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'php::fn::countKeyTypes(' . $input . ', ' . $mask . ')';
+        }
         if ($source instanceof Expr\Variable && is_string($source->name)
             && $this->hasVar($source->name) && $this->getRawVarType($source->name) === Type::ARRAY
             && !$this->hasScopeGlobalVar($source->name) && !$this->hasStaticVar($source->name)) {

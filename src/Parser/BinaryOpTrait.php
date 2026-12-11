@@ -1378,6 +1378,10 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpIdentical(Expr\BinaryOp $expr): string
     {
+        $predicate = $this->genBuiltinPredicateComparison($expr);
+        if ($predicate !== false) {
+            return $predicate;
+        }
         $pythonOperator = $this->parsePythonBinaryOperator($expr);
         if ($pythonOperator !== null) {
             return $pythonOperator;

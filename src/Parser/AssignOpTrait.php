@@ -167,6 +167,7 @@ trait AssignOpTrait
 
     protected function parseAssign(Expr\Assign $v): string
     {
+        $this->markMergeAssignment($v);
         $nativeClosure = $this->parseNativeLocalClosureAssignment($v);
         if ($nativeClosure !== null) {
             return $nativeClosure;

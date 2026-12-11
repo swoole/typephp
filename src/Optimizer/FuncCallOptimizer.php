@@ -260,7 +260,7 @@ trait FuncCallOptimizer
             'array_fill'        => [],
 
             // Variadic
-            'array_merge'        => ['variadic' => true],
+            'array_merge'        => ['variadic' => true, 'handler' => 'genArrayMergeContext'],
 
             // Compile-time fold with defaults
             'class_exists'       => ['constFold' => self::FOLD_KNOWN_CLASS, 'defaults' => [1 => 'true']],
@@ -1275,6 +1275,18 @@ trait FuncCallOptimizer
 
     protected function genInArray(string $name, Node\Expr\FuncCall $expr, array $config): string|false
     {
+        $positional = count($expr->args) === 3;
+        foreach ($expr->args as $argument) {
+            $positional = $positional && $argument instanceof Node\Arg && $argument->name === null && !$argument->unpack && !$argument->byRef;
+        }
+        $strictLiteral = $expr->args[2]->value ?? null;
+        $constant = $positional && $this->isScalarBool($strictLiteral) && strtolower($strictLiteral->name->toString()) === 'true'
+            ? $this->membershipConstantLiteral($expr->args[1]->value) : null;
+        if ($constant !== null) {
+            $expr = clone $expr;
+            $expr->args[1] = clone $expr->args[1];
+            $expr->args[1]->value = $constant;
+        }
         $haystack = $expr->args[1]->value ?? null;
         $strict = $expr->args[2]->value ?? null;
         if (count($expr->args) !== 3 || !$this->isScalarBool($strict)

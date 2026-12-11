@@ -523,6 +523,9 @@ trait ArrayExpressionTrait
 
     protected function parseArrayDimFetch(Expr\ArrayDimFetch $node): string
     {
+        if (!$this->isArrayDimFetchUpdate($node) && ($token = $this->genExplodeItem($node)) !== false) {
+            return $token;
+        }
         $node->setAttribute('aotConstantArrayReceiver', false);
         if (!$this->isArrayDimFetchUpdate($node) && ($literal = $this->constantLiteralExpression($node)) !== null) {
             $value = $this->parseIdentifier($literal);

@@ -55,12 +55,13 @@ final class FilterCountTest extends BaseTest
     public function testStaticTypeCountsReusePredicateMetadataAndValueSnapshots(): void
     {
         $code=$this->generate();
-        foreach (['countCallbackRows', 'countStringRows', 'countArrayRows', 'countNullPredicateRows', 'countKeyPredicateRows', 'countFloatRows', 'countBoolRows', 'countPredicateMethod', 'countPredicateNamed', 'countPredicateGenerated', 'countPredicateProperty', 'countfilterimport__typed'] as $name) {
+        foreach (['countCallbackRows', 'countStringRows', 'countArrayRows', 'countNullPredicateRows', 'countFloatRows', 'countBoolRows', 'countPredicateMethod', 'countPredicateNamed', 'countPredicateGenerated', 'countPredicateProperty', 'countfilterimport__typed'] as $name) {
             $body=$this->body($code, $name);
             self::assertStringContainsString('php::fn::countTypeFilteredValues(', $body);
             self::assertStringNotContainsString('php::callArray(', $body);
         }
         self::assertStringContainsString('IS_STRING', $this->body($code, 'countStringRows'));
+        self::assertStringContainsString('php::fn::countKeyTypes(', $this->body($code, 'countKeyPredicateRows'));
         self::assertStringContainsString('IS_ARRAY', $this->body($code, 'countArrayRows'));
         self::assertStringContainsString('IS_NULL', $this->body($code, 'countNullPredicateRows'));
         self::assertStringNotContainsString('filterTypeValues(', $this->body($code, 'stringPredicateValues'));

@@ -108,6 +108,9 @@ trait ClosureGenerator
             return null;
         }
         $name = $this->parseIdentifier($assign->var);
+        if ($this->hasVar($name)) {
+            return null;
+        }
 
         $expr = $candidate['closure'];
         $uses = $expr instanceof Expr\ArrowFunction

@@ -927,30 +927,42 @@ trait ClosureGenerator
                 'closure return value'
             );
         }
-        $code = $this->parseExpr($expr->expr);
-        if ($this->context->statements->hasBefore()) {
-            $beforeCode = implode(PHP_EOL, $this->context->statements->peekBefore());
-        } else {
-            $beforeCode = '';
-        }
+        [$code, $beforeStmts, $afterStmts] = $this->captureStmtLines(fn () => $this->parseExpr($expr->expr));
+        $beforeCode = $this->formatCapturedStmtLines($beforeStmts);
+        $afterCode = $this->formatCapturedStmtLines($afterStmts);
         if ($this->isCallExpr($expr->expr)) {
             $nativeCall = $expr->expr->getAttribute('nativeCall');
             if ($nativeCall and $this->getFunction($nativeCall)->returnType === Type::VOID) {
-                return $this->genArrowFunctionVoidReturn($beforeCode, $code);
+                return $this->genArrowFunctionVoidReturn($beforeCode, $code, $afterCode);
             }
         }
         if ($this->detectTypeOfExpr($expr->expr) === Type::VOID) {
-            return $this->genArrowFunctionVoidReturn($beforeCode, $code);
+            return $this->genArrowFunctionVoidReturn($beforeCode, $code, $afterCode);
         }
-        return $beforeCode . PHP_EOL . ($this->isClosureScalarReturnProven($expr->expr)
-            ? 'return ' . $code . ';'
-            : $this->genClosureReturnValue($code));
+        if ($this->isClosureScalarReturnProven($expr->expr)) {
+            if ($afterCode !== '') {
+                $tmpVar = $this->addTmpVar($this->detectTypeOfExpr($expr->expr));
+                return $beforeCode
+                    . $this->getIndent() . $tmpVar . ' = (' . $code . ');' . PHP_EOL
+                    . $afterCode
+                    . $this->getIndent() . 'return ' . $tmpVar . ';';
+            }
+            return $beforeCode . $this->getIndent() . 'return ' . $code . ';';
+        }
+        if ($afterCode !== '') {
+            $tmpVar = $this->addTmpVar(Type::VAR);
+            return $beforeCode
+                . $this->getIndent() . $tmpVar . ' = (' . $code . ');' . PHP_EOL
+                . $afterCode
+                . $this->getIndent() . $this->genClosureReturnValue($tmpVar);
+        }
+        return $beforeCode . $this->getIndent() . $this->genClosureReturnValue($code);
     }
 
-    protected function genArrowFunctionVoidReturn(string $beforeCode, string $exprCode): string
+    protected function genArrowFunctionVoidReturn(string $beforeCode, string $exprCode, string $afterCode = ''): string
     {
-        $code = $beforeCode . PHP_EOL . $exprCode . ';' . PHP_EOL;
-        return $code . $this->genClosureReturnNull();
+        $code = $beforeCode . $this->getIndent() . $exprCode . ';' . PHP_EOL . $afterCode;
+        return $code . $this->getIndent() . $this->genClosureReturnNull();
     }
 
     protected function genAnonymousClosureBody(Node\Expr\Closure $expr): string

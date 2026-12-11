@@ -68,28 +68,70 @@ trait ClosureGenerator
     /** @return list<Node\ClosureUse> */
     private function collectArrowFunctionUses(Expr\ArrowFunction $expr): array
     {
-        $nodeFinder = new NodeFinder();
-        $vars = $nodeFinder->findInstanceOf($expr->expr, Variable::class);
-        $uses = [];
-        $params = [];
-
-        foreach ($expr->params as $i => $param) {
-            if ($param->var instanceof Variable) {
-                $params[$param->var->name] = $i;
+        $shadowed = [];
+        foreach ($expr->params as $param) {
+            if ($param->var instanceof Variable && is_string($param->var->name)) {
+                $shadowed[$param->var->name] = true;
             }
         }
 
-        foreach ($vars as $var) {
-            $varName = $this->escapeVarName($this->parseVariable($var));
-            if ($varName === 'this_'
-                or !$this->hasLocalVar($varName)
-                or isset($params[$var->name])
-                or isset($uses[$varName])) {
+        $uses = [];
+        $this->collectArrowReferencedVars($expr->expr, $shadowed, $uses);
+        return array_values($uses);
+    }
+
+    /**
+     * @param array<string, true> $shadowed
+     * @param array<string, Node\ClosureUse> $uses
+     */
+    private function collectArrowReferencedVars(mixed $value, array $shadowed, array &$uses): void
+    {
+        foreach (is_array($value) ? $value : [$value] as $node) {
+            if (!$node instanceof Node) {
                 continue;
             }
-            $uses[$varName] = new Node\ClosureUse($var);
+            if ($node instanceof Expr\Closure) {
+                $this->collectArrowReferencedVars($node->uses, $shadowed, $uses);
+                continue;
+            }
+            if ($node instanceof Expr\ArrowFunction) {
+                $innerShadowed = $shadowed;
+                foreach ($node->params as $param) {
+                    if ($param->var instanceof Variable && is_string($param->var->name)) {
+                        $innerShadowed[$param->var->name] = true;
+                    }
+                }
+                $this->collectArrowReferencedVars($node->expr, $innerShadowed, $uses);
+                continue;
+            }
+            if ($node instanceof Node\Stmt\ClassLike) {
+                continue;
+            }
+            if ($node instanceof Variable) {
+                if (!is_string($node->name)) {
+                    $this->collectArrowReferencedVars($node->name, $shadowed, $uses);
+                    continue;
+                }
+                if ($node->name === 'this'
+                    || isset($shadowed[$node->name])
+                    || $this->isSuperGlobal($node->name)
+                ) {
+                    continue;
+                }
+                $varName = $this->escapeVarName($node->name);
+                if ($varName === 'this_'
+                    || isset($uses[$varName])
+                    || !$this->hasVar($varName)
+                ) {
+                    continue;
+                }
+                $uses[$varName] = new Node\ClosureUse($node);
+                continue;
+            }
+            foreach ($node->getSubNodeNames() as $field) {
+                $this->collectArrowReferencedVars($node->{$field}, $shadowed, $uses);
+            }
         }
-        return array_values($uses);
     }
 
     protected function parseClosure(Expr\Closure $expr): string

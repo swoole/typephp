@@ -7105,7 +7105,25 @@ CODE;
         }
 
         if ($v->stmts && !$this->class && $this->methodDef === null) {
-            $this->context->setLocalClosureCandidates((new LocalClosureAnalyzer())->analyze($v->stmts));
+            $excludedNames = [];
+            foreach ($v->params as $param) {
+                if ($param->var instanceof Expr\Variable && is_string($param->var->name)) {
+                    $excludedNames[] = $param->var->name;
+                }
+            }
+            $nameReaders = ['compact', 'get_defined_vars'];
+            foreach ($this->useFunctions as $alias => $target) {
+                if (in_array(strtolower(ltrim($target, '\\')), $nameReaders, true)) {
+                    $nameReaders[] = strtolower($alias);
+                }
+            }
+            $candidates = (new LocalClosureAnalyzer())->analyze($v->stmts, $excludedNames, $nameReaders);
+            foreach ($candidates as $candidateName => $_candidate) {
+                if ($this->hasVar($this->escapeVarName($candidateName))) {
+                    unset($candidates[$candidateName]);
+                }
+            }
+            $this->context->setLocalClosureCandidates($candidates);
         }
 
         $stmts = '';

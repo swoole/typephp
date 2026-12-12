@@ -29,15 +29,25 @@ final class LocalClosureAnalyzer
     /** @var array<string, true> */
     private array $defined = [];
 
+    /** @var list<string> */
+    private array $nameReaders = [];
+
     /**
      * @param list<Stmt> $statements
+     * @param list<string> $excludedNames
+     * @param list<string> $nameReaders
      * @return array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction, calls: int}>
      */
-    public function analyze(array $statements): array
-    {
+    public function analyze(
+        array $statements,
+        array $excludedNames = [],
+        array $nameReaders = ['compact', 'get_defined_vars'],
+    ): array {
         $this->candidates = [];
         $this->invalid = [];
         $this->defined = [];
+        $this->nameReaders = array_values(array_unique(array_map('strtolower', $nameReaders)));
+        $excluded = array_fill_keys($excludedNames, true);
 
         $duplicateNames = [];
         foreach ($statements as $statement) {
@@ -52,6 +62,9 @@ final class LocalClosureAnalyzer
             }
 
             $name = $statement->expr->var->name;
+            if (isset($excluded[$name])) {
+                continue;
+            }
             if (isset($this->candidates[$name])) {
                 $duplicateNames[$name] = true;
                 continue;
@@ -156,6 +169,17 @@ final class LocalClosureAnalyzer
             // a jump may bypass the lambda initialization or re-enter its
             // scope. Keep all such functions on the Zend Closure path.
             if ($node instanceof Stmt\Goto_ || $node instanceof Stmt\Label) {
+                foreach ($this->candidates as $name => $_candidate) {
+                    $this->invalid[$name] = true;
+                }
+                return;
+            }
+
+            if ($functionDepth === 0
+                && $node instanceof Expr\FuncCall
+                && $node->name instanceof Node\Name
+                && in_array(strtolower(ltrim($node->name->toString(), '\\')), $this->nameReaders, true)
+            ) {
                 foreach ($this->candidates as $name => $_candidate) {
                     $this->invalid[$name] = true;
                 }

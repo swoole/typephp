@@ -13,6 +13,7 @@ use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
+use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
 use TypePhp\Type;
 
@@ -136,20 +137,40 @@ trait AssignOpTrait
 
         $this->assertExprCanBeUsedAsValue($right, 'array value');
         $value = $this->parseExprAsValue($right);
-        if ($literal) {
-            if ($right instanceof Node\Scalar\String_) {
-                $value = '(' . $value . ').str()';
-            }
-            return 'typephp_assign_string_dim(' . $array . ', {{php::copyValue((' . $key
-                . ').str())}, {php::copyValue(' . $value . ')}})';
-        }
-        if ($this->getRawVarType($array) === Type::ARRAY && $this->getRawVarType($key) === Type::STR
+        if (!$literal && $this->getRawVarType($array) === Type::ARRAY && $this->getRawVarType($key) === Type::STR
             && $this->getDirectArrayOperandType($right, $value) === Type::INT
         ) {
             return $array . '.assignInteger(' . $key . ', ' . $value . ')';
         }
+        if ($literal) {
+            $key = '(' . $key . ').str()';
+            if ($right instanceof Node\Scalar\String_) {
+                $value = '(' . $value . ').str()';
+            }
+        }
+        if ($this->getCompilerBackend() instanceof Msvc) {
+            return $this->emitMsvcArrayStore($array, $key, $value, $literal);
+        }
+        if ($literal) {
+            return 'typephp_assign_string_dim(' . $array . ', {{php::copyValue(' . $key
+                . ')}, {php::copyValue(' . $value . ')}})';
+        }
         // The helper snapshots a CV key only after the RHS has been captured.
         return 'typephp_assign_dim(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . ')';
+    }
+
+    private function emitMsvcArrayStore(string $array, string $key, string $value, bool $literal): string
+    {
+        // MSVC attempts to copy the non-copyable aggregates passed by value to
+        // typephp_assign_* (C2280). Construct them locally and pass references
+        // to the same PHPX store, reading a variable key only after the RHS.
+        $offset = $this->genTmpVarName();
+        $rhs = $this->genTmpVarName();
+        $captureKey = 'php::detail::ValueCapture ' . $offset . '{php::copyValue(' . $key . ')}; ';
+        $captureValue = 'php::detail::ValueCapture ' . $rhs . '{php::copyValue(' . $value . ')}; ';
+        return '[&]() { ' . ($literal ? $captureKey . $captureValue : $captureValue . $captureKey)
+            . 'php::detail::assignDim<' . $this->escapeBool($literal) . '>(' . $array . ', '
+            . $offset . '.get(), ' . $rhs . '.value); }()';
     }
 
     protected function parseAssignPropertyFetch(

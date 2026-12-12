@@ -7062,6 +7062,8 @@ CODE;
             }
         }
 
+        $this->prepareLocalStringConstants($v->stmts ?? []);
+
         // Build SSA/e-SSA analysis for this function
         if ($v->stmts) {
             $optimizedLoopVars = $this->context->withAnalysisTemporaries(function () use ($v): array {

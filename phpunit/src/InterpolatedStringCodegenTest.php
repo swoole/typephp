@@ -33,11 +33,14 @@ final class InterpolatedStringCodegenTest extends BaseTest
         $literalStrings = (new ReflectionProperty($compiler, 'literalStrings'))->getValue($compiler);
         self::assertArrayHasKey("before\0", $literalStrings);
         self::assertArrayHasKey("after\0", $literalStrings);
+        self::assertArrayHasKey("before\0valueafter\0", $literalStrings);
+        self::assertStringContainsString('return get_str(' . $literalStrings["before\0valueafter\0"] . ');', $code);
 
         $extension = file_get_contents($compiler->genExtension());
         self::assertIsString($extension);
         self::assertStringContainsString('ZEND_STRL("before\000")', $extension);
         self::assertStringContainsString('ZEND_STRL("after\000")', $extension);
+        self::assertStringContainsString('ZEND_STRL("before\000valueafter\000")', $extension);
     }
 
     public function testNoLiteralStringsFallsBackToBinarySafeInlineStrings(): void
@@ -55,6 +58,7 @@ final class InterpolatedStringCodegenTest extends BaseTest
         self::assertStringNotContainsString('get_str(', $code);
         self::assertStringContainsString('php::Str{ZEND_STRL("before\000")}', $code);
         self::assertStringContainsString('php::Str{ZEND_STRL("after\000")}', $code);
+        self::assertStringContainsString('return php::Str{ZEND_STRL("before\000valueafter\000")};', $code);
         self::assertSame([], (new ReflectionProperty($compiler, 'literalStrings'))->getValue($compiler));
     }
 }

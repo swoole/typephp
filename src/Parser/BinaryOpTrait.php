@@ -1060,13 +1060,19 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpConcat(Expr\BinaryOp\Concat $expr): string
     {
-        return $this->parseFlattenedConcat($expr);
+        // Keep ordinary binding/type validation before applying the proof.
+        // A constant result must not bypass TypePHP's static diagnostics.
+        $constant = $this->context->localStrings?->constant($expr);
+        $foldParts = $constant === null && $this->context->localStrings !== null
+            && !$this->shouldMaterializeOrderedOperand($expr);
+        $code = $this->parseFlattenedConcat($expr, [], $foldParts);
+        return $constant === null ? $code : $this->getLiteralString($constant);
     }
 
-    protected function parseFlattenedConcat(NodeAbstract $expr, array $prefixExpressions = []): string
+    protected function parseFlattenedConcat(NodeAbstract $expr, array $prefixExpressions = [], bool $foldParts = false): string
     {
         $items = [];
-        $this->flattenConcatExpr($expr, $items);
+        $this->flattenConcatExpr($expr, $items, $foldParts);
         if ($prefixExpressions === [] && ($packed = $this->tryPackConcat($items)) !== null) {
             return $packed;
         }
@@ -1236,11 +1242,18 @@ trait BinaryOpTrait
         return $this->convertExprToStringByType($expr, $type);
     }
 
-    protected function flattenConcatExpr(NodeAbstract $expr, array &$items): void
+    protected function flattenConcatExpr(NodeAbstract $expr, array &$items, bool $foldParts = false): void
     {
         if ($expr instanceof Expr\BinaryOp\Concat) {
-            $this->flattenConcatExpr($expr->left, $items);
-            $this->flattenConcatExpr($expr->right, $items);
+            // Preserve maximal constant subtrees before flattening a mixed
+            // expression. Validate their reads without changing the source AST.
+            if ($foldParts && ($constant = $this->context->localStrings?->constant($expr)) !== null) {
+                $this->parseFlattenedConcat($expr);
+                $items[] = new Node\Scalar\String_($constant, $expr->getAttributes());
+                return;
+            }
+            $this->flattenConcatExpr($expr->left, $items, $foldParts);
+            $this->flattenConcatExpr($expr->right, $items, $foldParts);
         } else {
             $items[] = $expr;
         }

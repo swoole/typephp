@@ -11,6 +11,7 @@ namespace TypePhp\Context;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use SplObjectStorage;
+use TypePhp\Analysis\LocalStringFacts;
 use TypePhp\Analysis\SsaBuilder;
 use TypePhp\Type;
 
@@ -86,6 +87,7 @@ class FunctionContext
     public array $explicitNativeTypeVars = [];
     /** @var array<string, string> C++ initializers folded into function-scope local declarations. */
     public array $localVarInitializers = [];
+    public ?LocalStringFacts $localStrings = null;
     /**
      * Proven non-escaping local Closure candidates. These are declaration-site
      * plans only. Keep them after lowering so repeated parses of the same AST

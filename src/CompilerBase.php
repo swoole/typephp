@@ -61,6 +61,7 @@ use TypePhp\NativeClass\NativeGlobalTypeResolver;
 use TypePhp\Optimizer\FuncCallOptimizer;
 use TypePhp\Optimizer\BinaryFormatOptimizer;
 use TypePhp\Optimizer\BuiltinContextOptimizer;
+use TypePhp\Optimizer\LocalStringConstantOptimizer;
 use TypePhp\Optimizer\LoopVarOptimizer;
 use TypePhp\Optimizer\SsaPropOptimizer;
 use TypePhp\Optimizer\SsaTypeOptimizer;
@@ -184,6 +185,7 @@ abstract class CompilerBase implements PropertyAccessContext
     use Utils;
     use TypeCheckGenerator;
     use SsaTypeOptimizer;
+    use LocalStringConstantOptimizer;
     use LoopVarOptimizer;
     use SsaPropOptimizer;
 
@@ -2453,6 +2455,9 @@ abstract class CompilerBase implements PropertyAccessContext
                     } else {
                         $expression = $this->parseExpr($v->expr);
                         $result = $expression === '' ? '' : $expression . ';';
+                        if ($v->expr instanceof Expr\Assign && $result !== '') {
+                            $result = $this->guardRepeatedStringStore($v->expr, $result);
+                        }
                     }
                     break;
                 case 'Stmt_Echo':
@@ -5163,7 +5168,9 @@ abstract class CompilerBase implements PropertyAccessContext
             }
         }
 
-        return 'php::concat({' . implode(', ', $list) . '})';
+        $constant = $this->context->localStrings?->constant($expr);
+        return $constant !== null ? $this->getLiteralString($constant)
+            : 'php::concat({' . implode(', ', $list) . '})';
     }
 
     protected function parseInterpolatedStringPart(Node\InterpolatedStringPart $expr): string

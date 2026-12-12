@@ -981,9 +981,15 @@ trait FuncCallOptimizer
     protected function doFoldStringLen(Node\Expr\FuncCall $expr): string|false
     {
         $arg = $expr->args[0]->value;
-        return ($arg instanceof Node\Scalar\String_)
-            ? strlen($arg->value) . $this->getPlatform()->getIntegerLiteralSuffix()
-            : false;
+        $length = $arg instanceof Node\Scalar\String_ ? strlen($arg->value)
+            : $this->context->localStrings?->length($arg);
+        if ($length === null) {
+            return false;
+        }
+        if (!$arg instanceof Node\Scalar\String_) {
+            $this->parseExpr($arg);
+        }
+        return $length . $this->getPlatform()->getIntegerLiteralSuffix();
     }
 
     protected function doFoldStringCase(string $name, Node\Expr\FuncCall $expr): string|false

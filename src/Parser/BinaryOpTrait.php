@@ -1489,6 +1489,16 @@ trait BinaryOpTrait
             return $pythonOperator;
         }
         $this->demoteAutoDecimalLiteralAgainstFloat($expr->left, $expr->right);
+        // No mutation can intervene between a single offset read and a
+        // literal comparison. Consume the read within this full expression.
+        if ($expr->left instanceof Expr\ArrayDimFetch && $expr->right instanceof Node\Scalar\String_
+            && $this->isVarExpr($expr->left->var)
+            && $this->detectTypeOfExpr($expr->left) === Type::VAR
+            && $this->getArrayProbeArguments($expr->left) !== null
+        ) {
+            $read = $this->parseArrayDimFetchRead($expr->left);
+            return 'php::sameString(' . $this->captureDynamicOperand($read) . ', ' . $this->parseCompareExpr($expr->right) . ')';
+        }
         $left  = $this->parseCompareExpr($expr->left);
         $right = $this->parseCompareExpr($expr->right);
         $leftIsNative = $this->isNativeObjectClass($this->detectClassOfExpr($expr->left));

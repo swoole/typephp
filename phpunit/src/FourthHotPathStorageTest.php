@@ -49,7 +49,12 @@ final class FourthHotPathStorageTest extends BaseTest
         self::assertStringContainsString('values.getIntegerStringKey(', $this->body($code, 'literalCoalesce'));
         self::assertStringContainsString('values.getInteger(', $this->body($code, 'numericLiteralCoalesce'));
         self::assertStringNotContainsString('.getInteger', $this->body($code, 'mixedDefaultCoalesce'));
-        foreach (['mixedKeyCoalesce', 'mixedReceiverPresence', 'computedPresence'] as $name) {
+        self::assertStringContainsString('typephp_isset_dim(values, key)', $this->body($code, 'mixedReceiverPresence'));
+        self::assertStringContainsString('typephp_empty_dim(values, ', $this->body($code, 'nestedEmpty'));
+        self::assertStringContainsString('typephp_int_dim_or(', $this->body($code, 'mixedInteger'));
+        self::assertStringContainsString('typephp_strlen_dim_or(', $this->body($code, 'mixedLength'));
+        self::assertStringContainsString('typephp_read_dim(values, ', $this->body($code, 'mixedEquals'));
+        foreach (['mixedKeyCoalesce', 'computedPresence'] as $name) {
             self::assertStringContainsString('php::exists(', $this->body($code, $name));
         }
     }

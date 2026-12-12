@@ -866,6 +866,24 @@ trait BuiltinContextOptimizer
         return 'php::fn::explodeJoin(' . implode(', ', $arguments) . ')';
     }
 
+    protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\BinaryOp\Coalesce
+            && $value->right instanceof Node\Scalar\String_
+            && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->context->getMaterializedExpression($value) === null
+            && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && $this->getCoalesceResultType($value) === Type::VAR
+            && ($args = $this->getArrayProbeArguments($value->left)) !== null
+        ) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_strlen_dim_or(' . $this->getFuncPtr($name) . ', '
+                . strlen($value->right->value) . ', ' . $args . ')';
+        }
+        return $this->genTrimConsumer($name, $expr, $config);
+    }
+
     protected function genTrimConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $trim = $expr->args[0]->value ?? null;

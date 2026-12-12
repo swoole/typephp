@@ -57,16 +57,71 @@ trait ArrayExpressionTrait
         }
         // Integer-looking strings stay on Zend's normalization path, including
         // values whose integer range depends on the target platform.
-        $exactStringKey = $expr->dim instanceof Node\Scalar\String_
-            && preg_match('/^(?:0|-?[1-9][0-9]*)$/D', $expr->dim->value) !== 1;
-        return [$array, $key, $exactStringKey];
+        return [$array, $key, $this->isExactStringKey($expr->dim)];
+    }
+
+    private function isExactStringKey(Expr $key): bool
+    {
+        return $key instanceof Node\Scalar\String_
+            && preg_match('/^(?:0|-?[1-9][0-9]*)$/D', $key->value) !== 1;
+    }
+
+    /**
+     * A non-array at any depth must be able to replay the entire operation
+     * chain without evaluating a key twice.
+     */
+    protected function getArrayProbeArguments(NodeAbstract $expr): ?string
+    {
+        if ($this->isWasiTarget() || !$expr instanceof Expr\ArrayDimFetch) {
+            return null;
+        }
+        $keys = [];
+        while ($expr instanceof Expr\ArrayDimFetch) {
+            // Bound recursive template instantiations for unusually deep paths.
+            if (count($keys) >= 16 || $this->context->getMaterializedExpression($expr) !== null) {
+                return null;
+            }
+            $dim = $expr->dim;
+            if (!($dim instanceof Node\Scalar\String_ || $dim instanceof Node\Scalar\Int_
+                || ($dim instanceof Expr\Variable && is_string($dim->name)))
+                || $this->getTypedArrayAccessDefinition($expr) !== null
+            ) {
+                return null;
+            }
+            $key = $this->parseIdentifier($dim);
+            if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
+                return null;
+            }
+            $keys[] = $this->isExactStringKey($dim) ? '(' . $key . ').str()' : $key;
+            $expr = $expr->var;
+        }
+        if (!$expr instanceof Expr\Variable || !is_string($expr->name) || $this->isSuperGlobal($expr->name)) {
+            return null;
+        }
+        $root = $this->parseIdentifier($expr);
+        if (!$this->hasVar($root) || $this->hasScopeGlobalVar($root) || $this->hasStaticVar($root)
+            || $this->isStdContainer($root) || $this->isNativeObjectVar($root)
+            || !in_array($this->getRawVarType($root), [Type::ARRAY, Type::VAR], true)
+        ) {
+            return null;
+        }
+        return $root . ', ' . implode(', ', array_reverse($keys));
     }
 
     protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
     {
         $operands = $this->getDirectArrayPresenceOperands($expr);
         if ($operands === null) {
-            return null;
+            $args = $this->getArrayProbeArguments($expr);
+            if ($args === null) {
+                return null;
+            }
+            if (!$getValue) {
+                return 'typephp_isset_dim(' . $args . ')';
+            }
+            $result ??= $this->addTmpVar(Type::VAR);
+            $expr->setAttribute('chainOpResult', $result);
+            return 'typephp_fetch_dim(' . $result . ', ' . $args . ')';
         }
         [$array, $key, $exactStringKey] = $operands;
         $method = $exactStringKey ? 'issetStringKey' : 'issetValue';
@@ -670,8 +725,19 @@ trait ArrayExpressionTrait
                         return $var . '.get(php::toInt(' . $dim . '))';
                     }
                     if ($dimType === Type::STR) {
+                        if (!$this->isWasiTarget() && $this->isExactStringKey($node->dim)
+                            && $this->getDirectArrayOperandType($node->var, $var) === Type::ARRAY
+                        ) {
+                            return 'typephp_read_array_string(' . $var . ', (' . $dim . ').str())';
+                        }
                         return $var . '.get(' . $dim . ')';
                     }
+                }
+                if ($receiverType === Type::VAR && $this->isVarExpr($node->var) && $this->getRawVarType($var) === Type::VAR
+                    && !$this->isWasiTarget()
+                    && in_array($this->getDirectArrayOperandType($node->dim, $dim), [Type::INT, Type::STR], true)
+                ) {
+                    return 'typephp_read_dim(' . $var . ', ' . $dim . ')';
                 }
             }
             return $var . '.item(' . $dim . ', ' . $this->escapeBool($write) . ')';

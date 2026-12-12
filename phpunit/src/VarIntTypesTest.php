@@ -116,7 +116,7 @@ final class VarIntTypesTest extends BaseTest
         );
 
         self::assertStringContainsString('php::Int index', $code);
-        self::assertMatchesRegularExpression('/index = php::toInt\([^;]+\.item\(0L?/', $code);
+        self::assertMatchesRegularExpression('/index = php::toInt\(typephp_read_dim\(tmp_var_\d+, 0L?/', $code);
         self::assertStringContainsString('php::toInt(', $code);
     }
 
@@ -128,10 +128,10 @@ final class VarIntTypesTest extends BaseTest
         );
 
         foreach (['integer' => 'Int', 'floating' => 'Float', 'boolean' => 'Bool'] as $name => $conversion) {
-            self::assertMatchesRegularExpression('/' . $name . ' = php::to' . $conversion . '\([^;]+\.item\(/', $code);
+            self::assertMatchesRegularExpression('/' . $name . ' = php::to' . $conversion . '\(typephp_read_dim\(tmp_var_\d+, /', $code);
         }
         self::assertStringContainsString('php::Str string', $code);
-        self::assertSame(2, preg_match_all('/integer = php::toInt\([^;]+\.item\(/', $code));
+        self::assertSame(2, preg_match_all('/integer = php::toInt\(typephp_read_dim\(tmp_var_\d+, /', $code));
     }
 
     private function createCompiler(): CompilerTest

@@ -185,7 +185,7 @@ trait ForeachTrait
 
         if ($directValue !== null) {
             $next = $directKey === null
-                ? "{$iterator}.nextValue({$directValue})"
+                ? "{$iterator}.nextPackedValue({$directValue})"
                 : "{$iterator}.nextKeyValue({$directKey}, {$directValue})";
         } else {
             $next = "{$iterator}.next()";

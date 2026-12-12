@@ -24,7 +24,7 @@ final class ClosureRepeatedCoalesceCodegenTest extends \BaseTest
 
         self::assertSame(
             $generations,
-            substr_count($code, 'php::exists(m,'),
+            preg_match_all('~typephp_fetch_dim[(]tmp_var_[0-9]+, m, 1L*[)]~', $code),
             'every generation of the closure must materialize its ?? guard in its own context',
         );
     }

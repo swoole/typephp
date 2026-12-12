@@ -40,7 +40,7 @@ final class ArraySnapshotForeachTest extends BaseTest
     public function testTargetBindingAndScalarConversionsRemainExplicit(): void
     {
         $code = $this->generate();
-        self::assertStringContainsString('.nextValue(v)', $this->body($code, 'snapshotValues'));
+        self::assertStringContainsString('.nextPackedValue(v)', $this->body($code, 'snapshotValues'));
         self::assertStringContainsString('.nextKeyValue(k, v)', $this->body($code, 'snapshotKeys'));
         self::assertStringContainsString('.nextKeyValue(v, v)', $this->body($code, 'snapshotSame'));
         $typed = $this->body($code, 'snapshotTyped');

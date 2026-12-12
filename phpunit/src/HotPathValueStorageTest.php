@@ -63,7 +63,7 @@ final class HotPathValueStorageTest extends BaseTest
     {
         foreach (['expressionValues', 'nativeExpression'] as $name) {
             $body = $this->body($name);
-            self::assertStringContainsString('.nextValue(value)', $body);
+            self::assertStringContainsString('.nextPackedValue(value)', $body);
             self::assertStringNotContainsString('.value()', $body);
             self::assertMatchesRegularExpression('/php::Array tmp_var_\d+ = /', $body);
             self::assertStringContainsString('php::Array::emptyValue()', $body);

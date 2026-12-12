@@ -121,7 +121,7 @@ trait FuncCallOptimizer
             'join'             => ['target' => 'implode', 'handler' => 'genKeyJoinContext'],
             'stristr'          => 'stristr',
 
-            'strlen'            => ['handler' => 'genTrimConsumer', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_LEN],
+            'strlen'            => ['handler' => 'genStrlen', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_LEN],
             'ord'               => ['handler' => 'genOrd'],
             'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
             'unpack'            => ['handler' => 'genUnpackContext'],

@@ -33,13 +33,13 @@ final class ArrowFunctionAfterStatementsTest extends BaseTest
 
         $suppressVar = $this->extractFunction($code, 'php_arrow_after_error_suppress_var');
         self::assertMatchesRegularExpression(
-            '/auto tmp_var_0 = EG\(error_reporting\);\s*php::call\([^;]+\{E_FATAL_ERRORS\}\);\s*tmp_var_1 = \(items\.get\([^;]+\)\);\s*php::call\([^;]+\{tmp_var_0\}\);\s*return tmp_var_1;/s',
+            '/auto tmp_var_0 = EG\(error_reporting\);\s*php::call\([^;]+\{E_FATAL_ERRORS\}\);\s*tmp_var_1 = \(typephp_read_array_string\(items, [^;]+\)\);\s*php::call\([^;]+\{tmp_var_0\}\);\s*return tmp_var_1;/s',
             $suppressVar,
         );
 
         $suppressChecked = $this->extractFunction($code, 'php_arrow_after_error_suppress_checked');
         self::assertMatchesRegularExpression(
-            '/auto tmp_var_0 = EG\(error_reporting\);\s*php::call\([^;]+\{E_FATAL_ERRORS\}\);\s*tmp_var_1 = \(items\.get\([^;]+\)\);\s*php::call\([^;]+\{tmp_var_0\}\);\s*tmp_var_2 = tmp_var_1;\s*if \(UNEXPECTED\(!\(tmp_var_2\.isInt\(\)\)\)\)/s',
+            '/auto tmp_var_0 = EG\(error_reporting\);\s*php::call\([^;]+\{E_FATAL_ERRORS\}\);\s*tmp_var_1 = \(typephp_read_array_string\(items, [^;]+\)\);\s*php::call\([^;]+\{tmp_var_0\}\);\s*tmp_var_2 = tmp_var_1;\s*if \(UNEXPECTED\(!\(tmp_var_2\.isInt\(\)\)\)\)/s',
             $suppressChecked,
         );
 

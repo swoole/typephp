@@ -54,7 +54,7 @@ final class HotPathCodegenTest extends \BaseTest
         $code = $this->compileFixture();
 
         self::assertMatchesRegularExpression(
-            '/hash\.get\(get_str\(\d+\)\)/',
+            '/typephp_read_array_string\(hash, \(get_str\(\d+\)\)\.str\(\)\)/',
             $code,
         );
         self::assertStringContainsString('str.offsetGet(0L)', $code);

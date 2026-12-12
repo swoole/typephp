@@ -139,6 +139,7 @@ trait UnaryExpressionTrait
         $this->assertExprCanBeUsedAsValue($node->expr, 'cast operand');
         if ($this->usesNativeScalarStorage(Type::INT)
             && $node->expr instanceof Expr\BinaryOp\Coalesce
+            && $this->context->getMaterializedExpression($node->expr) === null
             && ($this->isVarExpr($node->expr->right) || $node->expr->right instanceof Node\Scalar\Int_)) {
             $fallback = $this->parseIdentifier($node->expr->right);
             if ($this->getDirectArrayOperandType($node->expr->right, $fallback) === Type::INT
@@ -150,6 +151,13 @@ trait UnaryExpressionTrait
                 $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $array . '.' . ($exactStringKey ? 'getIntegerStringKey' : 'getInteger')
                     . '(' . $key . ', ' . $fallback . ')';
+            }
+            if ($node->expr->right instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($node->expr->right) === Type::INT
+                && $this->getCoalesceResultType($node->expr) === Type::VAR
+                && ($args = $this->getArrayProbeArguments($node->expr->left)) !== null
+            ) {
+                $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_int_dim_or(' . $fallback . ', ' . $args . ')';
             }
         }
         $native = $this->parseNativeObjectExplicitConversion($node->expr, 'toInt');

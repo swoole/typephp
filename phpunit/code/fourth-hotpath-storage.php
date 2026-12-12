@@ -19,4 +19,8 @@ function mixedKeyCoalesce(array $values, mixed $key): mixed { return $values[$ke
 function mixedReceiverPresence(mixed $values, string $key): bool { return isset($values[$key]); }
 function computedPresenceKey(): string { return 'score'; }
 function computedPresence(array $values): mixed { return $values[computedPresenceKey()] ?? 'missing'; }
+function nestedEmpty(mixed $values, string $key): bool { return empty($values['sub'][$key]); }
+function mixedInteger(mixed $values): int { return (int)($values['score'] ?? 7); }
+function mixedLength(mixed $values): int { return strlen($values['name'] ?? 'foo'); }
+function mixedEquals(mixed $values): bool { return $values['name'] === 'foo'; }
 function main(): void {}

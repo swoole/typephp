@@ -7111,13 +7111,7 @@ CODE;
                     $excludedNames[] = $param->var->name;
                 }
             }
-            $nameReaders = ['compact', 'get_defined_vars'];
-            foreach ($this->useFunctions as $alias => $target) {
-                if (in_array(strtolower(ltrim($target, '\\')), $nameReaders, true)) {
-                    $nameReaders[] = strtolower($alias);
-                }
-            }
-            $candidates = (new LocalClosureAnalyzer())->analyze($v->stmts, $excludedNames, $nameReaders);
+            $candidates = (new LocalClosureAnalyzer($this->useFunctions))->analyze($v->stmts, $excludedNames);
             foreach ($candidates as $candidateName => $_candidate) {
                 if ($this->hasVar($this->escapeVarName($candidateName))) {
                     unset($candidates[$candidateName]);

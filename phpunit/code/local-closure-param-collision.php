@@ -39,3 +39,11 @@ function local_closure_fresh_still_lowers(int $x): int
     $f = fn (): int => $x + 1;
     return $f();
 }
+
+function local_closure_selective_compact(): array
+{
+    $f = fn (): int => 3;
+    $class = fn (): int => 4;
+    $value = $f() + $class();
+    return pack_locals(['0' => 'f', 0 => ['class']], 'value');
+}

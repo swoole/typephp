@@ -35,6 +35,11 @@ final class LocalClosureParamCollisionTest extends BaseTest
         $fresh = $this->extractFunction($code, 'php_local_closure_fresh_still_lowers');
         self::assertMatchesRegularExpression('/auto f = \[tmp_var_\d+_capture = x\]\(\) mutable -> php::Var \{/', $fresh);
         self::assertStringNotContainsString('php::newCompiledClosure(', $fresh);
+
+        $selective = $this->extractFunction($code, 'php_local_closure_selective_compact');
+        self::assertStringContainsString('auto f = [', $selective);
+        self::assertStringContainsString('_php__var__class = php::newCompiledClosure(', $selective);
+        self::assertStringContainsString('php::Var(_php__var__class)', $selective);
     }
 
     public function testAnalyzerRejectsExcludedNamesAndNameReaders(): void
@@ -58,6 +63,29 @@ final class LocalClosureParamCollisionTest extends BaseTest
         $aliasedCompactStmts = $parser->parse('<?php $f = fn (): int => 1; $v = $f(); return pack_locals("f", "v");');
         self::assertNotNull($aliasedCompactStmts);
         self::assertSame([], $analyzer->analyze($aliasedCompactStmts, [], ['compact', 'get_defined_vars', 'pack_locals']));
+    }
+
+    public function testCompactReadsOnlySurvivingLiteralNames(): void
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+        $analyzer = new LocalClosureAnalyzer(['pack_locals' => 'Compact', 'locals' => 'get_defined_vars']);
+        $prefix = '<?php $f = fn() => 1; $g = fn() => 2; $v = $f() + $g(); return ';
+        foreach ([
+            'compact("v")' => ['f', 'g'],
+            'PACK_LOCALS("g")' => ['f'],
+            '\pack_locals("g")' => ['f', 'g'],
+            '\COMPACT("f", ["v"])' => ['g'],
+            'compact(["key" => "g", "key" => [["f"]]])' => ['g'],
+            'compact(["F", [], "g"])' => ['f'],
+            'compact($names)' => [],
+            'compact(...$names)' => [],
+            'get_defined_vars()' => [],
+            'locals()' => [],
+        ] as $call => $expected) {
+            $statements = $parser->parse($prefix . $call . ';');
+            self::assertNotNull($statements);
+            self::assertSame($expected, array_keys($analyzer->analyze($statements)), $call);
+        }
     }
 
     private function compileFixture(): string

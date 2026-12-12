@@ -43,6 +43,14 @@ function local_closure_fresh_still_lowers(int $x): int
     return $f();
 }
 
+function local_closure_selective_compact(): array
+{
+    $f = fn (): int => 3;
+    $class = fn (): int => 4;
+    $value = $f() + $class();
+    return pack_locals(['0' => 'f', 0 => ['class']], 'value');
+}
+
 function main(): void
 {
     var_dump(local_closure_mixed_param(null));
@@ -59,6 +67,9 @@ function main(): void
     var_dump($aliased['value'], $aliased['f'] instanceof Closure, ($aliased['f'])());
 
     var_dump(local_closure_fresh_still_lowers(41));
+
+    $selected = local_closure_selective_compact();
+    var_dump(isset($selected['f']), $selected['value'], ($selected['class'])());
 }
 ?>
 --EXPECT--
@@ -74,3 +85,6 @@ int(11)
 bool(true)
 int(11)
 int(42)
+bool(false)
+int(7)
+int(4)

@@ -8,6 +8,7 @@
 
 namespace TypePhp\Optimizer;
 
+use TypePhp\Analysis\CompactVariableNames;
 use TypePhp\Type;
 
 use TypePhp\Resolver\Reflection;
@@ -1649,9 +1650,11 @@ trait FuncCallOptimizer
         $list = [];
 
         foreach ($expr->args as $arg) {
-            foreach ($this->getCompactVariableNames($arg->value) as $variable) {
+            $names = CompactVariableNames::resolve($arg->value, $this->fatalError(...));
+            foreach ($names as $variable) {
                 $var = $variable->value;
-                if (!$this->hasVar($var) && $var !== 'this') {
+                $cVar = $this->escapeVarName($var);
+                if (!$this->hasVar($cVar) && $var !== 'this') {
                     $this->fatalError($variable, "Undefined variable `{$var}` in compact()");
                 }
                 if ($this->isSuperGlobal($var)) {
@@ -1662,53 +1665,11 @@ trait FuncCallOptimizer
                 if ($var === 'this' && empty($this->class)) {
                     $this->fatalError($expr, 'Cannot use compact("this") outside of class method');
                 }
-                $cVar = $this->escapeVarName($var);
                 $list[] = '{' . $key . '.str(), php::Var(' . $cVar . ')}';
             }
         }
 
         return 'php::Array{' . implode(', ', $list) . '}';
-    }
-
-    /** @return list<Node\Scalar\String_> */
-    private function getCompactVariableNames(Node\Expr $expression): array
-    {
-        if ($expression instanceof Node\Scalar\String_) {
-            return [$expression];
-        }
-        if (!$expression instanceof Node\Expr\Array_) {
-            $this->fatalError($expression, 'compact() names must be literal strings or literal arrays of names');
-        }
-
-        // Model the name array before flattening it. Duplicate keys overwrite
-        // earlier entries, so an overwritten name must not read a local slot.
-        $entries = [];
-        foreach ($expression->items as $item) {
-            if ($item === null || $item->byRef || $item->unpack) {
-                $this->fatalError($expression, 'compact() name arrays cannot contain references, holes or unpacking');
-            }
-            $names = $this->getCompactVariableNames($item->value);
-            if ($item->key === null) {
-                $entries[] = $names;
-                continue;
-            }
-            if ($item->key instanceof Node\Scalar\String_ || $item->key instanceof Node\Scalar\Int_) {
-                $key = $item->key->value;
-            } elseif ($item->key instanceof Node\Expr\UnaryMinus && $item->key->expr instanceof Node\Scalar\Int_) {
-                $key = -$item->key->expr->value;
-            } else {
-                $this->fatalError($item->key, 'compact() name array keys must be literal integers or strings');
-            }
-            $entries[$key] = $names;
-        }
-
-        $names = [];
-        foreach ($entries as $entry) {
-            foreach ($entry as $variable) {
-                $names[] = $variable;
-            }
-        }
-        return $names;
     }
 
     // =========================================================================

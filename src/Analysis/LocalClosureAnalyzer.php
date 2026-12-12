@@ -32,6 +32,11 @@ final class LocalClosureAnalyzer
     /** @var list<string> */
     private array $nameReaders = [];
 
+    /** @param array<string, string> $functionAliases Lowercase import alias => function name. */
+    public function __construct(private array $functionAliases = [])
+    {
+    }
+
     /**
      * @param list<Stmt> $statements
      * @param list<string> $excludedNames
@@ -46,7 +51,7 @@ final class LocalClosureAnalyzer
         $this->candidates = [];
         $this->invalid = [];
         $this->defined = [];
-        $this->nameReaders = array_values(array_unique(array_map('strtolower', $nameReaders)));
+        $this->nameReaders = array_map('strtolower', $nameReaders);
         $excluded = array_fill_keys($excludedNames, true);
 
         $duplicateNames = [];
@@ -169,21 +174,23 @@ final class LocalClosureAnalyzer
             // a jump may bypass the lambda initialization or re-enter its
             // scope. Keep all such functions on the Zend Closure path.
             if ($node instanceof Stmt\Goto_ || $node instanceof Stmt\Label) {
-                foreach ($this->candidates as $name => $_candidate) {
-                    $this->invalid[$name] = true;
-                }
+                $this->invalidateAll();
                 return;
             }
 
-            if ($functionDepth === 0
-                && $node instanceof Expr\FuncCall
-                && $node->name instanceof Node\Name
-                && in_array(strtolower(ltrim($node->name->toString(), '\\')), $this->nameReaders, true)
-            ) {
-                foreach ($this->candidates as $name => $_candidate) {
-                    $this->invalid[$name] = true;
+            if ($functionDepth === 0 && $node instanceof Expr\FuncCall && $node->name instanceof Node\Name) {
+                $name = strtolower($node->name->toString());
+                if ($node->name->isUnqualified() && isset($this->functionAliases[$name])) {
+                    $name = strtolower(ltrim($this->functionAliases[$name], '\\'));
                 }
-                return;
+                if (in_array($name, $this->nameReaders, true)) {
+                    if ($name === 'compact') {
+                        $this->scanCompact($node);
+                    } else {
+                        $this->invalidateAll();
+                    }
+                    return;
+                }
             }
 
             if ($node instanceof Expr\Variable && is_string($node->name)) {
@@ -194,6 +201,28 @@ final class LocalClosureAnalyzer
             foreach ($node->getSubNodeNames() as $field) {
                 $this->scanNode($node->{$field}, $node, $field, $childFunctionDepth);
             }
+        }
+    }
+
+    private function scanCompact(Expr\FuncCall $call): void
+    {
+        foreach ($call->args as $arg) {
+            $names = $arg instanceof Node\Arg && !$arg->unpack
+                ? CompactVariableNames::resolve($arg->value) : null;
+            if ($names === null) {
+                $this->invalidateAll();
+                return;
+            }
+            foreach ($names as $variable) {
+                $this->invalid[$variable->value] = true;
+            }
+        }
+    }
+
+    private function invalidateAll(): void
+    {
+        foreach ($this->candidates as $candidate => $_) {
+            $this->invalid[$candidate] = true;
         }
     }
 

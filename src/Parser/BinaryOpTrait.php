@@ -140,6 +140,9 @@ trait BinaryOpTrait
         $this->guardLiteralDivisionByZero($left, $right, $op);
 
         if ($this->hasDynamicScalarOperand($leftType, $rightType)) {
+            if ($op === '+' && $this->getNativeScalarOperandType($left, $leftExpr) === Type::INT) {
+                return $this->emitIntegerLeftAdd($leftExpr, $rightExpr);
+            }
             return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $right);
         }
 
@@ -350,6 +353,13 @@ trait BinaryOpTrait
             return '((' . $this->captureDynamicOperand($left) . ') ' . $op . ' (' . $right . '))';
         }
         return $this->emitDynamicBinaryOp($left, $right, $op);
+    }
+
+    protected function emitIntegerLeftAdd(string $left, string $right): string
+    {
+        // Only the native operand can be passed directly. Keep the original
+        // RHS snapshot and operand order for coercion and object handlers.
+        return '((' . $left . ') + (' . $this->captureDynamicOperand($right) . '))';
     }
 
     private function captureDynamicOperand(string $expression): string
@@ -1077,6 +1087,10 @@ trait BinaryOpTrait
             return $packed;
         }
 
+        if ($prefixExpressions === [] && ($typed = $this->tryIntegerConcat($items)) !== null) {
+            return $typed;
+        }
+
         // C++ does not order regular function arguments. The two-argument
         // overload is therefore only safe for scalar operands whose parsing
         // and conversion cannot execute user code or mutate state. All other
@@ -1138,9 +1152,14 @@ trait BinaryOpTrait
                 // may append captured prelude statements ahead of the entire
                 // concat expression; without it, those statements could
                 // overtake an earlier Call.
-                $snapshotEarlierRead = $index >= 1
-                    && $index < $lastHoistingIndex
-                    && $this->isSnapshotableVariableRead($item);
+                // A computed value (including an explicit string cast) is
+                // evaluated before the next operand. Only a bare CV can
+                // defer its first read until the second operand has run.
+                $snapshotEarlierRead = $index < $lastHoistingIndex
+                    && ($item instanceof Expr\Variable
+                        ? $index >= 1 && $this->isSnapshotableVariableRead($item)
+                        : !($item instanceof Node\Scalar\String_ || $item instanceof Node\Scalar\Int_
+                            || $item instanceof Node\Scalar\Float_));
                 $parsed = $this->parseOrderedOperand($item, false, $snapshotEarlierRead);
                 $stringStorage = $this->isConcatStringStorage($item, $parsed);
                 $allStringValues = $allStringValues && $stringStorage;
@@ -1172,11 +1191,81 @@ trait BinaryOpTrait
             )) . '})';
         }
 
+        // The operands are now string literals or String storage. Any calls
+        // have already run in order and their results live in temporaries.
+        if ($allStringValues && count($argList) === 2 && $expr instanceof Expr\BinaryOp\Concat) {
+            $expr->setAttribute(self::ATTR_CONCAT_STRING_PAIR, $argList);
+        }
         if ($useTwoOperandOverload && count($argList) === 2) {
             return Symbol::concat() . '(' . $argList[0] . ', ' . $argList[1] . ')';
         }
 
         return Symbol::concat() . '({' . implode(', ', $argList) . '})';
+    }
+
+    private function isPureConcatInteger(Expr $expr): bool
+    {
+        if ($this->context->getMaterializedExpression($expr) !== null) {
+            return false;
+        }
+        if ($expr instanceof Expr\Variable && is_string($expr->name)) {
+            return $this->getNativeScalarOperandType($expr, $this->escapeVarName($expr->name)) === Type::INT;
+        }
+        // Inference on the outer expression alone cannot rule out a mixed
+        // operand, a conversion warning or a user-defined operation.
+        if ($expr instanceof BinaryOp\Plus || $expr instanceof BinaryOp\Minus || $expr instanceof BinaryOp\Mul
+            || $expr instanceof BinaryOp\BitwiseAnd || $expr instanceof BinaryOp\BitwiseOr
+            || $expr instanceof BinaryOp\BitwiseXor
+        ) {
+            return $this->isPureConcatInteger($expr->left) && $this->isPureConcatInteger($expr->right)
+                && $this->detectTypeOfExpr($expr) === Type::INT;
+        }
+        return $expr instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr) === Type::INT;
+    }
+
+    /**
+     * Borrowing an earlier string requires every later read to be pure.
+     * Bound the stack space for PHPX's per-part decimal buffers.
+     * @param list<Expr|Node\InterpolatedStringPart> $parts
+     */
+    protected function tryIntegerConcat(array $parts): ?string
+    {
+        if ($this->isWasiTarget() || $this->getNativeType(Type::INT) !== Type::INT
+            || $this->noLiteralStrings || count($parts) < 2 || count($parts) > 32
+        ) {
+            return null;
+        }
+        $integers = [];
+        foreach ($parts as $index => $part) {
+            if ($this->context->getMaterializedExpression($part) !== null) {
+                return null;
+            }
+            if ($part instanceof Node\InterpolatedStringPart
+                || ($part instanceof Node\Scalar\String_ && !$part->hasAttribute('noLiteralString'))) {
+                continue;
+            }
+            if ($part instanceof Expr\Variable && is_string($part->name)
+                && $this->isConcatStringStorage($part, $this->escapeVarName($part->name))) {
+                continue;
+            }
+            $number = $part instanceof Expr\Cast\String_ ? $part->expr : $part;
+            if (!$this->isPureConcatInteger($number)) {
+                return null;
+            }
+            $integers[$index] = $number;
+        }
+        if ($integers === []) {
+            return null;
+        }
+        $args = [];
+        foreach ($parts as $index => $part) {
+            if (isset($integers[$index])) {
+                $args[] = $this->parseOrderedOperand($integers[$index], false);
+            } else {
+                $args[] = '&(' . $this->parseExpr($part) . ')';
+            }
+        }
+        return 'php::concatParts({' . implode(', ', $args) . '})';
     }
 
     private function isConcatStringStorage(NodeAbstract $expr, string $value): bool

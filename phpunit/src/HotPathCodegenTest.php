@@ -31,10 +31,13 @@ final class HotPathCodegenTest extends \BaseTest
         $code = $this->compileFixture();
 
         self::assertMatchesRegularExpression(
-            '/php::concat\(get_str\(\d+\), limit\)/',
+            '/php::concatParts\(\{&\(get_str\(\d+\)\), limit\}\)/',
             $code,
         );
-        self::assertStringContainsString('php::concat({', $code);
+        self::assertMatchesRegularExpression(
+            '/(tmp_var_\d+) = php_hotpathtrace\([^\n]+\);\s*(tmp_var_\d+) = php_hotpathtrace\([^\n]+\);\s*php::assignConcat\(ordered, \1, \2\);/',
+            $code,
+        );
         self::assertStringNotContainsString('php::fn::strlen(php::toString(php::concat(', $code);
     }
 

@@ -4,11 +4,11 @@ Native integer arithmetic matches boxed Zend coercion, diagnostics and exception
 <?php
 function nativeIntegerArithmetic(mixed $left, int $right): array
 {
-    return [$left + $right, $left - $right, $left * $right];
+    return [$left + $right, $left - $right, $left * $right, $right + $left];
 }
 function boxedIntegerArithmetic(mixed $left, mixed $right): array
 {
-    return [$left + $right, $left - $right, $left * $right];
+    return [$left + $right, $left - $right, $left * $right, $right + $left];
 }
 function integerArithmeticOutcome(mixed $left, int $right, bool $native, bool $throw): array
 {
@@ -46,7 +46,7 @@ function main(): void
     var_dump($ok);
     $source = '2.5';
     $reference =& $source;
-    var_dump(nativeIntegerArithmetic($reference, 5) === [7.5, -2.5, 12.5], $source === '2.5');
+    var_dump(nativeIntegerArithmetic($reference, 5) === [7.5, -2.5, 12.5, 7.5], $source === '2.5');
 }
 ?>
 --EXPECT--

@@ -18,3 +18,9 @@ function nativeCompare(bool $left, float $right): bool
 {
     return $left == $right;
 }
+function nativeLeftSum(int $bias, mixed $item): int
+{
+    $sum = 0;
+    $sum += $bias + $item;
+    return $sum;
+}

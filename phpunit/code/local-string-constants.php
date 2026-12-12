@@ -29,6 +29,22 @@ function runtimeStrings(string $prefix, string $suffix): string
     return $prefix . $suffix;
 }
 
+function usedStringAssignment(string $prefix, string $suffix): string
+{
+    $out = '';
+    return ($out = $prefix . $suffix);
+}
+
+function integerStrings(string $prefix, int $id, string $suffix): array
+{
+    return [$prefix . (string) ($id & 255) . $suffix, "item{$id}.bin"];
+}
+
+function mixedIntegerStrings(string $prefix, mixed $id, string $suffix): string
+{
+    return $prefix . (string) $id . $suffix;
+}
+
 function mergedStrings(bool $flag): array
 {
     if ($flag) { $value = 'one'; } else { $value = 'two'; }

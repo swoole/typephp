@@ -20,5 +20,7 @@ final class StringArithmeticDispatchTest extends \BaseTest
         self::assertStringContainsString('php::Int php_nativeboolsum(php::Bool left, php::Bool right)', $code);
         self::assertStringContainsString('((left) + (right))', $code);
         self::assertStringContainsString('((php::toBool(left)) == (php::toBool(right)))', $code);
+        self::assertStringContainsString('((bias) + (php::detail::ValueCapture{{php::Var(item)}}.get()))', $code);
+        self::assertStringContainsString('((sum) + (php::detail::ValueCapture', $code);
     }
 }

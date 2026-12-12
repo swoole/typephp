@@ -790,6 +790,10 @@ trait AssignOpTrait
         }
 
         $var = $this->parseWritableIdentifier($left);
+        if ($right instanceof Expr\BinaryOp\Concat) {
+            // An AST can be lowered repeatedly, or already be materialized.
+            $right->setAttribute(self::ATTR_CONCAT_STRING_PAIR, null);
+        }
         $rightExpr = $this->parseAssignRightExpr($right);
         if ($propertyWriteTarget !== null) {
             $rightExpr = $this->wrapPropertyWriteTypeCheck($propertyWriteTarget, $right, $rightExpr);
@@ -829,6 +833,13 @@ trait AssignOpTrait
             return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
         }
         $rawAssignedType = $this->getRawVarType($var);
+        if ($resultUnused && $rawAssignedType === Type::STR && $left instanceof Expr\Variable
+            && $right instanceof Expr\BinaryOp\Concat && !$this->isWasiTarget()
+            && $this->hasLocalVar($var) && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
+            && $this->context->localStrings?->constant($right) === null
+            && ($pair = $right->getAttribute(self::ATTR_CONCAT_STRING_PAIR)) !== null) {
+            return 'php::assignConcat(' . $var . ', ' . $pair[0] . ', ' . $pair[1] . ')';
+        }
         if (Type::isTypedRefType($rawAssignedType)
             && ($rightExprType === Type::VAR || $rightExprType === Type::REF)
         ) {
@@ -1141,6 +1152,10 @@ trait AssignOpTrait
                     return $op === '+='
                         ? $var . '.addAssign(php::Var(' . $expr . '))'
                         : $var . ' ' . $op . ' php::Var(' . $expr . ')';
+                }
+                if ($op === '+=' && $this->getNativeScalarOperandType($node->var, $var) === Type::INT) {
+                    $sum = $this->emitIntegerLeftAdd($var, $expr);
+                    return $var . ' = php::toInt(' . $this->captureDynamicOperand($sum) . ')';
                 }
                 $value = $this->emitDynamicBinaryOp($var, $expr, $this->removeAssignOp($op));
                 return $var . ' = ' . $this->convertExprFromType($type, $value);

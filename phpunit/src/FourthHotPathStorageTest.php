@@ -34,6 +34,21 @@ final class FourthHotPathStorageTest extends BaseTest
         self::assertStringContainsString('php::copyValue(', $this->body($code, 'mixedReceiverStore'));
     }
 
+    public function testLocalStoresCaptureOperandsAndKeepComputedKeysSequenced(): void
+    {
+        $code = $this->generate();
+        $literal = $this->body($code, 'literalStore');
+        self::assertStringContainsString('typephp_assign_string_dim(values, ', $literal);
+        self::assertSame(2, substr_count($literal, 'php::copyValue('));
+        self::assertStringContainsString('typephp_assign_dim(values, {php::copyValue(value)}, key)', $this->body($code, 'mixedReceiverStore'));
+        foreach (['assignedStore', 'computedStore', 'numericStringStore'] as $name) {
+            self::assertStringNotContainsString('typephp_assign_', $this->body($code, $name));
+        }
+        $computed = $this->body($code, 'computedStore');
+        self::assertSame(1, substr_count($computed, 'php_computedpresencekey('));
+        self::assertSame(2, substr_count($computed, 'php::copyValue('));
+    }
+
     public function testDirectPresenceAndIntegerConsumersPreserveStorageBoundaries(): void
     {
         $code = $this->generate();

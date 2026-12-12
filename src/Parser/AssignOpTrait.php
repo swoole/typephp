@@ -60,6 +60,12 @@ trait AssignOpTrait
         // runtime array check because either representation is possible.
         $arrayType = $this->getVarType($array);
 
+        if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $right instanceof Expr
+            && ($store = $this->parseDirectLocalArrayStore($left, $right, $array)) !== null
+        ) {
+            return $store;
+        }
+
         if ($arrayType !== Type::ARRAY) {
             return $this->parseArrayDimAssignment($left, $right);
         }
@@ -96,6 +102,54 @@ trait AssignOpTrait
 
         $tmp = $this->addTmpVar(Type::VAR);
         return '((' . $tmp . ' = ' . $value . ', ' . "{$array}.item({$dim}, true) = {$tmp}" . '), ' . $tmp . ')';
+    }
+
+    /**
+     * Only simple statement writes may consume the captured value. Computed
+     * keys and reentrant operands stay on the sequenced assignment path.
+     */
+    private function parseDirectLocalArrayStore(Expr\ArrayDimFetch $target, Expr $right, string $array): ?string
+    {
+        $dim = $target->dim;
+        if ($dim === null || $this->isWasiTarget() || !$this->isVarExpr($target->var)
+            || !$this->hasLocalVar($array) || $this->hasStaticVar($array) || $this->hasScopeGlobalVar($array)
+            || !in_array($this->getRawVarType($array), [Type::ARRAY, Type::VAR], true)
+            || $this->isNativeObjectVar($array) || $this->isStdContainer($array)
+            || $this->getTypedArrayAccessDefinition($target) !== null
+        ) {
+            return null;
+        }
+
+        $literal = $this->isExactStringKey($dim);
+        if (!$literal && !$this->isVarExpr($dim)) {
+            return null;
+        }
+        $key = $this->parseIdentifier($dim);
+        if (!$literal && (!$this->hasLocalVar($key) || $this->hasStaticVar($key) || $this->hasScopeGlobalVar($key)
+            || !in_array($this->getRawVarType($key), [Type::STR, Type::VAR], true))
+        ) {
+            return null;
+        }
+        if (!$this->canEmitDirectArrayWriteOperand($right)) {
+            return null;
+        }
+
+        $this->assertExprCanBeUsedAsValue($right, 'array value');
+        $value = $this->parseExprAsValue($right);
+        if ($literal) {
+            if ($right instanceof Node\Scalar\String_) {
+                $value = '(' . $value . ').str()';
+            }
+            return 'typephp_assign_string_dim(' . $array . ', {{php::copyValue((' . $key
+                . ').str())}, {php::copyValue(' . $value . ')}})';
+        }
+        if ($this->getRawVarType($array) === Type::ARRAY && $this->getRawVarType($key) === Type::STR
+            && $this->getDirectArrayOperandType($right, $value) === Type::INT
+        ) {
+            return $array . '.assignInteger(' . $key . ', ' . $value . ')';
+        }
+        // The helper snapshots a CV key only after the RHS has been captured.
+        return 'typephp_assign_dim(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . ')';
     }
 
     protected function parseAssignPropertyFetch(

@@ -8,6 +8,9 @@ function directIntegerStore(array $values, int $index, string $key, int $value):
 function mixedIntegerStore(array $values, mixed $key, mixed $value): array { $values[$key] = $value; return $values; }
 function mixedReceiverStore(mixed $values, string $key, int $value): mixed { $values[$key] = $value; return $values; }
 function assignedStore(array $values, string $key, int $value): int { return $values[$key] = $value; }
+function literalStore(array $values, string $name): array { $values['name'] = $name; return $values; }
+function numericStringStore(array $values, string $name): array { $values['1'] = $name; return $values; }
+function computedStore(mixed $values, string $name): mixed { $values[computedPresenceKey()] = $name; return $values; }
 function directPresence(array $values, int $index, string $key): bool { return isset($values[$index], $values[$key]); }
 function directCoalesce(array $values, string $key): int { return (int)($values[$key] ?? 7); }
 function directMixedCoalesce(array $values, string $key): mixed { return $values[$key] ?? 7; }

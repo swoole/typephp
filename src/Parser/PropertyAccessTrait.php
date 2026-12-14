@@ -23,8 +23,7 @@ use TypePhp\Generator\Symbol;
 
 trait PropertyAccessTrait
 {
-    /** A cache site must have one literal name and one lexical scope. */
-    protected function propertyProbeArguments(NodeAbstract $expr): ?string
+    private function propertyProbeReceiver(NodeAbstract $expr): ?string
     {
         if (!$expr instanceof Expr\PropertyFetch || !$expr->name instanceof Node\Identifier
             || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
@@ -36,6 +35,16 @@ trait PropertyAccessTrait
         $receiver = $this->parseIdentifier($expr->var);
         if (!$this->isPlainMixedLocal($expr->var, $receiver)
             || $this->detectDeclaredClassOfExpr($expr->var) !== '') {
+            return null;
+        }
+        return $receiver;
+    }
+
+    /** A cache site must have one literal name and one lexical scope. */
+    protected function propertyProbeArguments(NodeAbstract $expr): ?string
+    {
+        $receiver = $this->propertyProbeReceiver($expr);
+        if ($receiver === null) {
             return null;
         }
         $cache = $this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache();

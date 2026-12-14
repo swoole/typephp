@@ -133,9 +133,9 @@ trait FuncCallOptimizer
             'chr'               => ['handler' => 'genChr'],
             'strcmp'            => ['constFold' => self::FOLD_CMP2],
             'strcasecmp'        => ['constFold' => self::FOLD_CMP2],
-            'str_starts_with'   => [],
+            'str_starts_with'   => ['handler' => 'genStringTest'],
             'str_ends_with'     => [],
-            'str_contains'      => [],
+            'str_contains'      => ['handler' => 'genStringTest'],
 
             // Date/time core functions. Keep their ABI explicit so these
             // calls never depend on runtime Reflection metadata or fall back
@@ -321,7 +321,7 @@ trait FuncCallOptimizer
             'is_bool'   => ['constFold' => self::FOLD_SSA_TYPE, 'constFoldExtra' => Type::BOOL],
 
             // Exact zval predicates; metadata is consumed by count-only fusion.
-            'is_string' => ['predicateType' => Type::STR],
+            'is_string' => ['handler' => 'genIsString', 'predicateType' => Type::STR],
             'is_array' => ['predicateType' => Type::ARRAY],
 
             // Custom handlers
@@ -1144,6 +1144,16 @@ trait FuncCallOptimizer
     // Custom handlers
     // =========================================================================
 
+    protected function genIsString(string $name, Node\Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isContextBuiltinCall($expr, $name, 1, 1)
+            && ($args = $this->propertyProbeArguments($expr->args[0]->value)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'typephp_property_is_string(' . $args . ')';
+        }
+        return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
     protected function genIsNull(string $n, Node\Expr\FuncCall $e, array $c): string
     {
         $value = $e->args[0]->value;
@@ -1357,13 +1367,23 @@ trait FuncCallOptimizer
             return false;
         }
         [$index, $base] = [$e->args[0]->value, $e->args[1]->value];
-        if (!$this->isWasiTarget() && $index instanceof Node\Expr\Variable && is_string($index->name)
-            && $base instanceof Node\Expr\Variable && is_string($base->name)
-            && $this->isPlainMixedLocal($index, $this->parseIdentifier($index))
-            && $this->getDirectArrayOperandType($base, $this->parseIdentifier($base)) === Type::ARRAY) {
-            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-            return 'typephp_array_key_exists(' . $this->getFuncPtr($n) . ', '
-                . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ')';
+        if (!$this->isWasiTarget() && $base instanceof Node\Expr\Variable && is_string($base->name)
+            && !$this->isSuperGlobal($base->name) && $this->isContextBuiltinCall($e, $n, 2, 2)) {
+            $array = $this->parseIdentifier($base);
+            $mixed = $this->isPlainMixedLocal($base, $array);
+            if ($mixed || $this->getDirectArrayOperandType($base, $array) === Type::ARRAY) {
+                // Only the key may invoke a handler. The second argument is a
+                // stable local whose value is inspected after that read.
+                $key = $this->mixedReadValue($index);
+                if ($key === null && $mixed && ($this->isPureCompositionValue($index, Type::STR)
+                    || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureCompositionValue($index, Type::INT)))) {
+                    $key = $this->getArg($e, 0);
+                }
+                if ($key !== null) {
+                    $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                    return 'typephp_array_key_exists(' . $this->builtinResolver($n) . ', ' . $key . ', ' . $array . ')';
+                }
+            }
         }
         if (!$this->hasOptimizerSafeReflectedArguments($n, $e, $c)) {
             return false;
@@ -1546,6 +1566,13 @@ trait FuncCallOptimizer
 
         $folded = $this->doFoldCountLiteral($e);
         if ($folded !== false) return $folded;
+        if ($this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 1, 1)) {
+            $args = $this->propertyProbeArguments($receiver->value) ?? $this->dimensionReadArguments($receiver->value);
+            if ($args !== null) {
+                $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_count_field(php::fn::count, ' . $args . ')';
+            }
+        }
         if (count($e->args) === 1
             && $receiver instanceof Node\Arg
             && $this->isVarExpr($receiver->value)

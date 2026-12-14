@@ -2010,6 +2010,12 @@ abstract class CompilerBase implements PropertyAccessContext
         return $helper . '(' . $idType . '{' . $id . '}, ' . $this->getLiteralString($funcName) . ')';
     }
 
+    /** Defer the function table lookup until a guarded builtin needs its fallback. */
+    protected function builtinResolver(string $name): string
+    {
+        return '[] { return ' . $this->getFuncPtr($name) . '; }';
+    }
+
     protected function getMethodPtr(string $class, string $method): string
     {
         $key = $class . '::' . $method;
@@ -2128,6 +2134,19 @@ abstract class CompilerBase implements PropertyAccessContext
             && !$this->isNativeObjectVar($name) && !$this->isStdContainer($name)
             && $this->getRawVarType($name) === Type::VAR
             && $this->context->getMaterializedExpression($expr) === null;
+    }
+
+    /** A single consumer may borrow a local. Field reads must own their value across callbacks. */
+    protected function mixedReadValue(Expr $expr): ?string
+    {
+        if ($expr instanceof Variable && is_string($expr->name) && !$this->isSuperGlobal($expr->name)) {
+            $name = $this->parseIdentifier($expr);
+            return $this->isPlainMixedLocal($expr, $name) ? $name : null;
+        }
+        if (($args = $this->propertyProbeArguments($expr)) !== null) {
+            return 'typephp_copy_property(' . $args . ')';
+        }
+        return $this->copyDimensionValue($expr);
     }
 
     protected function parseVariable(Variable $expr): string
@@ -5188,6 +5207,9 @@ abstract class CompilerBase implements PropertyAccessContext
         $parts = $expr->parts;
         if (($typed = $this->tryIntegerConcat($parts)) !== null) {
             return $typed;
+        }
+        if (($fields = $this->tryFieldConcat($expr, $parts)) !== null) {
+            return $fields;
         }
         $list  = [];
         foreach ($parts as $part) {

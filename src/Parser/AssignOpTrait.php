@@ -82,7 +82,9 @@ trait AssignOpTrait
 
         if ($left->dim === null) {
             if ($resultUnused
-                && ($this->canEmitDirectArrayWriteOperand($right) || $right instanceof Expr\Array_)
+                && ($this->canEmitDirectArrayWriteOperand($right) || $right instanceof Expr\Array_
+                    || $right instanceof Expr\BinaryOp\Concat || $right instanceof Node\Scalar\InterpolatedString
+                    || ($right instanceof Expr\FuncCall && $right->getAttribute(self::ATTR_LOWERED_TYPE) === Type::STR))
             ) {
                 return $array . '.appendValue(' . $value . ')';
             }
@@ -1451,40 +1453,46 @@ trait AssignOpTrait
      */
     private function parseInPlaceStringConcatAssign(Expr\AssignOp\Concat $node, string $var): string
     {
+        $parts = $this->localAppendOperands($node->expr, $var);
+        if ($parts && ($args = $this->propertyProbeArguments($node->expr)) !== null) {
+            return '(typephp_append_property(' . $var . ', ' . $args . '), ' . $var . ')';
+        }
+        if ($parts && ($fields = $this->tryFieldConcat($node->expr, $parts, $var)) !== null) {
+            return $fields;
+        }
         $right = $node->expr instanceof Expr\BinaryOp\Concat
             ? $this->parseFlattenedConcat($node->expr)
             : $this->parseExprAsValue($node->expr);
 
         $append = $var . '.append(' . $right . ')';
-        $parts = $this->borrowedAppendParts($node->expr, $var);
-        if ($parts !== null) {
-            $append = 'if (!php::tryAppendParts(' . $var . ', {' . $parts . '})) { ' . $append . '; }';
+        if ($parts && ($borrowed = $this->borrowedAppendParts($parts, $var)) !== null) {
+            $append = 'if (!php::tryAppendParts(' . $var . ', {' . $borrowed . '})) { ' . $append . '; }';
             return '([&]() { ' . $append . ' }(), ' . $var . ')';
         }
         return '(' . $append . ', ' . $var . ')';
     }
 
-    /** Only side-effect-free reads may be replayed when a mixed operand needs conversion. */
-    private function borrowedAppendParts(Expr $rhs, string $target): ?string
+    private function localAppendOperands(Expr $rhs, string $target): array
     {
         if ($this->isWasiTarget() || $this->noLiteralStrings || !$this->hasLocalVar($target)
             || $this->getRawVarType($target) !== Type::STR || $this->hasScopeGlobalVar($target)
             || $this->hasStaticVar($target) || $this->context->getMaterializedExpression($rhs) !== null) {
-            return null;
+            return [];
         }
         if ($rhs instanceof Expr\BinaryOp\Concat) {
             $parts = [];
             $this->flattenConcatExpr($rhs, $parts);
         } elseif ($rhs instanceof Node\Scalar\InterpolatedString) {
             $parts = $rhs->parts;
-        } elseif ($rhs instanceof Variable || $rhs instanceof Node\Scalar\String_) {
-            $parts = [$rhs];
         } else {
-            return null;
+            $parts = [$rhs];
         }
-        if (!$parts || count($parts) > 32) {
-            return null;
-        }
+        return count($parts) <= 32 ? $parts : [];
+    }
+
+    /** Only side-effect-free reads may be replayed when a mixed operand needs conversion. */
+    private function borrowedAppendParts(array $parts, string $target): ?string
+    {
         $args = [];
         foreach ($parts as $part) {
             if ($this->context->getMaterializedExpression($part) !== null) {

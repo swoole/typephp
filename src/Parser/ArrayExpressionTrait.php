@@ -68,6 +68,12 @@ trait ArrayExpressionTrait
 
     private function copyDimensionValue(Expr $expr): ?string
     {
+        $args = $this->dimensionReadArguments($expr);
+        return $args === null ? null : 'typephp_copy_dim(' . $args . ')';
+    }
+
+    private function dimensionReadArguments(Expr $expr): ?string
+    {
         if (!$expr instanceof Expr\ArrayDimFetch || !$expr->dim instanceof Node\Scalar\String_
             || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
             || $this->isWasiTarget() || $this->isSuperGlobal($expr->var->name)
@@ -81,7 +87,7 @@ trait ArrayExpressionTrait
         if (!$this->isPlainMixedLocal($expr->var, $base)) {
             return null;
         }
-        return 'typephp_copy_dim(' . $base . ', ' . $this->parseIdentifier($expr->dim) . ')';
+        return $base . ', ' . $this->parseIdentifier($expr->dim);
     }
 
     private function isPlainArrayProperty(NodeAbstract $expr): bool
@@ -107,6 +113,19 @@ trait ArrayExpressionTrait
     {
         if ($this->isWasiTarget() || !$expr instanceof Expr\ArrayDimFetch) {
             return null;
+        }
+        // With a single direct array receiver only the key can invoke user
+        // code. Snapshot the property once, even on a probe miss.
+        if ($expr->dim instanceof Expr\PropertyFetch && $expr->var instanceof Expr\Variable
+            && is_string($expr->var->name) && !$this->isSuperGlobal($expr->var->name)
+            && $this->context->getMaterializedExpression($expr) === null
+            && $this->context->getMaterializedExpression($expr->var) === null
+            && $this->getTypedArrayAccessDefinition($expr) === null) {
+            $root = $this->parseIdentifier($expr->var);
+            if ($this->getDirectArrayOperandType($expr->var, $root) === Type::ARRAY
+                && ($key = $this->propertyProbeArguments($expr->dim)) !== null) {
+                return $root . ', typephp_copy_property(' . $key . ')';
+            }
         }
         $keys = [];
         while ($expr instanceof Expr\ArrayDimFetch) {

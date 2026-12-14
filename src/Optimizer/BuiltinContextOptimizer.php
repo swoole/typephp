@@ -25,9 +25,17 @@ trait BuiltinContextOptimizer
         }
         foreach ([[$expr->left, $expr->right], [$expr->right, $expr->left]] as [$call, $literal]) {
             if (!$call instanceof Expr\FuncCall) { continue; }
+            $zero = $literal instanceof Node\Scalar\Int_ && $literal->value === 0;
+            if (($zero || $this->nativeBoolLiteral($literal) === 'false')
+                && $this->isContextBuiltinCall($call, 'strpos', 2, 2)
+                && ($test = $this->mixedStringTest($call, 'strpos', $zero ? 'PositionZero' : 'PositionFalse')) !== null
+            ) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $test;
+            }
             $target = null;
             $arguments = [];
-            if ($literal instanceof Node\Scalar\Int_ && $literal->value === 0) {
+            if ($zero) {
                 foreach (['strpos', 'stripos'] as $function) {
                     if (!$this->isContextBuiltinCall($call, $function, 2, 3)
                         || (isset($call->args[2]) && (!$call->args[2]->value instanceof Node\Scalar\Int_
@@ -72,6 +80,27 @@ trait BuiltinContextOptimizer
             }
         }
         return false;
+    }
+
+    private function mixedStringTest(Expr\FuncCall $call, string $name, string $test): ?string
+    {
+        $needle = $call->args[1]->value;
+        if (!$needle instanceof Node\Scalar\String_ || ($value = $this->mixedReadValue($call->args[0]->value)) === null) {
+            return null;
+        }
+        return 'typephp_test_string<TypePhpStringTest::' . $test . '>(' . $this->builtinResolver($name)
+            . ', ' . $value . ', ' . $this->parseIdentifier($needle) . ')';
+    }
+
+    protected function genStringTest(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $test = $name === 'str_contains' ? 'Contains' : 'StartsWith';
+        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)
+            && ($code = $this->mixedStringTest($expr, $name, $test)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return $code;
+        }
+        return $this->dispatchFuncCall($name, $expr, $config);
     }
 
     /** Resolve only a compiled lexical class's literal data, preserving visibility checks. */
@@ -378,11 +407,22 @@ trait BuiltinContextOptimizer
         return $mask;
     }
 
-    /** All operands are pure: preserve PHP's late frameless CV reads by borrowing. */
     protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $replace = $name === 'str_replace';
         $case = $name === 'strtolower' || $name === 'strtoupper';
+        if (($case || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && ($value = $this->propertyProbeArguments($expr->args[0]->value)
+                ?? $this->mixedReadValue($expr->args[0]->value)) !== null) {
+            $op = match ($name) {
+                'trim' => 'Trim',
+                'strtolower' => 'Lower',
+                'strtoupper' => 'Upper',
+            };
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+            return 'typephp_transform_string<TypePhpStringTransform::' . $op . '>('
+                . $this->builtinResolver($name) . ', ' . $value . ')';
+        }
         if ($replace && ($deletion = $this->genByteDeletion($expr)) !== false) { return $deletion; }
         if (!$this->isWasiTarget() && $name === 'trim' && $this->isContextBuiltinCall($expr, 'trim', 1, 1)) {
             $inner = $expr->args[0]->value;
@@ -886,6 +926,12 @@ trait BuiltinContextOptimizer
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
             return 'typephp_strlen_dim_or(' . $this->getFuncPtr($name) . ', '
                 . strlen($value->right->value) . ', ' . $args . ')';
+        }
+        if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && ($read = $this->mixedReadValue($value)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $read . ')';
         }
         return $this->genTrimConsumer($name, $expr, $config);
     }

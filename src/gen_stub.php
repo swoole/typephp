@@ -2866,7 +2866,21 @@ class EvaluatedValue
                 // refcounted zvals in persistent property defaults, so a
                 // persistent-but-refcounted zend_string is not sufficient.
                 // Interning also makes the value safe to share under ZTS.
-                $code .= "\tzend_string *$forStringDef = zend_string_init_interned($cExpr, sizeof($cExpr) - 1, 1);\n";
+                $translator = getTranslator();
+                if (is_string($this->value)
+                    && $cExpr !== null
+                    && str_starts_with($cExpr, '"')
+                    && $translator->needsByteArrayStringLiteral($this->value)
+                ) {
+                    // A literal token above the per-token limit would fail with
+                    // MSVC C2026; a brace-initialized byte array has no such
+                    // limit and keeps the decoded bytes (including NULs).
+                    $byteArrayName = $forStringDef . '_bytes';
+                    $code .= "\t" . $translator->genByteArrayStringLiteral($byteArrayName, $this->value) . "\n";
+                    $code .= "\tzend_string *$forStringDef = zend_string_init_interned($byteArrayName, sizeof($byteArrayName) - 1, 1);\n";
+                } else {
+                    $code .= "\tzend_string *$forStringDef = zend_string_init_interned($cExpr, sizeof($cExpr) - 1, 1);\n";
+                }
                 $code .= "\tZVAL_INTERNED_STR(&$zvalName, $forStringDef);\n";
             }
         } elseif ($this->type->isArray()) {
@@ -3663,6 +3677,24 @@ class StringBuilder {
         // For attribute values that are not freed
         if ($varName === '') {
             $result[0] = "$initFn(\"$content\", sizeof(\"$content\") - 1, true);\n";
+        }
+        // A single C/C++ literal token is limited to
+        // CompilerBase::MAX_C_STRING_LITERAL_BYTES decoded bytes on MSVC.
+        // $content is already C-escaped here (names only in practice), so
+        // decode it before emitting the byte-array carrier.
+        if (strlen($content) > \TypePhp\CompilerBase::MAX_C_STRING_LITERAL_BYTES) {
+            $translator = getTranslator();
+            $rawBytes = stripcslashes($content);
+            if ($translator->needsByteArrayStringLiteral($rawBytes)) {
+                $byteArrayName = $varName === ''
+                    ? $translator->getByteArrayStringLiteralName('php_lit_bytes', $rawBytes)
+                    : $varName . '_bytes';
+                $declaration = "\t" . $translator->genByteArrayStringLiteral($byteArrayName, $rawBytes) . "\n";
+                $init = "$initFn($byteArrayName, sizeof($byteArrayName) - 1, true);\n";
+                $result[0] = $varName === ''
+                    ? $declaration . "\t" . $init
+                    : $declaration . "\tzend_string *$varName = $init";
+            }
         }
         // If not set, use the current latest version
         $allVersions = ALL_PHP_VERSION_IDS;
@@ -5488,6 +5520,13 @@ class ExposedDocComment {
     }
 
     public function getInitCode(): string {
+        $translator = getTranslator();
+        // Doc comments are arbitrary user text and can exceed the per-token
+        // literal limit (MSVC C2026); the lambda-scoped byte array expression
+        // keeps the returned value an expression.
+        if ($translator->needsByteArrayStringLiteral($this->docComment)) {
+            return $translator->genInlineByteArrayInternedStringInit($this->docComment);
+        }
         return "zend_string_init_interned(\"" . $this->escape() . "\", " . strlen($this->docComment) . ", 1);";
     }
 

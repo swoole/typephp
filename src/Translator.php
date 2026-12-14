@@ -1549,14 +1549,27 @@ CODE;
 
         $code .= "// literal strings \n";
         if ($this->literalStrings) {
-            $code .= 'static ' . Type::STR . ' ' . self::LITERAL_STRINGS . '[] = {' . PHP_EOL;
+            $literalArrayCode = 'static ' . Type::STR . ' ' . self::LITERAL_STRINGS . '[] = {' . PHP_EOL;
+            $literalByteArrayCode = '';
             foreach ($this->literalStrings as $str => $index) {
                 // PHP converts canonical integer-string array keys (for
                 // example "0" and "-1") to int. literalStrings only accepts
                 // strings, so restore the original key type at this boundary.
-                $code .= Type::STR . '{ZEND_STRL("' . $this->escapeString((string) $str) . '"), true}, // [' . $index . ']' . PHP_EOL;
+                $value = (string) $str;
+                // A single C/C++ literal token cannot carry more than
+                // MAX_C_STRING_LITERAL_BYTES decoded bytes on MSVC, so large
+                // values move to a brace-initialized byte array declared
+                // immediately before the table.
+                if ($this->needsByteArrayStringLiteral($value)) {
+                    $byteArrayName = self::LITERAL_STRINGS . '_bytes_' . $index;
+                    $literalByteArrayCode .= $this->genByteArrayStringLiteral($byteArrayName, $value) . PHP_EOL;
+                    $literalArrayCode .= Type::STR . '{ZEND_STRL(' . $byteArrayName . '), true}, // [' . $index . ']' . PHP_EOL;
+                    continue;
+                }
+                $literalArrayCode .= Type::STR . '{ZEND_STRL("' . $this->escapeString($value) . '"), true}, // [' . $index . ']' . PHP_EOL;
             }
-            $code .= '};' . PHP_EOL . PHP_EOL;
+            $literalArrayCode .= '};' . PHP_EOL . PHP_EOL;
+            $code .= $literalByteArrayCode . $literalArrayCode;
             $code .= 'ZEND_ATTRIBUTE_CONST ' . Type::STR . ' &'
                 . self::LITERAL_STRING_GETTER . '(uint32_t index) noexcept {' . PHP_EOL;
             $code .= $this->getIndent() . 'return ' . self::LITERAL_STRINGS . '[index];' . PHP_EOL;

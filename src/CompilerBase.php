@@ -2060,6 +2060,61 @@ abstract class CompilerBase implements PropertyAccessContext
     }
 
     /**
+     * Maximum number of decoded bytes accepted in one C/C++ string-literal
+     * token by the supported toolchains. MSVC 19.50 (VS 18) rejects a
+     * 16,384-byte literal with C2026 ("string too big, trailing characters
+     * truncated") and accepts 16,383; the bound applies to the decoded bytes
+     * and is independent of /utf-8, physical line length and adjacent
+     * concatenation (an escaped 65,532-character token that decodes to 16,383
+     * bytes compiles). GCC/Clang accept far more, but the byte-array carrier is
+     * portable, so one shared bound keeps every generated translation unit
+     * buildable with every supported compiler.
+     */
+    public const MAX_C_STRING_LITERAL_BYTES = 16383;
+
+    /** True when a string must be emitted as a byte array instead of a literal token. */
+    public function needsByteArrayStringLiteral(string $bytes): bool
+    {
+        return strlen($bytes) > self::MAX_C_STRING_LITERAL_BYTES;
+    }
+
+    /** Deterministic, content-derived name for an emitted byte-array string. */
+    public function getByteArrayStringLiteralName(string $prefix, string $bytes): string
+    {
+        return $prefix . '_' . substr(sha1($bytes), 0, 16);
+    }
+
+    /**
+     * `static const char NAME[] = {...};` for a byte-array string carrier.
+     *
+     * The trailing NUL keeps `sizeof(NAME) - 1` equal to the byte length, so
+     * `ZEND_STRL(NAME)` and `sizeof(NAME) - 1` behave exactly like the
+     * replaced literal. No per-token length limit applies to initializer lists.
+     */
+    public function genByteArrayStringLiteral(string $name, string $bytes): string
+    {
+        return 'static const char ' . $name . '[] = {' . $this->packData($bytes) . '};';
+    }
+
+    /**
+     * Self-contained `php::Str` expression for contexts that cannot hoist a
+     * declaration (default values, initializer expressions). The lambda keeps
+     * the byte array scoped next to its only use.
+     */
+    public function genInlineByteArrayStringLiteral(string $bytes): string
+    {
+        return Type::STR . '{[](){static const char v[] = {' . $this->packData($bytes)
+            . '}; return ' . Type::STR . '{ZEND_STRL(v)};}()}';
+    }
+
+    /** Expression form of an interned zend_string initialized from a byte array. */
+    public function genInlineByteArrayInternedStringInit(string $bytes): string
+    {
+        return '[](){static const char v[] = {' . $this->packData($bytes)
+            . '}; return zend_string_init_interned(v, sizeof(v) - 1, 1);}()';
+    }
+
+    /**
      * Generates a PHP string value without adding it to the literal-string table.
      *
      * A C++ string literal may contain an embedded NUL, but passing it as a
@@ -2069,6 +2124,9 @@ abstract class CompilerBase implements PropertyAccessContext
     {
         if ($string === '') {
             return 'php::empty_string';
+        }
+        if ($this->needsByteArrayStringLiteral($string)) {
+            return $this->genInlineByteArrayStringLiteral($string);
         }
         return Type::STR . '{ZEND_STRL(' . $this->genCharPtr($string, true) . ')}';
     }

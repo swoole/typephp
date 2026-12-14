@@ -217,9 +217,16 @@ trait ArrayExpressionTrait
     protected function parseArray(Expr\Array_ $node): string
     {
         $node->setAttribute('aotLiteralArrayCache', false);
+        $bindings = [];
         if (!$this->loweringLiteralArrayTemplate && !$this->bigintTypes && !$this->decimalTypes
-            && $node->items !== [] && $this->isCacheableArrayLiteral($node)) {
-            $id = $this->getStableIdRegistry()->allocate('literal-array', $this->printer->prettyPrintExpr($node));
+            && $node->items !== [] && $this->isCacheableArrayLiteral($node, $bindings)) {
+            // The same source (e.g. [self::MODE]) can bind differently in
+            // each trait consumer. Keep existing IDs for plain literals.
+            $key = $this->printer->prettyPrintExpr($node);
+            if ($bindings !== []) {
+                $key .= "\0" . serialize($bindings);
+            }
+            $id = $this->getStableIdRegistry()->allocate('literal-array', $key);
             $this->loweringLiteralArrayTemplate = true;
             try {
                 $initializer = $this->withFunctionContext(new \TypePhp\Context\FunctionContext(), function () use ($node): string {
@@ -245,8 +252,45 @@ trait ArrayExpressionTrait
         return $this->parseUncachedArray($node);
     }
 
-    private function isCacheableArrayLiteral(NodeAbstract $node): bool
+    /** @param list<string> $bindings Resolved constants in evaluation order. */
+    private function isCacheableArrayLiteral(Expr\Array_ $array, array &$bindings): bool
     {
+        foreach ($array->items as $item) {
+            if ($item === null || $item->unpack || $item->byRef
+                || ($item->key !== null && !$this->isCacheableArrayOperand($item->key, true, $bindings))
+                || !$this->isCacheableArrayOperand($item->value, false, $bindings)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** @param list<string> $bindings */
+    private function isCacheableArrayOperand(NodeAbstract $node, bool $key, array &$bindings): bool
+    {
+        if ($node instanceof Expr\Array_) {
+            return !$key && $this->isCacheableArrayLiteral($node, $bindings);
+        }
+        if ($node instanceof Expr\ClassConstFetch) {
+            if (!$node->name instanceof Node\Identifier || !$this->isHoistSafeClassConstFetch($node)) {
+                return false;
+            }
+            if ($node->name->toString() === 'class') {
+                $bindings[] = $this->parseClassConstFetch($node);
+                return true;
+            }
+            // Only accept a resolved scalar declaration. A hoistable symbol
+            // may also denote an array initialized later during the request.
+            $constant = $node->getAttribute('nativeConst');
+            if ($constant === null) {
+                return false;
+            }
+            $bindings[] = $constant->value;
+            $node = $constant->valueExpr;
+        }
+        if ($key) {
+            return $node instanceof Node\Scalar\Int_ || $node instanceof Node\Scalar\String_;
+        }
         if ($node instanceof Node\Scalar\Int_ || $node instanceof Node\Scalar\Float_
             || $node instanceof Node\Scalar\String_) {
             return in_array($this->detectTypeOfExpr($node), [Type::INT, Type::FLOAT, Type::STR], true);
@@ -258,18 +302,7 @@ trait ArrayExpressionTrait
             return ($node->expr instanceof Node\Scalar\Int_ || $node->expr instanceof Node\Scalar\Float_)
                 && in_array($this->detectTypeOfExpr($node->expr), [Type::INT, Type::FLOAT], true);
         }
-        if (!$node instanceof Expr\Array_) {
-            return false;
-        }
-        foreach ($node->items as $item) {
-            if ($item === null || $item->unpack || $item->byRef
-                || ($item->key !== null && !($item->key instanceof Node\Scalar\Int_
-                    || $item->key instanceof Node\Scalar\String_))
-                || !$this->isCacheableArrayLiteral($item->value)) {
-                return false;
-            }
-        }
-        return true;
+        return false;
     }
 
     private function predictedArrayCapacity(Expr\Array_ $node): ?string
@@ -623,6 +656,9 @@ trait ArrayExpressionTrait
                 return null;
             }
             if ($item->key !== null) {
+                if (!$item->key instanceof Node\Scalar\Int_ && !$item->key instanceof Node\Scalar\String_) {
+                    return null;
+                }
                 $entries[$item->key->value] = $item->value;
             } elseif (array_key_exists(PHP_INT_MAX, $entries)) {
                 return null;

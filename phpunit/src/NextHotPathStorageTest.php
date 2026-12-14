@@ -40,6 +40,17 @@ final class NextHotPathStorageTest extends BaseTest
         self::assertStringContainsString('delete php_request_cache;', $extension);
     }
 
+    public function testOnlyStaticallyBoundClassConstantsShareArrayTemplates(): void
+    {
+        [$code] = $this->generate();
+        $layout = $this->body($code, 'layoutliteral');
+        self::assertSame(1, substr_count($layout, 'get_literal_array('));
+        self::assertStringContainsString('return php::Array(*slot)', $layout);
+        foreach (['layoutdefaults__late', 'dynamicclassliteral', 'dynamicnameliteral'] as $function) {
+            self::assertStringNotContainsString('get_literal_array(', $this->body($code, $function));
+        }
+    }
+
     public function testConstantPrefixesRemoveLocalsAndIntermediateArrayViews(): void
     {
         [$code] = $this->generate();

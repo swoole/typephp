@@ -46,6 +46,19 @@ final class BuiltinContextOptimizationTest extends BaseTest
         self::assertSame(2, substr_count($this->body($code, 'contextOverflowLevels'), 'php::fn::dirname('));
     }
 
+    public function testOnlyStrictSearchMissChecksUseMembership(): void
+    {
+        $code = $this->generate();
+        foreach (['contextFound', 'contextMissing', 'contextMethod', 'contextimports__found'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertSame(1, substr_count($body, 'php::fn::in_array('), $name);
+            self::assertStringNotContainsString('php::fn::array_search(', $body);
+        }
+        foreach (['contextLoose', 'contextZero', 'contextInvalid', 'contextshadow__found'] as $name) {
+            self::assertStringNotContainsString('php::fn::in_array(', $this->body($code, $name), $name);
+        }
+    }
+
     public function testCountsDoNotConstructUnusedKeyArrays(): void
     {
         $code = $this->generate();

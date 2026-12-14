@@ -17,13 +17,32 @@ use TypePhp\Type;
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
 trait BuiltinContextOptimizer
 {
-    /** Consume a strict predicate without creating a position/substr result. */
+    /** Consume a strict predicate without materializing the intermediate result. */
     protected function genBuiltinPredicateComparison(Expr\BinaryOp $expr): string|false
     {
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)) {
             return false;
         }
         foreach ([[$expr->left, $expr->right], [$expr->right, $expr->left]] as [$call, $literal]) {
+            if ($this->nativeBoolLiteral($literal) === 'false'
+                && $this->context->getMaterializedExpression($call) === null
+            ) {
+                $search = $call;
+                if ($call instanceof Expr\MethodCall && $call->name instanceof Node\Identifier
+                    && $this->canonicalUniversalMethodName($call->name->toString()) === 'search'
+                ) {
+                    $search = $this->normalizeBuiltinSyntax($call);
+                }
+                if ($search instanceof Expr\FuncCall && $this->isContextBuiltinCall($search, 'array_search', 2, 3)
+                    && $this->hasOptimizerSafeReflectedArguments('array_search', $search, [])
+                    && $this->isInternalFunction('in_array') && !$this->findNativeFunction('\\in_array')
+                ) {
+                    // Even 0 and "" are successful keys. The caller negates this test for !==.
+                    $contains = new Expr\FuncCall(new Node\Name\FullyQualified('in_array'), $search->args);
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                    return $this->parseExpr(new Expr\BooleanNot($contains));
+                }
+            }
             if (!$call instanceof Expr\FuncCall) { continue; }
             $zero = $literal instanceof Node\Scalar\Int_ && $literal->value === 0;
             if (($zero || $this->nativeBoolLiteral($literal) === 'false')

@@ -28,4 +28,19 @@ final class DynamicArithmeticResultTest extends \BaseTest
         }
         self::assertMatchesRegularExpression('/php::Var (tmp_var_\d+);.*?\1 = \(\(php::detail::ValueCapture\{\{php::Var\(tmp_var_\d+\)\}\}\.get\(\)\) \/ \(php::detail::ValueCapture\{\{php::Var\(divisor\)\}\}\.get\(\)\)\)/s', $dynamic);
     }
+
+    public function testArithmeticReturnsOnlyMaterializeTheCheckedPropertyRead(): void
+    {
+        global $translator;
+        $this->compile('dynamic-arithmetic-result.php');
+        $file = TYPEPHP_ROOT_PATH . '/phpunit/code/dynamic-arithmetic-result.php';
+        $code = file_get_contents($translator->getCppFile($file));
+        self::assertSame(1, preg_match('/php::Var php_arithmeticresult__total\(.*?\) \{(.*?)\n\}/s', $code, $body));
+        self::assertSame(1, substr_count($body[1], 'typephp_read_integer_property('));
+        self::assertStringNotContainsString('attrInt(', $body[1]);
+        self::assertStringNotContainsString('php::Var tmp_var_', $body[1]);
+        self::assertStringContainsString('php_arithmeticresult__ratio(this_, php::copyValue(php::getCallArgView(0)),'
+            . 'php::copyValue(php::getCallArgView(1)))', $code);
+        self::assertStringContainsString('php_arithmeticresult__optional(this_, php::takeValue(arg_x))', $code);
+    }
 }

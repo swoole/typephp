@@ -3413,6 +3413,10 @@ abstract class CompilerBase implements PropertyAccessContext
                 && $this->compositeTypeRelation($v->expr, $this->functionDef->returnTypeCheck) === self::COMPOSITE_TYPE_MATCH)) {
             [$code, $tmpVar] = $this->genUnionCheckedReturnAssignment($exprCode);
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $tmpVar . ';');
+        } elseif ($returnType === Type::VAR && $this->isArithmeticValue($v->expr)
+            && $this->context->statements->afterCount() === 0) {
+            // Let the owning arithmetic result initialize the return slot directly.
+            $code = 'return ' . $exprCode . ';';
         } elseif ($returnType === Type::OBJECT
             && ($v->expr instanceof Expr\New_ || $v->expr instanceof Expr\Closure || $v->expr instanceof Expr\ArrowFunction)
             && $this->context->statements->afterCount() === 0) {
@@ -4171,15 +4175,16 @@ abstract class CompilerBase implements PropertyAccessContext
                     if ($classDef !== null && $classDef->hasProperty($propName)) {
                         return $classDef->getProperty($propName)->type;
                     }
-                    // Native property var type
-                    if ($this->isVarExpr($expr->var)) {
-                        $this->parsePropertyFetch($expr);
-                        $propVar = $this->getNativePropertyVar($expr);
-                        if ($propVar !== null) {
-                            $info = $this->getObjectPropInfoByVar($propVar);
-                            if ($info !== null) {
-                                return $info['type'];
-                            }
+                    // Type inference must not lower a property read. Doing so can
+                    // hoist an unused attrInt() before the actual checked read.
+                    if ($classDef !== null && $this->isVarExpr($expr->var) && $expr->var->name === 'this'
+                        && $classDef->trait === null && $classDef->extends !== '') {
+                        $property = $this->findReadablePropertyDefinition($expr);
+                        if ($property !== null && !$property->nullable && !$property->virtual
+                            && $property->getter === null && in_array($property->type, [Type::INT, Type::FLOAT], true)
+                            && $this->usesNativeScalarStorage($property->type)
+                            && $this->canHoistObjectProp('this_', $propName, $property)) {
+                            return $property->type;
                         }
                     }
                 }

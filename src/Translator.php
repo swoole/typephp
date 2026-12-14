@@ -6744,6 +6744,20 @@ CODE;
         return $code;
     }
 
+    private function canCopyFrameArgumentsDirectly(FunctionDef $function): bool
+    {
+        // Argument expressions may be evaluated in any order in C++. Only
+        // plain by-value reads can cross each other without observable effects.
+        foreach ($function->argInfoList as $arg) {
+            if ($arg->type !== Type::VAR || (!$arg->undeclared && !$arg->explicitMixed)
+                || $arg->byRef || $arg->variadic || $arg->hasDefaultValue()
+                || $arg->typeCheck || $arg->stdContainer !== null) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected function genWrapperFunctionArgs(
         string $fn,
         FunctionDef $functionDef,
@@ -6771,7 +6785,12 @@ CODE;
 
         $callParams = '';
         $refWrapVars = [];
+        $copyDirectly = $this->canCopyFrameArgumentsDirectly($functionDef);
         foreach ($functionDef->argInfoList as $k => $argInfo) {
+            if ($copyDirectly) {
+                $callParams .= 'php::copyValue(php::getCallArgView(' . $k . ')),';
+                continue;
+            }
             $var = 'arg_' . $argInfo->name;
             if ($argInfo->variadic) {
                 $cppCode .= $this->getIndent() . Type::ARRAY . ' ' . $var . ';' . PHP_EOL;

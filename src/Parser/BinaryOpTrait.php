@@ -28,7 +28,7 @@ trait BinaryOpTrait
         $this->demoteAutoDecimalLiteralAgainstFloat($left, $right);
 
         // Preserve string operands; their conversion belongs to Zend at runtime.
-        $leftExpr  = $this->parseOrderedBinaryOperand($left);
+        $leftExpr  = $this->parseOrderedBinaryOperand($left, $right);
         $rightExpr = $this->parseOrderedBinaryOperand($right);
 
         $this->checkVarMustExist($left, $leftExpr);
@@ -810,12 +810,22 @@ trait BinaryOpTrait
         return false;
     }
 
-    protected function parseOrderedBinaryOperand(NodeAbstract $expr): string
+    /** These operators produce independent values, never writable item/property views. */
+    protected function isArithmeticValue(NodeAbstract $expr): bool
+    {
+        return $expr instanceof BinaryOp\Plus || $expr instanceof BinaryOp\Minus
+            || $expr instanceof BinaryOp\Mul || $expr instanceof BinaryOp\Div;
+    }
+
+    protected function parseOrderedBinaryOperand(NodeAbstract $expr, ?NodeAbstract $next = null): string
     {
         if (($bool = $this->nativeBoolLiteral($expr)) !== null) {
             return $bool;
         }
-        return $this->parseOrderedOperand($expr, true);
+        // A trailing integer literal cannot observe or change the left result.
+        $inline = $next instanceof Node\Scalar\Int_ && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isArithmeticValue($expr);
+        return $this->parseOrderedOperand($expr, true, inlineValue: $inline);
     }
 
     protected function parseOrderedOperand(
@@ -823,6 +833,7 @@ trait BinaryOpTrait
         bool $numeric,
         bool $forceMaterialize = false,
         bool $preserveReference = false,
+        bool $inlineValue = false,
     ): string
     {
         $this->assertExprCanBeUsedAsValue($expr, 'operand');
@@ -850,6 +861,10 @@ trait BinaryOpTrait
             $tmpVar = $this->addObjectTmpVar($nativeClass);
         } else {
             $type = $preserveReference ? Type::VAR : $this->getOrderedOperandTmpType($expr, (string) $value);
+            // Keep the inner reads ordered and never delay a pending cleanup.
+            if ($inlineValue && $type === Type::VAR && $afterStmts === []) {
+                return $value;
+            }
             $tmpVar = $type === Type::ARRAY ? $this->addArrayValueTmpVar() : $this->addTmpVar($type);
         }
         if ($this->usesNativeScalarStorage($type)) {

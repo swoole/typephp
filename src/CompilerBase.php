@@ -1875,9 +1875,24 @@ abstract class CompilerBase implements PropertyAccessContext
         return 'get_property_cache(PropertyCacheId{' . $id . '})';
     }
 
+    /** Bound stack use even for generated functions with many call sites. */
+    private function localLoopCallCache(string $type): ?string
+    {
+        if (!$this->context->inContinuableLoop || count($this->context->localCallCaches) >= 4) {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $this->context->localCallCaches[$slot] = $type;
+        return $slot;
+    }
+
     protected function getMethodCallCache(): string
     {
         $this->assertCompilerPhase(self::PHASE_CONVERT, 'method call cache ID allocation');
+        $local = $this->localLoopCallCache('php::MethodCallCacheSlot');
+        if ($local !== null) {
+            return $local;
+        }
         $id = $this->getStableCallSiteId('method-call');
         $this->methodCallCacheIndex = max($this->methodCallCacheIndex, $id + 1);
         return 'get_method_call_cache(MethodCallCacheId{' . $id . '})';
@@ -1886,6 +1901,10 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function getFunctionCallCache(): string
     {
         $this->assertCompilerPhase(self::PHASE_CONVERT, 'function call cache ID allocation');
+        $local = $this->localLoopCallCache('php::FunctionCallCacheSlot');
+        if ($local !== null) {
+            return $local;
+        }
         $id = $this->getStableCallSiteId('function-call');
         $this->functionCallCacheIndex = max($this->functionCallCacheIndex, $id + 1);
         return 'get_function_call_cache(FunctionCallCacheId{' . $id . '})';
@@ -6358,6 +6377,9 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if ($this->context->hasMultiLevelContinue) {
             $code .= $this->getIndent() . 'int _cnt_flag = 0;' . PHP_EOL;
+        }
+        foreach ($this->context->localCallCaches as $slot => $type) {
+            $code .= $this->getIndent() . $type . ' ' . $slot . '{};' . PHP_EOL;
         }
         $callableScopeVar = $this->context->getCallableScopeVariable();
         if ($callableScopeVar !== null) {

@@ -12,13 +12,17 @@ final class MethodDispatchProofTest extends BaseTest
             foreach (['mid__current', 'rootparameter', 'midparameter', 'returnedbound', 'replacedlocal'] as $method) {
                 $body = $this->body($code, $method);
                 self::assertStringContainsString('typephp_call_method_', $body, "$mode: $method");
-                self::assertStringNotContainsString('php_dispatchproof__root__value(', $body, "$mode: $method");
+                if (in_array($method, ['rootparameter', 'replacedlocal'], true)) {
+                    self::assertGuardedMethodCall($body, 'php_dispatchproof__root__value');
+                } else {
+                    self::assertStringNotContainsString('php_dispatchproof__root__value(', $body, "$mode: $method");
+                }
             }
             foreach (['branch__current', 'leafparameter', 'branchparameter', 'finalparameter', 'exactlocal', 'exacttemporary'] as $method) {
                 $body = $this->body($code, $method);
                 self::assertStringContainsString('php_dispatchproof__root__value(', $body, "$mode: $method");
                 self::assertStringNotContainsString('typephp_call_method_', $body, "$mode: $method");
-                self::assertStringNotContainsString('.ce() ==', $body, "$mode: $method");
+                self::assertStringNotContainsString('php::matchMethodReceiver(', $body, "$mode: $method");
             }
             self::assertStringContainsString('php_dispatchproof__root__fixed(', $this->body($code, 'finalmethod'));
             self::assertStringContainsString('php_dispatchproof__root__hidden(', $this->body($code, 'root__lexical'));

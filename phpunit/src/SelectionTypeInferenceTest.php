@@ -63,11 +63,9 @@ final class SelectionTypeInferenceTest extends BaseTest
     public function testPolymorphismAndUnsafeNormalHopKeepRuntimeDispatch(): void
     {
         $body = $this->body('selectionpolymorphic');
-        self::assertStringContainsString('typephp_call_method_cached(', $body);
-        self::assertStringNotContainsString('php_selectiontypebase__count(', $body);
+        self::assertGuardedMethodCall($body, 'php_selectiontypebase__count');
         $body = $this->body('selectionnormalhop');
-        self::assertStringContainsString('typephp_call_method_cached(', $body);
-        self::assertStringNotContainsString('php_selectiontypevalue__constantvalue(', $body);
+        self::assertGuardedMethodCall($body, 'php_selectiontypevalue__constantvalue');
     }
 
     public function testNullsafeDirectCallRetainsReferenceArguments(): void

@@ -125,6 +125,8 @@ class FunctionContext
     private array $ceWrappers = [];
     /** @var array<string, string> Process-stable class name => function-local zend_class_entry* variable. */
     private array $classEntryPtrs = [];
+    /** @var array<string, string> Per-invocation cache variables for calls inside loops. */
+    public array $localCallCaches = [];
     /** Reusable php::CallableScope local, created only when this function performs scoped calls. */
     private ?string $callableScopeVar = null;
     /** This function reads the late-static-bound class entry. */
@@ -213,6 +215,7 @@ class FunctionContext
         $this->staticPropRefs = [];
         $this->ceWrappers = [];
         $this->classEntryPtrs = [];
+        $this->localCallCaches = [];
         $this->callableScopeVar = null;
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
@@ -885,6 +888,7 @@ class FunctionContext
         $this->hoistedProps = [];
         $this->staticPropRefs = [];
         $this->classEntryPtrs = [];
+        $this->localCallCaches = [];
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
         $this->scopeLayouts = [];

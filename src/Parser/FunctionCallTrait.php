@@ -548,6 +548,9 @@ trait FunctionCallTrait
         }
         try {
             if ($name === '' && $runtimeCallScope === null) {
+                if ($this->isVarExpr($expr->name) && $this->callArgumentsMayRebindTarget($expr->args)) {
+                    $fn = $this->snapshotCallOperand($fn);
+                }
                 return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ', '
                     . $this->parseCallArgs($expr->args) . ')';
             }

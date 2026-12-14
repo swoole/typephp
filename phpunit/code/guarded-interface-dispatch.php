@@ -47,3 +47,25 @@ final class GuardedOptionalImpl implements GuardedOptionalCounter
 }
 
 function guardedDefaultCall(GuardedOptionalCounter $counter): int { return $counter->countUp(); }
+
+function guardedExplicitCall(GuardedOptionalCounter $counter, mixed $step): int
+{
+    return $counter->countUp($step);
+}
+
+function guardedNamedCall(GuardedOptionalCounter $counter): int
+{
+    return $counter->countUp(step: 3);
+}
+
+function guardedLoopCalls(object $obj, string $name, callable $callback, int $n): int
+{
+    for ($i = 0; $i < $n; ++$i) {
+        $obj->$name($i);
+        $callback($i);
+        $obj->$name($i);
+        $callback($i);
+        $obj->$name($i);
+    }
+    return $n;
+}

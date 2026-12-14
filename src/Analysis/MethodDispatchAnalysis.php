@@ -20,15 +20,28 @@ final class MethodDispatchAnalysis
     private array $resolvedMethods = [];
     /** @var array<string, MethodDef|null> */
     private array $uniqueMethods = [];
+    /** @var array<string, list<ClassDef>> */
+    private array $declaringClasses = [];
 
     public function __construct(SymbolRepository $symbols)
     {
         foreach ($symbols->classes() as $class) {
             $this->classes[self::classKey($class->getNamespacedName(false))] = $class;
+            if ($class->trait === null && !$class->enum && !$class->nativeObject && !$class->isAbstract()) {
+                foreach ($class->methods as $method) {
+                    $this->declaringClasses[strtolower($method->name)][] = $class;
+                }
+            }
             if ($class->extends !== '') {
                 $this->children[self::classKey($class->extends)][] = self::classKey($class->getNamespacedName(false));
             }
         }
+    }
+
+    /** @return list<ClassDef> Concrete classes declaring this method. */
+    public function declaringClasses(string $method): array
+    {
+        return $this->declaringClasses[strtolower($method)] ?? [];
     }
 
     /** Resolve the effective declaration, including inherited and abstract methods. */

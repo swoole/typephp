@@ -25,6 +25,17 @@ require __DIR__ . '/../src/gen_stub.php';
 
 class BaseTest extends TestCase
 {
+    protected static function assertGuardedMethodCall(string $body, string $symbol): void
+    {
+        self::assertStringContainsString('typephp_call_method_cached(', $body);
+        self::assertSame(1, substr_count($body, $symbol . '('));
+        self::assertMatchesRegularExpression(
+            '/if \(auto (\w+) = php::matchMethodReceiver\(\w+, \w+\); \1\.isObject\(\)[^{}]*\) \{[^{}]*'
+                . preg_quote($symbol, '/') . '\(/',
+            $body,
+        );
+    }
+
     protected function compile(string $file): void
     {
         global $translator;

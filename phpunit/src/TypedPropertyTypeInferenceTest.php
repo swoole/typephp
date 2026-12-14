@@ -31,9 +31,8 @@ final class TypedPropertyTypeInferenceTest extends BaseTest
     public function testPolymorphicPropertyStillUsesRuntimeDispatch(): void
     {
         $body = $this->functionBody($this->compileFixture(), 'holder__virtual');
-        self::assertStringContainsString('typephp_call_method_cached(', $body);
-        self::assertStringNotContainsString('php_propertyinference__basestyle__sum(', $body);
-        self::assertStringNotContainsString('php_propertyinference__childstyle__sum(', $body);
+        self::assertGuardedMethodCall($body, 'php_propertyinference__basestyle__sum');
+        self::assertGuardedMethodCall($body, 'php_propertyinference__childstyle__sum');
     }
 
     public function testLocalReceiverPreservesReferenceArguments(): void
@@ -47,8 +46,8 @@ final class TypedPropertyTypeInferenceTest extends BaseTest
     {
         $code = $this->compileFixture();
         $body = $this->functionBody($code, 'magicproperty');
-        self::assertStringContainsString('typephp_call_method_cached(', $body);
-        self::assertStringNotContainsString('php_propertyinference__style__sum(', $body);
+        self::assertStringContainsString('php::Var style;', $body);
+        self::assertGuardedMethodCall($body, 'php_propertyinference__style__sum');
         $body = $this->functionBody($code, 'magicnumber');
         self::assertStringContainsString('php::Var value;', $body);
         self::assertStringNotContainsString('php::Object value;', $body);

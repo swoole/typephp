@@ -37,7 +37,7 @@ final class PythonModuleTest extends TestCase
         $cpp = file_get_contents($compiler->convertFile($source));
 
         self::assertStringContainsString(
-            'typephp_call_method_cached(object, method, php::MethodCallCacheSlot::uncached(), php::VarList{1L})',
+            'typephp_call_method_cached(object, method, get_method_call_cache(MethodCallCacheId{0}), php::VarList{1L})',
             $cpp,
         );
         self::assertStringNotContainsString('php::python::callMember(', $cpp);

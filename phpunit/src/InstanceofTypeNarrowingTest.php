@@ -12,8 +12,7 @@ final class InstanceofTypeNarrowingTest extends BaseTest
         }
         self::assertStringContainsString('php_narrowingother__value(value)', $this->body($code, 'narrowingunion'));
         self::assertStringContainsString('php_narrowingbase__fixed(', $this->body($code, 'narrowingfixed'));
-        self::assertStringNotContainsString('php_narrowingbase__value(', $this->body($code, 'narrowingbase'));
-        self::assertStringContainsString('typephp_call_method_cached(', $this->body($code, 'narrowingbase'));
+        self::assertGuardedMethodCall($this->body($code, 'narrowingbase'), 'php_narrowingbase__value');
     }
 
     public function testBranchFactsDoNotEscapeOrSurviveUnknownReplacements(): void

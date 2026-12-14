@@ -553,6 +553,33 @@ trait CallArgumentGenerator
         return $variadicParam !== null && $variadicParam->isPassedByReference();
     }
 
+    /** @param list<Node\Arg|Node\VariadicPlaceholder> $args */
+    protected function callArgumentsMayRebindTarget(array $args): bool
+    {
+        foreach ($args as $arg) {
+            if (!$arg instanceof Node\Arg || $arg->unpack) {
+                return true;
+            }
+            // Even a cast or interpolation can re-enter PHP via __toString().
+            $value = $arg->value;
+            if (!($value instanceof Expr\Variable && is_string($value->name))
+                && !$value instanceof Node\Scalar\Int_
+                && !$value instanceof Node\Scalar\Float_
+                && !$value instanceof Node\Scalar\String_
+                && !($value instanceof Expr\ConstFetch && $this->isHoistSafeConstFetch($value))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    protected function snapshotCallOperand(string $value): string
+    {
+        $snapshot = $this->addTmpVar(Type::VAR);
+        $this->materializeStatementTemporary($snapshot, 'php::copyValue(' . $value . ')');
+        return $snapshot;
+    }
+
     protected function parseCallArgs(
         array $args,
         string $funcName = '',

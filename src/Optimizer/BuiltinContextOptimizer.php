@@ -869,6 +869,12 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\PropertyFetch && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && ($args = $this->propertyProbeArguments($value)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_property_strlen(' . $this->getFuncPtr($name) . ', ' . $args . ')';
+        }
         if ($value instanceof Expr\BinaryOp\Coalesce
             && $value->right instanceof Node\Scalar\String_
             && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)

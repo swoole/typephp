@@ -988,6 +988,30 @@ trait BinaryOpTrait
         }
     }
 
+    private function isDimArithmetic(Expr $expr): bool
+    {
+        return ($expr instanceof Expr\BinaryOp\Plus || $expr instanceof Expr\BinaryOp\Minus)
+            && $expr->left instanceof Expr\BinaryOp\Coalesce
+            && $expr->left->left instanceof Expr\ArrayDimFetch
+            && $expr->left->right instanceof Node\Scalar\Int_ && $expr->right instanceof Node\Scalar\Int_;
+    }
+
+    private function parseDimArithmetic(Expr\BinaryOp $expr): ?string
+    {
+        $left = $expr->left;
+        if (!$this->isDimArithmetic($expr) || !$this->usesNativeScalarStorage(Type::INT)
+            || $this->context->getMaterializedExpression($left) !== null
+            || $this->detectTypeOfExpr($left->right) !== Type::INT
+            || $this->detectTypeOfExpr($expr->right) !== Type::INT
+            || $this->getCoalesceResultType($left) !== Type::VAR
+            || ($args = $this->getArrayProbeArguments($left->left)) === null) {
+            return null;
+        }
+        $subtract = $expr instanceof Expr\BinaryOp\Minus ? 'true' : 'false';
+        return 'typephp_dim_arithmetic<' . $subtract . '>(' . $this->parseIdentifier($left->right)
+            . ', ' . $this->parseIdentifier($expr->right) . ', ' . $args . ')';
+    }
+
     protected function parseBinaryOpPlus(Expr\BinaryOp\Plus $expr): string
     {
         $python = $this->parsePythonBinaryOperator($expr);
@@ -995,7 +1019,8 @@ trait BinaryOpTrait
             return $python;
         }
 
-        return $this->tryParseFinalIntPropertyAddChain($expr)
+        return $this->parseDimArithmetic($expr)
+            ?? $this->tryParseFinalIntPropertyAddChain($expr)
             ?? $this->parseBinaryOp($expr->left, $expr->right, '+');
     }
 
@@ -1837,6 +1862,7 @@ trait BinaryOpTrait
     protected function parseBinaryOpMinus(Expr\BinaryOp\Minus $expr): string
     {
         return $this->parsePythonBinaryOperator($expr)
+            ?? $this->parseDimArithmetic($expr)
             ?? $this->parseBinaryOp($expr->left, $expr->right, '-');
     }
 

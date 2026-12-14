@@ -17,6 +17,7 @@ final class StringConcatAssignTest extends \BaseTest
         $code = file_get_contents($generated);
 
         self::assertIsString($code);
+        self::assertStringContainsString('php::tryAppendParts(value,', $code);
         self::assertGreaterThanOrEqual(3, substr_count($code, 'value.append('));
         self::assertStringContainsString('value.append(php::concat(', $code);
         self::assertStringNotContainsString('value = php::concat({value,', $code);

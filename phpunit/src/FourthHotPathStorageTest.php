@@ -99,9 +99,8 @@ final class FourthHotPathStorageTest extends BaseTest
         self::assertStringContainsString('typephp_int_dim_or(', $this->body($code, 'mixedInteger'));
         self::assertStringContainsString('typephp_strlen_dim_or(', $this->body($code, 'mixedLength'));
         self::assertStringContainsString('typephp_read_dim(values, ', $this->body($code, 'mixedEquals'));
-        foreach (['mixedKeyCoalesce', 'computedPresence'] as $name) {
-            self::assertStringContainsString('php::exists(', $this->body($code, $name));
-        }
+        self::assertStringContainsString('typephp_fetch_dim(', $this->body($code, 'mixedKeyCoalesce'));
+        self::assertStringContainsString('php::exists(', $this->body($code, 'computedPresence'));
     }
 
     public function testWidenedIntegerKeysAndValuesRetainGenericPaths(): void

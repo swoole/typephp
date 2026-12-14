@@ -2120,6 +2120,16 @@ abstract class CompilerBase implements PropertyAccessContext
         return $name;
     }
 
+    protected function isPlainMixedLocal(Expr $expr, string $name): bool
+    {
+        return $expr instanceof Expr\Variable && is_string($expr->name)
+            && !$this->isSuperGlobal($expr->name) && $this->hasLocalVar($name)
+            && !$this->hasScopeGlobalVar($name) && !$this->hasStaticVar($name)
+            && !$this->isNativeObjectVar($name) && !$this->isStdContainer($name)
+            && $this->getRawVarType($name) === Type::VAR
+            && $this->context->getMaterializedExpression($expr) === null;
+    }
+
     protected function parseVariable(Variable $expr): string
     {
         if (!is_string($expr->name)) {
@@ -2404,6 +2414,9 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function genConditionWithCapturedStmts(NodeAbstract $cond, string $openPrefix): string
     {
         $this->assertExprCanBeUsedAsCondition($cond);
+        if (($args = $this->propertyProbeArguments($cond)) !== null) {
+            return $this->getIndent() . $openPrefix . '(typephp_property_bool(' . $args . ')) {' . PHP_EOL;
+        }
         [$condExpr, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($cond);
         $code = '';
         $code .= $this->formatCapturedStmtLines($beforeStmts);
@@ -5439,6 +5452,12 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if ($op === self::OP_EMPTY && !$getValue && ($args = $this->getArrayProbeArguments($node)) !== null) {
             return 'typephp_empty_dim(' . $args . ')';
+        }
+        if (!$getValue && ($op === self::OP_ISSET || $op === self::OP_EMPTY)
+            && ($args = $this->propertyProbeArguments($node)) !== null) {
+            return $op === self::OP_EMPTY
+                ? '!typephp_has_property(' . $args . ', php::PROP_EMPTY)'
+                : 'typephp_has_property(' . $args . ', php::PROP_ISSET)';
         }
         if ($op === self::OP_ISSET
             && $node instanceof Expr\ArrayDimFetch

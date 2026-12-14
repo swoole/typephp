@@ -66,6 +66,39 @@ trait ArrayExpressionTrait
             && preg_match('/^(?:0|-?[1-9][0-9]*)$/D', $key->value) !== 1;
     }
 
+    private function copyDimensionValue(Expr $expr): ?string
+    {
+        if (!$expr instanceof Expr\ArrayDimFetch || !$expr->dim instanceof Node\Scalar\String_
+            || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
+            || $this->isWasiTarget() || $this->isSuperGlobal($expr->var->name)
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->getTypedArrayAccessDefinition($expr) !== null
+            || $this->getLiteralArrayElement($expr) !== null
+            || $this->detectDeclaredClassOfExpr($expr->var) !== '') {
+            return null;
+        }
+        $base = $this->parseIdentifier($expr->var);
+        if (!$this->isPlainMixedLocal($expr->var, $base)) {
+            return null;
+        }
+        return 'typephp_copy_dim(' . $base . ', ' . $this->parseIdentifier($expr->dim) . ')';
+    }
+
+    private function isPlainArrayProperty(NodeAbstract $expr): bool
+    {
+        return $expr instanceof Expr\PropertyFetch && $expr->name instanceof Node\Identifier
+            && $expr->var instanceof Expr\Variable && $expr->var->name === 'this'
+            && $this->classDef && !$this->classDef->trait && !$this->classDef->nativeObject
+            && $this->isFinalClass($this->getFullClassName()) && $this->classDef->extends === ''
+            && $this->context->getMaterializedExpression($expr) === null
+            && ($property = $this->findReadablePropertyDefinition($expr)) !== null
+            && $property->type === Type::ARRAY && $property->getter === null
+            && !$this->objectTypeDeclaresMethod($this->getFullClassName(), '__get')
+            && !$this->objectTypeDeclaresMethod($this->getFullClassName(), '__isset')
+            && $property->typedArray === null && !$property->nullable
+            && $property->setter === null && !$property->isReadonly();
+    }
+
     /**
      * A non-array at any depth must be able to replay the entire operation
      * chain without evaluating a key twice.
@@ -89,11 +122,15 @@ trait ArrayExpressionTrait
                 return null;
             }
             $key = $this->parseIdentifier($dim);
-            if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
+            if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)
+                && !$this->isPlainMixedLocal($dim, $key)) {
                 return null;
             }
             $keys[] = $this->isExactStringKey($dim) ? '(' . $key . ').str()' : $key;
             $expr = $expr->var;
+        }
+        if ($this->isPlainArrayProperty($expr)) {
+            return $this->parsePropertyPresenceValue($expr) . ', ' . implode(', ', array_reverse($keys));
         }
         if (!$expr instanceof Expr\Variable || !is_string($expr->name) || $this->isSuperGlobal($expr->name)) {
             return null;
@@ -397,10 +434,23 @@ trait ArrayExpressionTrait
             }
             $keys[$item->key->value] = true;
         }
-        $keyBindings = [];
-        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, &$keyBindings): array {
-            $list = [];
+        // A braced list sequences simple dimension reads and owns each
+        // snapshot before the next read (including overloaded offsets).
+        $dimensions = [];
+        if ($captureStringValues) {
             foreach ($items as $item) {
+                $copy = $this->copyDimensionValue($item->value);
+                if ($copy === null) {
+                    $dimensions = [];
+                    break;
+                }
+                $dimensions[] = $copy;
+            }
+        }
+        $keyBindings = [];
+        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, &$keyBindings): array {
+            $list = [];
+            foreach ($items as $index => $item) {
                 $this->assertExprCanBeUsedAsValue($item->value, 'array value');
                 // A call may bridge a fixed typed value through php::Ref. Finish
                 // the call and its RefWrap::commit() before evaluating the next
@@ -408,10 +458,8 @@ trait ArrayExpressionTrait
                 // `[mutate($value), $value]`. C++ initializer ordering alone is
                 // insufficient when the commit is otherwise queued for the end
                 // of the containing PHP statement.
-                $value = $this->materializeRefReturnAsValue(
-                    $item->value,
-                    $this->parseOrderedOperand($item->value, false),
-                );
+                $value = $dimensions[$index]
+                    ?? $this->materializeRefReturnAsValue($item->value, $this->parseOrderedOperand($item->value, false));
                 if ($item->key) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');
                     $key = $this->parseArrayKey($item->key, $captureStringValues);

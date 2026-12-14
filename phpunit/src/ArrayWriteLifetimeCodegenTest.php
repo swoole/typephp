@@ -72,8 +72,8 @@ final class ArrayWriteLifetimeCodegenTest extends BaseTest
         $body = substr($code, $start, $end - $start);
         preg_match_all('/key =/', $body, $assignments, PREG_OFFSET_CAPTURE);
         self::assertCount(2, $assignments[0]);
-        preg_match('/php::Var tmp_var_\d+ = php::copyValue\(key\);/', $body, $capture, PREG_OFFSET_CAPTURE);
-        self::assertNotEmpty($capture);
-        self::assertGreaterThan($assignments[0][1][1], $capture[0][1], 'Variable keys must be read after the RHS');
+        self::assertSame(1, substr_count($body, 'php::copyValue(key)'));
+        $capture = strpos($body, 'php::copyValue(key)');
+        self::assertGreaterThan($assignments[0][1][1], $capture, 'Variable keys must be read after the RHS');
     }
 }

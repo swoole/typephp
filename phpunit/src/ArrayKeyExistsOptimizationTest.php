@@ -27,7 +27,8 @@ final class ArrayKeyExistsOptimizationTest extends BaseTest
 
         self::assertIsString($code);
         self::assertSame(2, substr_count($code, '.offsetExists('));
-        self::assertSame(8, substr_count($code, 'php::call('));
+        self::assertSame(2, substr_count($code, 'typephp_array_key_exists('));
+        self::assertSame(6, substr_count($code, 'php::call('));
         self::assertStringNotContainsString('php::fn::array_key_exists(', $code);
     }
 }

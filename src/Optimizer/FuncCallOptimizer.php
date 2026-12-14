@@ -1353,6 +1353,18 @@ trait FuncCallOptimizer
 
     protected function genArrayKeyExists(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
+        if (count($e->args) !== 2) {
+            return false;
+        }
+        [$index, $base] = [$e->args[0]->value, $e->args[1]->value];
+        if (!$this->isWasiTarget() && $index instanceof Node\Expr\Variable && is_string($index->name)
+            && $base instanceof Node\Expr\Variable && is_string($base->name)
+            && $this->isPlainMixedLocal($index, $this->parseIdentifier($index))
+            && $this->getDirectArrayOperandType($base, $this->parseIdentifier($base)) === Type::ARRAY) {
+            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'typephp_array_key_exists(' . $this->getFuncPtr($n) . ', '
+                . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ')';
+        }
         if (!$this->hasOptimizerSafeReflectedArguments($n, $e, $c)) {
             return false;
         }

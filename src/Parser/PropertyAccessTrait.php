@@ -23,6 +23,26 @@ use TypePhp\Generator\Symbol;
 
 trait PropertyAccessTrait
 {
+    /** A cache site must have one literal name and one lexical scope. */
+    protected function propertyProbeArguments(NodeAbstract $expr): ?string
+    {
+        if (!$expr instanceof Expr\PropertyFetch || !$expr->name instanceof Node\Identifier
+            || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
+            || $this->classDef?->trait || $this->classDef?->nativeObject
+            || $this->isWasiTarget() || $this->isSuperGlobal($expr->var->name)
+            || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        $receiver = $this->parseIdentifier($expr->var);
+        if (!$this->isPlainMixedLocal($expr->var, $receiver)
+            || $this->detectDeclaredClassOfExpr($expr->var) !== '') {
+            return null;
+        }
+        $cache = $this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache();
+        $scope = $this->getLexicalPropertyScope();
+        return $receiver . ', ' . $this->getLiteralString($expr->name->toString()) . ', ' . $scope . ', ' . $cache;
+    }
+
     private function emitDeclaredScalarPropertyWrite(Expr $left, Expr $right, string $value, PropertyDef $property): ?string
     {
         if (!$left instanceof Expr\PropertyFetch || !$this->isVarExpr($left->var)
@@ -275,7 +295,7 @@ trait PropertyAccessTrait
     protected function emitDynamicPropertyFetchWrite(Expr\PropertyFetch $expr, string $value, ?PropertyWriteTarget $target = null): string
     {
         $cache = $this->isIdExpr($expr->name) && !$this->isNativePropertyAccess($expr)
-            ? $this->getPropertyAccessCache()
+            ? ($this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache())
             : null;
         $object = $this->canEmitDynamicPropertyTarget($target)
             ? $target->getDynamicObjectExpr()

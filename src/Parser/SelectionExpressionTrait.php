@@ -172,6 +172,10 @@ trait SelectionExpressionTrait
             if ($type === Type::VAR && ($presence = $this->parseDirectArrayPresence($left, true, $result)) !== null) {
                 return $result;
             }
+            if ($type === Type::VAR && ($args = $this->propertyProbeArguments($left)) !== null) {
+                $presence = 'typephp_fetch_property(' . $result . ', ' . $args . ')';
+                return $result;
+            }
             if ($left instanceof Expr\ArrayDimFetch
                 || ($left instanceof Expr\PropertyFetch
                     && !$this->containsNullsafeChain($left)

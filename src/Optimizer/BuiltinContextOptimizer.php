@@ -146,16 +146,73 @@ trait BuiltinContextOptimizer
         return 'php::fn::deleteBytes(' . $source . ', ' . $mask . ', ' . $set . ')';
     }
 
+    /** A field read may invoke a getter. Never move a CV read across it. */
+    private function isStableStringOffset(Expr $operand, Expr $source): bool
+    {
+        return $this->isSimpleIntegerOperand($operand)
+            && ($source instanceof Expr\Variable || !$operand instanceof Expr\Variable);
+    }
+
+    protected function genSubstr(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, $name, 2, 3)) {
+            $source = $expr->args[0]->value;
+            $offset = $expr->args[1]->value;
+            $length = $expr->args[2]->value ?? null;
+            if ($this->isStableStringOffset($offset, $source)
+                && ($length === null || $this->isStableStringOffset($length, $source))
+                && ($value = $this->mixedReadValue($source)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                return 'typephp_mixed_substr(' . $this->builtinResolver($name) . ', ' . $value . ', '
+                    . $this->parseExpr($offset) . ($length === null ? '' : ', ' . $this->parseExpr($length)) . ')';
+            }
+        }
+        return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
+    private function mixedExplode(Expr\FuncCall $call, ?Expr\ArrayDimFetch $fetch = null): ?string
+    {
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($call, 'explode', 2, 3)
+            || !$call->args[0]->value instanceof Node\Scalar\String_) {
+            return null;
+        }
+        $source = $call->args[1]->value;
+        $limit = $call->args[2]->value ?? null;
+        $index = $fetch?->dim;
+        if (($limit !== null && !$this->isStableStringOffset($limit, $source))
+            || ($fetch !== null && ($index === null || !$this->isStableStringOffset($index, $source)))
+            || ($value = $this->mixedReadValue($source)) === null) {
+            return null;
+        }
+        $result = $fetch ?? $call;
+        $result->setAttribute(self::ATTR_LOWERED_TYPE, $fetch === null ? Type::ARRAY : Type::VAR);
+        $result->setAttribute(self::ATTR_OWNED_RESULT, true);
+        $helper = $fetch === null ? 'typephp_mixed_explode' : 'typephp_mixed_explode_item';
+        return $helper . '(' . $this->builtinResolver('explode') . ', ' . $this->parseExpr($call->args[0]->value)
+            . ', ' . $value . ($index === null ? '' : ', ' . $this->parseExpr($index))
+            . ($limit === null ? '' : ', ' . $this->parseExpr($limit)) . ')';
+    }
+
+    protected function genExplode(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        return $this->mixedExplode($expr) ?? $this->dispatchFuncCall($name, $expr, $config);
+    }
+
     /** Read any integer-indexed explode token, retaining validation before an effectful index. */
     protected function genExplodeItem(Expr\ArrayDimFetch $expr): string|false
     {
         $split = $expr->var;
         $index = $expr->dim;
+        if ($split instanceof Expr\FuncCall && ($mixed = $this->mixedExplode($split, $expr)) !== null) {
+            return $mixed;
+        }
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT) || !$index instanceof Expr
             || !$this->isContextBuiltinCall($split, 'explode', 2, 3)
             || !$this->isPureCompositionValue($split->args[0]->value, Type::STR)
             || !$this->isPureCompositionValue($split->args[1]->value, Type::STR)
-            || (isset($split->args[2]) && !$this->isExactExplodeLimit($split->args[2]->value))
+            || (isset($split->args[2]) && !$this->isSimpleIntegerOperand($split->args[2]->value))
             || $this->isNativeObjectClass($this->detectClassOfExpr($index))) { return false; }
         $delimiter = $this->parseExpr($split->args[0]->value);
         $source = $this->parseExpr($split->args[1]->value);
@@ -176,13 +233,14 @@ trait BuiltinContextOptimizer
     }
 
     /** Keep overflow-prone limit arithmetic on the ordinary lowering path. */
-    private function isExactExplodeLimit(Expr $limit): bool
+    private function isSimpleIntegerOperand(Expr $operand): bool
     {
-        if (!$this->isPureCompositionValue($limit, Type::INT) || $limit instanceof Expr\BinaryOp) {
+        if ($this->context->getMaterializedExpression($operand) !== null
+            || !$this->isPureCompositionValue($operand, Type::INT) || $operand instanceof Expr\BinaryOp) {
             return false;
         }
-        if ($limit instanceof Expr\UnaryMinus || $limit instanceof Expr\UnaryPlus) {
-            return $limit->expr instanceof Node\Scalar\Int_ && $limit->expr->value >= 0;
+        if ($operand instanceof Expr\UnaryMinus || $operand instanceof Expr\UnaryPlus) {
+            return $operand->expr instanceof Node\Scalar\Int_ && $operand->expr->value >= 0;
         }
         return true;
     }
@@ -411,6 +469,16 @@ trait BuiltinContextOptimizer
     {
         $replace = $name === 'str_replace';
         $case = $name === 'strtolower' || $name === 'strtoupper';
+        if ($replace && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 3, 3)
+            && $expr->args[0]->value instanceof Node\Scalar\String_
+            && $expr->args[1]->value instanceof Node\Scalar\String_
+            && ($subject = $this->mixedReadValue($expr->args[2]->value)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_mixed_replace(' . $this->builtinResolver($name) . ', '
+                . $this->parseExpr($expr->args[0]->value) . ', ' . $this->parseExpr($expr->args[1]->value)
+                . ', ' . $subject . ')';
+        }
         if (($case || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($value = $this->propertyProbeArguments($expr->args[0]->value)
                 ?? $this->mixedReadValue($expr->args[0]->value)) !== null) {
@@ -487,6 +555,13 @@ trait BuiltinContextOptimizer
     {
         $keys = $expr->args[1]->value ?? null;
         $glue = $expr->args[0]->value ?? null;
+        if (!$this->isWasiTarget() && $glue instanceof Node\Scalar\String_
+            && $this->isContextBuiltinCall($expr, $name, 2, 2)
+            && ($pieces = $this->mixedReadValue($keys)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+            return 'typephp_mixed_implode(' . $this->builtinResolver($name) . ', '
+                . $this->parseExpr($glue) . ', ' . $pieces . ')';
+        }
         if ($this->isWasiTarget() || count($expr->args) !== 2 || !$glue instanceof Expr
             || !$keys instanceof Expr || !$this->isContextBuiltinCall($keys, 'array_keys', 1, 1)
             || !$this->hasOptimizerSafeReflectedArguments('array_keys', $keys, [])

@@ -78,12 +78,19 @@ trait AssignOpTrait
                 && $this->getTypedArrayAccessDefinition($left) === null;
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
         }
+        if ($resultUnused && $left->dim === null && $right instanceof Expr\BinaryOp\Coalesce
+            && $right->right instanceof Node\Scalar\String_ && $this->getCoalesceResultType($right) === Type::VAR
+            && $this->context->getMaterializedExpression($right) === null
+            && ($args = $this->propertyProbeArguments($right->left) ?? $this->dimensionReadArguments($right->left)) !== null) {
+            return $array . '.appendValue(typephp_field_or(' . $this->parseExpr($right->right) . ', ' . $args . '))';
+        }
         $value = $this->parseExprAsValue($right);
 
         if ($left->dim === null) {
             if ($resultUnused
                 && ($this->canEmitDirectArrayWriteOperand($right) || $right instanceof Expr\Array_
                     || $right instanceof Expr\BinaryOp\Concat || $right instanceof Node\Scalar\InterpolatedString
+                    || $right->getAttribute(self::ATTR_OWNED_RESULT, false)
                     || ($right instanceof Expr\FuncCall && $right->getAttribute(self::ATTR_LOWERED_TYPE) === Type::STR))
             ) {
                 return $array . '.appendValue(' . $value . ')';

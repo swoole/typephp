@@ -202,6 +202,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected const string ATTR_SCOPED_CALLBACK = 'aotScopedCallback';
     protected const string ATTR_FORCE_FLOAT_LITERAL = 'aotForceFloatLiteral';
     protected const string ATTR_LOWERED_TYPE = 'aotLoweredType';
+    protected const string ATTR_OWNED_RESULT = 'aotOwnedResult';
     protected const string ATTR_CONCAT_STRING_PAIR = 'aotConcatStringPair';
     protected const string ATTR_KNOWN_RESULT_KINDS = 'aotKnownResultKinds';
 

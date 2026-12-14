@@ -253,10 +253,10 @@ trait FuncCallOptimizer
 
             'strncmp'           => ['constFold' => self::FOLD_CMP3],
             'strncasecmp'       => ['constFold' => self::FOLD_CMP3],
-            'explode'           => [],
+            'explode'           => ['handler' => 'genExplode'],
             'strpos'            => [],
             'stripos'           => [],
-            'substr'            => [],
+            'substr'            => ['handler' => 'genSubstr'],
             'str_repeat'        => [],
             'array_fill'        => [],
 
@@ -1146,10 +1146,14 @@ trait FuncCallOptimizer
 
     protected function genIsString(string $name, Node\Expr\FuncCall $expr, array $config): string|false
     {
-        if ($this->isContextBuiltinCall($expr, $name, 1, 1)
-            && ($args = $this->propertyProbeArguments($expr->args[0]->value)) !== null) {
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-            return 'typephp_property_is_string(' . $args . ')';
+        if ($this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            $value = $expr->args[0]->value;
+            $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+            if ($args !== null) {
+                $helper = $value instanceof Node\Expr\PropertyFetch ? 'typephp_property_is_string' : 'typephp_dim_is_string';
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $helper . '(' . $args . ')';
+            }
         }
         return $this->dispatchFuncCall($name, $expr, $config);
     }
@@ -1271,6 +1275,12 @@ trait FuncCallOptimizer
 
     protected function genArrayKeys(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
+        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($e, $n, 1, 1)
+            && ($input = $this->mixedReadValue($e->args[0]->value)) !== null) {
+            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $e->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_mixed_array_keys(' . $this->builtinResolver($n) . ', ' . $input . ')';
+        }
         if (!$this->hasOptimizerSafeReflectedArguments($n, $e, $c)) {
             return false;
         }

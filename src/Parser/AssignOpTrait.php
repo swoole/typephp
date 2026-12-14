@@ -1290,6 +1290,10 @@ trait AssignOpTrait
                     $slot = $this->parseGlobalsArrayDimFetch($node->var);
                     return $slot . ' ' . $op . ' ' . $this->parseExprAsValue($node->expr);
                 }
+                $counter = $this->parseArrayCounterUpdate($node, $op);
+                if ($counter !== null) {
+                    return $counter;
+                }
                 $array = $this->parseWritableIdentifier($node->var->var);
                 $dim = $this->parseIdentifier($node->var->dim);
                 return $array . '.item(' . $dim . ', true) ' . $op . ' '
@@ -1788,6 +1792,46 @@ trait AssignOpTrait
         };
 
         return 'php::' . $class . '::' . $method . '(' . $leftExpr . ', ' . $convertedRight . ')';
+    }
+
+    /** A discarded result allows both prefix and postfix forms to update the same bucket. */
+    private function parseArrayCounterUpdate(
+        Expr\AssignOp|Expr\PreInc|Expr\PostInc|Expr\PreDec|Expr\PostDec $expr,
+        string $op,
+    ): ?string
+    {
+        $target = $expr->var;
+        if (!$target instanceof Expr\ArrayDimFetch || !$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+            || $this->isWasiTarget() || $this->isStdContainerExpr($target)
+            || ($target->var instanceof Variable && $target->var->name === 'GLOBALS')
+        ) {
+            return null;
+        }
+        $operands = $this->getDirectArrayDimOperands($target, true);
+        if ($operands === null) {
+            return null;
+        }
+        [$array, $key] = $operands;
+        $step = '';
+        if ($expr instanceof Expr\AssignOp) {
+            if (!in_array($op, ['+=', '-='], true)
+                || !($expr->expr instanceof Variable || $expr->expr instanceof Node\Scalar\Int_)
+            ) {
+                return null;
+            }
+            $value = $this->parseIdentifier($expr->expr);
+            if ($this->getDirectArrayOperandType($expr->expr, $value) !== Type::INT) {
+                return null;
+            }
+            $step = ', ' . $value;
+        }
+        $operation = match ($op) {
+            '++' => 'Increment',
+            '--' => 'Decrement',
+            '+=' => 'Add',
+            '-=' => 'Subtract',
+        };
+        return 'typephp_update_dim<php::DimUpdate::' . $operation . '>(' . $array . ', ' . $key . $step . ')';
     }
 
     private function canUpdateKnownArraySlotInPlace(Expr\AssignOp $node, string $op): bool

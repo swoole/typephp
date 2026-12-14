@@ -45,3 +45,20 @@ function hotPathTypedReads(array $hash, string $str, bool $flag, int $fallback):
     // array lookup is evaluated exactly once.
     $chainedSelection = $hash['value'] ?: $fallback;
 }
+
+function hotPathCounters(array $values, mixed $key, int $step): void
+{
+    $values[$key]++;
+    ++$values[$key];
+    --$values[0];
+    $values[$key]--;
+    $values[$key] += $step;
+    $values['count'] -= 2;
+
+    $previous = $values[$key]++;
+    $current = ++$values[$key];
+    $result = ($values[$key] += 1);
+    $values[$step++]++;
+    $values[$key] += hotPathTrace('3');
+    $values[$key] *= $step;
+}

@@ -10,12 +10,16 @@ function getIndex() {
 }
 
 function main() {
-    // Test assignment to non-existent keys (should create the key)
+    // Missing keys warn before being initialized for a read-modify-write.
     $empty = [];
-    $empty['new'] += 999; // This should behave differently in PHP vs AOT - in PHP this starts at 0
+    set_error_handler(function (int $level, string $message, string $file, int $line): bool {
+        echo $message, "\n";
+        return true;
+    });
+    $empty['new'] += 999;
+    restore_error_handler();
     var_dump($empty['new']);
-    // Since this would start at 0 in PHP, result should be 0 + 10 = 10
-    // However, for AOT purposes we'll test with pre-existing 0 values
+
     $edge = ['missing' => 0];
     $edge['missing'] += 10;
     var_dump($edge['missing']); // 10
@@ -128,6 +132,7 @@ function main() {
 }
 ?>
 --EXPECT--
+Undefined array key "new"
 int(999)
 int(10)
 int(5)

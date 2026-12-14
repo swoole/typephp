@@ -4387,7 +4387,8 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->assertPhpArrayUnaryOperand($expr->var, '++');
         $this->assertNotNullsafeWriteContext($expr->var);
         $this->assertNativePropertyHookDirectWriteTarget($expr->var);
-        $result = $this->genDynamicPropIncDec($expr->var, '+', true);
+        $result = $this->parseArrayCounterUpdate($expr, '++')
+            ?? $this->genDynamicPropIncDec($expr->var, '+', true);
         if ($result !== null) {
             return $result;
         }
@@ -4819,7 +4820,8 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->assertPhpArrayUnaryOperand($expr->var, str_repeat($op, 2));
         $this->assertNotNullsafeWriteContext($expr->var);
         $this->assertNativePropertyHookDirectWriteTarget($expr->var);
-        $result = $this->genDynamicPropIncDec($expr->var, $op, false);
+        $result = $this->parseArrayCounterUpdate($expr, str_repeat($op, 2))
+            ?? $this->genDynamicPropIncDec($expr->var, $op, false);
         if ($result !== null) {
             return $result;
         }
@@ -4879,7 +4881,8 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->assertPhpArrayUnaryOperand($expr->var, '--');
         $this->assertNotNullsafeWriteContext($expr->var);
         $this->assertNativePropertyHookDirectWriteTarget($expr->var);
-        $result = $this->genDynamicPropIncDec($expr->var, '-', true);
+        $result = $this->parseArrayCounterUpdate($expr, '--')
+            ?? $this->genDynamicPropIncDec($expr->var, '-', true);
         if ($result !== null) {
             return $result;
         }

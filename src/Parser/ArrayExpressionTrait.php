@@ -38,7 +38,7 @@ trait ArrayExpressionTrait
     }
 
     /** @return array{string, string, bool}|null */
-    protected function getDirectArrayPresenceOperands(NodeAbstract $expr): ?array
+    protected function getDirectArrayDimOperands(NodeAbstract $expr, bool $allowMixed = false): ?array
     {
         if (!$expr instanceof Expr\ArrayDimFetch || $expr->dim === null
             || !$this->isVarExpr($expr->var)
@@ -48,11 +48,15 @@ trait ArrayExpressionTrait
             return null;
         }
         $array = $this->parseIdentifier($expr->var);
-        if ($this->getDirectArrayOperandType($expr->var, $array) !== Type::ARRAY) {
+        if ($this->getDirectArrayOperandType($expr->var, $array) !== Type::ARRAY
+            && !($allowMixed && $this->isPlainMixedLocal($expr->var, $array))
+        ) {
             return null;
         }
         $key = $this->parseIdentifier($expr->dim);
-        if (!in_array($this->getDirectArrayOperandType($expr->dim, $key), [Type::INT, Type::STR], true)) {
+        if (!($allowMixed && $this->isPlainMixedLocal($expr->dim, $key))
+            && !in_array($this->getDirectArrayOperandType($expr->dim, $key), [Type::INT, Type::STR], true)
+        ) {
             return null;
         }
         // Integer-looking strings stay on Zend's normalization path, including
@@ -166,7 +170,7 @@ trait ArrayExpressionTrait
 
     protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
     {
-        $operands = $this->getDirectArrayPresenceOperands($expr);
+        $operands = $this->getDirectArrayDimOperands($expr);
         if ($operands === null) {
             $args = $this->getArrayProbeArguments($expr);
             if ($args === null) {

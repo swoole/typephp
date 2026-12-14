@@ -10,12 +10,28 @@ final class HotPathCodegenTest extends \BaseTest
 
         self::assertStringContainsString('items.assignInteger(0L, value);', $code);
         self::assertStringContainsString('items.appendValue(value);', $code);
-        self::assertStringContainsString('items.item(0L, true) += value;', $code);
+        self::assertStringContainsString('typephp_update_dim<php::DimUpdate::Add>(items, 0L, value);', $code);
         self::assertStringContainsString('items.item(0L, true) += php::toInt(other.get(0L));', $code);
         self::assertStringContainsString('items.item(2L, true) = php::toInt(other.get(0L));', $code);
         // Value-producing compound writes must also retain array buckets:
         // offsetSet() would replace an existing referenced element.
         self::assertStringNotContainsString('items.offsetSet(', $code);
+    }
+
+    public function testCounterUpdatesRequireSimpleOperandsAndADiscardedResult(): void
+    {
+        $code = $this->compileFixture();
+        self::assertSame(1, preg_match('/php_hotpathcounters\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        $body = $match[1];
+        self::assertSame(6, substr_count($body, 'typephp_update_dim<'));
+        self::assertSame(2, substr_count($body, 'typephp_update_dim<php::DimUpdate::Increment>(values, key)'));
+        self::assertSame(2, substr_count($body, 'typephp_update_dim<php::DimUpdate::Decrement>'));
+        self::assertStringContainsString('typephp_update_dim<php::DimUpdate::Add>(values, key, step)', $body);
+        self::assertStringContainsString('typephp_update_dim<php::DimUpdate::Subtract>(values, get_str(', $body);
+        self::assertStringContainsString('values.item(key, true)++', $body);
+        self::assertStringContainsString('++values.item(key, true)', $body);
+        self::assertSame(1, substr_count($body, 'step++'));
+        self::assertSame(1, substr_count($body, 'php_hotpathtrace('));
     }
 
     public function testKnownArrayAppendFallbackAvoidsDynamicDispatch(): void

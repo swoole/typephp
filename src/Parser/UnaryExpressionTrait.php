@@ -143,7 +143,7 @@ trait UnaryExpressionTrait
             && ($this->isVarExpr($node->expr->right) || $node->expr->right instanceof Node\Scalar\Int_)) {
             $fallback = $this->parseIdentifier($node->expr->right);
             if ($this->getDirectArrayOperandType($node->expr->right, $fallback) === Type::INT
-                && ($operands = $this->getDirectArrayPresenceOperands($node->expr->left)) !== null) {
+                && ($operands = $this->getDirectArrayDimOperands($node->expr->left)) !== null) {
                 [$array, $key, $exactStringKey] = $operands;
                 if ($exactStringKey) {
                     $key = '(' . $key . ').str()';

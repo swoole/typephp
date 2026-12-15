@@ -22,5 +22,8 @@ final class StringArithmeticDispatchTest extends \BaseTest
         self::assertStringContainsString('((php::toBool(left)) == (php::toBool(right)))', $code);
         self::assertStringContainsString('((bias) + (php::detail::ValueCapture{{php::Var(item)}}.get()))', $code);
         self::assertStringContainsString('((sum) + (php::detail::ValueCapture', $code);
+        self::assertStringContainsString('ValueCapture::canBorrowNumber(amount)', $code);
+        self::assertStringContainsString('((php::detail::ValueCapture{{php::Var(amount)}}.get()) * (factor))', $code);
+        self::assertStringNotContainsString('ValueCapture::canBorrowNumber(value)', $code);
     }
 }

@@ -55,6 +55,16 @@ function invokeCallback(mixed $cb): string
     return $cb(replaceCallback($cb));
 }
 
+function invokeWithExpression(mixed $cb): string
+{
+    return $cb(1 + (replaceCallback($cb) & 255));
+}
+
+function invokeAndReplace(mixed &$cb, int $index): string
+{
+    return $cb($index & 255);
+}
+
 function dispatch(array $objects, array $names): void
 {
     foreach ($objects as $i => $receiver) {
@@ -76,6 +86,14 @@ function main(): void
     echo captureTarget($a, 'run'), "\n";
     echo captureFixed($a, "run"), "\n";
     echo invokeCallback([$a, "run"]), "\n";
+    echo invokeWithExpression(static fn(int $x): string => "original:" . $x), "\n";
+    $cb = std::any(null);
+    $cb = static function (int $x) use (&$cb): string {
+        replaceCallback($cb);
+        return "replaced:" . $x;
+    };
+    echo invokeAndReplace($cb, 257), "\n";
+    echo invokeAndReplace($cb, 258), "\n";
 }
 ?>
 --EXPECT--
@@ -99,3 +117,6 @@ b:public
 a:run:7
 a:run:7
 a:run:8
+original:9
+replaced:1
+new:read:2

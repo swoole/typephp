@@ -553,15 +553,46 @@ trait CallArgumentGenerator
         return $variadicParam !== null && $variadicParam->isPassedByReference();
     }
 
+    private function canBorrowCallTargets(Node ...$targets): bool
+    {
+        // Nano relies on the caller to keep the closure alive. A reference
+        // or a shared binding can also be replaced by the callee itself.
+        if ($this->isNanoPolicyMode()) {
+            return false;
+        }
+        foreach ($targets as $target) {
+            if ($target instanceof Node\Identifier) {
+                continue;
+            }
+            if (!$target instanceof Expr\Variable || !is_string($target->name) || $this->isSuperGlobal($target->name)) {
+                return false;
+            }
+            $name = $this->parseIdentifier($target);
+            if (!$this->hasLocalVar($name) || $this->hasScopeGlobalVar($name) || $this->hasStaticVar($name)
+                || Type::isAnyRefType($this->getRawVarType($name)) || !$this->context->canRefineObjectBinding($name)
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** @param list<Node\Arg|Node\VariadicPlaceholder> $args */
-    protected function callArgumentsMayRebindTarget(array $args): bool
+    protected function callArgumentsMayRebindTarget(array $args, Node ...$targets): bool
     {
         foreach ($args as $arg) {
             if (!$arg instanceof Node\Arg || $arg->unpack) {
                 return true;
             }
-            // Even a cast or interpolation can re-enter PHP via __toString().
             $value = $arg->value;
+            // Check every operand. A cast or overloaded operation can re-enter PHP.
+            if ($value instanceof Expr\BinaryOp
+                && $this->getNativeType(Type::INT) === Type::INT
+                && $this->isPureNativeIntegerExpression($value)
+                && $this->canBorrowCallTargets(...$targets)
+            ) {
+                continue;
+            }
             if (!($value instanceof Expr\Variable && is_string($value->name))
                 && !$value instanceof Node\Scalar\Int_
                 && !$value instanceof Node\Scalar\Float_

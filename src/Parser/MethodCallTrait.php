@@ -1102,7 +1102,7 @@ trait MethodCallTrait
                         : $declaredSignatureClass);
                 // INIT_METHOD_CALL reads the target before SEND_* evaluates
                 // arguments. A nested call may replace either CV via an alias.
-                if ($this->callArgumentsMayRebindTarget($expr->args)) {
+                if ($this->callArgumentsMayRebindTarget($expr->args, $expr->var, $expr->name)) {
                     if ($funcName === '') {
                         $methodPtr = $this->snapshotCallOperand($methodPtr);
                     }

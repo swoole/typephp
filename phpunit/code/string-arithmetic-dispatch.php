@@ -24,3 +24,7 @@ function nativeLeftSum(int $bias, mixed $item): int
     $sum += $bias + $item;
     return $sum;
 }
+function mixedLeftProduct(mixed $amount, int $factor): mixed
+{
+    return $amount * $factor;
+}

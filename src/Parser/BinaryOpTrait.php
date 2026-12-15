@@ -124,7 +124,7 @@ trait BinaryOpTrait
 
         if (in_array($op, ['==', '!=', '<', '<=', '>', '>='], true)) {
             if (!$this->hasOnlyNativeScalarOperands($leftType, $rightType)) {
-                return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $right);
+                return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $left, $right);
             }
             // PHP compares a bool with another scalar as two booleans. This
             // differs from arithmetic, where C++ promotes bool to an integer.
@@ -143,7 +143,7 @@ trait BinaryOpTrait
             if ($op === '+' && $this->getNativeScalarOperandType($left, $leftExpr) === Type::INT) {
                 return $this->emitIntegerLeftAdd($leftExpr, $rightExpr);
             }
-            return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $right);
+            return $this->emitDynamicNumericBinaryOp($leftExpr, $rightExpr, $op, $left, $right);
         }
 
         // C++ integer-only operators require integral operands even when a
@@ -342,15 +342,27 @@ trait BinaryOpTrait
             : '((' . $left . ') ' . $op . ' (' . $right . '))';
     }
 
-    private function emitDynamicNumericBinaryOp(string $left, string $right, string $op, NodeAbstract $rightNode): string
-    {
+    private function emitDynamicNumericBinaryOp(
+        string $left,
+        string $right,
+        string $op,
+        NodeAbstract $leftNode,
+        NodeAbstract $rightNode,
+    ): string {
         $storage = $this->getNativeScalarOperandType($rightNode, $right);
         $comparison = in_array($op, ['<', '<=', '>', '>='], true);
         if (($comparison && in_array($storage, [Type::INT, Type::FLOAT], true))
             || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
-            // Keep the LHS value capture and original operand evaluation points.
-            // The existing PHPX overloads retain widening and dynamic coercion.
-            return '((' . $this->captureDynamicOperand($left) . ') ' . $op . ' (' . $right . '))';
+            $captured = '((' . $this->captureDynamicOperand($left) . ') ' . $op . ' (' . $right . '))';
+            // Numeric locals cannot invoke a conversion handler. Keep the full
+            // snapshot lifetime for strings, objects and other dynamic values.
+            if (!$comparison && $leftNode instanceof Expr\Variable && $this->isPlainMixedLocal($leftNode, $left)
+                && ($rightNode instanceof Expr\Variable || $rightNode instanceof Node\Scalar\Int_)
+            ) {
+                return '(php::detail::ValueCapture::canBorrowNumber(' . $left . ') ? ((' . $left . ') ' . $op
+                    . ' (' . $right . ')) : ' . $captured . ')';
+            }
+            return $captured;
         }
         return $this->emitDynamicBinaryOp($left, $right, $op);
     }
@@ -1304,7 +1316,7 @@ trait BinaryOpTrait
             . $target . '.append(' . $concat . '); } }(), ' . $target . ')';
     }
 
-    private function isPureConcatInteger(Expr $expr): bool
+    protected function isPureNativeIntegerExpression(Expr $expr): bool
     {
         if ($this->context->getMaterializedExpression($expr) !== null) {
             return false;
@@ -1318,7 +1330,8 @@ trait BinaryOpTrait
             || $expr instanceof BinaryOp\BitwiseAnd || $expr instanceof BinaryOp\BitwiseOr
             || $expr instanceof BinaryOp\BitwiseXor
         ) {
-            return $this->isPureConcatInteger($expr->left) && $this->isPureConcatInteger($expr->right)
+            return $this->isPureNativeIntegerExpression($expr->left)
+                && $this->isPureNativeIntegerExpression($expr->right)
                 && $this->detectTypeOfExpr($expr) === Type::INT;
         }
         return $expr instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr) === Type::INT;
@@ -1350,7 +1363,7 @@ trait BinaryOpTrait
                 continue;
             }
             $number = $part instanceof Expr\Cast\String_ ? $part->expr : $part;
-            if (!$this->isPureConcatInteger($number)) {
+            if (!$this->isPureNativeIntegerExpression($number)) {
                 return null;
             }
             $integers[$index] = $number;

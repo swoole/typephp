@@ -8,6 +8,19 @@ use TypePhp\Exception\TestError;
 
 final class CallCacheCodegenTest extends BaseTest
 {
+    public function testPureIntegerArgumentsCanBorrowLocalCallTargets(): void
+    {
+        global $translator;
+        $this->compile('closure-call-arguments.php');
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/closure-call-arguments.php';
+        $code = file_get_contents($translator->getCppFile($source));
+
+        self::assertStringContainsString('typephp_call_cached(callback,', $code);
+        self::assertStringContainsString('typephp_call_method_cached(receiver, method,', $code);
+        self::assertSame(3, substr_count($code, 'php::copyValue(dynamic)'));
+        self::assertStringContainsString('php::copyValue(alias)', $code);
+    }
+
     public function testDynamicCallSitesUseRequestLocalTypePhpCaches(): void
     {
         global $translator;

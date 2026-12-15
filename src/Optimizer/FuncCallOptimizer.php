@@ -124,6 +124,8 @@ trait FuncCallOptimizer
 
             'strlen'            => ['handler' => 'genStrlen', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_LEN],
             'ord'               => ['handler' => 'genOrd'],
+            'sprintf'           => ['handler' => 'genSprintf'],
+            'preg_match'        => ['handler' => 'genPregMatch'],
             'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
             'unpack'            => ['handler' => 'genUnpackContext'],
             'ucfirst'           => ['handler' => 'genSubstringConsumer'],

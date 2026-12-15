@@ -12,6 +12,8 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use TypePhp\Analysis\BinaryFormat;
 use TypePhp\Analysis\CharacterMask;
+use TypePhp\Analysis\PrintfFormat;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Type;
 
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
@@ -99,6 +101,76 @@ trait BuiltinContextOptimizer
             }
         }
         return false;
+    }
+
+    /** A single field read can invoke user code. Sibling operands must all be pure. */
+    private function stringBuiltinOperand(Expr $value, bool $single): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Node\Scalar\String_
+            || ($value instanceof Expr\Variable && $this->isPureCompositionValue($value, Type::STR))) {
+            return $this->parseExpr($value);
+        }
+        return $single || $value instanceof Expr\Variable ? $this->mixedReadValue($value) : null;
+    }
+
+    protected function genPregMatch(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)
+            || !$expr->args[0]->value instanceof Node\Scalar\String_
+            || ($subject = $this->stringBuiltinOperand($expr->args[1]->value, true)) === null) {
+            return false;
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_preg_match(' . $this->getFuncPtr($name) . ', '
+            . $this->parseExpr($expr->args[0]->value) . ', ' . $subject . ')';
+    }
+
+    protected function genSprintf(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isWasiTarget() || $this->noLiteralStrings
+            || !$this->isContextBuiltinCall($expr, $name, 2, PrintfFormat::MAX_PARTS + 1)
+            || !$expr->args[0]->value instanceof Node\Scalar\String_) {
+            return false;
+        }
+        $format = $expr->args[0]->value->value;
+        $count = count($expr->args) - 1;
+        $parts = PrintfFormat::parse($format, $count);
+        if ($parts === null || !StringLiteralGenerator::fitsLiteral($format)) {
+            return false;
+        }
+        $arguments = $parameters = [];
+        for ($i = 0; $i < $count; ++$i) {
+            $value = $expr->args[$i + 1]->value;
+            $input = $this->stringBuiltinOperand($value, $count === 1);
+            if ($input === null && ($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_)
+                && $this->usesNativeScalarStorage(Type::INT) && $this->isSimpleIntegerOperand($value)) {
+                $input = $this->parseExpr($value);
+            }
+            if ($input === null) {
+                return false;
+            }
+            $arguments[] = $input;
+            $parameters[] = 'const php::Variant &p' . $i;
+        }
+        $output = [];
+        foreach ($parts as $part) {
+            if (is_string($part)) {
+                $output[] = 'TypePhpFormatPart::literal(' . $this->genCharPtr($part, true) . ')';
+            } elseif ($part['code'] === 's') {
+                $output[] = 'TypePhpFormatPart::text(p' . $part['index'] . ')';
+            } else {
+                $output[] = 'TypePhpFormatPart::decimal(p' . $part['index'] . ', ' . $part['width'] . ')';
+            }
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_sprintf(' . $this->builtinResolver($name) . ', ' . $this->getLiteralString($format)
+            . ', [](' . implode(', ', $parameters) . ') { return typephp_try_format('
+            . implode(', ', $output) . '); }, ' . implode(', ', $arguments) . ')';
     }
 
     private function mixedStringTest(Expr\FuncCall $call, string $name, string $test): ?string

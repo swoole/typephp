@@ -113,7 +113,11 @@ trait BuiltinContextOptimizer
 
     protected function genStringTest(string $name, Expr\FuncCall $expr, array $config): string|false
     {
-        $test = $name === 'str_contains' ? 'Contains' : 'StartsWith';
+        $test = match ($name) {
+            'str_contains' => 'Contains',
+            'str_starts_with' => 'StartsWith',
+            'str_ends_with' => 'EndsWith',
+        };
         if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)
             && ($code = $this->mixedStringTest($expr, $name, $test)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
@@ -488,6 +492,7 @@ trait BuiltinContextOptimizer
     {
         $replace = $name === 'str_replace';
         $case = $name === 'strtolower' || $name === 'strtoupper';
+        $first = $name === 'ucfirst' || $name === 'lcfirst';
         if ($replace && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 3, 3)
             && $expr->args[0]->value instanceof Node\Scalar\String_
             && $expr->args[1]->value instanceof Node\Scalar\String_
@@ -498,17 +503,22 @@ trait BuiltinContextOptimizer
                 . $this->parseExpr($expr->args[0]->value) . ', ' . $this->parseExpr($expr->args[1]->value)
                 . ', ' . $subject . ')';
         }
-        if (($case || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
+        if (($case || $first || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($value = $this->propertyProbeArguments($expr->args[0]->value)
                 ?? $this->mixedReadValue($expr->args[0]->value)) !== null) {
             $op = match ($name) {
                 'trim' => 'Trim',
                 'strtolower' => 'Lower',
                 'strtoupper' => 'Upper',
+                'ucfirst' => 'UpperFirst',
+                'lcfirst' => 'LowerFirst',
             };
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
             return 'typephp_transform_string<TypePhpStringTransform::' . $op . '>('
                 . $this->builtinResolver($name) . ', ' . $value . ')';
+        }
+        if ($first) {
+            return $this->dispatchFuncCall($name, $expr, $config);
         }
         if ($replace && ($deletion = $this->genByteDeletion($expr)) !== false) { return $deletion; }
         if (!$this->isWasiTarget() && $name === 'trim' && $this->isContextBuiltinCall($expr, 'trim', 1, 1)) {

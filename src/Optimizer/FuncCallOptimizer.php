@@ -79,11 +79,10 @@ trait FuncCallOptimizer
             'number_format',
             'implode',
             'array_key_first', 'array_key_last',
-            'array_values',
             'version_compare', 'gettype',
             'is_array', 'is_string', 'is_object', 'is_resource',
             'is_scalar', 'is_numeric', 'is_countable', 'is_iterable',
-            'array_is_list', 'is_dir', 'is_file', 'file_exists', 'realpath',
+            'is_dir', 'is_file', 'file_exists', 'realpath',
             'in_array', 'array_search',
             'md5', 'sha1', 'hash', 'print_r',
             'base64_encode', 'base64_decode',
@@ -104,7 +103,8 @@ trait FuncCallOptimizer
         ];
 
         $extra = [
-            'array_values' => ['handler' => 'genFilteredValues'],
+            'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
+            'array_is_list' => ['mixedUnaryType' => Type::BOOL],
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
             'dirname' => ['handler' => 'genDirnameContext'],
@@ -126,8 +126,8 @@ trait FuncCallOptimizer
             'ord'               => ['handler' => 'genOrd'],
             'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
             'unpack'            => ['handler' => 'genUnpackContext'],
-            'ucfirst'           => [],
-            'lcfirst'           => [],
+            'ucfirst'           => ['handler' => 'genSubstringConsumer'],
+            'lcfirst'           => ['handler' => 'genSubstringConsumer'],
             'strtolower'        => ['handler' => 'genSubstringConsumer', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_CASE],
             'strtoupper'        => ['handler' => 'genSubstringConsumer', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_CASE],
             'crc32'             => [],
@@ -135,7 +135,7 @@ trait FuncCallOptimizer
             'strcmp'            => ['constFold' => self::FOLD_CMP2],
             'strcasecmp'        => ['constFold' => self::FOLD_CMP2],
             'str_starts_with'   => ['handler' => 'genStringTest'],
-            'str_ends_with'     => [],
+            'str_ends_with'     => ['handler' => 'genStringTest'],
             'str_contains'      => ['handler' => 'genStringTest'],
 
             // Date/time core functions. Keep their ABI explicit so these
@@ -273,6 +273,7 @@ trait FuncCallOptimizer
 
             // Big* dispatch
             'abs' => [
+                'mixedUnaryType' => Type::VAR,
                 'bigDispatch' => [
                     Type::BIGINT => 'php::BigInt::abs',
                     Type::BIGFLOAT => 'php::BigFloat::abs',
@@ -336,7 +337,7 @@ trait FuncCallOptimizer
             'compact'            => ['handler' => 'genCompact'],
             'in_array'           => ['handler' => 'genInArray'],
 
-            'array_keys'         => ['handler' => 'genArrayKeys'],
+            'array_keys'         => ['handler' => 'genArrayKeys', 'mixedUnaryType' => Type::ARRAY],
             'array_key_exists'   => ['handler' => 'genArrayKeyExists'],
             'round'              => ['handler' => 'genRound'],
             // count() is also a language-level Native operation when its
@@ -467,6 +468,12 @@ trait FuncCallOptimizer
             $name = $targetName;
         }
 
+        if (isset($config['mixedUnaryType'])) {
+            $call = $this->tryMixedUnaryCall($name, $expr, $config['mixedUnaryType']);
+            if ($call !== false) {
+                return $call;
+            }
+        }
         if (isset($config['handler'])) {
             return $this->{$config['handler']}($name, $expr, $config);
         }
@@ -1185,6 +1192,17 @@ trait FuncCallOptimizer
         return $this->dispatchFuncCall('is_callable', $e, ['target' => 'php::fn::is_callable']);
     }
 
+    private function tryMixedUnaryCall(string $name, Node\Expr\FuncCall $expr, string $type): string|false
+    {
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 1, 1)
+            || ($input = $this->mixedReadValue($expr->args[0]->value)) === null) {
+            return false;
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_mixed_' . $name . '(' . $this->builtinResolver($name) . ', ' . $input . ')';
+    }
+
     protected function genGetClassOptimized(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
         if ($e->args === []) {
@@ -1206,7 +1224,7 @@ trait FuncCallOptimizer
         if ($this->isVarExpr($obj) && isset($this->context->exactObjects[$obj->name])) {
             return $this->getLiteralString($this->context->exactObjects[$obj->name]);
         }
-        return false;
+        return $this->tryMixedUnaryCall($n, $e, Type::STR);
     }
 
     protected function genGetParentClass(string $n, Node\Expr\FuncCall $e, array $c): string
@@ -1241,6 +1259,19 @@ trait FuncCallOptimizer
     protected function genOrd(string $name, Node\Expr\FuncCall $expr, array $config): string|false
     {
         $access = $expr->args[0]->value ?? null;
+        if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $access instanceof Node\Expr\ArrayDimFetch && $access->dim !== null
+            && $access->var instanceof Node\Expr\Variable && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && $this->context->getMaterializedExpression($access) === null
+            && $this->getTypedArrayAccessDefinition($access) === null
+            && $this->detectDeclaredClassOfExpr($access->var) === ''
+            && $this->isSimpleIntegerOperand($access->dim)
+            && ($source = $this->mixedReadValue($access->var)) !== null
+        ) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_mixed_ord_at(' . $this->builtinResolver($name) . ', '
+                . $source . ', ' . $this->parseExpr($access->dim) . ')';
+        }
         if (count($expr->args) !== 1
             || !$access instanceof Node\Expr\ArrayDimFetch || $access->dim === null
             || !$this->isVarExpr($access->var)
@@ -1276,12 +1307,6 @@ trait FuncCallOptimizer
 
     protected function genArrayKeys(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
-        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($e, $n, 1, 1)
-            && ($input = $this->mixedReadValue($e->args[0]->value)) !== null) {
-            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
-            $e->setAttribute(self::ATTR_OWNED_RESULT, true);
-            return 'typephp_mixed_array_keys(' . $this->builtinResolver($n) . ', ' . $input . ')';
-        }
         if (!$this->hasOptimizerSafeReflectedArguments($n, $e, $c)) {
             return false;
         }

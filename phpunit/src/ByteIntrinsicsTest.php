@@ -34,11 +34,14 @@ final class ByteIntrinsicsTest extends BaseTest
         self::assertSame(2, substr_count($this->body($code, 'bytePair'), '.byteAt('));
     }
 
-    public function testUnknownOrBorrowedReceiversKeepTheirExistingReader(): void
+    public function testMixedByteReadsRequireASimpleIndexAndAnUnaliasedLocal(): void
     {
         $code = $this->generate();
-        foreach (['byteMixed', 'byteArray', 'byteReference', 'byteGlobal', 'byteStatic', 'byteDynamicIndex'] as $name) {
-            self::assertStringNotContainsString('.byteAt(', $this->body($code, $name));
+        self::assertStringContainsString('typephp_mixed_ord_at(', $this->body($code, 'byteMixed'));
+        foreach (['byteMixedPostfix', 'byteArray', 'byteReference', 'byteGlobal', 'byteStatic', 'byteDynamicIndex'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringNotContainsString('.byteAt(', $body);
+            self::assertStringNotContainsString('typephp_mixed_ord_at(', $body);
         }
     }
 

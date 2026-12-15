@@ -4,6 +4,7 @@ function byteNative(string $bytes, int $index): int { return ord($bytes[$index])
 function bytePair(string $bytes, int $index): int { return ord($bytes[$index]) | (ord($bytes[$index + 1]) << 8); }
 function bytePostfix(string $bytes, int $index): int { return ord($bytes[$index++]); }
 function byteMixed(mixed $bytes, int $index): int { return ord($bytes[$index]); }
+function byteMixedPostfix(mixed $bytes, int $index): int { return ord($bytes[$index++]); }
 function byteArray(array $bytes, int $index): int { return ord($bytes[$index]); }
 function byteReference(string &$bytes, int $index): int { return ord($bytes[$index]); }
 function byteGlobal(int $index): int { global $byteText; return ord($byteText[$index]); }

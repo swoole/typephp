@@ -71,9 +71,7 @@ trait Utils
 
     public function escapeString(string $str): string
     {
-        $str = addcslashes($str, "\\\"\n\r\t\v\f\0\x01..\x1f\x7f..\xff");
-        // C++ trigraph
-        return str_replace('??', '\?\?', $str);
+        return StringLiteralGenerator::escape($str);
     }
 
     protected function escapeBool(bool $bool): string

@@ -9,6 +9,7 @@
 namespace TypePhp\Optimizer;
 
 use TypePhp\Analysis\CompactVariableNames;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Type;
 
 use TypePhp\Resolver\Reflection;
@@ -1312,9 +1313,12 @@ trait FuncCallOptimizer
             || count($haystack->items) === 0 || count($haystack->items) > 8) {
             return $this->dispatchFuncCall($name, $expr, $config);
         }
+        // The direct comparisons below embed each string as a single C++ token.
+        // Leave oversized values to the ordinary array and string generators.
         foreach ($haystack->items as $item) {
             if ($item === null || $item->byRef || $item->unpack || $item->key !== null
                 || !($item->value instanceof Node\Scalar\String_ || $item->value instanceof Node\Scalar\Int_)
+                || ($item->value instanceof Node\Scalar\String_ && !StringLiteralGenerator::fitsLiteral($item->value->value))
                 || ($this->bigintTypes && $item->value instanceof Node\Scalar\Int_)) {
                 return $this->dispatchFuncCall($name, $expr, $config);
             }

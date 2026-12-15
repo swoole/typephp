@@ -28,7 +28,7 @@ function sequenceFallbacks(mixed $value, int $n, string $sep): array
     $out[] = substr($value->name, $n);
     $out[] = explode($sep, $value);
     $out[] = explode(',', $value)[$n++];
-    $out[] = str_replace($sep, 'c', $value);
+    $out[] = str_replace($sep, 'c', $value['name']);
     $out[] = implode($sep, $value);
     $out[] = array_keys($value, 'match');
     $out[] = str_ends_with($value, $sep);

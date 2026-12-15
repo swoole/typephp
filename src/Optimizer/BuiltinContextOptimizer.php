@@ -248,6 +248,54 @@ trait BuiltinContextOptimizer
             && ($source instanceof Expr\Variable || !$operand instanceof Expr\Variable);
     }
 
+    protected function genStringSearch(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, $name, 2, $name === 'substr_count' ? 2 : 3)
+            && ($result = $this->guardedStringSearch($name, $expr)) !== null) {
+            return $result;
+        }
+        // substr_count has no general PHPX implementation for ranged searches.
+        return $name === 'substr_count' ? false : $this->dispatchFuncCall($name, $expr, $config);
+    }
+
+    private function guardedStringSearch(string $name, Expr\FuncCall $expr): ?string
+    {
+        $source = $expr->args[0]->value;
+        $needle = $expr->args[1]->value;
+        $option = $expr->args[2]->value ?? null;
+        // A property or dimension read may change a later variable.
+        if (!$needle instanceof Node\Scalar\String_
+            && !($source instanceof Expr\Variable && $needle instanceof Expr\Variable
+                && $this->isPureCompositionValue($needle, Type::STR)
+                && $this->context->getMaterializedExpression($needle) === null)) {
+            return null;
+        }
+        if ($option !== null && ($name === 'strstr'
+            ? $this->nativeBoolLiteral($option) === null
+            : !$this->isStableStringOffset($option, $source))) {
+            return null;
+        }
+        $count = $name === 'substr_count';
+        $property = $count ? null : $this->propertyProbeArguments($source);
+        $input = $property ?? ($count ? $this->stringBuiltinOperand($source, true) : $this->mixedReadValue($source));
+        if ($input === null) {
+            return null;
+        }
+        $args = [$this->builtinResolver($name), $input, $this->parseExpr($needle)];
+        if ($option !== null) {
+            $args[] = $this->parseExpr($option);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $count ? Type::INT : Type::VAR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        $target = match (true) {
+            $count => 'typephp_substr_count',
+            $property !== null => 'typephp_search_property<php::fn::' . $name . '>',
+            default => 'typephp_mixed_search<php::fn::' . $name . '>',
+        };
+        return $target . '(' . implode(', ', $args) . ')';
+    }
+
     protected function genSubstr(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
@@ -538,8 +586,12 @@ trait BuiltinContextOptimizer
             $args = $this->normalizeUniversalNamedArgs($expr, $method, $definition);
             $this->assertUniversalArgumentTypes($method, $definition, $args);
             array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var))]);
-            foreach (\TypePhp\Resolver\Reflection::getFunction($definition['fn'])?->getParameters() ?? [] as $parameter) {
-                if ($parameter->isPassedByReference()) {
+            // Let the ordinary function call bind local outputs such as str_replace's
+            // count. Never turn a value receiver into a mutating argument.
+            $parameters = \TypePhp\Resolver\Reflection::getFunction($definition['fn'])?->getParameters() ?? [];
+            foreach ($parameters as $index => $parameter) {
+                if ($parameter->isPassedByReference() && isset($args[$index])
+                    && ($index === $position || !$args[$index]->value instanceof Expr\Variable)) {
                     return $expr;
                 }
             }
@@ -673,9 +725,11 @@ trait BuiltinContextOptimizer
         $case = $name === 'strtolower' || $name === 'strtoupper';
         $first = $name === 'ucfirst' || $name === 'lcfirst';
         if ($replace && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 3, 3)
-            && $expr->args[0]->value instanceof Node\Scalar\String_
-            && $expr->args[1]->value instanceof Node\Scalar\String_
-            && ($subject = $this->mixedReadValue($expr->args[2]->value)) !== null) {
+            && $this->isPureCompositionValue($expr->args[0]->value, Type::STR)
+            && $this->isPureCompositionValue($expr->args[1]->value, Type::STR)
+            && ($subject = $this->stringBuiltinOperand($expr->args[2]->value,
+                $expr->args[0]->value instanceof Node\Scalar\String_
+                && $expr->args[1]->value instanceof Node\Scalar\String_)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
             $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
             return 'typephp_mixed_replace(' . $this->builtinResolver($name) . ', '

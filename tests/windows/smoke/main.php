@@ -7,9 +7,16 @@ function requireWindowsCondition(bool $condition, string $message): void
     }
 }
 
+// Regression for #209, where cl.exe exhausted its stack in project mode.
+function layered(int $base): Closure
+{
+    return fn (int $a) => fn (int $b) => fn (int $c) => $base + $a + $b + $c;
+}
+
 function main(int $argc, array $argv): void
 {
     requireWindowsCondition($argc === 2 || $argc === 3, 'Expected the thread-safety mode argument');
+    requireWindowsCondition(layered(1)(2)(3)(4) === 10, 'Nested closure capture failed');
 
     $expectedZts = $argv[1] === 'zts';
     requireWindowsCondition(PHP_OS_FAMILY === 'Windows', 'Expected PHP_OS_FAMILY=Windows');

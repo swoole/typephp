@@ -423,7 +423,7 @@ jobs:
 
           $env:PHPRC = Join-Path $env:PHP_HOME 'php.ini'
           $env:PATH = "$env:PHPX_HOME\build;$env:PATH"
-          & .\tpc.exe tests\windows\smoke\project.yml --job $env:BUILD_JOBS --no-progress
+          & .\tpc.exe tests\windows\smoke\project.yml --cxx-std c++20 -O2 --job $env:BUILD_JOBS --no-progress
           if ($LASTEXITCODE -ne 0) {
               throw "Windows smoke project compilation failed with exit code $LASTEXITCODE"
           }

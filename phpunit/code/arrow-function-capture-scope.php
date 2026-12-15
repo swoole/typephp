@@ -57,6 +57,11 @@ function arrow_scope_nested_arrow_capture(int $outer): Closure
     return fn (int $left): Closure => fn (int $right): int => $left + $right + $outer;
 }
 
+function arrow_scope_layered(int $base): Closure
+{
+    return fn (int $a) => fn (int $b) => fn (int $c) => $base + $a + $b + $c;
+}
+
 function arrow_scope_anon_class_shadow(int $arg): Closure
 {
     $box = new ArrowScopeNativeBox();

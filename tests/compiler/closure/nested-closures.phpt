@@ -29,6 +29,19 @@ function makeChain(int $x): Closure {
     };
 }
 
+function layered(int $base): Closure {
+    return fn (int $a) => fn (int $b) => fn (int $c) => $base + $a + $b + $c;
+}
+
+function counters(mixed $count): Closure {
+    return function () use (&$count): array {
+        return [
+            function (int $step) use (&$count): int { return $count += $step; },
+            fn (): int => $count,
+        ];
+    };
+}
+
 function main() {
     $double = makeMultiplier(2);
     $add5 = makeAdder(5);
@@ -45,6 +58,13 @@ function main() {
     $chain = makeChain(1);
     $chain2 = $chain(2);
     var_dump($chain2(3));
+
+    var_dump(layered(1)(2)(3)(4));
+    $factory = counters(10);
+    [$increment, $snapshot] = $factory();
+    var_dump($increment(3), $snapshot());
+    [$again, $later] = $factory();
+    var_dump($again(2), $later());
 }
 
 ?>
@@ -54,3 +74,8 @@ int(15)
 int(11)
 string(11) "User: Alice"
 int(6)
+int(10)
+int(13)
+int(10)
+int(15)
+int(13)

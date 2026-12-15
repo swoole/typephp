@@ -52,6 +52,22 @@ final class ArrowFunctionCaptureScopeTest extends BaseTest
         self::assertStringContainsString('php::newCompiledClosure(tmp_var_0, {  }, {}, nullptr)', $superglobal);
     }
 
+    public function testNestedHandlersDoNotEncloseOtherClosureBodies(): void
+    {
+        $code = $this->extractFunction($this->compileFixture(), 'php_arrow_scope_layered');
+        self::assertSame(3, substr_count($code, 'static const php::CompiledClosureSignature'));
+        self::assertSame(3, substr_count($code, 'php::newCompiledClosure('));
+        self::assertStringNotContainsString('auto result_ = [&]', $code);
+
+        // Each handler must finish before another starts, regardless of the
+        // naming or ordering of the generated body functions.
+        $handlers = explode('[](INTERNAL_FUNCTION_PARAMETERS)', $code);
+        self::assertCount(4, $handlers);
+        foreach (array_slice($handlers, 1) as $handler) {
+            self::assertStringContainsString('php::ClosureStrictTypes::Enabled', $handler);
+        }
+    }
+
     public function testDynamicVariableInsideArrowFunctionReportsCompileError(): void
     {
         $dir = sys_get_temp_dir() . '/typephp-arrow-dynamic-var-' . bin2hex(random_bytes(8));

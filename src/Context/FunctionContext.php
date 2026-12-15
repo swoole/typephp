@@ -156,6 +156,7 @@ class FunctionContext
     public ?array $closureReturnTypeCheck = null;
     public string $closureReturnTypeStr = '';
     public ?string $closureNativeReturnType = null;
+    public ?ClosureBodies $closureBodies = null;
 
     /** True if any break N (N > 1) appears in this function. */
     public bool $hasMultiLevelBreak = false;
@@ -229,6 +230,7 @@ class FunctionContext
         $this->closureReturnTypeCheck = null;
         $this->closureReturnTypeStr = '';
         $this->closureNativeReturnType = null;
+        $this->closureBodies = null;
     }
 
     public function addLocalVar(string $name, string $type): void

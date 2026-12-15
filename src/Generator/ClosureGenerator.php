@@ -11,6 +11,7 @@ namespace TypePhp\Generator;
 use TypePhp\Type;
 
 use TypePhp\Entity\ArgInfo;
+use TypePhp\Context\ClosureBodies;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Transform\CompileTimeAttribute;
 use PhpParser\Node;
@@ -637,29 +638,15 @@ trait ClosureGenerator
             $nativeReturn = null;
         }
         $contextRequired = $uses !== [] || (bool) $this->class || $this->methodDef !== null;
-        if ($compiled) {
-            // Let the target zif_handler type select the calling convention.
-            // Unary + forces __cdecl on MSVC, but Zend uses __vectorcall.
-            $code = $this->getIndent() . 'static const php::CompiledClosureSignature ' . $tmpVar
-                . '{ [](INTERNAL_FUNCTION_PARAMETERS) {' . PHP_EOL
-                . 'try {' . PHP_EOL;
-            if ($contextRequired) {
-                $code .= 'auto &context_ = php::getCompiledClosureContext(execute_data, ' . $tmpVar . ');' . PHP_EOL
-                    . '[[maybe_unused]] auto &this_ = context_.this_;' . PHP_EOL
-                    . '[[maybe_unused]] auto &vars_ = context_.vars_;' . PHP_EOL;
-            } else {
-                $code .= 'php::checkUnboundCompiledClosure(execute_data);' . PHP_EOL;
-            }
-            $code .= 'auto result_ = [&]() -> ' . ($nativeReturn ?? Type::VAR) . ' {' . PHP_EOL;
-        } else {
-            $code = $this->getIndent() . 'php::ClosureFn ' . $tmpVar . ' = []('
-                . 'INTERNAL_FUNCTION_PARAMETERS, ' . Type::OBJECT . ' &this_, '
-                . Type::ARGS . ' &vars_) -> ' . Type::VAR . ' {' . PHP_EOL;
-        }
-
         $closureMagicName = $this->getClosureMagicName($expr);
         $oriContext = $this->context;
-        $code .= $this->withFunctionContext(new FunctionContext(), function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext, $compiled, $nativeReturn): string {
+        $closureContext = new FunctionContext();
+        if ($compiled) {
+            // Do not recursively embed a handler and a return-value lambda in
+            // every enclosing handler. MSVC exhausts its compiler stack (#209).
+            $closureContext->closureBodies = $oriContext->closureBodies ?? new ClosureBodies($tmpVar . '_bodies');
+        }
+        $body = $this->withFunctionContext($closureContext, function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext, $compiled, $nativeReturn): string {
             $code = '';
             $this->context->inClosure = true;
             $this->context->closureNativeReturnType = $nativeReturn;
@@ -764,25 +751,42 @@ trait ClosureGenerator
 
             $this->indentLevel--;
             $this->context->inClosure = false;
-            if (!$compiled) {
-                $code .= '};' . PHP_EOL;
-            }
             return $code;
         });
         if ($compiled) {
+            $bodies = $closureContext->closureBodies;
+            $method = $bodies->add($nativeReturn ?? Type::VAR, $contextRequired, $body);
+            $code = $oriContext->closureBodies === null ? $bodies->render() : '';
+            // Let the target zif_handler select the calling convention.
+            // Unary + forces __cdecl on MSVC, but Zend uses __vectorcall.
+            $code .= $this->getIndent() . 'static const php::CompiledClosureSignature ' . $tmpVar
+                . '{ [](INTERNAL_FUNCTION_PARAMETERS) {' . PHP_EOL
+                . 'try {' . PHP_EOL;
+            $arguments = 'execute_data';
+            if ($contextRequired) {
+                $code .= 'auto &context_ = php::getCompiledClosureContext(execute_data, ' . $tmpVar . ');' . PHP_EOL;
+                $arguments .= ', context_.this_, context_.vars_';
+            } else {
+                $code .= 'php::checkUnboundCompiledClosure(execute_data);' . PHP_EOL;
+            }
             $writeReturn = match ($nativeReturn) {
                 Type::INT => 'ZVAL_LONG(return_value, result_);',
                 Type::FLOAT => 'ZVAL_DOUBLE(return_value, result_);',
                 Type::BOOL => 'ZVAL_BOOL(return_value, result_);',
                 default => 'result_.returnValueTo(return_value);',
             };
-            $code .= PHP_EOL . '}();' . PHP_EOL
+            $code .= 'auto result_ = ' . $method . '(' . $arguments . ');' . PHP_EOL
                 . $writeReturn . PHP_EOL
                 . '} catch (zend_object *) {' . PHP_EOL
                 . '    // Zend releases the callback frame before the outer PHPX boundary rethrows.' . PHP_EOL
                 . '}' . PHP_EOL
                 . '}, { ' . $this->genClosureParameterDescriptors($params)
                 . ' }, php::ClosureStrictTypes::Enabled, ' . $this->escapeBool($contextRequired) . ' };' . PHP_EOL;
+        } else {
+            $code = $this->getIndent() . 'php::ClosureFn ' . $tmpVar . ' = []('
+                . 'INTERNAL_FUNCTION_PARAMETERS, ' . Type::OBJECT . ' &this_, '
+                . Type::ARGS . ' &vars_) -> ' . Type::VAR . ' {' . PHP_EOL
+                . $body . '};' . PHP_EOL;
         }
 
         // Capture expressions belong to the restored enclosing context. Its

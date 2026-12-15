@@ -65,7 +65,8 @@ function append(#[StdList(Type::Int)] array &$items): void
 - array/vector 严格禁止空洞；`unset($v[$i])` 重置默认元素，不移除位置。
 - map/orderedMap 的键只支持 Int 或 Str（String 为别名），访问遵循现有 C++ 容器规则，不能套用 PHP dict 的数字字符串键规则。
 - 现有 Box 参数入口检查 Box、容器种类和元素类型，恢复具体 C++ 引用；不复制整个容器或逐项转换元素。修改内容对调用者可见。
-- 现有 Box 参数不支持引用、可变参数、默认值和属性提升；Native 对象不能借此跨越 Box 边界。
+- Box 参数不支持引用、可变参数、默认值和属性提升。
+- 元素为 Native 类时，四种 C++ 容器参数只写注解，如 `#[StdMap(Type::String, Foo::class)] $map`。编译器检查完整类型，以 C++ 引用直接传递，禁止显式 `box` 和 ZendVM 动态调用。详见 [Native 容器参数](NATIVE_CLASS_OBJECT.md)。
 - 容器迭代与结构修改继续受既有静态限制及运行时别名保护约束。
 
 ## StdArray：使用维度数组描述嵌套

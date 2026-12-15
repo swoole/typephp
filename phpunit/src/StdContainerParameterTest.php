@@ -47,6 +47,25 @@ final class StdContainerParameterTest extends BaseTest
         self::assertSame([3, 2], $matrix->stdContainer['sizes']);
     }
 
+    public function testNativeElementsUseOnlyTypedReferences(): void
+    {
+        $this->compile('native-std-container-parameters.php');
+        global $translator;
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/native-std-container-parameters.php';
+        $code = file_get_contents($translator->getCppFile($source));
+        $function = (new ReflectionMethod($translator, 'getFunction'))->invoke($translator, 'show_item');
+        $parameter = $function->argInfoList[0];
+        self::assertSame(\TypePhp\Type::STD_MAP, $parameter->type);
+        self::assertArrayNotHasKey('typeId', $parameter->stdContainer);
+        self::assertTrue($translator->isNativeFunctionForStub('show_item'));
+        self::assertStringContainsString('php_show_item(' . $parameter->stdContainer['decl'] . ' &map)', $code);
+        self::assertStringContainsString('php_show_item(map_ref)', $code);
+        self::assertSame(1, substr_count($code, 'php::NativeContainerRootFrame<'));
+        self::assertStringNotContainsString('StdContainerBox', $code);
+        self::assertStringNotContainsString('toStdContainer', $code);
+        self::assertStringNotContainsString('php::Var map', $code);
+    }
+
     #[DataProvider('invalidDeclarations')]
     public function testInvalidDeclarations(string $source, string $message): void
     {
@@ -94,8 +113,51 @@ final class StdContainerParameterTest extends BaseTest
         yield 'arrow' => ['$fn = fn(#[StdVector(Type::Int)] $vec) => 1;', 'named function or method parameters'];
         yield 'wrong target' => ['#[StdVector(Type::Int)] function foo(): void {}', 'can only be applied'];
         yield 'generator' => ['function foo(#[StdVector(Type::Int)] $vec) { yield 1; }', 'not supported on generators'];
-        yield 'native elements' => ['#[Native] class User {} function foo(#[StdVector(User::class)] $vec): void {}', 'cannot hold Native objects'];
-        yield 'array native elements' => ['#[Native] class User {} function foo(#[StdArray(User::class, 2)] $value): void {}', 'cannot hold Native objects'];
+        $native = '#[Native] class User {} ';
+        $consume = $native . 'function consume(#[StdVector(User::class)] $vec): void {} ';
+        yield 'native box' => [$native . 'function foo(#[StdVector(User::class)] box $vec): void {}', 'cannot be declared as box'];
+        yield 'native property' => [$native . 'class State { #[StdArray(User::class, 2)] public $items; }', 'cannot hold Native objects'];
+        yield 'native wrong kind' => [$consume . 'function foo() { $a = std::array(User::class, 2); consume($a); }', 'matching Native std container'];
+        yield 'native wrong class' => [$consume . '#[Native] class Child extends User {} function foo() { $v = std::vector(Child::class); consume($v); }', 'matching Native std container'];
+        yield 'native mixed' => [$consume . 'function foo($value) { consume($value); }', 'matching Native std container'];
+        yield 'native wrong key' => [
+            $native . 'function consume(#[StdMap(Type::String, User::class)] $m) {}
+                function foo() { $m = std::map(Type::Int, User::class); consume($m); }',
+            'matching Native std container',
+        ];
+        yield 'native wrong shape' => [
+            $native . 'function consume(#[StdArray(User::class, [2, 3])] $m) {}
+                function foo() { $m = std::array(std::array(User::class, 2), 3); consume($m); }',
+            'matching Native std container',
+        ];
+        yield 'native unpack' => [$consume . 'function foo($args) { consume(...$args); }', 'cannot use argument unpacking'];
+        yield 'native callable' => [$consume . 'function foo() { $cb = consume(...); }', 'cannot be converted to Zend closures'];
+        yield 'native recovery' => [$native . 'function foo($box) { $m = $box->toStdOrderedMap(Type::Int, User::class); }', 'cannot be recovered from a Box'];
+        foreach ([
+            'return $vec', 'global $vec', 'static $vec', 'array_reverse($vec)',
+            'func_get_args()', 'func_get_arg(0)', '$f = "consume"; $f($vec)', '$f = "consume"; $f(...$vec)',
+        ] as $body) {
+            yield 'native escape ' . $body => [$native . 'function foo(#[StdVector(User::class)] $vec) { ' . $body . '; }', 'cannot cross a PHP/ZendVM value boundary'];
+        }
+        $mapParameter = '#[StdMap(Type::String, User::class)] $map';
+        yield 'nested call with mismatched contract' => [
+            $native . 'function baz(#[StdMap(Type::Int, User::class)] $map) {}
+                function bar(' . $mapParameter . ') { baz($map); }',
+            'matching Native std container',
+        ];
+        foreach ([
+            'toAny' => '$value = $map->toAny()',
+            'std::any' => '$value = std::any($map)',
+            'StdList append' => '$list = std::list(Type::Any); $list[] = $map',
+            'StdDict write' => '$dict = std::dict(Type::String, Type::Any); $dict["user"] = $map',
+            'StdList initializer' => '$list = std::list([$map])',
+            'StdDict initializer' => '$dict = std::dict(["user" => $map])',
+        ] as $case => $body) {
+            yield 'native map ' . $case => [
+                $native . 'function bar(' . $mapParameter . ') { ' . $body . '; }',
+                'cannot cross a PHP/ZendVM value boundary',
+            ];
+        }
         yield 'reference capture' => ['function foo(#[StdVector(Type::Int)] $vec): void { $fn = function() use (&$vec) {}; }', 'cannot be captured by reference'];
         yield 'unset binding' => ['function foo(#[StdVector(Type::Int)] $vec): void { unset($vec); }', 'bindings cannot be unset'];
         yield 'replace boxed binding' => ['function foo(#[StdVector(Type::Int)] $vec, $other): void { $vec = $other; }', 'bindings cannot be replaced'];

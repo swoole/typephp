@@ -77,9 +77,6 @@ trait StdContainerTrait
                     $this->parseStdOrderedMap('__std_parameter', $call);
                 }
                 $info = $this->getStdContainerVarInfo('__std_parameter');
-                if ($this->isNativeObjectClass($info['class'] ?? '')) {
-                    $this->fatalError($attribute, 'Std container parameters cannot hold Native objects across a Box boundary');
-                }
                 unset($info['typeId']);
                 return $info;
             });
@@ -108,9 +105,6 @@ trait StdContainerTrait
         }
 
         $typeInfo = $this->parseStdValueTypeInfo($attribute->args[0]->value, 'StdArray');
-        if ($this->isNativeObjectClass($typeInfo['class'] ?? '')) {
-            $this->fatalError($attribute, 'StdArray parameters cannot hold Native objects across a Box boundary');
-        }
         $dimensions = $this->parseStdArrayAttributeDimensions($attribute->args[1]->value);
         $totalElements = 1;
         foreach ($dimensions as $dimension) {
@@ -175,6 +169,10 @@ trait StdContainerTrait
             $info = $argument->stdContainer;
             $info['parameter'] = true;
             $info = $this->registerStdStorage($argument->name, $info);
+            if ($this->isStdContainerType($argument->type)) {
+                $code .= 'auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
+                continue;
+            }
             $code .= 'if (UNEXPECTED(!' . $argument->name . '.isBox())) { php::throwStdContainerTypeMismatch(); }' . PHP_EOL;
             $code .= 'auto &' . $argument->name . '_ref = php::toStdContainer<' . $info['decl'] . '>('
                 . $argument->name . ', ' . $info['typeId'] . ');' . PHP_EOL;
@@ -334,7 +332,9 @@ trait StdContainerTrait
 
     protected function registerStdStorage(string $var, array $info): array
     {
-        $info = $this->addStdTypeId($info);
+        if (!$this->isNativeObjectClass($info['class'] ?? '')) {
+            $info = $this->addStdTypeId($info);
+        }
         $this->context->registerStdStorage($var, $info);
         return $info;
     }
@@ -364,6 +364,69 @@ trait StdContainerTrait
                 'Std containers holding Native objects cannot cross a PHP/ZendVM value boundary',
             );
         }
+    }
+
+    protected function genNativeStdContainerLocal(string $name, array $info): string
+    {
+        $decl = $info['decl'];
+        $ref = $name . '_ref';
+        $root = $name . '_native_root_frame';
+        $line = PHP_EOL . $this->getIndent();
+        // Keep potentially large fixed arrays off the stack. The root is
+        // declared last so it always goes out of scope before its storage.
+        if ($info['kind'] === 'array') {
+            $code = "auto $name = std::make_unique<$decl>();" . $line . "auto &$ref = *$name;";
+            if (count($info['sizes']) > 1) {
+                // PHPX's default container tracer handles pointers and map
+                // pairs. Nested arrays need a traversal down to the leaves.
+                $range = "*static_cast<const $decl *>(storage)";
+                $trace = '';
+                foreach ($info['sizes'] as $level => $_) {
+                    $trace .= "for (const auto &item$level : $range) ";
+                    $range = "item$level";
+                }
+                return $code . $line . "php::NativeContainerRootFrameBase $root(&$ref, "
+                    . "[](const void *storage, php::NativeMarker &marker) noexcept { {$trace}marker.mark($range); });";
+            }
+        } else {
+            $size = isset($info['size']) ? '(' . $info['size'] . ')' : '';
+            $code = "$decl $ref$size;";
+        }
+        return $code . $line . "php::NativeContainerRootFrame<$decl> $root($ref);";
+    }
+
+    protected function parseNativeStdContainerPresence(Expr\ArrayDimFetch $node, string $op): ?string
+    {
+        $info = $this->getStdArrayInfo($node) ?? $this->getStdContainerInfo($node);
+        if (!$this->isNativeObjectClass($info['class'] ?? '')) {
+            return null;
+        }
+        if ($node->dim === null) {
+            $this->fatalError($node, 'Cannot use [] for reading');
+        }
+        if ($info['kind'] === 'array') {
+            $access = $this->parseStdArrayDimFetch($node);
+            $attr = $node->getAttribute('stdArrayDimFetch');
+            $present = $attr['accessLevel'] === $attr['totalLevel']
+                ? "($access != nullptr)" : ($op === self::OP_ISSET ? "((void) $access, true)" : "($access.size() != 0)");
+        } else {
+            if (!$this->isVarExpr($node->var)) {
+                $this->fatalError($node, 'Nested std container access is not supported');
+            }
+            $ref = $this->parseVariable($node->var) . '_ref';
+            $index = $this->parseExpr($node->dim);
+            if ($info['kind'] === 'vector') {
+                $present = '[](const auto &v, php::Int i) { return i >= 0 && static_cast<size_t>(i) < v.size()'
+                    . " && v.offsetGet(i) != nullptr; }($ref, " . $this->convertIntExpr($index) . ')';
+            } else {
+                // offsetGet throws on a missing key, and offsetGetForUpdate inserts one.
+                $equal = $info['keyType'] === Type::STR ? 'php::StdStringEqual{}(entry.first, key)' : 'entry.first == key';
+                $present = '[](const auto &m, const auto &key) { for (const auto &entry : m) { '
+                    . "if ($equal) return entry.second != nullptr; } return false; }($ref, "
+                    . $this->convertStdContainerKey($info, $index) . ')';
+            }
+        }
+        return $op === self::OP_EMPTY ? '!(' . $present . ')' : $present;
     }
 
     protected function getStdContainerKeyType(string $var): string
@@ -883,6 +946,12 @@ trait StdContainerTrait
     protected function inferStdInitializerValueType(NodeAbstract $expr, string $owner): array
     {
         $this->assertExprCanBeUsedAsValue($expr, $owner . ' value');
+        // Native locals report their C++ pointer storage as their expression
+        // type. Use the declared class for the same contract as Foo::class.
+        $class = $this->detectClassOfExpr($expr);
+        if ($this->isNativeObjectClass($class)) {
+            return ['type' => Type::OBJECT, 'class' => $class];
+        }
         $type = Type::getReferencedType($this->detectTypeOfExpr($expr));
         if ($type === Type::VAR) {
             $this->fatalError($expr, $owner . ' cannot infer an element type from var/any');
@@ -905,8 +974,7 @@ trait StdContainerTrait
         if ($type === Type::INT && $this->varIntTypes && $this->exprCanOverflowInt($expr)) {
             $this->fatalError($expr, $owner . ' integer values that may widen require an explicit toInt() or native integer conversion');
         }
-        $class = $type === Type::OBJECT ? $this->detectClassOfExpr($expr) : '';
-        return ['type' => $type, 'class' => $class !== '' ? $class : null];
+        return ['type' => $type, 'class' => $type === Type::OBJECT && $class !== '' ? $class : null];
     }
 
     protected function assertSameStdInitializerValueType(
@@ -1208,12 +1276,15 @@ trait StdContainerTrait
     /** @param list<string> $statements */
     private function genStdValueInitializerExpression(string $var, array $statements): string
     {
-        $code = '[&]() -> php::Var {' . PHP_EOL;
+        $native = $this->getStdContainerNativeObjectClass($var) !== '';
+        $code = ($native ? '[&]() {' : '[&]() -> php::Var {') . PHP_EOL;
         $this->indentLevel++;
         foreach ($statements as $statement) {
             $code .= $this->getIndent() . $statement . ';' . PHP_EOL;
         }
-        $code .= $this->getIndent() . 'return ' . $var . ';' . PHP_EOL;
+        if (!$native) {
+            $code .= $this->getIndent() . 'return ' . $var . ';' . PHP_EOL;
+        }
         $this->indentLevel--;
         return $code . $this->getIndent() . '}()';
     }
@@ -1284,7 +1355,7 @@ trait StdContainerTrait
             'toStdArray'        => 'array',
             'toStdVector'       => 'vector',
             'toStdMap'          => 'map',
-            'toStdOrderedMap'   => 'ordered_map',
+            'toStdOrderedMap'   => 'orderedMap',
             default => $this->fatalError($expr, "Unknown std conversion method: {$methodName}"),
         };
 
@@ -1292,6 +1363,7 @@ trait StdContainerTrait
             $this->fatalError($expr->var, "{$methodName}() must be called on a variable");
         }
         $sourceVar = $this->parseVariable($expr->var);
+        $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $sourceVar);
         if (!$this->hasVar($sourceVar)) {
             $this->fatalError($expr->var, 'Undefined variable `$' . $sourceVar . '`');
         }
@@ -1299,15 +1371,10 @@ trait StdContainerTrait
         $name = new Name('std');
         $method = new Identifier($containerType);
         $fakeCall = new StaticCall($name, $method, $expr->args);
-
         if ($containerType === 'array') {
             $this->addLocalVar($var, Type::STD_ARRAY);
             $this->parseStdArray($var, $fakeCall);
-            $this->context->bindStdBoxSource($var, $sourceVar);
-            return '// StdContainer<' . $this->getStdContainerVarInfo($var)['decl'] . '>(' . $sourceVar . ')';
-        }
-
-        if ($containerType === 'vector') {
+        } elseif ($containerType === 'vector') {
             $this->addLocalVar($var, Type::STD_VECTOR);
             $this->parseStdVector($var, $fakeCall);
         } elseif ($containerType === 'map') {
@@ -1316,6 +1383,9 @@ trait StdContainerTrait
         } else {
             $this->addLocalVar($var, Type::STD_ORDERED_MAP);
             $this->parseStdOrderedMap($var, $fakeCall);
+        }
+        if ($this->getStdContainerNativeObjectClass($var) !== '') {
+            $this->fatalError($expr, 'Std containers holding Native objects cannot be recovered from a Box');
         }
         $this->context->bindStdBoxSource($var, $sourceVar);
         return '// StdContainer<' . $this->getStdContainerVarInfo($var)['decl'] . '>(' . $sourceVar . ')';

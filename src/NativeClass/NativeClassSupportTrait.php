@@ -1357,7 +1357,9 @@ trait NativeClassSupportTrait
             return true;
         }
         foreach ($function->argInfoList as $argument) {
-            if ($this->getNativeObjectArgumentType($argument) !== null) {
+            if ($this->getNativeObjectArgumentType($argument) !== null
+                || $this->isStdContainerType($argument->type)
+            ) {
                 return true;
             }
         }

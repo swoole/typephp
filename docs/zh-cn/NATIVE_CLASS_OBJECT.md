@@ -873,14 +873,37 @@ Box 不能保存 Native Object。Std Container 不能作为 Native Class 属性�
 `NativeClass::class` 作为 value type，并保存该类或其 Native 子类。普通 PHP array
 仍然不能保存 Native Object。
 
-TypePHP 当前的 Std Container 本身就只允许作为函数内的局部变量，不允许作为
-global/static，因此不存在需要为 Native 元素另外设计的长期容器所有权。Native 元素
-Std Container 进一步要求它是函数顶层的局部变量。编译器为该局部容器生成与其
-词法生命周期一致的 `NativeContainerRootFrame`；因此它不能保存到 global/static、
-Zend 或 Native 属性、PHP array，也不能被返回、取引用、捕获进 Closure/arrow
-function，或通过 `toArray()`/`toAny()` 等方式转换。上述行为都会让保存裸指针的
-`StdContainerBox` 比 root frame 活得更久，必须在编译期统一拒绝。读取或写入单个
-typed Native 元素仍然保持在 Native 指针模型内，不属于容器逃逸。
+含 Native 元素的容器由创建它的函数顶层局部变量持有。编译器为它生成 C++ 存储和
+容器 GC 根。直接调用函数或方法时，可以用 `#[StdArray]`、`#[StdVector]`、
+`#[StdMap]` 或 `#[StdOrderedMap]` 声明参数。编译器要求容器种类、键类型、
+元素类和数组各维大小完全匹配。参数省略 PHP 类型和 `&`。
+
+```php
+#[Native]
+class Foo { public int $value; }
+
+function bar(#[StdMap(Type::String, Foo::class)] $map): void
+{
+    echo $map['user']->value;
+}
+
+function main(): void
+{
+    $map = std::map(Type::String, Foo::class);
+    $obj = new Foo();
+    $obj->value = 2009;
+    $map['user'] = $obj;
+    bar($map); // 2009
+}
+```
+
+`bar` 接收 `php::StdMap<php::Str, php_foo *> &`。如果 `baz` 的参数注解与 `bar`
+完全一致，`bar` 可以多次调用 `baz($map)`。各层调用共享同一容器，修改对调用方
+可见。调用期间由原持有者的 GC 根跟踪当前元素。
+
+编译器拒绝 `$map->toAny()`、`std::any($map)` 和 Box 转换。`StdList`、`StdDict`
+底层使用 PHP 数组，即使值类型为 `Type::Any` 也不能存入 `$map`。容器不能存入
+global/static 或属性，不能返回、捕获、取 PHP 引用或传入 ZendVM 动态调用。
 
 任何跨越 ZendVM 边界的行为都应在编译期抛出 FatalError。编译器不得静默装箱或降级，因为这会使性能模型不可预测。
 
@@ -1332,7 +1355,7 @@ $json = json_encode($nativeObject->toArray());
 | Box/Std Container 属性 | 不支持 |
 | Box 保存 Native Object | 不支持 |
 | 局部 Std Container 保存 Native Object | 仅支持函数顶层局部变量和具体 Native class value type；容器 Root Frame 参与 GC tracing |
-| Native 元素 Std Container 转 PHP array/mixed 或作为 PHP 参数 | 不支持；裸指针不得越过 ZendVM value boundary |
+| 传递含 Native 元素的 Std Container | 仅支持类型完全匹配的直接调用，生成 C++ 引用参数 |
 | Native Class 属性循环引用 | 支持，指针字段加 Native tracing GC |
 | TypePHP global/static local | 支持；ZTS 使用 thread-local request roots，RSHUTDOWN 清理 |
 | `$GLOBALS` 访问 Native global | 字面量或编译期可求值的字符串常量映射到同一 C++ slot；动态键不支持 Native Object |

@@ -21,7 +21,7 @@ class ArgInfo
     /** C++ result or boxed Big-number payload type from the default AST; null if unknown. */
     public ?string $defaultType = null;
     public ?ArrayInitPlan $arrayInitPlan = null;
-    /** Explicit std-container contract; the call ABI remains php::Var. */
+    /** Native elements use a typed C++ reference. Other containers use php::Var. */
     public ?array $stdContainer = null;
     /** Strong PHP-array contract, with php::Array/php::Array & ABI. */
     public ?array $typedArray = null;

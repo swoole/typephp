@@ -663,6 +663,9 @@ trait CallArgumentGenerator
                     );
                 }
                 $this->validateTypedArrayDynamicArgument($arg, $funcName, $className, $i);
+                if ($this->isVarExpr($arg->value)) {
+                    $this->assertStdContainerDoesNotEscapeNativeObjects($arg, $this->parseIdentifier($arg->value));
+                }
                 if ($arg->unpack) {
                     if ($hasNamedArg) {
                         $this->fatalError($arg, 'Cannot use argument unpacking after named arguments');
@@ -929,12 +932,6 @@ trait CallArgumentGenerator
     protected function parseCallArgValue(Node\Arg $arg): string
     {
         $this->assertExprCanBeUsedAsValue($arg->value, 'function argument');
-        if ($this->isVarExpr($arg->value)) {
-            $this->assertStdContainerDoesNotEscapeNativeObjects(
-                $arg,
-                $this->parseIdentifier($arg->value),
-            );
-        }
         $class = $this->detectClassOfExpr($arg->value);
         if ($class !== '' && $this->isNativeObjectClass($class)) {
             $this->fatalError(

@@ -182,14 +182,20 @@ trait NativeTypeCompatibilityTrait
             $arg,
             $this->argInfoAcceptsCallable($argInfo),
         );
+        if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
+            // The owning local's NativeContainerRootFrame covers this direct
+            // call and any forwarding. Mutable containers require an exact match.
+            $var = $this->isVarExpr($arg->value) ? $this->parseVariable($arg->value) : null;
+            if ($var === null || !$this->isStdContainer($var)
+                || !$this->isSameStdContainerInfo($this->getStdContainerVarInfo($var), $argInfo->stdContainer)
+            ) {
+                $this->fatalError($arg, 'Expected a matching Native std container for parameter $'
+                    . $argInfo->phpName . ' (' . $argInfo->stdContainer['decl'] . ')');
+            }
+            return $var . '_ref';
+        }
         $type = $this->detectTypeOfExpr($arg->value);
         $this->assertExprCanBeUsedAsValue($arg->value, 'function argument');
-        if ($this->isVarExpr($arg->value)) {
-            $this->assertStdContainerDoesNotEscapeNativeObjects(
-                $arg,
-                $this->parseIdentifier($arg->value),
-            );
-        }
 
         if (!empty($argInfo->typeCheck)) {
             $this->checkCompositeTypeAssignment(

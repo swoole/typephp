@@ -839,7 +839,30 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Std Containers cannot be Native Class properties, but local `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete `NativeClass::class` as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
-TypePHP's current Std Containers themselves are only allowed as local variables inside functions, not as global/static, so there is no long-term container ownership that needs separate design for Native elements. A Native-element Std Container further requires it to be a top-level local variable of the function. The compiler generates a `NativeContainerRootFrame` matching its lexical lifetime for that local container; therefore it cannot be saved to global/static, Zend or Native properties, PHP arrays, and cannot be returned, taken by reference, captured into a Closure/arrow function, or converted via `toArray()`/`toAny()`. All of the above would make the raw-pointer-holding `StdContainerBox` outlive the root frame, and must be uniformly rejected at compile time. Reading or writing a single typed Native element still stays within the Native pointer model and does not constitute container escape.
+A top-level local in the creating function owns the C++ container and its GC root. Direct calls to functions and methods can pass the container through `#[StdArray]`, `#[StdVector]`, `#[StdMap]` or `#[StdOrderedMap]` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit the PHP type and `&`.
+
+```php
+#[Native]
+class Foo { public int $value; }
+
+function bar(#[StdMap(Type::String, Foo::class)] $map): void
+{
+    echo $map['user']->value;
+}
+
+function main(): void
+{
+    $map = std::map(Type::String, Foo::class);
+    $obj = new Foo();
+    $obj->value = 2009;
+    $map['user'] = $obj;
+    bar($map); // 2009
+}
+```
+
+`bar` receives a `php::StdMap<php::Str, php_foo *> &`. If `baz` declares the same parameter contract, `bar` can call `baz($map)` repeatedly. Each call shares the same container and the caller sees mutations. The original GC root traces the current elements throughout the call.
+
+The compiler rejects `$map->toAny()`, `std::any($map)` and Box conversions. `StdList` and `StdDict` use PHP arrays, so they cannot store `$map` even with a `Type::Any` value type. The compiler also rejects storage in globals, statics or properties, returns, closure captures, PHP references and dynamic ZendVM calls.
 
 Any behavior crossing the ZendVM boundary should throw a FatalError at compile time. The compiler must not silently box or degrade, because that makes the performance model unpredictable.
 
@@ -1260,7 +1283,7 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | Box/Std Container properties | Not supported |
 | Box holding Native Object | Not supported |
 | Local Std Container holding Native Object | Only supports function top-level local variables and concrete Native class value types; the container Root Frame participates in GC tracing |
-| Native-element Std Container converted to PHP array/mixed or used as a PHP parameter | Not supported; raw pointers must not cross the ZendVM value boundary |
+| Passing a Std Container with Native elements | Direct calls with exactly matching container types use C++ references |
 | Native Class property circular references | Supported, pointer fields plus Native tracing GC |
 | TypePHP global/static local | Supported; ZTS uses thread-local request roots, RSHUTDOWN cleanup |
 | `$GLOBALS` access to Native global | Literal or compile-time-evaluable string constants map to the same C++ slot; dynamic keys do not support Native Object |

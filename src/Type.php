@@ -31,6 +31,17 @@ final class Type
     public const string ARRAY_REF = 'php::Array &';
     public const string VOID = 'void';
 
+    public static function stdContainerType(string $kind): string
+    {
+        return match ($kind) {
+            'array' => self::STD_ARRAY,
+            'vector' => self::STD_VECTOR,
+            'map' => self::STD_MAP,
+            'ordered_map' => self::STD_ORDERED_MAP,
+            default => throw new \LogicException('Unknown std container kind: ' . $kind),
+        };
+    }
+
     public static function isTypedRefType(string $type): bool
     {
         return in_array($type, [

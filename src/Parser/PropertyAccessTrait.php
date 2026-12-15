@@ -1172,6 +1172,7 @@ trait PropertyAccessTrait
                 if ($this->isStdContainerParameter($name)) {
                     $this->fatalError($var, 'Std container parameter bindings cannot be unset');
                 }
+                $this->assertStdContainerDoesNotEscapeNativeObjects($var, $name);
                 if (!$this->hasVar($name)) {
                     $this->errorUndefinedVariable($var);
                 }

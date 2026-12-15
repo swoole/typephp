@@ -519,11 +519,8 @@ trait AssignOpTrait
         }
         $rightClass = $this->detectClassOfExpr($right);
 
-        // A Native-element std container owns a PHPX Box but its raw pointer
-        // elements are traced only by the function-local container root frame.
-        // Copying the whole Box into any other value slot could outlive that
-        // frame, so reject the escape once at the assignment boundary. Element
-        // reads/writes do not pass the container variable itself as the RHS.
+        // Native container storage is owned by the declaring function. A
+        // borrowed reference must never escape its container root frame.
         if ($this->isVarExpr($right)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects(
                 $right,

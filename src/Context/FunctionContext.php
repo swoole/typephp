@@ -568,13 +568,7 @@ class FunctionContext
     /** Commit container metadata and its local storage without changing parameter ABI. */
     public function registerStdStorage(string $name, array $info): void
     {
-        $type = match ($info['kind']) {
-            'array' => Type::STD_ARRAY,
-            'vector' => Type::STD_VECTOR,
-            'map' => Type::STD_MAP,
-            'ordered_map' => Type::STD_ORDERED_MAP,
-            default => throw new \LogicException('Unknown std container kind: ' . (string) $info['kind']),
-        };
+        $type = Type::stdContainerType($info['kind']);
         if (isset($this->varTypeDegradations[$name]) || $this->getTypedArrayContract($name) !== null) {
             throw new \LogicException('Std containers require fixed container storage');
         }

@@ -1134,6 +1134,7 @@ abstract class CompilerBase implements PropertyAccessContext
             $varName = $this->parseIdentifier($expr);
             $this->requireVar($expr, $varName);
             if ($this->isStdContainer($varName)) {
+                $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $varName);
                 return $varName . '_ref';
             }
             // $GLOBALS is an INDIRECT to &EG(symbol_table), whose refcount
@@ -3556,6 +3557,11 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->validateNativeNamedCallArgs($funcDef, $args);
 
         if ($this->hasUnpackCallArg($args)) {
+            foreach ($funcDef->argInfoList as $parameter) {
+                if ($this->isStdContainerType($parameter->type)) {
+                    $this->fatalError($expr, 'Calls with Native std container parameters cannot use argument unpacking');
+                }
+            }
             return;
         }
 
@@ -5237,6 +5243,7 @@ abstract class CompilerBase implements PropertyAccessContext
     {
         foreach ($expr->vars as $v) {
             $name = $this->parseVariable($v);
+            $this->assertStdContainerDoesNotEscapeNativeObjects($v, $name);
             if (!$this->hasGlobalVar($name)) {
                 $this->addGlobalVar($name, Type::VAR);
             }
@@ -5279,6 +5286,7 @@ abstract class CompilerBase implements PropertyAccessContext
         $list = [];
         foreach ($v->vars as $var) {
             $varName = $this->escapeVarName($var->var->name);
+            $this->assertStdContainerDoesNotEscapeNativeObjects($var, $varName);
             $type = $var->default ? $this->detectTypeOfExpr($var->default) : Type::VAR;
             if ($var->default) {
                 $this->assertExprCanBeUsedAsValue($var->default, 'static variable default value');
@@ -5454,6 +5462,12 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->parseNativeArrayAccessPresence($node, $op, $getValue);
         }
         if (in_array($op, [self::OP_ISSET, self::OP_EMPTY, self::OP_NOT_EMPTY], true)) {
+            if (!$getValue && $node instanceof Expr\ArrayDimFetch) {
+                $presence = $this->parseNativeStdContainerPresence($node, $op);
+                if ($presence !== null) {
+                    return $presence;
+                }
+            }
             $nativePresence = $this->parseNativeObjectPresenceChain($node, $op);
             if ($nativePresence !== null) {
                 return $nativePresence;
@@ -5579,6 +5593,7 @@ abstract class CompilerBase implements PropertyAccessContext
             } elseif ($this->isVarExpr($expr)) {
                 $var = $this->parseIdentifier($expr);
                 $this->checkVarMustExist($expr, $var);
+                $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $var);
                 break;
             } else {
                 $var = $this->genTmpVarName();
@@ -6335,11 +6350,11 @@ abstract class CompilerBase implements PropertyAccessContext
             if (isset($this->context->globalVars[$name])) {
                 continue;
             }
-            $stdContainerInfo = null;
             $code .= $this->getIndent();
-            if ($type === Type::STD_ARRAY) {
+            if ($this->isStdContainerType($type) && $this->getStdContainerNativeObjectClass($name) !== '') {
+                $code .= $this->genNativeStdContainerLocal($name, $this->getStdContainerVarInfo($name));
+            } elseif ($type === Type::STD_ARRAY) {
                 $info = $this->getStdContainerVarInfo($name);
-                $stdContainerInfo = $info;
                 if (isset($info['boxExpr'])) {
                     $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
                 } else {
@@ -6352,7 +6367,6 @@ abstract class CompilerBase implements PropertyAccessContext
                 }
             } elseif ($type === Type::STD_VECTOR) {
                 $info = $this->getStdContainerVarInfo($name);
-                $stdContainerInfo = $info;
                 if (isset($info['boxExpr'])) {
                     $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
                 } else {
@@ -6371,7 +6385,6 @@ abstract class CompilerBase implements PropertyAccessContext
                 }
             } elseif ($type === Type::STD_MAP || $type === Type::STD_ORDERED_MAP) {
                 $info = $this->getStdContainerVarInfo($name);
-                $stdContainerInfo = $info;
                 if (isset($info['boxExpr'])) {
                     $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
                 } else {
@@ -6395,14 +6408,6 @@ abstract class CompilerBase implements PropertyAccessContext
                 $code .= ';';
             }
             $code .= PHP_EOL;
-            if ($stdContainerInfo !== null
-                && isset($stdContainerInfo['class'])
-                && $this->isNativeObjectClass($stdContainerInfo['class'])
-            ) {
-                $rootType = 'std::remove_reference_t<decltype(' . $name . '_ref)>';
-                $code .= $this->getIndent() . 'php::NativeContainerRootFrame<' . $rootType . '> '
-                    . $name . '_native_root_frame(' . $name . '_ref);' . PHP_EOL;
-            }
         }
         return $code;
     }

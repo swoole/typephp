@@ -415,6 +415,9 @@ trait FuncCallOptimizer
             // require Zend's runtime binding/expansion semantics, so reject
             // them before any optimizer-specific handler can consume them.
             if ($arg instanceof Node\Arg) {
+                if ($this->isVarExpr($arg->value) && !($name === 'count' && count($expr->args) === 1)) {
+                    $this->assertStdContainerDoesNotEscapeNativeObjects($arg, $this->parseIdentifier($arg->value));
+                }
                 if ($arg->unpack) {
                     return false;
                 }
@@ -1652,6 +1655,7 @@ trait FuncCallOptimizer
         $funcDef = $this->functionDef;
         $list = [];
         foreach ($funcDef->argInfoList as $i => $argInfo) {
+            $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $argInfo->name);
             if ($argInfo->variadic) {
                 $tmpVar = $this->addTmpVar(Type::ARRAY);
                 $this->addBeforeStmtLine($tmpVar . ' = ' . $this->genArray($list) . ';');
@@ -1675,6 +1679,7 @@ trait FuncCallOptimizer
                     return $argInfo->name . '.offsetGet(' . ($posInt - $i) . ')';
                 }
                 if ($i == $posInt) {
+                    $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $argInfo->name);
                     return $argInfo->name;
                 }
             }

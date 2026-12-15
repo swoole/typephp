@@ -314,6 +314,9 @@ abstract class Preprocessor extends CompilerBase
 
     protected function genArgumentDeclaration(ArgInfo $argInfo): string
     {
+        if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
+            return $argInfo->stdContainer['decl'] . ' &' . $argInfo->name;
+        }
         $nativeObjectType = $this->getNativeObjectArgumentType($argInfo);
         if ($nativeObjectType !== null) {
             return $nativeObjectType . $argInfo->name;
@@ -1475,9 +1478,14 @@ abstract class Preprocessor extends CompilerBase
                 $argInfo->undeclared = false;
             }
             if ($argInfo->stdContainer !== null) {
-                // box is the public storage declaration. Containers still use
-                // the existing php::Var resource ABI, not a raw php::Box.
-                $type = Type::VAR;
+                if ($this->isNativeObjectClass($argInfo->stdContainer['class'] ?? '')) {
+                    if ($param->type !== null) {
+                        $this->fatalError($param, 'Std containers holding Native objects cannot be declared as box');
+                    }
+                    $type = Type::stdContainerType($argInfo->stdContainer['kind']);
+                } else {
+                    $type = Type::VAR;
+                }
                 $argInfo->undeclared = false;
             }
             $argInfo->name = $name;
@@ -2830,6 +2838,9 @@ abstract class Preprocessor extends CompilerBase
         $this->validateClassPropertyHookPlacement($v);
         $typedArray = $this->parseTypedArrayPropertyDefinition($v);
         $stdContainer = $this->parseStdParameterDefinition($v);
+        if ($this->isNativeObjectClass($stdContainer['class'] ?? '')) {
+            $this->fatalError($v, 'Std container properties cannot hold Native objects');
+        }
         if ($this->classDef->nativeObject) {
             if ($v->type === null && $typedArray === null && $stdContainer === null) {
                 $this->fatalError($v, 'Native class properties must declare a type');

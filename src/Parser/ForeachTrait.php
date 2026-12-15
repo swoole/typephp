@@ -165,15 +165,21 @@ trait ForeachTrait
 
     protected function parseForeachIterable(
         Foreach_ $node,
-        string $iterableVar,
-        bool $allowDirectArrayTargets = false,
+        string $iterable,
+        ?string $sourceType = null,
     ): string {
         $iterator = $this->genTmpVarName();
         $byRef = $node->byRef ? 'true' : 'false';
         $scope = $this->class ? $this->getLocalClassEntryPtr($this->getFullClassName()) : 'nullptr';
+        $snapshotType = $node->byRef ? null : $sourceType;
+        $declaration = match ($snapshotType) {
+            Type::ARRAY => "php::ArraySnapshotIterator {$iterator}{{$iterable}, {$scope}};",
+            Type::VAR => "auto {$iterator} = php::ForeachIterator::byValue({$iterable}, {$scope});",
+            default => "php::ForeachIterator {$iterator}{{$iterable}, {$byRef}, {$scope}};",
+        };
         $directValue = null;
         $directKey = null;
-        if ($allowDirectArrayTargets && !$node->byRef) {
+        if ($snapshotType === Type::ARRAY || $snapshotType === Type::VAR) {
             $directValue = $this->parseDirectForeachTarget($node, $node->valueVar);
             if ($directValue !== null && $node->keyVar !== null) {
                 $directKey = $this->parseDirectForeachTarget($node, $node->keyVar);
@@ -190,12 +196,8 @@ trait ForeachTrait
         } else {
             $next = "{$iterator}.next()";
         }
-        $arraySnapshot = $allowDirectArrayTargets && !$node->byRef;
         $code = '{' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $iterableVar, $byRef, $scope, $next, $directValue, $arraySnapshot): string {
-            $declaration = $arraySnapshot
-                ? "php::ArraySnapshotIterator {$iterator}{{$iterableVar}, {$scope}};"
-                : "php::ForeachIterator {$iterator}{{$iterableVar}, {$byRef}, {$scope}};";
+        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $declaration, $next, $directValue): string {
             $code = $this->getIndent() . $declaration . PHP_EOL;
             $code .= $this->getIndent() . "while ({$next}) {" . PHP_EOL;
             [$assignments, $body] = $this->withIndentedBlock(function () use ($node, $iterator, $directValue): array {
@@ -282,11 +284,17 @@ trait ForeachTrait
                     || $type === Type::OBJECT
                     || ($node->byRef && ($type === Type::VAR || $type === Type::REF))
                 ) {
-                    return $this->parseForeachIterable($node, $name, $type === Type::ARRAY);
+                    return $this->parseForeachIterable($node, $name, $type);
                 } elseif ($this->isStdContainerType($type)) {
                     return $this->parseForeachStdContainer($node);
                 }
             }
+        }
+
+        // The cursor takes its own snapshot before the first target write.
+        // Field probes evaluate magic accessors once and own their result.
+        if (!$node->byRef && ($source = $this->mixedReadValue($node->expr)) !== null) {
+            return $this->parseBeforeStmtLines() . $this->parseForeachIterable($node, $source, Type::VAR);
         }
 
         $code = '';
@@ -302,7 +310,7 @@ trait ForeachTrait
             ? $this->addArrayValueTmpVar() : $this->addTmpVar($iterableType);
 
         $code .= $iterableVar . ' = ' . $expr . ';' . PHP_EOL;
-        $code .= $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY);
+        $code .= $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY ? Type::ARRAY : null);
 
         return $code;
     }

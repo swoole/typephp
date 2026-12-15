@@ -30,11 +30,34 @@ final class ArraySnapshotForeachTest extends BaseTest
             self::assertStringContainsString('php::ArraySnapshotIterator ', $body);
             self::assertStringNotContainsString('php::ForeachIterator ', $body);
         }
-        foreach (['snapshotRefs', 'snapshotMixed', 'snapshotObject'] as $name) {
+        foreach (['snapshotRefs', 'snapshotMixedRef', 'snapshotObject'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringContainsString('php::ForeachIterator ', $body);
+            self::assertStringNotContainsString('::byValue(', $body);
             self::assertStringNotContainsString('php::ArraySnapshotIterator ', $body);
         }
+    }
+
+    public function testMixedReadsUseOneScopedCursorAndKeepTypedAssignments(): void
+    {
+        $code = $this->generate();
+        $local = $this->body($code, 'snapshotMixed');
+        self::assertStringContainsString('php::ForeachIterator::byValue(rows, nullptr)', $local);
+        self::assertStringContainsString('.nextPackedValue(v)', $local);
+
+        $dimension = $this->body($code, 'snapshotDimension');
+        self::assertStringContainsString('::byValue(typephp_copy_dim(row, ', $dimension);
+        self::assertStringContainsString('.nextKeyValue(k, v)', $dimension);
+        self::assertStringNotContainsString('.value()', $dimension);
+
+        $property = $this->body($code, 'snapshotProperty');
+        self::assertStringContainsString('::byValue(typephp_copy_property(row, ', $property);
+        self::assertStringContainsString('.nextPackedValue(v)', $property);
+
+        $typed = $this->body($code, 'snapshotMixedTyped');
+        self::assertStringContainsString('.next()', $typed);
+        self::assertStringContainsString('.value()', $typed);
+        self::assertStringContainsString('php::toInt(', $typed);
     }
 
     public function testTargetBindingAndScalarConversionsRemainExplicit(): void

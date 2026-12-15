@@ -14,8 +14,10 @@ final class MixedSequenceConsumersTest extends BaseTest
         $compiler->prepareFile($source);
         $code = file_get_contents($compiler->convertFile($source));
         self::assertSame(1, preg_match('/php_sequenceconsumers\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
-        foreach (['substr', 'explode', 'explode_item', 'replace', 'implode', 'array_keys',
-            'array_values', 'array_is_list', 'get_class', 'abs'] as $name) {
+        foreach (['explode', 'array_keys', 'array_values'] as $name) {
+            self::assertStringContainsString('typephp_append_owned_array(out, typephp_mixed_' . $name . '(', $match[1]);
+        }
+        foreach (['substr', 'explode_item', 'replace', 'implode', 'array_is_list', 'get_class', 'abs'] as $name) {
             self::assertStringContainsString('out.appendValue(typephp_mixed_' . $name . '(', $match[1]);
         }
         foreach (['UpperFirst', 'LowerFirst'] as $op) {

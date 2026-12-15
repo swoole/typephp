@@ -204,7 +204,10 @@ trait ArrayExpressionTrait
     {
         $analyzer = new \TypePhp\Analysis\LiteralArrayAnalyzer();
         $statements = is_array($body) ? $body : [];
-        $candidates = $analyzer->analyze($statements);
+        $candidates = $analyzer->analyze(
+            $statements,
+            fn(Expr\FuncCall $call): bool => $this->isContextBuiltinCall($call, 'array_merge', 2, 2),
+        );
         foreach ($candidates as $name => $_) {
             if ($this->hasVar($this->escapeVarName($name))) {
                 unset($candidates[$name]);

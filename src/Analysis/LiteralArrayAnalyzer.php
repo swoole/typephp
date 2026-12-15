@@ -13,6 +13,7 @@ final class LiteralArrayAnalyzer
     private array $candidates = [];
     private array $defined = [];
     private array $invalid = [];
+    private ?\Closure $byValueCall = null;
 
     /** Bindings whose reads can all be replaced by constant-key prefixes. */
     public function constantBindings(array $statements, array $candidates, array $nameReaders): array
@@ -57,8 +58,9 @@ final class LiteralArrayAnalyzer
     }
 
     /** @return array<string, Expr\Assign> */
-    public function analyze(array $statements): array
+    public function analyze(array $statements, ?\Closure $byValueCall = null): array
     {
+        $this->byValueCall = $byValueCall;
         $this->candidates = [];
         $this->defined = [];
         $this->invalid = [];
@@ -102,6 +104,20 @@ final class LiteralArrayAnalyzer
                 // Conservatively reject implicit captures. Its parameter names
                 // belong to another scope and can only reduce this optimization.
                 $this->scan($node->expr, false);
+                continue;
+            }
+            // Only a resolved, by-value builtin may consume a whole array.
+            // Continue checking nested expressions for writes and aliasing.
+            if ($read && $node instanceof Expr\FuncCall && $this->byValueCall !== null
+                && ($this->byValueCall)($node)) {
+                foreach ($node->args as $arg) {
+                    $input = $arg->value;
+                    if (!$arg->byRef && !$arg->unpack && $input instanceof Expr\Variable
+                        && is_string($input->name) && isset($this->defined[$input->name])) {
+                        continue;
+                    }
+                    $this->scan($arg, false);
+                }
                 continue;
             }
             if ($node instanceof Expr\Variable) {

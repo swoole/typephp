@@ -104,6 +104,8 @@ trait FuncCallOptimizer
 
         $extra = [
             'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
+            'array_slice' => ['handler' => 'genArrayRange'],
+            'array_reverse' => ['handler' => 'genArrayRange'],
             'array_is_list' => ['mixedUnaryType' => Type::BOOL],
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],

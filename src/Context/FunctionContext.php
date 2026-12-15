@@ -100,7 +100,7 @@ class FunctionContext
     private array $nativeLocalClosures = [];
     /** @var array<string, Expr\Assign> */
     private array $literalArrayCandidates = [];
-    /** Proven immutable local array contents, indexed with PHP's normalized keys. */
+    /** @var array<string, array{shape:array, initializer:?Expr\Array_}> */
     private array $literalArrayShapes = [];
     private array $constantLiteralCandidates = [];
     /** @var array<string, Expr\Array_> Compile-time bindings with no runtime CV. */
@@ -416,14 +416,19 @@ class FunctionContext
             && ($this->literalArrayCandidates[$assignment->var->name] ?? null) === $assignment;
     }
 
-    public function registerLiteralArrayShape(string $name, array $shape): void
+    public function registerLiteralArrayShape(string $name, array $shape, ?Expr\Array_ $initializer = null): void
     {
-        $this->literalArrayShapes[$name] = $shape;
+        $this->literalArrayShapes[$name] = ['shape' => $shape, 'initializer' => $initializer];
     }
 
     public function getLiteralArrayShape(string $name): ?array
     {
-        return $this->literalArrayShapes[$name] ?? null;
+        return $this->literalArrayShapes[$name]['shape'] ?? null;
+    }
+
+    public function getLiteralArrayInitializer(string $name): ?Expr\Array_
+    {
+        return $this->literalArrayShapes[$name]['initializer'] ?? null;
     }
 
     public function setConstantLiteralCandidates(array $candidates): void

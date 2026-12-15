@@ -87,6 +87,14 @@ trait AssignOpTrait
         $value = $this->parseExprAsValue($right);
 
         if ($left->dim === null) {
+            if ($resultUnused && !$this->isWasiTarget()
+                && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
+                && $this->getTypedArrayAccessDefinition($left) === null
+                && ($right->getAttribute('aotLiteralArrayCache', false)
+                    || ($right->getAttribute(self::ATTR_OWNED_RESULT, false)
+                        && $right->getAttribute(self::ATTR_LOWERED_TYPE) === Type::ARRAY))) {
+                return 'typephp_append_owned_array(' . $array . ', ' . $value . ')';
+            }
             if ($resultUnused
                 && ($this->canEmitDirectArrayWriteOperand($right) || $right instanceof Expr\Array_
                     || $right instanceof Expr\BinaryOp\Concat || $right instanceof Node\Scalar\InterpolatedString
@@ -294,8 +302,8 @@ trait AssignOpTrait
         if ($this->context->isLiteralArrayCandidate($v)
             && !$this->hasArgument($this->parseIdentifier($left))
             && ($shape = $this->getLiteralArrayShape($right)) !== null) {
-            $this->context->registerLiteralArrayShape($this->parseIdentifier($left), $shape);
             $local = $this->parseIdentifier($left);
+            $this->context->registerLiteralArrayShape($local, $shape, $right);
             if ($right->getAttribute('aotLiteralArrayCache', false)
                 && $this->context->isConstantLiteralCandidate($v)
                 && $this->getRawVarType($local) === Type::ARRAY

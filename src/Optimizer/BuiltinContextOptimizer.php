@@ -364,13 +364,120 @@ trait BuiltinContextOptimizer
         if ($pure) { $call->setAttribute('aotMergeTarget', $name); }
     }
 
+    /** Only borrow plain locals. A dimension or property read may call back into PHP. */
+    private function arrayBuiltinOperand(Expr $value): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null
+            || $this->getTypedArrayDefinition($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Expr\Variable && $this->isPureCompositionValue($value, Type::ARRAY)) {
+            return $this->parseExpr($value);
+        }
+        if ($value instanceof Expr\Array_) {
+            $bindings = [];
+            if (!$this->bigintTypes && !$this->decimalTypes && $this->isCacheableArrayLiteral($value, $bindings)) {
+                return $this->parseExpr($value);
+            }
+            return null;
+        }
+        return $this->mixedReadValue($value);
+    }
+
+    protected function genArrayRange(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $slice = $name === 'array_slice';
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, $slice ? 2 : 1, $slice ? 3 : 1)
+            || ($slice && !$this->usesNativeScalarStorage(Type::INT))) {
+            return false;
+        }
+        $source = $expr->args[0]->value;
+        $bounds = array_slice($expr->args, 1);
+        foreach ($bounds as $arg) {
+            // A getter can change the offset or length before PHP reads it.
+            if (!$this->isSimpleIntegerOperand($arg->value)
+                || ($arg->value instanceof Expr\Variable && !$source instanceof Expr\Variable)) {
+                return false;
+            }
+        }
+        $input = $this->arrayBuiltinOperand($source);
+        if ($input === null) {
+            return false;
+        }
+        $args = [$this->builtinResolver($name), $input];
+        foreach ($bounds as $arg) {
+            $args[] = $this->parseExpr($arg->value);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_' . $name . '(' . implode(', ', $args) . ')';
+    }
+
+    /** Resolve only side-effect-free literals, including proven immutable local bindings. */
+    private function mergeLiteralEntries(Expr $input): ?array
+    {
+        if ($input instanceof Expr\Variable && is_string($input->name)) {
+            $name = $this->parseIdentifier($input);
+            if (!$this->isPureCompositionValue($input, Type::ARRAY)
+                || $this->context->getMaterializedExpression($input) !== null
+                || $this->getTypedArrayDefinition($input) !== null) {
+                return null;
+            }
+            $input = $this->context->getLiteralArrayInitializer($name);
+        }
+        $bindings = [];
+        if (!$input instanceof Expr\Array_ || !$this->isCacheableArrayLiteral($input, $bindings)) {
+            return null;
+        }
+        return $this->literalArrayEntries($input);
+    }
+
+    private function foldArrayMerge(Expr\FuncCall $expr): ?string
+    {
+        // Keep the runtime's special handling of empty pairs (insertion index).
+        if ($this->bigintTypes || $this->decimalTypes
+            || !($left = $this->mergeLiteralEntries($expr->args[0]->value))
+            || !($right = $this->mergeLiteralEntries($expr->args[1]->value))) {
+            return null;
+        }
+        $items = [];
+        // Merge AST values with PHP's native string overwrite and numeric reindexing rules.
+        foreach (array_merge($left, $right) as $key => $value) {
+            $items[] = new Node\ArrayItem($value, is_string($key) ? new Node\Scalar\String_($key) : null);
+        }
+        return $this->parseArray(new Expr\Array_($items));
+    }
+
     protected function genArrayMergeContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $target = $expr->getAttribute('aotMergeTarget');
-        if ($this->isWasiTarget() || !is_string($target)) { return $this->dispatchFuncCall($name, $expr, $config); }
-        $other = $this->parseExpr($expr->args[1]->value);
+        if (!$this->isWasiTarget() && is_string($target)) {
+            $other = $this->parseExpr($expr->args[1]->value);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
+        }
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        $result = $this->foldArrayMerge($expr);
+        if ($result === null) {
+            $left = $this->arrayBuiltinOperand($expr->args[0]->value);
+            $right = $this->arrayBuiltinOperand($expr->args[1]->value);
+            if ($left === null || $right === null) {
+                return $this->dispatchFuncCall($name, $expr, $config);
+            }
+            // Braced initialization orders both reads. Snapshot an earlier
+            // variable before the second read can invoke __get or offsetGet.
+            $second = $expr->args[1]->value;
+            if ($expr->args[0]->value instanceof Expr\Variable
+                && ($second instanceof Expr\PropertyFetch || $second instanceof Expr\ArrayDimFetch)) {
+                $left = 'php::copyValue(' . $left . ')';
+            }
+            $result = 'typephp_array_merge(' . $this->builtinResolver($name) . ', {' . $left . ', ' . $right . '})';
+        }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
-        return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return $result;
     }
 
     /** Lower only registry-proven scalar/array methods and safely bound names. */

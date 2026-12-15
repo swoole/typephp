@@ -17,6 +17,10 @@ function main(int $argc, array $argv): void
 {
     requireWindowsCondition($argc === 2 || $argc === 3, 'Expected the thread-safety mode argument');
     requireWindowsCondition(layered(1)(2)(3)(4) === 10, 'Nested closure capture failed');
+    requireWindowsCondition(
+        hash('sha3-256', 'abc') === '3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532',
+        'SHA3-256 digest mismatch',
+    );
 
     $expectedZts = $argv[1] === 'zts';
     requireWindowsCondition(PHP_OS_FAMILY === 'Windows', 'Expected PHP_OS_FAMILY=Windows');

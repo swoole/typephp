@@ -32,6 +32,7 @@ use RecursiveIteratorIterator;
 use RuntimeException;
 use TypePhp;
 use TypePhp\Exception\Skip;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Translator;
 use PhpParser\Comment\Doc as DocComment;
 use PhpParser\ConstExprEvaluator;
@@ -1008,17 +1009,6 @@ class ArgInfo {
         return $this->defaultValue !== null && $this->defaultValue !== "UNKNOWN";
     }
 
-    private function getDefaultValueAsArginfoString(): string {
-        if ($this->hasProperDefaultValue()) {
-            // The default value is a PHP expression embedded in a C string.
-            // Escape for the outer C layer only; addslashes() leaves line
-            // breaks and other control bytes untouched, producing invalid C++.
-            return '"' . getTranslator()->escapeString($this->defaultValue) . '"';
-        }
-
-        return "NULL";
-    }
-
     public function getDefaultValueAsMethodSynopsisString(): ?string {
         switch ($this->defaultValue) {
             case 'UNKNOWN':
@@ -1032,7 +1022,7 @@ class ArgInfo {
         return $this->defaultValue;
     }
 
-    public function toZendInfo(?string $dnfSymbol = null, bool $deferDnfInitialization = false): string {
+    public function toZendInfo(string $default, ?string $dnfSymbol = null, bool $deferDnfInitialization = false): string {
         $argKind = $this->isVariadic ? "ARG_VARIADIC" : "ARG";
         $argDefaultKind = $this->hasProperDefaultValue() ? "_WITH_DEFAULT_VALUE" : "";
         $argType = $this->type;
@@ -1043,7 +1033,6 @@ class ArgInfo {
                     $this->sendBy,
                     $this->isVariadic ? 1 : 0,
                 );
-                $default = $this->isVariadic ? 'NULL' : $this->getDefaultValueAsArginfoString();
                 $typeExpression = $deferDnfInitialization
                     ? 'ZEND_TYPE_INIT_NONE(' . $flags . ')'
                     : $argType->getDnfTypeExpression($dnfSymbol, $flags);
@@ -1060,14 +1049,14 @@ class ArgInfo {
                         "\tZEND_%s_TYPE_INFO%s(%s, %s, %s, %d%s)\n",
                         $argKind, $argDefaultKind, $this->sendBy, $this->name,
                         $simpleArgType->toTypeCode(), $argType->isNullable(),
-                        $this->hasProperDefaultValue() ? ", " . $this->getDefaultValueAsArginfoString() : ""
+                        $this->hasProperDefaultValue() ? ", " . $default : ""
                     );
                 }
                 return sprintf(
                     "\tZEND_%s_OBJ_INFO%s(%s, %s, %s, %d%s)\n",
                     $argKind, $argDefaultKind, $this->sendBy, $this->name,
                     $simpleArgType->toEscapedName(), $argType->isNullable(),
-                    $this->hasProperDefaultValue() ? ", " . $this->getDefaultValueAsArginfoString() : ""
+                    $this->hasProperDefaultValue() ? ", " . $default : ""
                 );
             }
             $arginfoType = $argType->toArginfoType();
@@ -1076,7 +1065,7 @@ class ArgInfo {
                     "\tZEND_%s_OBJ_TYPE_MASK(%s, %s, %s, %s%s)\n",
                     $argKind, $this->sendBy, $this->name,
                     $arginfoType->toClassTypeString(), $arginfoType->toTypeMask(),
-                    !$this->isVariadic ? ", " . $this->getDefaultValueAsArginfoString() : ""
+                    !$this->isVariadic ? ", " . $default : ""
                 );
             }
             if ($this->isVariadic) {
@@ -1089,13 +1078,13 @@ class ArgInfo {
                 "\tZEND_ARG_TYPE_MASK(%s, %s, %s, %s)\n",
                 $this->sendBy, $this->name,
                 $arginfoType->toTypeMask(),
-                $this->getDefaultValueAsArginfoString()
+                $default
             );
         }
         return sprintf(
             "\tZEND_%s_INFO%s(%s, %s%s)\n",
             $argKind, $argDefaultKind, $this->sendBy, $this->name,
-            $this->hasProperDefaultValue() ? ", " . $this->getDefaultValueAsArginfoString() : ""
+            $this->hasProperDefaultValue() ? ", " . $default : ""
         );
     }
 
@@ -1799,7 +1788,7 @@ class FuncInfo {
         return $this->name->getFramelessFunctionInfosName();
     }
 
-    public function getFunctionEntry(): string {
+    public function getFunctionEntry(StringLiteralGenerator $strings): string {
         if (!empty($this->framelessFunctionInfos)) {
             if ($this->isMethod()) {
                 throw new Exception('Frameless methods are not supported yet');
@@ -1859,7 +1848,9 @@ class FuncInfo {
             throw new Error("Cannot happen");
         }
 
-        $docComment = $this->exposedDocComment ? '"' . $this->exposedDocComment->escape() . '"' : "NULL";
+        $docComment = $this->exposedDocComment
+            ? $this->exposedDocComment->literal($strings, "typephp_doc_$argInfoName")
+            : "NULL";
         $framelessFuncInfosName = !empty($this->framelessFunctionInfos) ? $this->getFramelessFunctionInfosName() : "NULL";
 
         $code = $flagsByPhpVersions->generateVersionDependentFlagCode(
@@ -2543,8 +2534,15 @@ OUPUT_EXAMPLE
             $deferDnfInitialization,
         );
 
+        $strings = new StringLiteralGenerator();
         foreach ($this->args as $i => $argInfo) {
+            // Reflection stores a PHP expression, including quotes and escapes.
+            // The C++ token limit applies to that expression, not its PHP value.
+            $default = !$argInfo->isVariadic && $argInfo->hasProperDefaultValue()
+                ? $strings->emit($argInfo->defaultValue, "typephp_default_{$argInfoName}_$i")
+                : 'NULL';
             $code .= $argInfo->toZendInfo(
+                $default,
                 $argDnfSymbols[$i] ?? null,
                 $deferDnfInitialization,
             );
@@ -2561,7 +2559,7 @@ OUPUT_EXAMPLE
             }
             $code .= "}\n";
         }
-        return $code . "\n";
+        return $strings->declarations() . $code . "\n";
     }
 
     public function __clone()
@@ -2832,11 +2830,16 @@ class EvaluatedValue
         if ($this->type->isArray() && $allowConstantAst) {
             return $this->initializeArrayPlaceholderZval($zvalName, $alreadyExists);
         }
-        $cExpr = $this->getCExpr();
-
-        $code = '';
-        if (!$alreadyExists) {
-            $code = "\tzval $zvalName;\n";
+        $code = $alreadyExists ? '' : "\tzval $zvalName;\n";
+        if ($this->type->isString() && $forStringDef === '') {
+            $forStringDef = "{$zvalName}_str";
+        }
+        if ($this->type->isString() && is_string($this->value) && !$this->expr instanceof Expr\ConstFetch) {
+            $strings = new StringLiteralGenerator();
+            $cExpr = $strings->emit($this->value, $forStringDef . '_bytes');
+            $code .= $strings->declarations();
+        } else {
+            $cExpr = $this->getCExpr();
         }
 
         if ($this->type->isNull()) {
@@ -2857,11 +2860,6 @@ class EvaluatedValue
             if ($cExpr === '""') {
                 $code .= "\tZVAL_EMPTY_STRING(&$zvalName);\n";
             } else {
-                if ($forStringDef === '') {
-                    $forStringDef = "{$zvalName}_str";
-                }
-                // getCExpr() emits a C string literal here. sizeof() preserves
-                // embedded NUL bytes, unlike strlen().
                 // Internal class metadata is persistent. PHP 8.5 rejects
                 // refcounted zvals in persistent property defaults, so a
                 // persistent-but-refcounted zend_string is not sufficient.
@@ -3416,8 +3414,7 @@ class ConstInfo extends VariableLike
 
         if ($this->exposedDocComment) {
             $commentCode = "const_{$constName}_comment";
-            $escapedCommentInit = $this->exposedDocComment->getInitCode();
-            $code .= "\tzend_string *$commentCode = $escapedCommentInit\n";
+            $code .= $this->exposedDocComment->getInitCode("zend_string *$commentCode", $commentCode);
         } else {
             $commentCode = "NULL";
         }
@@ -3635,41 +3632,36 @@ class StringBuilder {
         '8.5' => 'ZEND_STR_8_DOT_5',
     ];
 
-    /**
-     * Get an array of three strings:
-     *   - declaration of zend_string, if needed, or empty otherwise
-     *   - usage of that zend_string, or usage with ZSTR_KNOWN()
-     *   - freeing the zend_string, if needed
-     *
-     * @param string $varName
-     * @param string $strContent
-     * @param ?int $minPHPCompatibility
-     * @param bool $interned
-     * @return string[]
-     */
+    /** @return array{string, string, string} Declarations, value and optional release. */
     public static function getString(
         string $varName,
         string $content,
         ?int $minPHPCompatibility,
         bool $interned = false
     ): array {
-        // Generally strings will not be known
-        $initFn = $interned ? 'zend_string_init_interned' : 'zend_string_init';
-        $result = [
-            "\tzend_string *$varName = $initFn(\"$content\", sizeof(\"$content\") - 1, true);\n",
-            $varName,
-            "\tzend_string_release_ex($varName, true);\n"
-        ];
-        // For attribute values that are not freed
-        if ($varName === '') {
-            $result[0] = "$initFn(\"$content\", sizeof(\"$content\") - 1, true);\n";
+        $known = self::knownString($content, $minPHPCompatibility);
+        if ($known !== null) {
+            return ['', $known, ''];
         }
+
+        $strings = new StringLiteralGenerator();
+        $value = $strings->emit($content, $varName . '_bytes');
+        $init = $interned ? 'zend_string_init_interned' : 'zend_string_init';
+        return [
+            $strings->declarations() . "\tzend_string *$varName = $init($value, sizeof($value) - 1, true);\n",
+            $varName,
+            "\tzend_string_release_ex($varName, true);\n",
+        ];
+    }
+
+    public static function knownString(string $content, ?int $minPHPCompatibility): ?string
+    {
         // If not set, use the current latest version
         $allVersions = ALL_PHP_VERSION_IDS;
         $minPhp = $minPHPCompatibility ?? end($allVersions);
         if ($minPhp < PHP_80_VERSION_ID) {
             // No known strings in 7.0
-            return $result;
+            return null;
         }
         $include = self::PHP_80_KNOWN;
 
@@ -3688,15 +3680,7 @@ class StringBuilder {
             }
         }
 
-        if (array_key_exists($content, $include)) {
-            $knownStr = $include[$content];
-            return [
-                '',
-                "ZSTR_KNOWN($knownStr)",
-                '',
-            ];
-        }
-        return $result;
+        return isset($include[$content]) ? "ZSTR_KNOWN({$include[$content]})" : null;
     }
 }
 
@@ -3854,8 +3838,7 @@ class PropertyInfo extends VariableLike
 
         if ($this->exposedDocComment) {
             $commentCode = "property_{$propertyName}_comment";
-            $escapedCommentInit = $this->exposedDocComment->getInitCode();
-            $code .= "\tzend_string *$commentCode = $escapedCommentInit\n";
+            $code .= $this->exposedDocComment->getInitCode("zend_string *$commentCode", $commentCode);
         } else {
             $commentCode = "NULL";
         }
@@ -4045,7 +4028,7 @@ class EnumCaseInfo {
             $id = 'enum_case_' . substr(sha1($this->enumClass . '::' . $this->name), 0, 16);
             $code .= "\tzend_class_constant *{$id} = (zend_class_constant *) zend_hash_str_find_ptr(&class_entry->constants_table, \"$escapedName\", sizeof(\"$escapedName\") - 1);\n";
             if ($this->exposedDocComment !== null) {
-                $code .= "\t{$id}->doc_comment = " . $this->exposedDocComment->getInitCode() . "\n";
+                $code .= $this->exposedDocComment->getInitCode("{$id}->doc_comment", $id);
             }
             foreach ($this->attributes as $key => $attribute) {
                 $code .= $attribute->generateCode(
@@ -4110,7 +4093,7 @@ class AttributeInfo {
         }
         [$stringInit, $nameCode, $stringRelease] = StringBuilder::getString(
             "attribute_name_{$escapedAttributeName}_$nameSuffix",
-            addcslashes($this->class, "\\"),
+            $this->class,
             $phpVersionIdMinimumCompatibility,
             true
         );
@@ -4126,12 +4109,8 @@ class AttributeInfo {
                     . "attribute_{$escapedAttributeName}_{$nameSuffix}, $i, {$lazyValueFactories[$i]});\n";
             } elseif ($arg->value instanceof String_) {
                 $strVal = $arg->value->value;
-                [$strInit, $strUse, $strRelease] = StringBuilder::getString(
-                    'unused',
-                    $strVal,
-                    $phpVersionIdMinimumCompatibility
-                );
-                if ($strInit === '') {
+                $strUse = StringBuilder::knownString($strVal, $phpVersionIdMinimumCompatibility);
+                if ($strUse !== null) {
                     $initValue = "\tZVAL_STR(&attribute_{$escapedAttributeName}_{$nameSuffix}->args[$i].value, $strUse);\n";
                 } elseif (isset($declaredStrings[$strVal])) {
                     $strUse = $declaredStrings[$strVal];
@@ -4152,18 +4131,16 @@ class AttributeInfo {
                 $code .= $initValue;
             }
             if ($arg->name) {
-                [$stringInit, $nameCode, $stringRelease] = StringBuilder::getString(
-                    "",
+                // The attribute takes ownership of the name. Emit its storage
+                // before the assignment, even when it needs a byte array.
+                [$stringInit, $nameCode] = StringBuilder::getString(
+                    "attribute_{$escapedAttributeName}_{$nameSuffix}_arg{$i}_name",
                     $arg->name->name,
                     $phpVersionIdMinimumCompatibility,
                     true
                 );
-                if ($stringInit === '') {
-                    $nameCode .= ";\n";
-                } else {
-                    $nameCode = $stringInit;
-                }
-                $code .= "\tattribute_{$escapedAttributeName}_{$nameSuffix}->args[$i].name = $nameCode";
+                $code .= $stringInit;
+                $code .= "\tattribute_{$escapedAttributeName}_{$nameSuffix}->args[$i].name = $nameCode;\n";
             }
         }
         return $code;
@@ -4370,7 +4347,7 @@ class ClassInfo {
         }
 
         if ($this->exposedDocComment) {
-            $code .= "\tclass_entry->doc_comment = " . $this->exposedDocComment->getInitCode() . "\n";
+            $code .= $this->exposedDocComment->getInitCode("class_entry->doc_comment", "class_comment");
         }
 
         $code .= generateCodeWithConditions(
@@ -5483,12 +5460,15 @@ class ExposedDocComment {
         $this->docComment = $docComment;
     }
 
-    public function escape(): string {
-        return str_replace("\n", '\n', addslashes($this->docComment));
+    public function literal(StringLiteralGenerator $strings, string $name): string {
+        return $strings->emit($this->docComment, $name);
     }
 
-    public function getInitCode(): string {
-        return "zend_string_init_interned(\"" . $this->escape() . "\", " . strlen($this->docComment) . ", 1);";
+    public function getInitCode(string $target, string $name): string {
+        $strings = new StringLiteralGenerator();
+        $value = $this->literal($strings, $name . '_bytes');
+        return $strings->declarations()
+            . "\t$target = zend_string_init_interned($value, sizeof($value) - 1, 1);\n";
     }
 
     /** @param array<int, DocComment> $comments */
@@ -6248,9 +6228,11 @@ function generateFunctionEntries(?Name $className, array $funcInfos, ?string $co
     }
 
     $code = "\nstatic const zend_function_entry {$functionEntryName}[] = {\n";
-    $code .= generateCodeWithConditions($funcInfos, "", static function (FuncInfo $funcInfo) {
-        return $funcInfo->getFunctionEntry();
+    $strings = new StringLiteralGenerator();
+    $code .= generateCodeWithConditions($funcInfos, "", static function (FuncInfo $funcInfo) use ($strings) {
+        return $funcInfo->getFunctionEntry($strings);
     }, $cond);
+    $code = $strings->declarations() . $code;
     $code .= "\tZEND_FE_END\n";
     $code .= "};\n";
 

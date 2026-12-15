@@ -52,6 +52,7 @@ use TypePhp\Generator\FiberGenerator;
 use TypePhp\Generator\ParameterCountCheckGenerator;
 use TypePhp\Generator\PlaceHolderGenerator;
 use TypePhp\Generator\PropertyPromotion;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Generator\Symbol;
 use TypePhp\Generator\TypeCheckGenerator;
 use TypePhp\Generator\Utils;
@@ -2071,7 +2072,7 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($string === '') {
             return 'php::empty_string';
         }
-        return Type::STR . '{ZEND_STRL(' . $this->genCharPtr($string, true) . ')}';
+        return StringLiteralGenerator::inlineString($string);
     }
 
     protected function parseScalar(Node\Scalar $expr): string
@@ -4925,22 +4926,9 @@ abstract class CompilerBase implements PropertyAccessContext
         return implode(PHP_EOL, $comments);
     }
 
-    protected function packData(string $bytes): string
-    {
-        $out = '';
-        for ($i = 0; $i < strlen($bytes); $i++) {
-            $out .= ord($bytes[$i]) . ', ';
-            if ($i % 32 == 0) {
-                $out .= "\n\t";
-            }
-        }
-        $out .= '0,';
-        return $out;
-    }
-
     protected function addConstData(string $name, string $bytes): void
     {
-        $this->constData[$name] = $this->packData($bytes);
+        $this->constData[$name] = StringLiteralGenerator::byteInitializer($bytes, true);
     }
 
     protected function parseNew(Expr\New_ $expr): string

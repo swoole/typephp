@@ -63,6 +63,7 @@ use TypePhp\Exception\SyntaxError;
 use TypePhp\Exception\TestError;
 use TypePhp\Generator\DefaultArgumentGenerator;
 use TypePhp\Generator\LibraryImportStubGenerator;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Generator\Symbol;
 use TypePhp\Metadata\Constants;
 use TypePhp\Platform\Android;
@@ -1549,14 +1550,17 @@ CODE;
 
         $code .= "// literal strings \n";
         if ($this->literalStrings) {
-            $code .= 'static ' . Type::STR . ' ' . self::LITERAL_STRINGS . '[] = {' . PHP_EOL;
+            $literalArrayCode = 'static ' . Type::STR . ' ' . self::LITERAL_STRINGS . '[] = {' . PHP_EOL;
+            $strings = new StringLiteralGenerator();
             foreach ($this->literalStrings as $str => $index) {
                 // PHP converts canonical integer-string array keys (for
                 // example "0" and "-1") to int. literalStrings only accepts
                 // strings, so restore the original key type at this boundary.
-                $code .= Type::STR . '{ZEND_STRL("' . $this->escapeString((string) $str) . '"), true}, // [' . $index . ']' . PHP_EOL;
+                $value = $strings->emit((string) $str, self::LITERAL_STRINGS . '_bytes_' . $index);
+                $literalArrayCode .= Type::STR . '{ZEND_STRL(' . $value . '), true}, // [' . $index . ']' . PHP_EOL;
             }
-            $code .= '};' . PHP_EOL . PHP_EOL;
+            $literalArrayCode .= '};' . PHP_EOL . PHP_EOL;
+            $code .= $strings->declarations() . $literalArrayCode;
             $code .= 'ZEND_ATTRIBUTE_CONST ' . Type::STR . ' &'
                 . self::LITERAL_STRING_GETTER . '(uint32_t index) noexcept {' . PHP_EOL;
             $code .= $this->getIndent() . 'return ' . self::LITERAL_STRINGS . '[index];' . PHP_EOL;

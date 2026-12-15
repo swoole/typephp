@@ -64,7 +64,9 @@ final class VarIntTypesTest extends BaseTest
         );
         self::assertMatchesRegularExpression('/php::Int index = php::toInt\(100L{1,2}\);/', $code);
         self::assertMatchesRegularExpression('/index = php::toInt\(tmp_var_\d+\);/', $code);
-        self::assertSame(1, substr_count($code, '.key()'));
+        self::assertSame(1, substr_count($code, '.nextKey('));
+        self::assertSame(1, substr_count($code, '.assignCurrentValue(value)'));
+        self::assertStringNotContainsString('.key()', $code);
     }
 
     public function testVarIntAndExplicitAnyCanBeReusedAsForeachKeys(): void

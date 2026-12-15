@@ -12,3 +12,7 @@ function snapshotDimension(mixed $row): mixed {foreach($row['items'] as $k=>$v){
 function snapshotProperty(mixed $row): mixed {foreach($row->items as $v){}return $v;}
 function snapshotMixedTyped(mixed $rows): int {$v=0;foreach($rows as $v){}return $v;}
 function snapshotMixedRef(mixed $rows): mixed {foreach($rows as &$v){$v=1;}return $rows;}
+function snapshotTypedPair(mixed $rows): int {$k=0;$v=0;foreach($rows as $k=>$v){}return $k+$v;}
+function snapshotValuePair(array $rows): int {$v=0;foreach($rows as $k=>$v){}return $v;}
+function snapshotList(array $rows): mixed {foreach($rows as [$a,$b]){}return $a;}
+function snapshotAssignment(mixed $row): mixed {$first=$row[0];$last=$row['last'];return [$first,$last];}

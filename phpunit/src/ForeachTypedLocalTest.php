@@ -23,7 +23,11 @@ final class ForeachTypedLocalTest extends BaseTest
             self::assertStringContainsString('php::ArraySnapshotIterator', $output);
             $assignment = $helper === '' ? 'tmp_var_\d+' : 'php::' . $helper . '\(tmp_var_\d+\)';
             self::assertMatchesRegularExpression('/value = ' . $assignment . ';/', $output);
-            self::assertSame(1, substr_count($output, $keyTarget ? '.key()' : '.value()'));
+            self::assertSame(1, substr_count($output, $keyTarget ? '.nextKey(' : '.nextPackedValue('));
+            self::assertStringNotContainsString('.value()', $output);
+            if ($keyTarget) {
+                self::assertStringContainsString('.assignCurrentValue(unused)', $output);
+            }
         } finally {
             $files = new RecursiveIteratorIterator(
                 new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),

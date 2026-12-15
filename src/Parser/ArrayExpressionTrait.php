@@ -76,9 +76,10 @@ trait ArrayExpressionTrait
         return $args === null ? null : 'typephp_copy_dim(' . $args . ')';
     }
 
-    private function dimensionReadArguments(Expr $expr): ?string
+    private function dimensionReadArguments(Expr $expr, bool $allowInteger = false): ?string
     {
-        if (!$expr instanceof Expr\ArrayDimFetch || !$expr->dim instanceof Node\Scalar\String_
+        if (!$expr instanceof Expr\ArrayDimFetch
+            || !($expr->dim instanceof Node\Scalar\String_ || ($allowInteger && $expr->dim instanceof Node\Scalar\Int_))
             || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
             || $this->isWasiTarget() || $this->isSuperGlobal($expr->var->name)
             || $this->context->getMaterializedExpression($expr) !== null
@@ -91,7 +92,11 @@ trait ArrayExpressionTrait
         if (!$this->isPlainMixedLocal($expr->var, $base)) {
             return null;
         }
-        return $base . ', ' . $this->parseIdentifier($expr->dim);
+        $key = $this->parseIdentifier($expr->dim);
+        if ($expr->dim instanceof Node\Scalar\Int_ && $this->getDirectArrayOperandType($expr->dim, $key) !== Type::INT) {
+            return null;
+        }
+        return $base . ', ' . $key;
     }
 
     private function isPlainArrayProperty(NodeAbstract $expr): bool

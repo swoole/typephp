@@ -54,10 +54,7 @@ final class ArraySnapshotForeachTest extends BaseTest
         self::assertStringContainsString('::byValue(typephp_copy_property(row, ', $property);
         self::assertStringContainsString('.nextPackedValue(v)', $property);
 
-        $typed = $this->body($code, 'snapshotMixedTyped');
-        self::assertStringContainsString('.next()', $typed);
-        self::assertStringContainsString('.value()', $typed);
-        self::assertStringContainsString('php::toInt(', $typed);
+        $this->assertConvertedSlot($this->body($code, 'snapshotMixedTyped'));
     }
 
     public function testTargetBindingAndScalarConversionsRemainExplicit(): void
@@ -66,9 +63,36 @@ final class ArraySnapshotForeachTest extends BaseTest
         self::assertStringContainsString('.nextPackedValue(v)', $this->body($code, 'snapshotValues'));
         self::assertStringContainsString('.nextKeyValue(k, v)', $this->body($code, 'snapshotKeys'));
         self::assertStringContainsString('.nextKeyValue(v, v)', $this->body($code, 'snapshotSame'));
-        $typed = $this->body($code, 'snapshotTyped');
-        self::assertStringContainsString('.next()', $typed);
-        self::assertStringContainsString('.value()', $typed);
-        self::assertStringContainsString('php::toInt(', $typed);
+        $this->assertConvertedSlot($this->body($code, 'snapshotTyped'));
+    }
+
+    private function assertConvertedSlot(string $body): void
+    {
+        self::assertMatchesRegularExpression('/\.nextPackedValue\((tmp_var_\d+)\).*?v = php::toInt\(\1\);/s', $body);
+        self::assertStringNotContainsString('.value()', $body);
+    }
+
+    public function testKeyConversionCompletesBeforeTheCurrentValueIsAssigned(): void
+    {
+        $code = $this->generate();
+        $typed = $this->body($code, 'snapshotTypedPair');
+        self::assertMatchesRegularExpression(
+            '/\.nextKey\((tmp_var_\d+)\).*?k = php::toInt\(\1\);.*?\.assignCurrentValue\((tmp_var_\d+)\);.*?v = php::toInt\(\2\);/s',
+            $typed,
+        );
+        self::assertStringNotContainsString('.nextKeyValue(', $typed);
+        $plain = $this->body($code, 'snapshotValuePair');
+        self::assertMatchesRegularExpression('/\.nextKeyValue\(k, (tmp_var_\d+)\).*?v = php::toInt\(\1\);/s', $plain);
+    }
+
+    public function testListAndLocalReadsCaptureOwnedValues(): void
+    {
+        $code = $this->generate();
+        $list = $this->body($code, 'snapshotList');
+        self::assertStringContainsString('.nextPackedValue(tmp_var_', $list);
+        self::assertSame(2, substr_count($list, 'typephp_read_dim_into('));
+        $assignment = $this->body($code, 'snapshotAssignment');
+        self::assertStringContainsString('typephp_read_dim_into(first, row, ', $assignment);
+        self::assertStringContainsString('typephp_read_dim_into(last, row, ', $assignment);
     }
 }

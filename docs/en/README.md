@@ -23,6 +23,7 @@ This directory contains compiler implementation, compatibility, build-mode, and 
 ## Architecture and maintenance
 
 - [Generic container types and storage](TYPE_ANNOTATIONS.md)
+- [Runtime initialization of ordinary Std Containers](STD_CONTAINER_INITIALIZATION.md)
 - [Generic callback signatures](STD_FUNC_DESIGN.md)
 - [Backend-Neutral IR](BACKEND_NEUTRAL_IR.md)
 - [TypePHP WASM Technical Plan and Implementation Plan](TYPEPHP_WASM_IMPLEMENTATION_PLAN.md)

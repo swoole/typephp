@@ -15,29 +15,34 @@ TypePHP AOT 源文件中，创建容器时写 `std::名称<类型实参>(...)`�
 
 ## 传参和返回
 
-```php
-function append_id(std::vector<int> $ids): void
-{
-    $ids[] = 7;
-}
+普通 [Std 容器](STD_CONTAINERS.md)在传参和返回时**按值传递 Box，共享底层 C++ 容器**。调用方和被调用方可以修改同一组元素，无需写 PHP 的 `&`。返回参数本身时，接收返回值的变量也共享该容器。写入时不会触发写时复制。
 
-function names(): std::vector<string>
+```php
+function update(std::vector<int> $v): std::vector<int>
 {
-    return std::vector<string>(['Alice', 'Bob']);
+    $v[] = 20;
+    return $v;
 }
 
 function main(): void
 {
-    $ids = std::vector<int>();
-    append_id($ids);
-    $users = names();
-    var_dump($ids[0], $users[1]); // 7, "Bob"
+    $a = std::vector<int>([10]);
+    $b = update($a);
+    var_dump($a[1]); // int(20)
+
+    $b[] = 30;
+    var_dump($a[2]); // int(30)
+
+    $a[0] = 40;
+    var_dump($b[0]); // int(40)
 }
 ```
 
-普通 [Std 容器](STD_CONTAINERS.md)由 PHPX Box 持有。传参时检查容器类型并恢复 C++ 引用，调用者可观察到元素修改。参数不能使用 `&`、默认值、可变参数或属性提升。定长数组与向量不能留空洞，清除元素会重置其值。向量的 `$v[count($v)] = $x` 会越界，追加请用 `$v[] = $x`。
+如果 `foo()` 声明返回 `std::vector<int>`，用 `$a = foo();` 即可保留该次调用返回的 Box。`$v = foo()->toStdVector(Type::Int);` 也保留该次调用返回的 Box，已知返回类型时可以省略恢复方法。`$copy = std::vector<int>(foo());` 则[复制构造](STD_CONTAINER_INITIALIZATION.md)独立向量。若 `foo()` 每次都创建新容器，多次调用得到的容器彼此独立。要复制已经接收的向量，直接使用 `$copy = std::vector<int>($a);`。
 
-声明容器返回类型的函数供 AOT 直接调用。每条正常路径都必须返回类型完全匹配的值。接收 C++ 容器的局部变量在函数顶层用独立赋值创建。它持有返回的 Box，后续访问复用已检查的引用。
+普通 Std 容器参数不能使用 `&`、默认值、可变参数或属性提升。声明容器返回类型的函数供 AOT 直接调用，每条正常路径都必须返回类型完全匹配的值。接收 C++ 容器时，在函数顶层用一条独立赋值创建新局部变量。参数绑定和返回值接收都会检查 Box 的类型并恢复 C++ 容器引用。
+
+定长数组与向量不能留空洞，清除元素会重置其值。向量的 `$v[count($v)] = $x` 会越界，追加请用 `$v[] = $x`。
 
 包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，由函数局部变量或 Native Class 的请求级静态属性持有 GC 根。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
 

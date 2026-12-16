@@ -1189,9 +1189,10 @@ trait StdContainerTrait
     private function genStdMapValueInitializer(string $var, array $info, array $items): string
     {
         $statements = [];
-        foreach ($items as $item) {
-            $key = $this->parseOrderedOperand($item->key, false);
-            $key = $this->convertStdContainerKey($info, $key);
+        foreach ($items as $index => $item) {
+            $key = $item->key === null
+                ? (string) $index
+                : $this->convertStdContainerKey($info, $this->parseOrderedOperand($item->key, false));
             $value = $this->parseOrderedStdInitializerValue($info, $item->value);
             $statements[] = $var . '_ref.offsetSet(' . $key . ', ' . $value . ')';
         }

@@ -341,7 +341,9 @@ $a = $b; // compile failure
 
 ## Parameters and returns
 
-Use the full generic type for parameters and returns. A Box owns the ordinary Std Container. The callee checks the type and recovers a C++ reference, so callers can observe element updates.
+Use the full generic type for parameters and returns. Ordinary Std Containers **pass and return the Box by value and share the underlying C++ container**. The caller sees changes made by the callee. When a function returns its parameter, the original variable and the result still share the contents. See [how updates work in both directions](TYPE_ANNOTATIONS.md#parameters-and-returns).
+
+Here, `values()` creates a new container. The caller retains the returned Box and calls `update()` to modify that same container.
 
 ```php
 function update(std::vector<int> $vector): void
@@ -363,6 +365,8 @@ function main(): void
 ```
 
 For an existing Box use `$vector = $boxes['items']->toStdVector(Type::Int);`. Mismatched container kinds or types throw `TypeError`. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
+
+Use a generic constructor to create an independent container from a PHP array or Box. `std::vector<int>($data)` requires a PHP array satisfying `array_is_list()`. `std::vector<int>($box)` checks and copies a vector. See [runtime initialization](STD_CONTAINER_INITIALIZATION.md) for all four container kinds.
 
 ## A Brief Introduction to the Compilation Principle
 

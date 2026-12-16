@@ -35,18 +35,22 @@ trait GenericTrait
 
         $info = $this->parseStdContract($call->getAttribute(GenericLowering::FACTORY));
         if ($call->args && $initializer === null) {
-            $size = $call->args[0]->value;
-            if ($kind !== 'vector' || !$this->isScalarInt($size) || $size->value < 0) {
-                $this->fatalError($call, 'Expected an array initializer or a non-negative vector length');
+            $source = $call->args[0]->value;
+            if ($kind !== 'vector' || !$this->isScalarInt($source) || $source->value < 0) {
+                return $this->constructStdContainer($call, $info, $source, $var);
             }
-            $info['size'] = $size->value;
+            $info['size'] = $source->value;
         }
         if ($initializer !== null) {
             if ($kind === 'array') {
                 $entries = [];
                 $this->checkStdArrayShape($info, $initializer, [], $entries);
             } else {
-                $this->checkStdFlatInitializer($initializer, 'std::' . $kind, $kind === 'vector' ? 'positional' : 'map', $info);
+                // A positional integer map uses the initializer positions as keys.
+                // Do not mix implicit positions with explicitly keyed entries.
+                $positional = $kind === 'vector'
+                    || ($info['keyType'] === Type::INT && !isset($initializer->items[0]->key));
+                $this->checkStdFlatInitializer($initializer, 'std::' . $kind, $positional ? 'positional' : 'map', $info);
             }
         }
 
@@ -68,6 +72,58 @@ trait GenericTrait
             'vector' => $this->genStdVectorValueInitializer($var, $info, $initializer->items ?? []),
             default => $this->genStdMapValueInitializer($var, $info, $initializer->items ?? []),
         };
+    }
+
+    private function constructStdContainer(Expr\StaticCall $call, array $info, Expr $source, ?string $var): string
+    {
+        if ($this->isNativeObjectClass($info['class'] ?? '')) {
+            $this->fatalError($call, 'Native containers cannot be constructed from an existing value');
+        }
+        $result = $this->stdContainerConstructionExpr($this->addStdTypeId($info), $source);
+        return $var === null ? $result : $this->bindBoxedContainer($var, $info, $result);
+    }
+
+    private function containerCallContract(Expr\CallLike $call): ?array
+    {
+        $contract = $call->getAttribute(GenericLowering::FACTORY);
+        return $contract !== null ? $this->parseStdContract($contract) : $this->calledContainerReturn($call);
+    }
+
+    private function stdContainerConstructionExpr(array $info, Expr $source): string
+    {
+        $decl = $info['decl'];
+        $id = $info['typeId'];
+        $operand = $this->stdContainerOperand($source);
+        $known = match (true) {
+            $operand !== null => $this->getStdContainerVarInfo($operand),
+            $source instanceof Expr\CallLike => $this->containerCallContract($source),
+            default => $this->getStdContainerExprInfo($source),
+        };
+        if (isset($known['decl'])) {
+            if (!$this->isSameStdContainerInfo($info, $known)) {
+                $this->fatalError($source, 'Cannot copy std container with different type');
+            }
+            // A call returns an owning Box. Locals and fixed array rows already
+            // have a C++ reference and can use the copy constructor directly.
+            if ($source instanceof Expr\CallLike) {
+                return "php::copyStdBox<{$decl}>({$id}, " . $this->parseExprAsValue($source) . ')';
+            }
+            $ref = $operand !== null ? $this->stdContainerRef($operand) : $this->parseStdContainerCopyExpr($source);
+            return "php::copyStdContainer<{$decl}>({$id}, {$ref})";
+        }
+
+        $type = Type::getReferencedType($this->detectTypeOfExpr($source));
+        if (!in_array($type, [Type::ARRAY, Type::VAR, Type::BOX], true)
+            || $this->isNativeObjectClass($this->detectClassOfExpr($source))) {
+            $this->fatalError($source, 'Expected an array or matching std container');
+        }
+        $value = $this->parseExprAsValue($source);
+        if ($type === Type::BOX) {
+            return "php::copyStdBox<{$decl}>({$id}, {$value})";
+        }
+        $element = $info['type'] === Type::STREAM ? 'php::StdStreamValue' : $info['type'];
+        $class = empty($info['class']) ? '' : ', ' . $this->getClassEntryPtr($info['class']);
+        return "php::makeStdContainer<{$decl}, {$element}>({$id}, {$value}{$class})";
     }
 
     private function checkStdArrayShape(array $info, Expr\Array_ $array, array $path, array &$entries): void
@@ -190,8 +246,7 @@ trait GenericTrait
             if ($value instanceof Expr\Variable) {
                 $actual = $this->getStdContainerExprInfo($value);
             } elseif ($value instanceof Expr\CallLike) {
-                $attribute = $value->getAttribute(GenericLowering::FACTORY);
-                $actual = $attribute ? $this->parseStdContract($attribute) : $this->calledContainerReturn($value);
+                $actual = $this->containerCallContract($value);
             }
             if (!isset($actual['decl']) || !$this->isSameStdContainerInfo($expected, $actual)) {
                 $this->fatalError($value, 'Return requires a matching ' . $expected['decl']);
@@ -220,6 +275,6 @@ trait GenericTrait
         $info = $this->registerStdStorage($var, $info);
         return "$var = $result;" . PHP_EOL . $this->getIndent()
             . "if (UNEXPECTED(!$var.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL . $this->getIndent()
-            . "auto &{$var}_ref = php::toStdContainer<{$info['decl']}>($var, {$info['typeId']})";
+            . "[[maybe_unused]] auto &{$var}_ref = php::toStdContainer<{$info['decl']}>($var, {$info['typeId']})";
     }
 }

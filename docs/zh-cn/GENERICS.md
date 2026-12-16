@@ -33,6 +33,24 @@ $stats = $input['counts']->toStdDict(Type::Str, Type::Int);
 
 如果数组元素存放的是已有的 PHPX Box，可用 `$items = $boxes['items']->toStdVector(Type::Int);` 恢复容器。局部变量持有该 Box，替换原数组元素后仍可访问。四种 Box 恢复方法见[容器转换关键词方法](COMPILE_TIME_FUNCTIONS.md#std-容器转换关键词方法)。
 
+## 从数组和 Box 创建独立容器
+
+```php
+$data = [10, 20];
+$items = std::vector<int>($data);
+$pair = std::array<int, 2>($data);
+$byIndex = std::map<int, int>($data);
+$sorted = std::orderedMap<int, int>($data);
+
+$copy = std::vector<int>($items);
+$copy[0] = 99;
+var_dump($items[0], $copy[0]); // int(10), int(99)
+```
+
+向量和定长数组只接受满足 `array_is_list()` 的 PHP 数组，定长数组还会逐层检查长度。映射按实际键类型逐项检查，list 只能用于整数键映射。元素类型错误抛出 `TypeError`，list 结构或长度不符抛出 `ValueError`。
+
+从已有 Box 构造时，`std::vector<int>($box)` 校验类型并复制内容。需要修改原容器时用 `$box->toStdVector(Type::Int)`。详见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
+
 ## 维度与存储
 
 `array` 的维度从外到内排列。上例有 3 行 4 列。`[4, 3]` 和 `[12]` 均不匹配。单维的 `16` 和 `[16]` 等价。长度限非负整数字面量，维度列表不能为空，显式初始化必须匹配每一层长度。多维容器统一用维度列表表达，不允许嵌套泛型类型实参。
@@ -70,8 +88,9 @@ function main(): void
 ```
 
 - 参数和属性直接使用泛型类型，无需另写 `array` 或 `box`。属性读写和 Native Class 静态属性的清理沿用现有规则。
-- 具名函数和方法可以按值返回容器。各条正常路径必须显式返回匹配类型。可直接返回泛型工厂、已定型的局部变量或另一匹配的调用结果。复杂控制流若无法证明所有分支均已返回，需要在末尾显式返回。
-- 使用局部变量接收 C++ 容器时，在函数顶层用一条独立赋值声明新变量。调用者持有返回的 Box，随后恢复对容器的引用。
+- 具名函数和方法的各条正常路径必须显式返回匹配类型。可直接返回泛型构造表达式、同类型参数、已定型的局部变量或另一匹配的调用结果。复杂控制流若无法证明所有分支均已返回，需要在末尾显式返回。
+- 普通 Std 容器在传参和返回时按值传递 Box，共享底层 C++ 容器。函数内修改元素对调用者可见。返回传入的容器后，通过返回值修改元素也会影响原容器，详见[双向修改示例](TYPE_ANNOTATIONS.md#传参和返回)。接收返回值时，在函数顶层用一条独立赋值声明新局部变量。
+- `std::list` 和 `std::dict` 在按值传参和返回时保留 PHP 数组的写时复制。上例中 `append_id()` 显式使用 `&`，因此追加操作会修改调用者的数组。
 - 含 Native Object 的 [Native Container](GLOSSARY.md) 仍须由局部变量或 Native Class 的请求级静态属性持有。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
 - 声明泛型返回值或下述回调参数的函数与方法仅供 TypePHP 静态解析的调用使用。首版不支持生成器、匿名函数的泛型声明或自定义泛型。
 

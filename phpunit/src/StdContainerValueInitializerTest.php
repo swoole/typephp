@@ -45,6 +45,25 @@ PHP);
         self::assertStringContainsString('d = ([&]() -> php::Array {', $code);
     }
 
+    public function testRuntimeConstructionKeepsCopiesSeparateFromBoxRecovery(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$raw = [1, 2];
+$v = std::vector<int>($raw);
+$copy = std::vector<int>($v);
+$boxes = ['v' => $v];
+$shared = $boxes['v']->toStdVector(Type::Int);
+$fromBox = std::vector<int>($boxes['v']);
+$map = std::map<int, int>([1, 2]);
+$ordered = std::orderedMap<int, int>([1, 2]);
+PHP);
+        self::assertSame(2, substr_count($code, 'php::makeStdContainer<php::StdVector<php::Int>, php::Int>'));
+        self::assertMatchesRegularExpression('/copy = php::copyStdContainer<php::StdVector<php::Int>>\(\d+, v_ref\)/', $code);
+        self::assertStringContainsString('shared = php::copyValue(', $code);
+        self::assertStringContainsString('map_ref.offsetSet(0,', $code);
+        self::assertStringContainsString('ordered_ref.offsetSet(1,', $code);
+    }
+
     #[DataProvider('invalidInitializers')]
     public function testInvalidInitializers(string $source, string $message): void
     {
@@ -64,7 +83,13 @@ PHP);
         yield 'float key' => ['$m = std::map<int, int>([1.5 => 1]);', 'statically known int or string type'];
         yield 'bool key' => ['$m = std::map<int, int>([true => 1]);', 'statically known int or string type'];
         yield 'null key' => ['$m = std::map<int, int>([null => 1]);', 'statically known int or string type'];
-        yield 'map missing key' => ['$m = std::map<int, int>([1, 2]);', 'requires an explicit key'];
+        yield 'string map missing key' => ['$m = std::map<string, int>([1, 2]);', 'requires an explicit key'];
+        yield 'string ordered map missing key' => ['$m = std::orderedMap<string, int>([1, 2]);', 'requires an explicit key'];
+        yield 'mixed positional map' => ['$m = std::map<int, int>([3, 7 => 4]);', 'requires positional'];
+        yield 'cross-kind copy' => ['$m = std::map<int, int>(); $o = std::orderedMap<int, int>($m);', 'different type'];
+        yield 'different shape copy' => ['$a = std::array<int, [2, 3]>(); $b = std::array<int, [3, 2]>($a);', 'different type'];
+        yield 'different vector copy' => ['$a = std::vector<int>(); $v = std::vector<string>($a);', 'different type'];
+        yield 'scalar source' => ['$a = std::vector<int>("123");', 'array or matching std container'];
         yield 'ragged array' => ['$a = std::array<int, [2, 2]>([[1], [2, 3]]);', 'declared dimensions'];
         yield 'list string key' => ['$l = std::list<int>(["a" => 1]);', 'keys must have type int'];
         yield 'dict missing key' => ['$d = std::dict<int, int>([1, 2]);', 'requires an explicit key'];

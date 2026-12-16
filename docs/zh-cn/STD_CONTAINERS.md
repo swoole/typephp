@@ -341,7 +341,9 @@ $a = $b; // 编译失败
 
 ## 参数和返回值
 
-使用完整的泛型类型声明参数和返回值。普通 Std 容器由 Box 持有。参数入口在检查类型后恢复 C++ 引用，调用者可以看到元素修改。
+使用完整的泛型类型声明参数和返回值。普通 Std 容器**按值传递 Box，共享底层 C++ 容器**。函数修改元素时，调用者可以看到修改。函数返回传入的容器时，原变量和接收返回值的变量仍共享内容，详见[双向修改示例](TYPE_ANNOTATIONS.md#传参和返回)。
+
+下面的 `values()` 创建一个新容器。调用方持有返回的 Box，随后调用 `update()` 修改同一个容器。
 
 ```php
 function update(std::vector<int> $vector): void
@@ -363,6 +365,8 @@ function main(): void
 ```
 
 从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector(Type::Int);`。容器的种类和类型必须匹配，否则抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
+
+从 PHP 数组或已有 Box 创建独立容器时使用泛型构造表达式。`std::vector<int>($data)` 要求 PHP 数组满足 `array_is_list()`。`std::vector<int>($box)` 校验类型后复制向量。四种容器的规则见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
 
 ## 编译原理简介
 

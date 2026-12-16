@@ -27,6 +27,7 @@
 ## 架构与维护
 
 - [泛型容器契约与存储](TYPE_ANNOTATIONS.md)
+- [普通 Std 容器的运行时初始化](STD_CONTAINER_INITIALIZATION.md)
 - [泛型回调签名](STD_FUNC_DESIGN.md)
 - [后端中立 IR](BACKEND_NEUTRAL_IR.md)
 - [TypePHP WASM 技术方案与实施计划](TYPEPHP_WASM_IMPLEMENTATION_PLAN.md)

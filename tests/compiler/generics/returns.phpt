@@ -12,6 +12,11 @@ function forward_words(): std::vector<string>
     return words();
 }
 
+function same_vector(std::vector<int> $v): std::vector<int>
+{
+    return $v;
+}
+
 function make_map(): std::map<string, int>
 {
     $map = std::map<string, int>();
@@ -51,6 +56,16 @@ function main(): void
     $pair = Factory::create(false);
     var_dump($words[0], second($words), $words[2], $map['k'], $ids[2], $pair[1]);
     var_dump(second(std::vector<string>(['x', 'y'])));
+
+    $source = std::vector<int>([10]);
+    $direct = same_vector($source);
+    $recovered = same_vector($source)->toStdVector(Type::Int);
+    $copy = std::vector<int>(same_vector($source));
+    $direct[0] = 20;
+    $recovered[] = 30;
+    var_dump($source[0], $source[1], $direct[1], $recovered[0], $copy[0], count($copy));
+    $copy[0] = 40;
+    var_dump($source[0]);
 }
 ?>
 --EXPECT--
@@ -61,3 +76,10 @@ int(7)
 int(8)
 int(4)
 string(1) "y"
+int(20)
+int(30)
+int(30)
+int(20)
+int(10)
+int(1)
+int(20)

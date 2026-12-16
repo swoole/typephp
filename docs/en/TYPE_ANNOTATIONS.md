@@ -15,29 +15,34 @@ Maps and dictionaries accept `int` or `string` keys. Only fixed arrays support m
 
 ## Parameters and returns
 
-```php
-function append_id(std::vector<int> $ids): void
-{
-    $ids[] = 7;
-}
+Ordinary [Std Containers](STD_CONTAINERS.md) **pass and return the Box by value and share the underlying C++ container**. Both the caller and the callee can modify the same elements without PHP's `&`. When a function returns its parameter, the variable receiving the result shares that container too. Writes do not trigger copy-on-write.
 
-function names(): std::vector<string>
+```php
+function update(std::vector<int> $v): std::vector<int>
 {
-    return std::vector<string>(['Alice', 'Bob']);
+    $v[] = 20;
+    return $v;
 }
 
 function main(): void
 {
-    $ids = std::vector<int>();
-    append_id($ids);
-    $users = names();
-    var_dump($ids[0], $users[1]); // 7, "Bob"
+    $a = std::vector<int>([10]);
+    $b = update($a);
+    var_dump($a[1]); // int(20)
+
+    $b[] = 30;
+    var_dump($a[2]); // int(30)
+
+    $a[0] = 40;
+    var_dump($b[0]); // int(40)
 }
 ```
 
-A PHPX Box owns an ordinary [Std Container](STD_CONTAINERS.md). Parameter binding checks its type and recovers a C++ reference. Changes to the elements are visible to the caller. These parameters exclude `&`, defaults, variadics and property promotion. Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
+If `foo()` declares a `std::vector<int>` return type, `$a = foo();` retains the Box returned by that call. So does `$v = foo()->toStdVector(Type::Int);`. The recovery method is optional when the return type is known. Using `$copy = std::vector<int>(foo());` [constructs an independent copy](STD_CONTAINER_INITIALIZATION.md). If `foo()` creates a new container each time, separate calls produce independent containers. To copy the vector you already received, use `$copy = std::vector<int>($a);`.
 
-Functions with generic return types require direct AOT calls. All normal paths must return an exactly matching value. Receive a C++ container in a separate assignment to a new local at function top level. The local retains the returned Box and reuses its checked reference.
+Ordinary Std Container parameters exclude `&`, defaults, variadics and property promotion. Functions with generic return types require direct AOT calls. All normal paths must return an exactly matching value. Receive a C++ container in a separate assignment to a new local at function top level. Both parameter binding and result binding check the Box type and recover a C++ reference.
+
+Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
 
 A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. A local or a request-scoped Native Class static property owns its GC root. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
 

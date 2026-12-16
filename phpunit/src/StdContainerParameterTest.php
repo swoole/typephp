@@ -141,6 +141,8 @@ final class StdContainerParameterTest extends BaseTest
         yield 'native unpack' => [$consume . 'function foo($args) { consume(...$args); }', 'cannot use argument unpacking'];
         yield 'native callable' => [$consume . 'function foo() { $cb = consume(...); }', 'cannot be converted to Zend closures'];
         yield 'native recovery' => [$native . 'function foo($box) { $m = $box->toStdOrderedMap(Type::Int, User::class); }', 'cannot be recovered from a Box'];
+        yield 'native array import' => [$native . 'function foo(array $values) { $v = std::vector<User>($values); }', 'Native containers cannot be constructed'];
+        yield 'native box import' => [$native . 'function foo($box) { $m = std::map<int, User>($box); }', 'Native containers cannot be constructed'];
         foreach ([
             'return $vec', 'global $vec', 'static $vec', 'array_reverse($vec)',
             'func_get_args()', 'func_get_arg(0)', '$f = "consume"; $f($vec)', '$f = "consume"; $f(...$vec)',

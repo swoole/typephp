@@ -486,10 +486,10 @@ trait BuiltinContextOptimizer
             // Reuse ordinary argument evaluation and its snapshots, including
             // replacement arrays that alias the target. Zend can use the same
             // argument list if the actual table needs reindexing or coercion.
-            $args = $this->parseCallArgs($expr->args, $name);
+            $callArgs = $this->parseCallArgs($expr->args, $name);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $splice ? Type::ARRAY : Type::INT);
             $expr->setAttribute(self::ATTR_OWNED_RESULT, $splice);
-            return 'php::fn::' . $name . '(' . $this->getFuncPtr($name) . ', ' . $args . ')';
+            return 'php::fn::' . $name . '(' . $this->getFuncPtr($name) . ', ' . $callArgs . ')';
         }
         if ($name === 'array_push') {
             if (!$this->usesNativeScalarStorage(Type::INT)) {

@@ -38,7 +38,7 @@ php bin/analyze-test-coverage.php \
 
 报告只给出带明确分母的比率：
 
-- AST 节点覆盖分母：当前安装的 `nikic/php-parser` 所提供的具体 AST 节点种类；用于错误恢复的 `Expr_Error` 不计入。
+- AST 节点覆盖分母：仓库内置的 PHP-Parser 所提供的具体 AST 节点种类；用于错误恢复的 `Expr_Error` 不计入。
 - 特性轴覆盖分母：特性目录中 `introduced <= 目标 PHP 版本` 的行数。每个正向编译、运行语义和负向诊断轴独立计算。
 
 工具不会把不同含义的三个轴合成一个“项目总覆盖率”。完整 JSON 同时保留特性目录、逐项证据来源、矩阵、AST 节点出现次数、解析问题和排除原因，便于 CI 进一步检查。

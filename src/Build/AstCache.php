@@ -2,7 +2,6 @@
 
 namespace TypePhp\Build;
 
-use Composer\InstalledVersions;
 use PhpParser\Node;
 use PhpParser\Parser;
 
@@ -15,6 +14,9 @@ use PhpParser\Parser;
  */
 final class AstCache
 {
+    // Keep the upstream version aligned with composer.json. Bump the schema
+    // for local syntax changes that affect the cached tree.
+    public const string PARSER_VERSION = '5.10.0';
     private const int SCHEMA_VERSION = 1;
 
     private readonly string $cacheDirectory;
@@ -29,7 +31,7 @@ final class AstCache
         $this->cacheDirectory = rtrim($buildDirectory, '/\\')
             . DIRECTORY_SEPARATOR . 'cache'
             . DIRECTORY_SEPARATOR . 'ast';
-        $this->parserVersion = $parserVersion ?? self::detectParserVersion();
+        $this->parserVersion = $parserVersion ?? self::PARSER_VERSION;
     }
 
     /** @return list<Node\Stmt> */
@@ -137,18 +139,5 @@ final class AstCache
             }
         }
         return $ast;
-    }
-
-    private static function detectParserVersion(): string
-    {
-        if (class_exists(InstalledVersions::class)
-            && InstalledVersions::isInstalled('nikic/php-parser')
-        ) {
-            return InstalledVersions::getPrettyVersion('nikic/php-parser')
-                ?? InstalledVersions::getVersion('nikic/php-parser')
-                ?? InstalledVersions::getReference('nikic/php-parser')
-                ?? 'unknown';
-        }
-        return 'unknown';
     }
 }

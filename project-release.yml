@@ -5,3 +5,4 @@ optimize: 2
 embedded-files:
   - ./native/embedded_opcode_compiler.cc
   - ./vendor
+  - ./parser/upstream/lib

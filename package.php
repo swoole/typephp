@@ -90,6 +90,7 @@ $requiredFiles = [
     'README.md',
     'README-CN.md',
     'LICENSE',
+    'parser/upstream/LICENSE',
     'examples/hello.php',
 ];
 
@@ -302,6 +303,7 @@ $projectFiles = [
     'README.md' => '.',
     'README-CN.md' => '.',
     'LICENSE' => '.',
+    'parser/upstream/LICENSE' => 'licenses/php-parser',
     'examples/hello.php' => 'examples',
 ];
 
@@ -425,6 +427,7 @@ $requiredArchiveEntries = [
     "{$topLevelDir}/README.md",
     "{$topLevelDir}/README-CN.md",
     "{$topLevelDir}/LICENSE",
+    "{$topLevelDir}/licenses/php-parser/LICENSE",
     "{$topLevelDir}/php.exe",
     "{$topLevelDir}/php.ini",
     "{$topLevelDir}/ext/php_zip.dll",
@@ -578,7 +581,7 @@ function packageUnixLike(): void
 
     $binary = 'tpc';
     $releaseFiles = ['README.md', 'README-CN.md', 'LICENSE'];
-    $requiredFiles = [$binary, ...$releaseFiles];
+    $requiredFiles = [$binary, ...$releaseFiles, 'parser/upstream/LICENSE'];
     foreach ($requiredFiles as $file) {
         if (!is_file($file)) {
             throw new RuntimeException("Required package file not found: {$file}");
@@ -622,6 +625,9 @@ function packageUnixLike(): void
         }
     });
 
+    mustCreateDirectory("{$topLevelDir}/licenses/php-parser");
+    mustCopy('parser/upstream/LICENSE', "{$topLevelDir}/licenses/php-parser/LICENSE");
+
     $stagedBinary = "{$topLevelDir}/{$binary}";
     mustCopy($binary, $stagedBinary);
     if (!chmod($stagedBinary, 0755)) {
@@ -645,7 +651,7 @@ function packageUnixLike(): void
         throw new RuntimeException("strip failed:\n" . implode("\n", $stripOutput));
     }
 
-    $requiredEntries = ["{$topLevelDir}/{$binary}"];
+    $requiredEntries = ["{$topLevelDir}/{$binary}", "{$topLevelDir}/licenses/php-parser/LICENSE"];
     foreach ($releaseFiles as $releaseFile) {
         $requiredEntries[] = "{$topLevelDir}/{$releaseFile}";
     }

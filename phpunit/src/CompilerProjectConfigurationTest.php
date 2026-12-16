@@ -2,11 +2,32 @@
 
 namespace TypePhp\Tests;
 
+use PhpParser\ParserFactory;
+use PhpParser\PhpVersion;
 use PHPUnit\Framework\TestCase;
+use TypePhp\Build\AstCache;
 use TypePhp\Config\ProjectYamlLoader;
 
 final class CompilerProjectConfigurationTest extends TestCase
 {
+    public function testCompilerUsesBundledParser(): void
+    {
+        $root = dirname(__DIR__, 2);
+        $composer = json_decode(file_get_contents($root . '/composer.json'), true, flags: JSON_THROW_ON_ERROR);
+        [$tag] = explode(' ', trim(file_get_contents($root . '/parser/UPSTREAM')));
+        self::assertSame('v' . AstCache::PARSER_VERSION, $tag);
+        self::assertSame(AstCache::PARSER_VERSION, $composer['replace']['nikic/php-parser']);
+        $factory = new ParserFactory();
+        foreach (['8.4', '8.5'] as $version) {
+            $parser = $factory->createForVersion(PhpVersion::fromString($version));
+            self::assertSame(
+                realpath($root . '/parser/upstream/lib/PhpParser/Parser/Php8.php'),
+                (new \ReflectionClass($parser))->getFileName(),
+            );
+            self::assertCount(1, $parser->parse('<?php echo 42;'));
+        }
+    }
+
     public function testReleaseCompilerUsesProductionSettings(): void
     {
         $root = dirname(__DIR__, 2);
@@ -19,7 +40,7 @@ final class CompilerProjectConfigurationTest extends TestCase
 
         $this->assertSame(['./native/embedded_opcode_compiler.cc'], $development['embedded-files'] ?? null);
         $this->assertArrayNotHasKey('optimize', $development);
-        $this->assertSame(['./native/embedded_opcode_compiler.cc', './vendor'], $release['embedded-files'] ?? null);
+        $this->assertSame(['./native/embedded_opcode_compiler.cc', './vendor', './parser/upstream/lib'], $release['embedded-files'] ?? null);
         $this->assertSame(2, $release['optimize'] ?? null);
 
         unset($release['embedded-files'], $release['optimize'], $development['embedded-files']);

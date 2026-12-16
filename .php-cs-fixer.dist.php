@@ -60,7 +60,7 @@ return (new PhpCsFixer\Config())
     ])
     ->setFinder(
         PhpCsFixer\Finder::create()
-            ->exclude(['html', 'vendor'])
+            ->exclude(['html', 'vendor', 'parser/upstream'])
             ->in(__DIR__)
     )
     ->setUsingCache(false);

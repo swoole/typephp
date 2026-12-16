@@ -38,7 +38,7 @@ Each applicable `PHP version × feature` row records:
 
 The report only gives ratios with an explicit denominator:
 
-- AST node coverage denominator: the concrete AST node kinds provided by the currently installed `nikic/php-parser`; `Expr_Error`, used for error recovery, is not counted.
+- AST node coverage denominator: the concrete AST node kinds provided by the bundled PHP-Parser; `Expr_Error`, used for error recovery, is not counted.
 - Feature-axis coverage denominator: the number of rows in the feature catalog with `introduced <= target PHP version`. Each of the positive-compile, runtime-semantics, and negative-diagnostic axes is computed independently.
 
 The tool does not combine the three axes of different meanings into a single "overall project coverage". The full JSON preserves the feature catalog, per-item evidence sources, matrix, AST node occurrence counts, parse issues, and exclusion reasons, for further inspection by CI.

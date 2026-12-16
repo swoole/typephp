@@ -119,7 +119,7 @@ final class TestCoverageAnalyzer
             $ast['denominator'],
             $ast['percentage'],
         );
-        $lines[] = '  denominator = concrete AST node kinds shipped by the installed php-parser';
+        $lines[] = '  denominator = concrete AST node kinds shipped by the bundled PHP-Parser baseline';
         $lines[] = '';
         $lines[] = 'Feature-axis coverage (each denominator is the applicable feature rows for that PHP version):';
         foreach ($report['summary']['coverage_by_php_version'] as $version => $coverage) {
@@ -162,7 +162,7 @@ final class TestCoverageAnalyzer
             '| Parse issues | ' . count($report['parse_errors']) . ' |',
             '| Expected parser diagnostics | ' . count($report['expected_parser_diagnostics']) . ' |',
             '',
-            'The AST denominator is the set of concrete AST node kinds shipped by the installed `nikic/php-parser`; `Expr_Error` is excluded because it represents parser recovery rather than a testable syntax feature. The feature-axis denominator is the number of catalog rows applicable to each target PHP version.',
+            'The AST denominator is the set of concrete AST node kinds shipped by the bundled PHP-Parser baseline; `Expr_Error` is excluded because it represents parser recovery rather than a testable syntax feature. The feature-axis denominator is the number of catalog rows applicable to each target PHP version.',
             '',
             'No combined overall percentage is calculated.',
             '',
@@ -225,7 +225,7 @@ final class TestCoverageAnalyzer
     private function buildFeatureCatalog(): array
     {
         $catalog = [];
-        $nodeDirectory = $this->projectRoot . '/vendor/nikic/php-parser/lib/PhpParser/Node';
+        $nodeDirectory = $this->projectRoot . '/parser/upstream/lib/PhpParser/Node';
         if (!is_dir($nodeDirectory)) {
             throw new \RuntimeException('php-parser node directory not found: ' . $nodeDirectory);
         }

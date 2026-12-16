@@ -48,8 +48,8 @@ resource:
 
 sources:
   - ./src
-  - vendor/nikic/php-parser/lib/PhpParser/NodeVisitor.php
-  - vendor/nikic/php-parser/lib/PhpParser/NodeVisitorAbstract.php
+  - parser/upstream/lib/PhpParser/NodeVisitor.php
+  - parser/upstream/lib/PhpParser/NodeVisitorAbstract.php
 
 embedded-files:
   - ./native/embedded_opcode_compiler.cc

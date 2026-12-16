@@ -317,6 +317,9 @@ trait FunctionCallTrait
 
         if ($this->isVarExpr($expr->name) && is_string($expr->name->name)) {
             $localName = $this->parseIdentifier($expr->name);
+            if (isset($this->context->callbackSignatures[$localName])) {
+                return $this->parseSignedCallbackCall($expr, $localName, $this->context->callbackSignatures[$localName]);
+            }
             $nativeClosureCall = $this->parseNativeLocalClosureCall($expr, $localName);
             if ($nativeClosureCall !== null) {
                 return $nativeClosureCall;

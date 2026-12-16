@@ -19,6 +19,7 @@ use TypePhp\Exception\PlaceHolder;
 use TypePhp\Generator\Symbol;
 use TypePhp\Resolver\Reflection;
 use TypePhp\Transform\PropertyHookLowering;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait MethodCallTrait
@@ -431,6 +432,9 @@ trait MethodCallTrait
 
     protected function parseStdCall(Expr\StaticCall $expr): string
     {
+        if ($expr->hasAttribute(GenericLowering::FACTORY)) {
+            return $this->parseGenericFactory($expr);
+        }
         $func = strtolower($this->parseIdentifier($expr->name));
         if ($func === 'any') {
             return $this->parseAnyCompileTimeCall($expr);

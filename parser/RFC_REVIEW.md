@@ -1,6 +1,6 @@
 # TypePHP 扩展语法审查稿
 
-讨论依据为 `../rfc/async.md` 和 `../rfc/generic.md`。异步部分的初版接口和边界行为参见[异步程序](../docs/zh-cn/ASYNC.md)。泛型仍在讨论中。
+讨论依据为 `../rfc/async.md` 和 `../rfc/generic.md`。异步部分的初版接口和边界行为参见[异步程序](../docs/zh-cn/ASYNC.md)。[Std 泛型初版](../docs/zh-cn/GENERICS.md)已实现，以下保留设计与后续扩展边界。
 
 ## 1. 异步调用与等待
 
@@ -59,22 +59,31 @@ Promise 是 Zend Object。普通赋值共享同一个 Promise，任务只执行�
 
 ## 2. Std 泛型
 
-| 位置 | 建议 |
+类型位置写 `std::名称<类型实参>`，创建值时追加 `(...)`。已有工厂和[类型注解](../docs/zh-cn/TYPE_ANNOTATIONS.md)继续可用。首版覆盖下列场景，暂不开放用户自定义泛型。
+
+| 阶段 | 语法与约束 |
 | --- | --- |
+| 创建 | 覆盖 `array`、`vector`、`map`、`orderedMap`、`list` 和 `dict`。`std::vector<int>(1024)` 的初始长度为 1024。`std::map<string, int>([])` 可创建空映射。非空初始化按声明逐项检查键和值 |
 | 参数和属性 | `std::map<int, User>` 复用 `#[StdMap(Type::Int, User::class)]` 的完整类型校验和存储规则。重复声明注解与泛型时给出诊断 |
-| 创建 | `std::map<string, int>([])` 已给定类型，可以创建空容器。非空初始化逐项检查键和值，保留用户声明的类型，特别是父类或接口元素 |
-| 定长数组 | 建议用 `std::array<T, N>`。例如 `std::array<std::array<int, 3>, 2>` 对应维度 `[2, 3]`。仅允许 array 嵌套 array。vector、map、orderedMap 均禁止嵌套泛型容器 |
 | 返回值 | `bar(): std::vector<string>` 要求函数所有正常出口都返回匹配容器。调用端必须恢复类型并保持所有权。普通 Std 容器可复用 Box。返回 Native Container 还涉及存储和 GC 根转移，不能返回局部容器的引用 |
-| 回调 | `std::func<int(string)>` 描述参数和返回值签名。建议单独讨论可调用对象、签名检查、引用、可变参数和动态回调，参见 [StdFunc 历史方案](../docs/zh-cn/STD_FUNC_DESIGN.md) |
+| 回调 | `std::func<(): void>`、`std::func<(string): int>`、`std::func<(int, string): bool>` 依次列出参数类型和返回类型。首版要求可静态验证的固定签名。引用、可变参数和动态回调暂缓，参见 [StdFunc 历史方案](../docs/zh-cn/STD_FUNC_DESIGN.md) |
+
+### 定长数组与强类型 PHP 数组
+
+`std::array<int, [3, 4]>` 与 `#[StdArray(Type::Int, [3, 4])]` 共用维度解析和类型检查。现有工厂 `std::array(std::array(Type::Int, 4), 3)` 创建同一类型。维度按外到内排列，`$matrix[2][3]` 是最后一个元素。保留 `dimensions = [3, 4]`，生成代码使用的 `sizes = [4, 3]` 只在内部转换一次。回归测试需验证与旧写法双向传参，并拒绝形状为 `[4, 3]` 或 `[12]` 的值。
+
+`std::array<int, 16>` 与 `std::array<int, [16]>` 等价。只接受非负整数字面量或非空维度列表，复用注解的总元素数和字节数溢出检查。只有定长数组允许多维结构，统一用维度列表表达。禁止将泛型容器作为另一容器的类型实参。
+
+`std::list<int>` 和 `std::dict<string, int>` 分别对应 `#[StdList(Type::Int)]` 和 `#[StdDict(Type::Str, Type::Int)]`。沿用[强类型 PHP 数组](../docs/zh-cn/TYPED_ARRAYS.md)的 Zend Array 存储、写时复制、键约束和引用规则。
 
 ## 3. 解析与工具链
 
 `std::chan()`、`std::latch()` 和 `std::socket()` 解析为 `Expr\StaticCall`。即使源文件没有 `async` 或 `await`，使用任一工厂也会引入异步运行时和 Swoole 依赖。
 
-PHP tokenizer 会将 `int(string)` 的 `(string)` 合成 `T_STRING_CAST`。建议保留原稿写法，只在泛型签名的词法上下文中拆分该 token，并保留行号和字节位置。
+泛型识别限定在 TypePHP 方言的 Std 类型和工厂位置。PHP 8.4 和 8.5 将 `std::array` 和 `std::list` 的成员名分别标记为 `T_ARRAY` 和 `T_LIST`。两者还会将 `std::func<(string): int>` 中的 `(string)` 合成 `T_STRING_CAST`。只在签名的参数列表位置按单参数类型解析这类 token，保留原始行号和字节位置。
 
 `async()`、`await()`、`$obj->async()` 和普通 PHP 的比较、移位及类型转换需要保持原有解析。特别是 `async (function () {})();` 也能被 PHP 解释为调用名为 async 的函数后再调用返回值。需要为这类二义性制定明确规则。
 
-TypePHP 方言只进入 AOT 源码解析。ZendVM 执行的 PHP、直接交给 OPcache 的 embedded files、对外 PHP stub 及第三方工具要保留 PHP 语法。库导出还需决定如何保存泛型元数据，以及如何处理仅 AOT 可用的签名。
+TypePHP 方言只进入 AOT 源码解析。ZendVM 执行的 PHP、直接交给 OPcache 的 embedded files、对外 PHP stub 及第三方工具要保留 PHP 语法。库 stub 使用编译期注解保存签名，生成 Zend arginfo 时过滤这些注解。
 
-定长数组可比较两种表示。嵌套写法 `std::array<std::array<int, 3>, 2>` 直接表达元素类型，按维度顺序书写的 `std::array<int, 2, 3>` 更接近已有的 `#[StdArray(Type::Int, [2, 3])]`。两者都能复用相同的类型信息。最终语法待讨论。
+泛型语法、AST 节点和词法适配沿用现有方言扩展机制，保留 `parser/upstream/` 的原始镜像。声明缓存和库元数据需保留完整类型与维度。

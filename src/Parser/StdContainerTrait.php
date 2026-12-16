@@ -18,9 +18,9 @@ use PhpParser\Node\Identifier;
 use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\NodeAbstract;
 use PhpParser\Node;
-use TypePhp\Context\FunctionContext;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Transform\CompileTimeAttribute;
+use TypePhp\Syntax\GenericLowering;
 
 trait StdContainerTrait
 {
@@ -42,46 +42,70 @@ trait StdContainerTrait
 
     protected function parseStdParameterDefinition(Node\Param|Node\Stmt\Property $param): ?array
     {
-        $arrayAttribute = CompileTimeAttribute::find($param, 'StdArray');
-        if ($arrayAttribute !== null) {
-            $this->validateStdAttributeType($param, 'StdArray', 'box');
-            $this->validateStdContainerParameterShape($param, 'StdArray');
-            return $this->parseStdArrayAttributeDefinition($arrayAttribute);
-        }
-        foreach (['StdVector' => 'vector', 'StdMap' => 'map', 'StdOrderedMap' => 'orderedMap'] as $name => $method) {
+        foreach (['StdArray', 'StdVector', 'StdMap', 'StdOrderedMap'] as $name) {
             $attribute = CompileTimeAttribute::find($param, $name);
-            if ($attribute === null) {
-                continue;
+            if ($attribute !== null) {
+                $this->validateStdAttributeType($param, $name, 'box');
+                $this->validateStdContainerParameterShape($param, $name);
+                return $this->parseStdContract($attribute);
             }
-            $this->validateStdAttributeType($param, $name, 'box');
-            $this->validateStdContainerParameterShape($param, $name);
-            $expected = $method === 'vector' ? 1 : 2;
-            if (count($attribute->args) !== $expected) {
-                $this->fatalError($attribute, $name . ' expects ' . $expected . ' type argument(s)');
-            }
-            foreach ($attribute->args as $argument) {
-                if ($argument->name !== null || $argument->unpack || $argument->byRef) {
-                    $this->fatalError($argument, $name . ' requires positional type arguments');
-                }
-            }
-            // Reuse factory parsing, including class-name resolution and the
-            // canonical template/type-ID key, without leaking locals into the
-            // declaration context. Cache only the contract, not a build's ID.
-            return $this->withFunctionContext(new FunctionContext(), function () use ($method, $attribute): array {
-                $call = new StaticCall(new Name('std'), new Identifier($method), $attribute->args);
-                if ($method === 'vector') {
-                    $this->parseStdVector('__std_parameter', $call);
-                } elseif ($method === 'map') {
-                    $this->parseStdMap('__std_parameter', $call);
-                } else {
-                    $this->parseStdOrderedMap('__std_parameter', $call);
-                }
-                $info = $this->getStdContainerVarInfo('__std_parameter');
-                unset($info['typeId']);
-                return $info;
-            });
         }
         return null;
+    }
+
+    protected function parseStdContract(Node\Attribute $attribute): array
+    {
+        $name = CompileTimeAttribute::resolvedName($attribute);
+        $method = match (strtolower($name)) {
+            'stdarray' => 'array',
+            'stdvector' => 'vector',
+            'stdmap' => 'map',
+            'stdorderedmap' => 'orderedMap',
+            default => $this->fatalError($attribute, 'Unknown Std container contract'),
+        };
+        if ($method === 'array') {
+            return $this->parseStdArrayAttributeDefinition($attribute);
+        }
+        $expected = $method === 'vector' ? 1 : 2;
+        if (count($attribute->args) !== $expected) {
+            $this->fatalError($attribute, $name . ' expects ' . $expected . ' type argument(s)');
+        }
+        foreach ($attribute->args as $argument) {
+            if ($argument->name !== null || $argument->unpack || $argument->byRef) {
+                $this->fatalError($argument, $name . ' requires positional type arguments');
+            }
+        }
+        // Compute the template independently of any function's local storage.
+        // Type IDs belong to the current build and are assigned on registration.
+        $owner = 'std::' . $method;
+        $value = $this->parseStdValueTypeInfo($attribute->args[$expected - 1]->value, $owner);
+        if ($method === 'vector') {
+            return $this->stdVectorInfo($value);
+        }
+        $key = $this->parseStdMapKeyType($attribute->args[0]->value, $owner);
+        return $this->stdMapInfo($method === 'map' ? 'map' : 'ordered_map', $key, $value);
+    }
+
+    private function stdVectorInfo(array $value, ?int $size = null): array
+    {
+        return [
+            'kind' => 'vector',
+            'decl' => Type::STD_VECTOR . '<' . $this->getStdContainerElementType($value['type'], $value['class']) . '>',
+            'type' => $value['type'],
+            'class' => $value['class'],
+            'size' => $size,
+        ];
+    }
+
+    private function stdMapInfo(string $kind, string $key, array $value): array
+    {
+        return [
+            'kind' => $kind,
+            'decl' => $this->getStdMapDecl(Type::stdContainerType($kind), $key, $value['type'], $value['class']),
+            'type' => $value['type'],
+            'class' => $value['class'],
+            'keyType' => $key,
+        ];
     }
 
     protected function validateStdContainerParameterShape(Node\Param|Node\Stmt\Property $owner, string $name): void
@@ -206,6 +230,10 @@ trait StdContainerTrait
             return '';
         }
 
+        if ($attribute = $expr->getAttribute(GenericLowering::FACTORY)) {
+            $class = $this->parseStdContract($attribute)['class'] ?? '';
+            return $this->isNativeObjectClass($class) ? $class : '';
+        }
         $initializer = $this->getStdValueInitializer($expr);
         if ($initializer !== null) {
             $inferred = $method === 'array'
@@ -1003,19 +1031,19 @@ trait StdContainerTrait
     }
 
     /**
-     * Infer a one-dimensional initializer.
+     * Check a flat initializer against its declared types, or infer them when omitted.
      *
      * @param 'positional'|'integer'|'map' $keyMode
      * @return array{type: string, class: ?string, keyType?: string, items: array}
      */
-    protected function inferStdFlatInitializer(Expr\Array_ $array, string $owner, string $keyMode): array
+    protected function inferStdFlatInitializer(Expr\Array_ $array, string $owner, string $keyMode, ?array $declared = null): array
     {
-        if ($array->items === []) {
+        if ($array->items === [] && $declared === null) {
             $this->fatalError($array, $owner . ' cannot infer types from an empty array');
         }
 
-        $valueInfo = null;
-        $keyType = null;
+        $valueInfo = $declared;
+        $keyType = $declared['keyType'] ?? null;
         foreach ($array->items as $item) {
             if ($item->unpack || $item->byRef) {
                 $this->fatalError($item, $owner . ' initializer does not support unpacking or references');
@@ -1045,6 +1073,10 @@ trait StdContainerTrait
                 $keyType ??= Type::INT;
             }
 
+            if ($declared !== null) {
+                $this->checkDeclaredStdValue($declared, $item->value, $owner);
+                continue;
+            }
             $actualValueInfo = $this->inferStdInitializerValueType($item->value, $owner);
             if ($valueInfo === null) {
                 $valueInfo = $actualValueInfo;
@@ -1285,11 +1317,14 @@ trait StdContainerTrait
     }
 
     /** @param list<string> $statements */
-    private function genStdValueInitializerExpression(string $var, array $statements): string
+    private function genStdValueInitializerExpression(string $var, array $info, array $statements): string
     {
-        $native = $this->getStdContainerNativeObjectClass($var) !== '';
+        $native = $this->isNativeObjectClass($info['class'] ?? '');
         $code = ($native ? '[&]() {' : '[&]() -> php::Var {') . PHP_EOL;
         $this->indentLevel++;
+        if (isset($info['inline'])) {
+            $code .= $this->getIndent() . $this->genStdBoxLocal($var, $info) . PHP_EOL;
+        }
         foreach ($statements as $statement) {
             $code .= $this->getIndent() . $statement . ';' . PHP_EOL;
         }
@@ -1313,7 +1348,7 @@ trait StdContainerTrait
             $value = $this->parseOrderedStdInitializerValue($info, $entry['value']);
             $statements[] = $target . '.offsetSet(' . $last . ', ' . $value . ')';
         }
-        return $this->genStdValueInitializerExpression($var, $statements);
+        return $this->genStdValueInitializerExpression($var, $info, $statements);
     }
 
     private function genStdVectorValueInitializer(string $var, array $info, array $items): string
@@ -1323,7 +1358,7 @@ trait StdContainerTrait
             $statements[] = $var . '_ref.push_back('
                 . $this->parseOrderedStdInitializerValue($info, $item->value) . ')';
         }
-        return $this->genStdValueInitializerExpression($var, $statements);
+        return $this->genStdValueInitializerExpression($var, $info, $statements);
     }
 
     private function genStdMapValueInitializer(string $var, array $info, array $items): string
@@ -1335,7 +1370,7 @@ trait StdContainerTrait
             $value = $this->parseOrderedStdInitializerValue($info, $item->value);
             $statements[] = $var . '_ref.offsetSet(' . $key . ', ' . $value . ')';
         }
-        return $this->genStdValueInitializerExpression($var, $statements);
+        return $this->genStdValueInitializerExpression($var, $info, $statements);
     }
 
     protected function convertStdVarBackedExpr(string $targetType, string $valueExpr, NodeAbstract $expr): string
@@ -1500,15 +1535,7 @@ trait StdContainerTrait
         $initializer = $this->getStdValueInitializer($expr);
         if ($initializer !== null) {
             $inferred = $this->inferStdFlatInitializer($initializer, 'std::vector', 'positional');
-            $decl = Type::STD_VECTOR . '<'
-                . $this->getStdContainerElementType($inferred['type'], $inferred['class']) . '>';
-            $info = [
-                'kind' => 'vector',
-                'decl' => $decl,
-                'type' => $inferred['type'],
-                'class' => $inferred['class'],
-                'size' => null,
-            ];
+            $info = $this->stdVectorInfo($inferred);
             $this->registerStdStorage($var, $info);
             return $this->genStdVectorValueInitializer($var, $info, $inferred['items']);
         }
@@ -1517,7 +1544,6 @@ trait StdContainerTrait
             $this->fatalError($expr, 'std::vector() expects one or two arguments');
         }
         $typeInfo = $this->parseStdValueTypeInfo($expr->args[0]->value, 'std::vector');
-        $type = $typeInfo['type'];
         $size = null;
         if (count($expr->args) === 2) {
             if (!$this->isScalarInt($expr->args[1]->value)) {
@@ -1525,46 +1551,27 @@ trait StdContainerTrait
             }
             $size = $expr->args[1]->value->value;
         }
-        $decl = Type::STD_VECTOR . '<'
-            . $this->getStdContainerElementType($type, $typeInfo['class']) . '>';
-        $this->registerStdStorage($var, [
-            'kind' => 'vector',
-            'decl' => $decl,
-            'type' => $type,
-            'class' => $typeInfo['class'],
-            'size' => $size,
-        ]);
-        return '// ' . $decl;
+        $info = $this->stdVectorInfo($typeInfo, $size);
+        $this->registerStdStorage($var, $info);
+        return '// ' . $info['decl'];
     }
 
     protected function parseStdMap(string $var, Expr\StaticCall $expr): string
     {
-        return $this->parseStdMapBase($var, $expr, 'std::map', Type::STD_MAP, 'map');
+        return $this->parseStdMapBase($var, $expr, 'std::map', 'map');
     }
 
     protected function parseStdOrderedMap(string $var, Expr\StaticCall $expr): string
     {
-        return $this->parseStdMapBase($var, $expr, 'std::orderedMap', Type::STD_ORDERED_MAP, 'ordered_map');
+        return $this->parseStdMapBase($var, $expr, 'std::orderedMap', 'ordered_map');
     }
 
-    private function parseStdMapBase(string $var, Expr\StaticCall $expr, string $funcName, string $containerType, string $kind): string
+    private function parseStdMapBase(string $var, Expr\StaticCall $expr, string $funcName, string $kind): string
     {
         $initializer = $this->getStdValueInitializer($expr);
         if ($initializer !== null) {
             $inferred = $this->inferStdFlatInitializer($initializer, $funcName, 'map');
-            $decl = $this->getStdMapDecl(
-                $containerType,
-                $inferred['keyType'],
-                $inferred['type'],
-                $inferred['class'],
-            );
-            $info = [
-                'kind' => $kind,
-                'decl' => $decl,
-                'type' => $inferred['type'],
-                'class' => $inferred['class'],
-                'keyType' => $inferred['keyType'],
-            ];
+            $info = $this->stdMapInfo($kind, $inferred['keyType'], $inferred);
             $this->registerStdStorage($var, $info);
             return $this->genStdMapValueInitializer($var, $info, $inferred['items']);
         }
@@ -1574,16 +1581,9 @@ trait StdContainerTrait
         }
         $keyType = $this->parseStdMapKeyType($expr->args[0]->value, $funcName);
         $valueTypeInfo = $this->parseStdValueTypeInfo($expr->args[1]->value, $funcName);
-        $valueType = $valueTypeInfo['type'];
-        $decl = $this->getStdMapDecl($containerType, $keyType, $valueType, $valueTypeInfo['class']);
-        $this->registerStdStorage($var, [
-            'kind' => $kind,
-            'decl' => $decl,
-            'type' => $valueType,
-            'class' => $valueTypeInfo['class'],
-            'keyType' => $keyType,
-        ]);
-        return '// ' . $decl;
+        $info = $this->stdMapInfo($kind, $keyType, $valueTypeInfo);
+        $this->registerStdStorage($var, $info);
+        return '// ' . $info['decl'];
     }
 
     /**

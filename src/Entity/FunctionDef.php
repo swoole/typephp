@@ -15,6 +15,8 @@ class FunctionDef
 {
     public string $name;
     public string $returnType;
+    /** Full Std or typed PHP-array return contract, independent of the storage ABI. */
+    public ?array $containerReturn = null;
 
     /**
      * @var array<ArgInfo>

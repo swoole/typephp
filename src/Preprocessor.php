@@ -1507,7 +1507,11 @@ abstract class Preprocessor extends CompilerBase
             $argInfo->byRef = $param->byRef;
             $argInfo->variadic = $param->variadic;
             $argInfo->property = $param->isPromoted();
-            $argInfo->immutable = \TypePhp\Transform\CompileTimeAttribute::consume($param, 'Immutable');
+            $argInfo->callbackSignature = $this->parseCallbackSignature($param);
+            $argInfo->immutable = CompileTimeAttribute::consume($param, 'Immutable') || $argInfo->callbackSignature !== null;
+            if ($argInfo->callbackSignature !== null && $functionDef->generator) {
+                $this->fatalError($param, 'std::func parameters are not supported on generators');
+            }
             if ($param->type === null || $this->typeDeclarationAllowsNull($param->type)) {
                 $argInfo->nullable = $argInfo->stdContainer === null && $argInfo->typedArray === null;
             }
@@ -1728,7 +1732,8 @@ abstract class Preprocessor extends CompilerBase
             }
         }
 
-        $multiReturn = !$this->method ? $this->getOptimizableMultiReturn($v, $functionDef) : null;
+        $this->prepareContainerReturn($v, $functionDef);
+        $multiReturn = !$this->method && !$functionDef->containerReturn ? $this->getOptimizableMultiReturn($v, $functionDef) : null;
         if ($multiReturn !== null) {
             $functionDef->multiReturnCount = count($multiReturn->items);
             // The fixed tuple is an internal ABI detail. PHP and ordinary native

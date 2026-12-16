@@ -16,6 +16,7 @@ final class Parser extends GeneratedParser
     protected function createTokenMap(): array
     {
         return parent::createTokenMap() + [
+            Lexer::STD_GENERIC => $this->tokenToSymbol[self::X_STD_GENERIC],
             Lexer::ASYNC => $this->tokenToSymbol[self::X_ASYNC],
             Lexer::AWAIT => $this->tokenToSymbol[self::X_AWAIT],
         ];
@@ -31,7 +32,7 @@ final class Parser extends GeneratedParser
         }
         $lowering = new AsyncLowering();
         /** @var list<\PhpParser\Node\Stmt> $ast */
-        $ast = (new NodeTraverser($lowering))->traverse($ast);
+        $ast = (new NodeTraverser(new GenericLowering(), $lowering))->traverse($ast);
         $factories = $lowering->factories();
         if ($lexer->usesAsync() || $factories !== []) {
             $ast[0]->setAttribute('typephpAsyncRuntime', ['runtime', ...$factories]);

@@ -7103,6 +7103,9 @@ CODE;
                 ? Type::ARRAY
                 : ($this->getNativeObjectArgumentType($argInfo) ?? $argInfo->type);
             $this->addArgument($argInfo->name, $argumentType);
+            if ($argInfo->callbackSignature !== null) {
+                $this->context->callbackSignatures[$argInfo->name] = $argInfo->callbackSignature;
+            }
             if ($argInfo->typedArray !== null) {
                 $this->context->registerTypedArrayContract($argInfo->name, $argInfo->typedArray);
             }
@@ -7783,6 +7786,9 @@ CODE;
         string $childClass,
         string $parentClass,
     ): bool {
+        if ($parentFuncDef->containerReturn !== null || $childFuncDef->containerReturn !== null) {
+            return $parentFuncDef->containerReturn === $childFuncDef->containerReturn;
+        }
         if ($parentFuncDef->returnTypeUndeclared) {
             return true;
         }
@@ -7951,6 +7957,9 @@ CODE;
 
     private function isParameterTypeOverrideCompatible(ArgInfo $childArg, ArgInfo $parentArg): bool
     {
+        if ($childArg->callbackSignature !== $parentArg->callbackSignature) {
+            return false;
+        }
         if ($childArg->typedArray !== null || $parentArg->typedArray !== null) {
             return $childArg->typedArray !== null && $childArg->typedArray === $parentArg->typedArray;
         }

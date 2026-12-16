@@ -137,6 +137,8 @@ class FunctionContext
     private bool $needsUserCodeCallableScope = false;
     public int $tmpVarIndex = 0;
     public array $arguments = [];
+    /** @var array<string, array{params: list<string>, result: string}> */
+    public array $callbackSignatures = [];
     /** @var array<string, true> Bindings protected by #[Immutable]. */
     public array $immutableVars = [];
     /** @var array<string, true> Immutable bindings which may contain object identity. */
@@ -198,6 +200,7 @@ class FunctionContext
         $this->typedRefBridgeScopes = [];
         $this->staticVars = [];
         $this->arguments = [];
+        $this->callbackSignatures = [];
         $this->immutableVars = [];
         $this->immutableObjectVars = [];
         $this->objects = [];

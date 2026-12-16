@@ -4155,10 +4155,7 @@ class AttributeInfo {
 
         foreach ($attributeGroups as $attrGroup) {
             foreach ($attrGroup->attrs as $attr) {
-                $parts = $attr->name->getParts();
-                $compileTimeAttribute = count($parts) === 1
-                    && TypePhp\Transform\CompileTimeAttributeRegistry::get($parts[0]) !== null;
-                if ($compileTimeAttribute) {
+                if (TypePhp\Transform\CompileTimeAttributeRegistry::get($attr->name->toString()) !== null) {
                     continue;
                 }
                 $attributes[] = new AttributeInfo($attr->name->toString(), $attr->args);

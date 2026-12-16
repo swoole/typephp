@@ -15,6 +15,7 @@ use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
 use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait AssignOpTrait
@@ -673,6 +674,10 @@ trait AssignOpTrait
             if ($var === 'this_') {
                 $this->fatalError($left, 'Cannot re-assign $this');
             }
+            if ($right instanceof Expr\CallLike && ($return = $this->calledContainerReturn($right)) !== null
+                && isset($return['decl'])) {
+                return $this->bindReturnedContainer($var, $right, $return, $resultUnused);
+            }
             $assigningNullToTypedObject = $this->hasVar($var)
                 && $this->getVarType($var) === Type::OBJECT
                 && $this->isNull($right);
@@ -767,6 +772,9 @@ trait AssignOpTrait
                             }
                             if ($this->context->scopeLevel > 1) {
                                 $this->fatalError($left, "Must create std::{$right->name->toString()} in the top-level scope of the function");
+                            }
+                            if ($right->hasAttribute(GenericLowering::FACTORY)) {
+                                return $this->parseGenericFactory($right, $var);
                             }
                             if ($stdMethod === 'array') {
                                 $this->addLocalVar($var, Type::STD_ARRAY);

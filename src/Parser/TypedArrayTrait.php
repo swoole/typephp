@@ -9,6 +9,7 @@ use PhpParser\NodeAbstract;
 use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\TypedArrayPropertyWritePlan;
 use TypePhp\Transform\CompileTimeAttribute;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 /** Compiler-enforced PHP-array contracts. Storage and COW remain php::Array's. */
@@ -72,6 +73,15 @@ trait TypedArrayTrait
     protected function parseTypedArrayFactoryDefinition(string $kind, Expr\StaticCall $call): array
     {
         $initializer = $this->getStdValueInitializer($call);
+        if ($attribute = $call->getAttribute(GenericLowering::FACTORY)) {
+            $info = $this->parseTypedArrayDefinition($kind, $attribute->args, $call);
+            if ($initializer !== null) {
+                $this->inferStdFlatInitializer($initializer, 'std::' . $kind, $kind === 'list' ? 'integer' : 'map', $info);
+            } elseif ($call->args) {
+                $this->fatalError($call, 'A typed PHP array initializer must be an array literal');
+            }
+            return $info;
+        }
         if ($initializer === null) {
             return $this->parseTypedArrayDefinition($kind, $call->args, $call);
         }
@@ -140,6 +150,9 @@ trait TypedArrayTrait
             && $expr->name instanceof Node\Identifier && $this->isStdClassExpr($expr->class)
             && in_array(strtolower($expr->name->name), ['list', 'dict'], true)) {
             return $this->parseTypedArrayFactoryDefinition(strtolower($expr->name->name), $expr);
+        }
+        if ($expr instanceof Expr\CallLike && ($contract = $this->calledContainerReturn($expr)) !== null) {
+            return isset($contract['decl']) ? null : $contract;
         }
         if ($this->isVarExpr($expr)) {
             return $this->context->getTypedArrayContract($this->parseIdentifier($expr));
@@ -585,6 +598,9 @@ trait TypedArrayTrait
         $parameter = $arg->name !== null
             ? $this->getAotCallArgInfoByName($function, $class, $arg->name->name)
             : $this->getAotCallArgInfo($function, $class, $index);
+        if ($parameter?->callbackSignature !== null) {
+            $this->fatalError($arg, 'std::func parameters require a statically resolved TypePHP call');
+        }
         if ($parameter?->typedArray !== null) {
             $this->fatalError($arg, 'Typed array parameters require a statically resolved native TypePHP call, not Zend dispatch');
         }
@@ -594,10 +610,10 @@ trait TypedArrayTrait
         $this->assertTypedArrayArgument($arg, $parameter, $byRef, $parameter !== null);
     }
 
-    protected function functionUsesTypedArray(\TypePhp\Entity\FunctionDef $function): bool
+    protected function functionUsesTypedParameters(\TypePhp\Entity\FunctionDef $function): bool
     {
         foreach ($function->argInfoList as $parameter) {
-            if ($parameter->typedArray !== null) {
+            if ($parameter->typedArray !== null || $parameter->callbackSignature !== null) {
                 return true;
             }
         }
@@ -606,6 +622,7 @@ trait TypedArrayTrait
 
     protected function functionRequiresNativeAbi(\TypePhp\Entity\FunctionDef $function): bool
     {
-        return $this->functionUsesNativeObject($function) || $this->functionUsesTypedArray($function);
+        return $function->containerReturn !== null
+            || $this->functionUsesNativeObject($function) || $this->functionUsesTypedParameters($function);
     }
 }

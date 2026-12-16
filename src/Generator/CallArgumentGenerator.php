@@ -271,6 +271,9 @@ trait CallArgumentGenerator
             // C++ ABI without changing observable call order.
             foreach ($sourceArgs as $sourceIndex => [$sourceArgIndex, $variadicName, $arg]) {
                 $typedParameter = $this->getArgInfoByIndex($functionDef, $sourceArgIndex);
+                if ($typedParameter?->callbackSignature !== null) {
+                    $this->checkCallbackArgument($arg, $typedParameter->callbackSignature);
+                }
                 $this->assertTypedArrayArgument($arg, $typedParameter, $typedParameter?->byRef ?? false, !$functionDef->stub);
                 if ($sourceIndex < $lastHoistingSourceIndex
                     && $arg instanceof Node\Arg

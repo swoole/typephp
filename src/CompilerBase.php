@@ -70,12 +70,14 @@ use TypePhp\Parser\ArrayExpressionTrait;
 use TypePhp\Parser\AssignOpTrait;
 use TypePhp\Parser\AstNodeType;
 use TypePhp\Parser\BinaryOpTrait;
+use TypePhp\Parser\CallbackSignatureTrait;
 use TypePhp\Parser\ClassConstantFetchTrait;
 use TypePhp\Parser\ConditionalControlTrait;
 use TypePhp\Parser\ConstantExpressionTrait;
 use TypePhp\Parser\ExceptionControlFlowTrait;
 use TypePhp\Parser\ForeachTrait;
 use TypePhp\Parser\FunctionCallTrait;
+use TypePhp\Parser\GenericTrait;
 use TypePhp\Parser\LoopControlTrait;
 use TypePhp\Parser\MethodCallTrait;
 use TypePhp\Parser\NullsafeAccessTrait;
@@ -165,6 +167,8 @@ abstract class CompilerBase implements PropertyAccessContext
     use PropertyPromotion;
     use MagicMethodDetector;
     use StdContainerTrait;
+    use GenericTrait;
+    use CallbackSignatureTrait;
     use BinaryOpTrait;
     use ClassConstantFetchTrait;
     use ConditionalControlTrait;
@@ -3187,6 +3191,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 $this->parseIdentifier($v->expr),
             );
         }
+        if (!$this->context->inClosure && $this->functionDef->containerReturn !== null) {
+            return $this->parseContainerReturn($v, $this->functionDef->containerReturn);
+        }
         if ($this->functionDef->returnsByRef) {
             if ($v->expr === null) {
                 return 'return ' . Type::REF . '{};';
@@ -4104,6 +4111,10 @@ abstract class CompilerBase implements PropertyAccessContext
             case 'Expr_FuncCall':
                 if ($expr->isFirstClassCallable()) {
                     return Type::OBJECT;
+                }
+                if ($expr->name instanceof Expr\Variable && is_string($expr->name->name)
+                    && isset($this->context->callbackSignatures[$this->parseVariable($expr->name)])) {
+                    return $this->context->callbackSignatures[$this->parseVariable($expr->name)]['result'];
                 }
                 if ($expr->name instanceof Expr\Variable && is_string($expr->name->name)
                     && $this->context->isNativeLocalClosure($this->parseVariable($expr->name))) {
@@ -6389,44 +6400,14 @@ abstract class CompilerBase implements PropertyAccessContext
             $code .= $this->getIndent();
             if ($this->isStdContainerType($type) && $this->getStdContainerNativeObjectClass($name) !== '') {
                 $code .= $this->genNativeStdContainerLocal($name, $this->getStdContainerVarInfo($name));
-            } elseif ($type === Type::STD_ARRAY) {
+            } elseif ($this->isStdContainerType($type)) {
                 $info = $this->getStdContainerVarInfo($name);
                 if (isset($info['boxExpr'])) {
                     $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
+                } elseif (isset($info['returned'])) {
+                    $code .= 'php::Var ' . $name . ';';
                 } else {
-                    $containerType = 'php::StdContainerBox<' . $info['decl'] . '>';
-                    $code .= 'php::Var ' . $name . ' = php::Var(new ' . $containerType . '(' . $info['typeId'] . '));' . PHP_EOL;
-                    $code .= $this->getIndent() . 'auto &' . $name . '_ref = ' . $name . '.toBox<' . $containerType . '>()->container;';
-                }
-                if (!isset($info['boxExpr']) && ($defaultValue = $this->getStdContainerDefaultValueExpr($info['type'])) !== null) {
-                    $code .= PHP_EOL . $this->getIndent() . 'php::initializeStdContainer(' . $name . '_ref, ' . $defaultValue . ');';
-                }
-            } elseif ($type === Type::STD_VECTOR) {
-                $info = $this->getStdContainerVarInfo($name);
-                if (isset($info['boxExpr'])) {
-                    $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
-                } else {
-                    $containerType = 'php::StdContainerBox<' . $info['decl'] . '>';
-                    if ($info['size'] !== null) {
-                        $boxCtor = 'new ' . $containerType . '(' . $info['typeId'] . ', ' . $info['size'] . ')';
-                    } else {
-                        $boxCtor = 'new ' . $containerType . '(' . $info['typeId'] . ')';
-                    }
-                    $code .= 'php::Var ' . $name . ' = php::Var(' . $boxCtor . ');' . PHP_EOL;
-                    $code .= $this->getIndent() . 'auto &' . $name . '_ref = ' . $name . '.toBox<' . $containerType . '>()->container;';
-                }
-                if (!isset($info['boxExpr']) && $info['size'] !== null
-                    && ($defaultValue = $this->getStdContainerDefaultValueExpr($info['type'])) !== null) {
-                    $code .= PHP_EOL . $this->getIndent() . 'php::initializeStdContainer(' . $name . '_ref, ' . $defaultValue . ');';
-                }
-            } elseif ($type === Type::STD_MAP || $type === Type::STD_ORDERED_MAP) {
-                $info = $this->getStdContainerVarInfo($name);
-                if (isset($info['boxExpr'])) {
-                    $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
-                } else {
-                    $containerType = 'php::StdContainerBox<' . $info['decl'] . '>';
-                    $code .= 'php::Var ' . $name . ' = php::Var(new ' . $containerType . '(' . $info['typeId'] . '));' . PHP_EOL;
-                    $code .= $this->getIndent() . 'auto &' . $name . '_ref = ' . $name . '.toBox<' . $containerType . '>()->container;';
+                    $code .= $this->genStdBoxLocal($name, $info);
                 }
             } elseif ($type === Type::STREAM || $type === Type::BIGINT || $type === Type::DECIMAL || $type === Type::BIGFLOAT) {
                 $code .= Type::VAR . ' ' . $name . ';';

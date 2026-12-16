@@ -1,0 +1,96 @@
+# Std 泛型
+
+TypePHP AOT 源文件支持内置容器和回调签名的泛型写法。直接交给 ZendVM 或 OPcache 的 PHP 文件继续使用 PHP 语法。已有的[类型注解](TYPE_ANNOTATIONS.md)、显式工厂和非空初始化列表的类型推导都可以继续使用。
+
+## 创建容器
+
+```php
+$grid = std::array<int, [3, 4]>();
+$grid[2][3] = 42;
+$words = std::vector<string>(['hello', 'world']);
+$samples = std::vector<float>(1024);
+$counts = std::map<string, int>(['hello' => 1]);
+$labels = std::orderedMap<int, string>([]);
+$ids = std::list<int>([10, 20]);
+$scores = std::dict<string, int>();
+```
+
+显式指定类型后，变长容器允许空初始化。非空列表逐项检查声明的类型。`std::vector<float>(1024)` 的初始长度为 1024。映射和字典的键限 `int` 和 `string`。类名按所在命名空间及 `use` 别名解析。
+
+| 泛型 | 等价的参数或属性注解 |
+| --- | --- |
+| `std::array<int, [3, 4]>` | `#[StdArray(Type::Int, [3, 4])]` |
+| `std::vector<string>` | `#[StdVector(Type::Str)]` |
+| `std::map<int, User>` | `#[StdMap(Type::Int, User::class)]` |
+| `std::orderedMap<string, int>` | `#[StdOrderedMap(Type::Str, Type::Int)]` |
+| `std::list<int>` | `#[StdList(Type::Int)]` |
+| `std::dict<string, int>` | `#[StdDict(Type::Str, Type::Int)]` |
+
+`array` 的维度从外到内排列。上例有 3 行 4 列，与 `std::array(std::array(Type::Int, 4), 3)` 创建的容器相同。`[4, 3]` 和 `[12]` 均不匹配。单维的 `16` 和 `[16]` 等价。长度限非负整数字面量，维度列表不能为空，显式初始化必须匹配每一层长度。多维容器统一用维度列表表达，不允许嵌套泛型类型实参。
+
+前四种容器遵循 [Std 容器](STD_CONTAINERS.md) 的存储规则。`list` 和 `dict` 沿用[强类型 PHP 数组](TYPED_ARRAYS.md)的 Zend Array 存储、写时复制和引用限制。`list` 允许整数键和追加，`dict` 要求显式键。
+
+## 参数、属性和返回值
+
+```php
+function append_id(std::list<int> &$ids, int $id): void
+{
+    $ids[] = $id;
+}
+
+function names(): std::vector<string>
+{
+    return std::vector<string>(['Alice', 'Bob']);
+}
+
+#[Native]
+class Registry
+{
+    public static std::map<string, int> $counts;
+}
+
+function main(): void
+{
+    $ids = std::list(Type::Int);
+    append_id($ids, 7);
+    $users = names();
+    $users[] = 'Carol';
+    Registry::$counts['users'] = count($users);
+    var_dump($ids[0], Registry::$counts['users']);
+}
+```
+
+- 参数或属性只写一次类型，不能同时添加等价的容器注解。属性读写和 Native Class 静态属性的清理沿用现有规则。
+- 具名函数和方法可以按值返回容器。各条正常路径必须显式返回匹配类型。可直接返回泛型工厂、已定型的局部变量或另一匹配的调用结果。复杂控制流若无法证明所有分支均已返回，需要在末尾显式返回。
+- 使用局部变量接收 C++ 容器时，在函数顶层用一条独立赋值声明新变量。调用者持有返回的 Box，随后恢复对容器的引用。
+- 含 Native Object 的 [Native Container](GLOSSARY.md) 仍须由局部变量或 Native Class 的请求级静态属性持有。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
+- 声明泛型返回值或下述回调参数的函数与方法仅供 TypePHP 静态解析的调用使用。首版不支持生成器、匿名函数的泛型声明或自定义泛型。
+
+## 回调参数
+
+```php
+function measure(std::func<(string): int> $fn, string $text): int
+{
+    return $fn($text);
+}
+
+function check(std::func<(int, string): bool> $fn): bool
+{
+    return $fn(3, 'abc');
+}
+
+function finish(std::func<(): void> $fn): void
+{
+    $fn();
+}
+
+function main(): void
+{
+    var_dump(measure(fn(string $s): int => strlen($s), 'abc'));
+    finish(function (): void { echo "done\n"; });
+}
+```
+
+签名按顺序列出参数类型，之后写返回类型。支持 `int`、`float`、`bool`、`string`、`array`、`object` 和 `mixed`，返回类型另可用 `void`。
+
+首版支持直接传入显式声明类型的闭包和箭头函数、可静态解析的具名函数一等可调用语法（如 `length_of(...)`），以及转发签名相同的回调参数。参数绑定不可修改。调用时按位置传值，编译器检查参数数量和类型。动态 callable、普通变量中保存的闭包、引用参数、默认值和可变参数暂不支持。

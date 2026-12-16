@@ -56,4 +56,6 @@ await $copy;
 - 编译器检测到任意异步接口后，加入 `native/async_runtime.inc` 和 `native/async/` 下实际使用的组件。每个组件只编译一份。目标程序自动声明一次 `swoole` 依赖。
 - [异步程序](../docs/zh-cn/ASYNC.md)仅支持 Embed SAPI 的 `bin` 模式。程序在协程中运行 `main()`，由入口统一调用一次 `Swoole\Event::wait()`。
 - 任务内应自行捕获异常。未捕获的任务异常会结束整个进程。参数使用值传递，避免依赖引用写回，编译器会拒绝能静态识别的引用参数。动态调用的签名在编译期可能不可知。
-- `std::chan()`、`std::latch()` 和 `std::socket()` 复用静态调用语法，编译时分别改写为通道、倒计数同步器和套接字的工厂调用。泛型语法仍在讨论中。
+- `std::chan()`、`std::latch()` 和 `std::socket()` 复用静态调用语法，编译时分别改写为通道、倒计数同步器和套接字的工厂调用。
+
+[Std 泛型](../docs/zh-cn/GENERICS.md)使用独立的 `GenericType` 和 `Expr_GenericCall` 节点。编译入口将参数与属性转换为现有类型注解，并在库 stub 中保留返回值和回调签名。

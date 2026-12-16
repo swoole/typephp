@@ -2,7 +2,7 @@
 
 This document focuses on C++ containers. StdArray / StdVector / StdMap / StdOrderedMap / StdList / StdDict are collectively type annotations. See [Unified Type Annotation Design](TYPE_ANNOTATIONS.md) for their contracts and storage boundaries, and [Typed PHP Arrays](TYPED_ARRAYS.md) for PHP-array list/dict storage.
 
-> Std Containers use PHPX Box by default. Containers with [Native objects](NATIVE_CLASS_OBJECT.md) use direct C++ storage and typed reference parameters. For their storage
+> Std Containers use PHPX Box by default. Containers with [Native objects](NATIVE_CLASS_OBJECT.md) use direct C++ storage and support typed reference parameters and Native Class static properties. For their storage
 > and passing boundary relative to ordinary Zend Objects and Native
 > Class Objects, see
 > [OBJECT_STORAGE_AND_PASSING_MODELS.md](OBJECT_STORAGE_AND_PASSING_MODELS.md).

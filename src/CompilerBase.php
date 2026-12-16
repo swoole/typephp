@@ -57,6 +57,7 @@ use TypePhp\Generator\Symbol;
 use TypePhp\Generator\TypeCheckGenerator;
 use TypePhp\Generator\Utils;
 use TypePhp\Immutable\ImmutableSupportTrait;
+use TypePhp\Metadata\Constants;
 use TypePhp\NativeClass\NativeClassSupportTrait;
 use TypePhp\NativeClass\NativeGlobalTypeResolver;
 use TypePhp\Optimizer\FuncCallOptimizer;
@@ -1599,6 +1600,11 @@ abstract class CompilerBase implements PropertyAccessContext
         return 'native-function:' . strtolower($name);
     }
 
+    public function getProjectNamespace(): string
+    {
+        return Constants::CPP_PROJECT_NAMESPACE_PREFIX . $this->targetName;
+    }
+
     protected function getFullClassName(): string
     {
         if ($this->classDef !== null) {
@@ -2837,6 +2843,12 @@ abstract class CompilerBase implements PropertyAccessContext
         $globalSlot = $this->getStaticGlobalsSlot($expr);
         if ($globalSlot !== null && isset($this->nativeGlobalObjects[$globalSlot])) {
             return $this->nativeGlobalObjects[$globalSlot];
+        }
+        if ($expr instanceof Expr\StaticPropertyFetch) {
+            $native = $this->nativeClassStaticProperty($expr);
+            if ($native !== null && $native->propertyDef->type === Type::OBJECT) {
+                return $native->propertyDef->class;
+            }
         }
         if ($expr instanceof Expr\PropertyFetch && $this->isIdExpr($expr->name)) {
             $receiverClass = $this->detectClassOfExpr($expr->var);
@@ -5548,6 +5560,14 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($this->isStaticPropertyFetch($expr) and $this->isNameExpr($expr->class) and $this->isIdExpr($expr->name)) {
             $prop = $this->parseStaticPropertyFetch($expr);
             if ($this->isNativePropertyAccess($expr)) {
+                if ($this->getNativePropertyClassDef($expr)->nativeObject) {
+                    if ($op === self::OP_REFVAL) {
+                        $this->fatalError($expr, 'Native static properties cannot be bound to PHP references');
+                    }
+                    if ($this->isNativeObjectClass($this->detectClassOfExpr($expr))) {
+                        return $op === self::OP_EMPTY ? "($prop == nullptr)" : "($prop != nullptr)";
+                    }
+                }
                 if ($op === self::OP_REFVAL) {
                     return $prop . '.toReference()';
                 }

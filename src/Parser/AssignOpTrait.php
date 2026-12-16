@@ -571,6 +571,10 @@ trait AssignOpTrait
                 }
                 $this->promoteGlobalOrStaticToNativeObject($globalSlot, $rightClass, $right);
                 $allowed = true;
+            } elseif ($left instanceof Expr\StaticPropertyFetch) {
+                $property = $this->nativeClassStaticProperty($left)?->propertyDef;
+                $allowed = $property !== null && $property->type === Type::OBJECT
+                    && $this->isNativeObjectClass($property->class);
             } elseif ($left instanceof Expr\PropertyFetch && $this->isIdExpr($left->name)) {
                 $receiverClass = $this->detectClassOfExpr($left->var);
                 if ($this->isNativeObjectClass($receiverClass)) {
@@ -627,6 +631,9 @@ trait AssignOpTrait
             $this->fatalError($left, 'Cannot write to read-only hooked property');
         }
 
+        if ($left instanceof Expr\StaticPropertyFetch && ($static = $this->nativeClassStaticProperty($left)) !== null) {
+            return $this->assignNativeClassProperty($propertyWriteTarget, $static->requestedClass, $right);
+        }
         if ($left instanceof Expr\PropertyFetch && $this->isIdExpr($left->name)) {
             $receiverClass = $this->detectClassOfExpr($left->var);
             if ($this->isNativeObjectClass($receiverClass)) {
@@ -640,36 +647,7 @@ trait AssignOpTrait
                     $this->applyNativePropertyAccessResult($left, $resolution);
                     $access = $this->getNativePropertyAccess($left);
                 }
-                $def = $access->getPropertyDef();
-
-                // Parse and materialize the receiver before the right-hand
-                // expression. PHP evaluates an object/property target before
-                // its assigned value, and C++ operand order must not decide it.
-                $leftExpr = $this->parsePropertyFetchUpdate($left);
-                if ($def->type === Type::OBJECT && $this->isNativeObjectClass($def->class)) {
-                    if ($this->isNull($right)) {
-                        if (!$def->nullable) {
-                            $this->fatalError($right, "Cannot assign null to native property `{$receiverClass}::\${$propertyName}`");
-                        }
-                        return $leftExpr . ' = nullptr';
-                    }
-                    $rightClass = $this->detectClassOfExpr($right);
-                    if ($rightClass === '' || !$this->isObjectClassStaticallyAssignableTo($rightClass, $def->class)) {
-                        $this->fatalError($right, "Cannot assign value to native property `{$receiverClass}::\${$propertyName}`");
-                    }
-                    return $leftExpr . ' = ' . $this->parseExprAsValue($right);
-                }
-
-                $this->assertCanAssignPropertyWrite($propertyWriteTarget, $right);
-                $rightExpr = $this->parseExprAsValue($right);
-                $rightExpr = $this->wrapPropertyWriteTypeCheck($propertyWriteTarget, $right, $rightExpr);
-                if ($def->type !== Type::VAR && !($def->type === Type::OBJECT && $def->nullable)) {
-                    $rightExpr = $this->convertExprFromType($def->type, $rightExpr);
-                }
-                return $this->promoteNativeObjectPropertyValue(
-                    $def,
-                    $leftExpr . ' = ' . $rightExpr,
-                );
+                return $this->assignNativeClassProperty($propertyWriteTarget, $receiverClass, $right);
             }
         }
 
@@ -1019,6 +997,42 @@ trait AssignOpTrait
         }
         $call = $this->emitPropertyHookSetterCall($left, $setter, new Variable($tmp));
         return '((' . $tmp . ' = ' . $rightExpr . ', ' . $call . '), ' . $tmp . ')';
+    }
+
+    private function assignNativeClassProperty(PropertyWriteTarget $target, string $receiverClass, Expr $right): string
+    {
+        $left = $target->node;
+        $def = $this->getNativePropertyDef($left);
+        $propertyName = $def->name;
+        // Materialize an instance receiver before its RHS. A static slot has
+        // no receiver and is already resolved to its declaring class.
+        $leftExpr = $left instanceof Expr\StaticPropertyFetch
+            ? $this->parseStaticPropertyFetch($left)
+            : $this->parsePropertyFetchUpdate($left);
+        if ($def->type === Type::OBJECT && $this->isNativeObjectClass($def->class)) {
+            if ($this->isNull($right)) {
+                if (!$def->nullable) {
+                    $this->fatalError($right, "Cannot assign null to native property `{$receiverClass}::\${$propertyName}`");
+                }
+                return $leftExpr . ' = nullptr';
+            }
+            $rightClass = $this->detectClassOfExpr($right);
+            if ($rightClass === '' || !$this->isObjectClassStaticallyAssignableTo($rightClass, $def->class)) {
+                $this->fatalError($right, "Cannot assign value to native property `{$receiverClass}::\${$propertyName}`");
+            }
+            return $leftExpr . ' = ' . $this->parseExprAsValue($right);
+        }
+
+        $this->assertCanAssignPropertyWrite($target, $right);
+        $rightExpr = $this->parseExprAsValue($right);
+        $rightExpr = $this->wrapPropertyWriteTypeCheck($target, $right, $rightExpr);
+        if ($this->getNativeObjectPropertyType($def) !== Type::VAR && !($def->type === Type::OBJECT && $def->nullable)) {
+            $rightExpr = $this->convertExprFromType($def->type, $rightExpr);
+        }
+        return $this->promoteNativeObjectPropertyValue(
+            $def,
+            $leftExpr . ' = ' . $rightExpr,
+        );
     }
 
     protected function shouldUseDynamicNativePropertyWrite(Expr $left, string $rightType): bool

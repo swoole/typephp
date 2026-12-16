@@ -117,6 +117,31 @@ final class StdContainerParameterTest extends BaseTest
         $consume = $native . 'function consume(#[StdVector(User::class)] $vec): void {} ';
         yield 'native box' => [$native . 'function foo(#[StdVector(User::class)] box $vec): void {}', 'cannot be declared as box'];
         yield 'native property' => [$native . 'class State { #[StdArray(User::class, 2)] public $items; }', 'cannot hold Native objects'];
+        $state = $native . '#[Native] class State { #[StdMap(Type::String, User::class)] public static $map; } ';
+        yield 'native instance container' => [$native . '#[Native] class State { #[StdVector(User::class)] public $items; }', 'cannot hold Native objects'];
+        yield 'native static box' => [$native . '#[Native] class State { #[StdVector(User::class)] public static box $items; }', 'cannot be declared as box'];
+        yield 'native static default' => [$native . '#[Native] class State { #[StdVector(User::class)] public static $items = null; }', 'cannot declare defaults'];
+        yield 'native static private' => [
+            $native . '#[Native] class State { #[StdVector(User::class)] private static $items; }
+                function test() { State::$items[] = new User(); }', 'Cannot access private property',
+        ];
+        yield 'native static wrong contract' => [
+            $state . 'function consume(#[StdMap(Type::Int, User::class)] $map) {}
+                function test() { consume(State::$map); }', 'matching Native std container',
+        ];
+        yield 'native static override' => [
+            $state . '#[Native] class Child extends State { #[StdMap(Type::Int, User::class)] public static $map; }',
+            'must be compatible',
+        ];
+        yield 'native static replace' => [$state . 'function test() { State::$map = []; }', 'cannot be replaced'];
+        yield 'native static escape' => [$state . 'function test() { var_dump(State::$map); }', 'cannot be used as PHP values'];
+        yield 'native static dynamic' => [$state . 'function test(string $name) { var_dump(State::$$name); }', 'require a named property'];
+        yield 'native static iteration alias' => [
+            $native . '#[Native] class State { #[StdVector(User::class)] public static $list; }
+                #[Native] class Child extends State {}
+                function test() { foreach (Child::$list as $item) { State::$list[] = $item; } }',
+            'Cannot structurally modify',
+        ];
         yield 'native wrong kind' => [$consume . 'function foo() { $a = std::array(User::class, 2); consume($a); }', 'matching Native std container'];
         yield 'native wrong class' => [$consume . '#[Native] class Child extends User {} function foo() { $v = std::vector(Child::class); consume($v); }', 'matching Native std container'];
         yield 'native mixed' => [$consume . 'function foo($value) { consume($value); }', 'matching Native std container'];

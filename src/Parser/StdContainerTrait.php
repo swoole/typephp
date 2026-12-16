@@ -271,13 +271,50 @@ trait StdContainerTrait
     protected function assertStdContainerStructureMutable(NodeAbstract $node, string $var): void
     {
         if ($this->isStdContainerIterating($var)) {
-            $this->fatalError($node, "Cannot structurally modify std container `\${$var}` during foreach");
+            $label = isset($this->getStdContainerVarInfo($var)['staticAccessor']) ? $var : '$' . $var;
+            $this->fatalError($node, "Cannot structurally modify std container `{$label}` during foreach");
         }
+    }
+
+    /**
+     * Keep the declaring class in the storage key. Inherited accesses must
+     * share the same foreach guard and must never alias a PHP local.
+     */
+    protected function stdContainerOperand(NodeAbstract $expr): ?string
+    {
+        if ($this->isVarExpr($expr)) {
+            $var = $this->parseVariable($expr);
+            return $this->isStdContainer($var) ? $var : null;
+        }
+        if (!$expr instanceof Expr\StaticPropertyFetch) {
+            return null;
+        }
+        $result = $this->nativeClassStaticProperty($expr);
+        if ($result === null || $result->propertyDef->stdContainer === null) {
+            return null;
+        }
+        $key = $result->classDef->getNamespacedName(false) . '::$' . $result->property;
+        $this->context->registerStaticStdStorage($key, $result->propertyDef->stdContainer, $this->getNativePropertyAccess($expr)->offset);
+        return $key;
+    }
+
+    private function stdContainerRef(string $key): string
+    {
+        return $this->getStdContainerVarInfo($key)['staticAccessor'] ?? $key . '_ref';
+    }
+
+    private function stdStorageType(string $key): string
+    {
+        if ($this->hasLocalVar($key)) {
+            return $this->getVarType($key);
+        }
+        $info = $this->context->getStdStorageInfo($key);
+        return $info !== null ? Type::stdContainerType($info['kind']) : '';
     }
 
     protected function isStdContainer(string $var): bool
     {
-        return $this->hasLocalVar($var) and $this->isStdContainerType($this->getVarType($var));
+        return $this->isStdContainerType($this->stdStorageType($var));
     }
 
     protected function isStdContainerType(string $type): bool
@@ -292,22 +329,22 @@ trait StdContainerTrait
 
     protected function isStdArray(string $var): bool
     {
-        return $this->hasLocalVar($var) and $this->getVarType($var) === Type::STD_ARRAY;
+        return $this->stdStorageType($var) === Type::STD_ARRAY;
     }
 
     protected function isStdVector(string $var): bool
     {
-        return $this->hasLocalVar($var) and $this->getVarType($var) === Type::STD_VECTOR;
+        return $this->stdStorageType($var) === Type::STD_VECTOR;
     }
 
     protected function isStdMap(string $var): bool
     {
-        return $this->hasLocalVar($var) and $this->getVarType($var) === Type::STD_MAP;
+        return $this->stdStorageType($var) === Type::STD_MAP;
     }
 
     protected function isStdOrderedMap(string $var): bool
     {
-        return $this->hasLocalVar($var) and $this->getVarType($var) === Type::STD_ORDERED_MAP;
+        return $this->stdStorageType($var) === Type::STD_ORDERED_MAP;
     }
 
     protected function getStdTypeKey(array $info): string
@@ -376,18 +413,6 @@ trait StdContainerTrait
         // declared last so it always goes out of scope before its storage.
         if ($info['kind'] === 'array') {
             $code = "auto $name = std::make_unique<$decl>();" . $line . "auto &$ref = *$name;";
-            if (count($info['sizes']) > 1) {
-                // PHPX's default container tracer handles pointers and map
-                // pairs. Nested arrays need a traversal down to the leaves.
-                $range = "*static_cast<const $decl *>(storage)";
-                $trace = '';
-                foreach ($info['sizes'] as $level => $_) {
-                    $trace .= "for (const auto &item$level : $range) ";
-                    $range = "item$level";
-                }
-                return $code . $line . "php::NativeContainerRootFrameBase $root(&$ref, "
-                    . "[](const void *storage, php::NativeMarker &marker) noexcept { {$trace}marker.mark($range); });";
-            }
         } else {
             $size = isset($info['size']) ? '(' . $info['size'] . ')' : '';
             $code = "$decl $ref$size;";
@@ -410,10 +435,10 @@ trait StdContainerTrait
             $present = $attr['accessLevel'] === $attr['totalLevel']
                 ? "($access != nullptr)" : ($op === self::OP_ISSET ? "((void) $access, true)" : "($access.size() != 0)");
         } else {
-            if (!$this->isVarExpr($node->var)) {
+            if (($container = $this->stdContainerOperand($node->var)) === null) {
                 $this->fatalError($node, 'Nested std container access is not supported');
             }
-            $ref = $this->parseVariable($node->var) . '_ref';
+            $ref = $this->stdContainerRef($container);
             $index = $this->parseExpr($node->dim);
             if ($info['kind'] === 'vector') {
                 $present = '[](const auto &v, php::Int i) { return i >= 0 && static_cast<size_t>(i) < v.size()'
@@ -572,6 +597,9 @@ trait StdContainerTrait
                 : null;
         }
         if ($expr instanceof Expr\StaticPropertyFetch && $expr->name instanceof Node\VarLikeIdentifier) {
+            if (($key = $this->stdContainerOperand($expr)) !== null) {
+                return $this->getStdContainerVarInfo($key);
+            }
             $this->resolveNativeStaticPropertyFetch($expr);
             return $this->getNativePropertyDef($expr)?->stdContainer;
         }
@@ -597,39 +625,28 @@ trait StdContainerTrait
 
     protected function isStdContainerExpr(Expr\ArrayDimFetch $expr): bool
     {
-        return $this->isStdArrayExpr($expr) || $this->getStdContainerInfo($expr) !== null;
+        return $this->stdDimensionBase($expr) !== null;
     }
 
     protected function getStdArrayInfo(Expr\ArrayDimFetch $expr): ?array
     {
-        $tmp = $expr->var;
-        while (true) {
-            if ($this->isArrayDimFetch($tmp)) {
-                $tmp = $tmp->var;
-            } elseif ($this->isVarExpr($tmp) and $this->isStdArray($this->parseVariable($tmp))) {
-                return $this->getStdContainerVarInfo($this->parseVariable($tmp));
-            } else {
-                return null;
-            }
+        $var = $this->stdDimensionBase($expr);
+        return $var !== null && $this->isStdArray($var) ? $this->getStdContainerVarInfo($var) : null;
+    }
+
+    private function stdDimensionBase(Expr\ArrayDimFetch $expr): ?string
+    {
+        $base = $expr->var;
+        while ($base instanceof Expr\ArrayDimFetch) {
+            $base = $base->var;
         }
+        return $this->stdContainerOperand($base);
     }
 
     protected function getStdContainerInfo(Expr\ArrayDimFetch $expr): ?array
     {
-        $tmp = $expr->var;
-        while (true) {
-            if ($this->isArrayDimFetch($tmp)) {
-                $tmp = $tmp->var;
-            } elseif ($this->isVarExpr($tmp)) {
-                $var = $this->parseVariable($tmp);
-                if ($this->isStdVector($var) || $this->isStdMap($var) || $this->isStdOrderedMap($var)) {
-                    return $this->getStdContainerVarInfo($var);
-                }
-                return null;
-            } else {
-                return null;
-            }
-        }
+        $var = $this->stdDimensionBase($expr);
+        return $var !== null && !$this->isStdArray($var) ? $this->getStdContainerVarInfo($var) : null;
     }
 
     protected function parseStdArrayAssign(NodeAbstract $left, NodeAbstract $right): string
@@ -655,14 +672,12 @@ trait StdContainerTrait
         }
 
         $info = $this->getStdContainerInfo($left);
-        $container = $this->parseVariable($left->var);
         if ($info['kind'] === 'vector' && $left->dim === null) {
-            if (!$this->isVarExpr($left->var)) {
+            if (($vector = $this->stdContainerOperand($left->var)) === null) {
                 $this->fatalError($left, 'std::vector append only supports a vector variable');
             }
-            $vector = $this->parseVariable($left->var);
             $this->assertStdContainerStructureMutable($left, $vector);
-            return $vector . '_ref.push_back(' . $this->convertStdValueExpr($info, $right) . ')';
+            return $this->stdContainerRef($vector) . '.push_back(' . $this->convertStdValueExpr($info, $right) . ')';
         }
         if ($left->dim === null) {
             $this->fatalError($left, 'std map expects a key');
@@ -752,7 +767,7 @@ trait StdContainerTrait
                 break;
             }
         }
-        if (!$this->isVarExpr($tmp)) {
+        if (($baseVar = $this->stdContainerOperand($tmp)) === null) {
             $this->fatalError($expr, 'std::array expects a variable');
         }
 
@@ -762,8 +777,7 @@ trait StdContainerTrait
             $this->fatalError($expr, 'std::array access level exceeds array dimensions');
         }
 
-        $baseVar = $this->parseVariable($tmp);
-        $nesting = [$baseVar . '_ref'];
+        $nesting = [$this->stdContainerRef($baseVar)];
         foreach ($dims as $level => $dim) {
             $size = $sizes[$level];
             if ($this->isScalarInt($dim)) {
@@ -779,9 +793,8 @@ trait StdContainerTrait
         return implode('', $nesting);
     }
 
-    protected function parseForeachStdContainer(Foreach_ $node): string
+    protected function parseForeachStdContainer(Foreach_ $node, string $container): string
     {
-        $container = $this->parseIdentifier($node->expr);
         $mutableContainer = !$this->isStdArray($container);
         return $this->context->withStdContainerIteration($container, function () use ($node, $container, $mutableContainer): string {
             $iterator = $this->genTmpVarName();
@@ -790,7 +803,7 @@ trait StdContainerTrait
                 $code = '{' . PHP_EOL;
                 [$loop, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator, $guard): array {
                     [$loop, $valueVar] = $this->parseStdContainerForeachLoop($node, $container, $iterator);
-                    $code = $this->getIndent() . "auto $guard = {$container}_ref.iterationGuard();" . PHP_EOL;
+                    $code = $this->getIndent() . "auto $guard = " . $this->stdContainerRef($container) . ".iterationGuard();" . PHP_EOL;
                     return [$code . $this->getIndent() . $loop, $valueVar];
                 });
                 $code .= $loop . PHP_EOL . $this->getIndent() . '}';
@@ -805,14 +818,15 @@ trait StdContainerTrait
     /** @return array{string, string} Rendered loop and its value binding. */
     private function parseStdContainerForeachLoop(Foreach_ $node, string $container, string $iterator): array
     {
-        $code = "for (auto $iterator = {$container}_ref.begin(); $iterator != {$container}_ref.end(); ++$iterator) {" . PHP_EOL;
-        [$assignments, $body, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator): array {
+        $ref = $this->stdContainerRef($container);
+        $code = "for (auto $iterator = $ref.begin(); $iterator != $ref.end(); ++$iterator) {" . PHP_EOL;
+        [$assignments, $body, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator, $ref): array {
             $code = '';
             if ($node->keyVar) {
                 $keyVar = $this->parseIdentifier($node->keyVar);
                 $this->checkVar($node, $keyVar, $this->getStdContainerKeyType($container));
                 if ($this->isStdVector($container) or $this->isStdArray($container)) {
-                    $code .= $this->getIndent() . "$keyVar = $iterator - {$container}_ref.begin();" . PHP_EOL;
+                    $code .= $this->getIndent() . "$keyVar = $iterator - $ref.begin();" . PHP_EOL;
                 } else {
                     $code .= $this->getIndent() . "$keyVar = {$iterator}->first;" . PHP_EOL;
                 }
@@ -861,7 +875,7 @@ trait StdContainerTrait
                 break;
             }
         }
-        if (!$this->isVarExpr($tmp)) {
+        if (($container = $this->stdContainerOperand($tmp)) === null) {
             $this->fatalError($expr, 'std container expects a variable');
         }
         if (count($dims) !== 1) {
@@ -872,7 +886,6 @@ trait StdContainerTrait
             $this->fatalError($expr, 'std container expects an index');
         }
 
-        $container = $this->parseVariable($tmp);
         $index = $this->parseExpr($dim);
         $key = $info['kind'] === 'vector' ? $this->convertIntExpr($index) : $this->convertStdContainerKey($info, $index);
         $method = $forUpdate && ($info['kind'] === 'map' || $info['kind'] === 'ordered_map')
@@ -886,7 +899,7 @@ trait StdContainerTrait
                 $args .= ', []() { return ' . $defaultValue . '; }';
             }
         }
-        $access = $container . '_ref.' . $method . '(' . $args . ')';
+        $access = $this->stdContainerRef($container) . '.' . $method . '(' . $args . ')';
         $expr->setAttribute('stdContainerDimFetch', ['var' => $container, 'accessLevel' => 1, 'totalLevel' => 1]);
 
         return $access;
@@ -898,13 +911,12 @@ trait StdContainerTrait
         if ($expr->dim === null) {
             $this->fatalError($expr, 'std container expects an index');
         }
-        if (!$this->isVarExpr($expr->var)) {
+        if (($container = $this->stdContainerOperand($expr->var)) === null) {
             $this->fatalError($expr, 'std container expects a variable');
         }
-        $container = $this->parseVariable($expr->var);
         $indexExpr = $this->parseExpr($expr->dim);
         $index = $info['kind'] === 'vector' ? $this->convertIntExpr($indexExpr) : $this->convertStdContainerKey($info, $indexExpr);
-        return $container . '_ref.offsetSet(' . $index . ', ' . $value . ')';
+        return $this->stdContainerRef($container) . '.offsetSet(' . $index . ', ' . $value . ')';
     }
 
     protected function convertStdContainerKey(array $info, string $index): string
@@ -1117,8 +1129,8 @@ trait StdContainerTrait
                 return $target . ' = ' . $defaultValue;
             }
 
-            if ($this->isVarExpr($expr->var)) {
-                $parent = $this->parseVariable($expr->var) . '_ref';
+            if (($container = $this->stdContainerOperand($expr->var)) !== null) {
+                $parent = $this->stdContainerRef($container);
             } elseif ($this->isArrayDimFetch($expr->var)) {
                 $parent = $this->parseStdArrayDimFetch($expr->var);
             } else {
@@ -1129,19 +1141,18 @@ trait StdContainerTrait
         }
 
         $info = $this->getStdContainerInfo($expr);
-        if ($info === null || !$this->isVarExpr($expr->var)) {
+        if ($info === null || ($container = $this->stdContainerOperand($expr->var)) === null) {
             $this->fatalError($expr, 'std container expects a variable');
         }
-        $container = $this->parseVariable($expr->var);
         $indexExpr = $this->parseExpr($expr->dim);
         $index = $info['kind'] === 'vector'
             ? $this->convertIntExpr($indexExpr)
             : $this->convertStdContainerKey($info, $indexExpr);
         $defaultValue = $this->getStdContainerDefaultValueExpr($info['type']);
         if ($defaultValue !== null && $info['kind'] === 'vector') {
-            return $container . '_ref.offsetSet(' . $index . ', ' . $defaultValue . ')';
+            return $this->stdContainerRef($container) . '.offsetSet(' . $index . ', ' . $defaultValue . ')';
         }
-        return $container . '_ref.offsetUnset(' . $index . ')';
+        return $this->stdContainerRef($container) . '.offsetUnset(' . $index . ')';
     }
 
     protected function getStdContainerElementType(string $type, ?string $class = null): string
@@ -1581,21 +1592,13 @@ trait StdContainerTrait
      */
     protected function genStdContainerCount(NodeAbstract $expr): string|false
     {
-        // Simple variable: $var
-        if ($this->isVarExpr($expr)) {
-            $var = $this->parseVariable($expr);
+        $var = $this->stdContainerOperand($expr);
+        if ($var !== null) {
             if ($this->isStdArray($var)) {
-                $info = $this->getStdContainerVarInfo($var);
-                $sizes = array_reverse($info['sizes']);
+                $sizes = array_reverse($this->getStdContainerVarInfo($var)['sizes']);
                 return $sizes[0] . $this->getPlatform()->getIntegerLiteralSuffix();
             }
-            if ($this->isStdVector($var)) {
-                return $var . '_ref.size()';
-            }
-            if ($this->isStdContainer($var)) {
-                return $var . '_ref.size()';
-            }
-            return false;
+            return $this->stdContainerRef($var) . '.size()';
         }
 
         // ArrayDimFetch: $array[idx1][idx2]...
@@ -1606,8 +1609,7 @@ trait StdContainerTrait
                 $dimLevel++;
                 $tmp = $tmp->var;
             }
-            if ($this->isVarExpr($tmp)) {
-                $var = $this->parseVariable($tmp);
+            if (($var = $this->stdContainerOperand($tmp)) !== null) {
                 if ($this->isStdArray($var)) {
                     $info = $this->getStdContainerVarInfo($var);
                     $outerSizes = array_reverse($info['sizes']);

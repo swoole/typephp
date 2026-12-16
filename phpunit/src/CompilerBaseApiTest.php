@@ -2102,6 +2102,32 @@ YAML);
         }
     }
 
+    public function testNativeStaticContainerRequestLifecycle(): void
+    {
+        global $translator;
+        $file = TYPEPHP_ROOT_PATH . '/phpunit/code/compiler_api/native_static_container.php';
+        foreach ([CompilerBase::BUILD_MODE_BIN, CompilerBase::BUILD_MODE_LIB, CompilerBase::BUILD_MODE_EXT] as $mode) {
+            $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+            $translator = $compiler;
+            $compiler->setBuildMode($mode);
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $compiler->convertFile($file);
+            $module = file_get_contents($compiler->genExtension());
+            $code = file_get_contents($compiler->getCppFile($file));
+            $this->assertSame(1, substr_count($module, 'static THREAD_LOCAL php::NativeStaticContainer<'), $mode);
+            $this->assertMatchesRegularExpression('/php::request_init\(\);.*?\.requestInit\(\);\s*module_init\(\);/s', $module, $mode);
+            $this->assertMatchesRegularExpression(
+                '/php::request_shutdown\(\);\s*\w+\.requestShutdown\(\);\s*module_clean\(\);/',
+                $module,
+                $mode,
+            );
+            $this->assertStringContainsString('get_native_static_', $code, $mode);
+            $this->assertStringNotContainsString('typephp_get_static_property_slot', $code, $mode);
+            $this->assertStringNotContainsString('StdContainerBox', $code, $mode);
+        }
+    }
+
     public function testGeneratedRuntimeSymbolsUseProjectNamespace(): void
     {
         global $translator;

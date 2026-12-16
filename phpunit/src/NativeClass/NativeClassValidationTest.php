@@ -168,11 +168,13 @@ final class NativeClassValidationTest extends \BaseTest
         $this->compile('native-class-untyped-property.php');
     }
 
-    public function testRejectsStaticProperty(): void
+    public function testStaticPropertyUsesAotStorage(): void
     {
-        $this->expectException(TestError::class);
-        $this->expectExceptionMessage('Native class static properties are not supported');
         $this->compile('native-class-static-property.php');
+        global $translator;
+        $module = file_get_contents($translator->genExtension());
+        self::assertStringContainsString('php::Int &get_native_static_', $module);
+        self::assertStringNotContainsString('php::setStaticProperty("NativeStaticProperty"', $module);
     }
 
     public function testRejectsUint64Property(): void

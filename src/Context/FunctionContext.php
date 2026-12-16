@@ -581,6 +581,13 @@ class FunctionContext
         $this->stdStorage[$name] = $info;
     }
 
+    /** Track aliases for foreach without allocating a local or duplicating the request root. */
+    public function registerStaticStdStorage(string $key, array $info, string $accessor): void
+    {
+        $info['staticAccessor'] = $accessor;
+        $this->stdStorage[$key] = $info;
+    }
+
     public function getStdStorageInfo(string $name): ?array
     {
         return $this->stdStorage[$name] ?? null;

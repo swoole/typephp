@@ -67,6 +67,7 @@ function append(#[StdList(Type::Int)] array &$items): void
 - 现有 Box 参数入口检查 Box、容器种类和元素类型，恢复具体 C++ 引用；不复制整个容器或逐项转换元素。修改内容对调用者可见。
 - Box 参数不支持引用、可变参数、默认值和属性提升。
 - 元素为 Native 类时，四种 C++ 容器参数只写注解，如 `#[StdMap(Type::String, Foo::class)] $map`。编译器检查完整类型，以 C++ 引用直接传递，禁止显式 `box` 和 ZendVM 动态调用。详见 [Native 容器参数](NATIVE_CLASS_OBJECT.md)。
+- 在 Native Class 中，`#[StdMap(Type::String, Foo::class)] public static $map;` 声明请求级容器。四种静态容器都省略 PHP 类型和默认值。若元素为 Native Class，容器的 GC 根跟踪当前元素。
 - 容器迭代与结构修改继续受既有静态限制及运行时别名保护约束。
 
 ## StdArray：使用维度数组描述嵌套

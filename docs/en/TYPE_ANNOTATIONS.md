@@ -67,6 +67,7 @@ A declaration has one primary type annotation; duplicates and conflicting contai
 - Existing Box parameter entry checks the Box, container kind, and element contract, then recovers a concrete C++ reference. It does not copy or convert every element; mutations are visible to the caller.
 - Box parameters reject references, variadics, defaults and property promotion.
 - For Native elements, declare only the container annotation, as in `#[StdMap(Type::String, Foo::class)] $map`. All four C++ containers use direct C++ references with exact compile-time type checking. Explicit `box` and dynamic ZendVM calls are rejected. See [Native container parameters](NATIVE_CLASS_OBJECT.md).
+- On a Native Class, `#[StdMap(Type::String, Foo::class)] public static $map;` declares a request-scoped container. Omit the PHP type and default value for all four static container kinds. For a Native element class, the container root traces its current elements.
 - Existing static iteration restrictions and runtime alias guards continue to protect structural mutations.
 
 ## StdArray: dimension arrays describe nesting

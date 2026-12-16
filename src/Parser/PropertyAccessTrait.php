@@ -15,6 +15,8 @@ use PhpParser\NodeAbstract;
 use TypePhp\Entity\PropertyDef;
 use TypePhp\Transform\PropertyHookLowering;
 use TypePhp\Resolver\InstancePropertyFetchTarget;
+use TypePhp\Resolver\NativePropertyAccess;
+use TypePhp\Resolver\PropertyAccessResult;
 use TypePhp\Resolver\PropertyAssignTypeInfo;
 use TypePhp\Resolver\PropertyWriteTarget;
 use TypePhp\Resolver\StaticPropertyFetchResolution;
@@ -468,6 +470,9 @@ trait PropertyAccessTrait
 
     protected function emitStaticPropertyFetchRef(Expr\StaticPropertyFetch $expr, NodeAbstract $errorNode): string
     {
+        if ($this->nativeClassStaticProperty($expr) !== null) {
+            $this->fatalError($expr, 'Native static properties cannot be bound to PHP references');
+        }
         $resolution = $this->resolveNativeStaticPropertyFetch($expr);
         if ($this->isIdExpr($expr->name)) {
             $this->assertPropertySetVisibility($expr);
@@ -494,6 +499,26 @@ trait PropertyAccessTrait
     }
 
 
+    /** Resolve AOT-only storage before considering Zend property slots. */
+    protected function nativeClassStaticProperty(Expr\StaticPropertyFetch $expr): ?PropertyAccessResult
+    {
+        $access = $this->getNativePropertyAccess($expr);
+        if ($access !== null) {
+            return $access->getClassDef()->nativeObject ? $access->resolution : null;
+        }
+        $target = $this->resolveStaticPropertyFetchTarget($expr);
+        if ($target?->class === null || !$this->isNativeObjectClass($target->class)) {
+            return null;
+        }
+        $result = $this->resolveNativeStaticProperty($expr, $target->property, $target->class);
+        if ($result === null) {
+            $this->fatalError($expr, "Unknown Native static property `{$target->class}::\${$target->property}`");
+        }
+        $symbol = $this->nativeStaticPropertySymbol($result->classDef, $result->property);
+        $expr->setAttribute('nativePropertyAccess', new NativePropertyAccess('get_' . $symbol . '()', $result));
+        return $result;
+    }
+
     protected function resolveNativeStaticPropertyFetch(Expr\StaticPropertyFetch $expr): ?StaticPropertyFetchResolution
     {
         $target = $this->resolveStaticPropertyFetchTarget($expr);
@@ -505,6 +530,10 @@ trait PropertyAccessTrait
         }
         $class = $target->class;
         if ($class === null) {
+            return null;
+        }
+        if ($this->isNativeObjectClass($class)) {
+            $this->nativeClassStaticProperty($expr);
             return null;
         }
         $result = $this->resolveNativeStaticProperty($expr, $target->property, $class);
@@ -567,6 +596,15 @@ trait PropertyAccessTrait
             );
             $this->setNativePropertyValueSource($expr, self::NATIVE_PROPERTY_VALUE_DYNAMIC);
             return $slot;
+        }
+
+        $native = $this->nativeClassStaticProperty($expr);
+        if ($native !== null) {
+            if ($native->propertyDef->stdContainer !== null) {
+                $this->fatalError($expr, 'Native static containers cannot be used as PHP values');
+            }
+            $this->setNativePropertyValueSource($expr, self::NATIVE_PROPERTY_VALUE_VAR);
+            return $this->getNativePropertyAccess($expr)->offset;
         }
 
         $resolution = $this->resolveNativeStaticPropertyFetch($expr);
@@ -674,15 +712,6 @@ trait PropertyAccessTrait
         }
 
         $name = $this->parseIdentifier($class);
-        if ($name === 'self') {
-            return $this->getLiteralString($this->getFullClassName());
-        }
-        if ($name === 'parent') {
-            if (!$this->classDef || !$this->classDef->extends) {
-                $this->fatalError($class, 'Cannot access parent:: when current class does not extend any class');
-            }
-            return $this->getLiteralString($this->classDef->extends);
-        }
         if ($name === 'static') {
             if ($this->classDef?->nativeObject) {
                 $this->fatalError(
@@ -696,7 +725,18 @@ trait PropertyAccessTrait
             return $this->getCalledClassExpr();
         }
 
-        return $this->getLiteralString($this->getNamespacedClassName($name));
+        if ($name === 'parent' && !$this->classDef?->extends) {
+            $this->fatalError($class, 'Cannot access parent:: when current class does not extend any class');
+        }
+        $resolved = match ($name) {
+            'self' => $this->getFullClassName(),
+            'parent' => $this->classDef->extends,
+            default => $this->getNamespacedClassName($name),
+        };
+        if ($this->isNativeObjectClass($resolved)) {
+            $this->fatalError($class, 'Native static properties require a named property and are only available to AOT code');
+        }
+        return $this->getLiteralString($resolved);
     }
 
     /** @return array{string, list<string>, list<string>, list<string>} */
@@ -770,6 +810,9 @@ trait PropertyAccessTrait
         }
 
         if ($left instanceof Expr\StaticPropertyFetch) {
+            if ($this->stdContainerOperand($left) !== null) {
+                $this->fatalError($left, 'Native static containers cannot be replaced');
+            }
             if ($this->isIdExpr($left->name)) {
                 $this->resolveNativeStaticPropertyFetch($left);
                 $this->assertPropertySetVisibility($left);

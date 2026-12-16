@@ -2838,15 +2838,23 @@ abstract class Preprocessor extends CompilerBase
         $this->validateClassPropertyHookPlacement($v);
         $typedArray = $this->parseTypedArrayPropertyDefinition($v);
         $stdContainer = $this->parseStdParameterDefinition($v);
-        if ($this->isNativeObjectClass($stdContainer['class'] ?? '')) {
-            $this->fatalError($v, 'Std container properties cannot hold Native objects');
+        $nativeStatic = $this->classDef->nativeObject && $v->isStatic();
+        if (!$nativeStatic && $this->isNativeObjectClass($stdContainer['class'] ?? '')) {
+            $this->fatalError($v, 'Std container properties cannot hold Native objects unless static on a Native class');
+        }
+        if ($nativeStatic && $stdContainer !== null) {
+            if ($v->type !== null) {
+                $this->fatalError($v, 'Std containers holding Native objects cannot be declared as box');
+            }
+            foreach ($v->props as $prop) {
+                if ($prop->default !== null) {
+                    $this->fatalError($prop, 'Native static containers are initialized automatically and cannot declare defaults');
+                }
+            }
         }
         if ($this->classDef->nativeObject) {
-            if ($v->type === null && $typedArray === null && $stdContainer === null) {
+            if (!$nativeStatic && $v->type === null && $typedArray === null && $stdContainer === null) {
                 $this->fatalError($v, 'Native class properties must declare a type');
-            }
-            if ($v->isStatic()) {
-                $this->fatalError($v, 'Native class static properties are not supported');
             }
             // A Zend readonly property carries runtime initialization state.
             // Native fields deliberately have no Zend property slot, so a raw
@@ -2858,19 +2866,24 @@ abstract class Preprocessor extends CompilerBase
                 $this->fatalError($v, 'Native class readonly properties are not supported');
             }
         }
-        $this->withFunctionContext($this->classDef->propertyContext, function () use ($v, $typedArray, $stdContainer): void {
+        $this->withFunctionContext($this->classDef->propertyContext, function () use ($v, $typedArray, $stdContainer, $nativeStatic): void {
             $nullable = $v->type instanceof NullableType;
 
             foreach ($v->props as $prop) {
                 $propName = $this->parseIdentifier($prop->name);
                 $propertyType = $v->type ?? ($typedArray !== null ? new Node\Identifier('array') : null);
-                if ($propertyType === null && $stdContainer !== null) {
+                if ($propertyType === null && $stdContainer !== null && !$nativeStatic) {
                     $propertyType = new Node\Name('box');
                 }
                 $propDef = $this->addClassProperty($propName, $v->flags, $propertyType, $prop->default, $nullable, $v);
                 $propDef->typedArray = $typedArray;
                 $propDef->stdContainer = $stdContainer;
-                if ($this->classDef->nativeObject && $this->isNativeObjectForbiddenPropertyType($propDef)) {
+                if ($nativeStatic) {
+                    if ($stdContainer !== null) {
+                        $propDef->type = Type::stdContainerType($stdContainer['kind']);
+                        $propDef->nullable = false;
+                    }
+                } elseif ($this->classDef->nativeObject && $this->isNativeObjectForbiddenPropertyType($propDef)) {
                     $message = $propDef->type === Type::BOX
                         ? 'Native class properties cannot use Box types'
                         : 'Native class properties cannot use Std Container types';

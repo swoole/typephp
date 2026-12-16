@@ -2133,6 +2133,31 @@ trait NativeClassSupportTrait
         return $code;
     }
 
+    protected function nativeStaticPropertySymbol(ClassDef $class, string $property): string
+    {
+        $cpp = $this->getNativeObjectCppName($class);
+        return 'native_static_' . strlen($cpp) . '_' . $cpp . '_' . $property;
+    }
+
+    /** @return array<string, PropertyDef> One request slot per declaration, including explicit redeclarations. */
+    protected function nativeStaticProperties(array $classes): array
+    {
+        $slots = [];
+        foreach ($classes as $class) {
+            foreach ($class->properties as $property) {
+                if ($property->isStatic()) {
+                    $slots[$this->nativeStaticPropertySymbol($class, $property->name)] = $property;
+                }
+            }
+        }
+        return $slots;
+    }
+
+    protected function nativeStaticPropertyType(PropertyDef $property): string
+    {
+        return $property->stdContainer['decl'] ?? $this->getNativeObjectPropertyType($property);
+    }
+
     protected function genNativeObjectForwardDeclarations(): string
     {
         $classes = $this->getNativeObjectClassesInDeclarationOrder();
@@ -2142,6 +2167,14 @@ trait NativeClassSupportTrait
         $code = 'struct typephp_native_storage_constructor_t {};' . PHP_EOL;
         foreach ($classes as $class) {
             $code .= 'class ' . $this->getNativeObjectCppName($class) . ';' . PHP_EOL;
+        }
+        $statics = $this->nativeStaticProperties($classes);
+        if ($statics !== []) {
+            $code .= 'namespace ' . $this->getProjectNamespace() . ' {' . PHP_EOL;
+            foreach ($statics as $symbol => $property) {
+                $code .= $this->nativeStaticPropertyType($property) . ' &get_' . $symbol . '();' . PHP_EOL;
+            }
+            $code .= '}' . PHP_EOL;
         }
         return $code . PHP_EOL;
     }

@@ -222,6 +222,9 @@ trait ForeachTrait
 
     protected function parseForeach(Foreach_ $node): string
     {
+        if (($container = $this->stdContainerOperand($node->expr)) !== null) {
+            return $this->parseForeachStdContainer($node, $container);
+        }
         if (($typedArray = $this->getTypedArrayDefinition($node->expr)) !== null) {
             return $this->parseTypedArrayForeach($node, $typedArray);
         }
@@ -260,8 +263,6 @@ trait ForeachTrait
                     || ($node->byRef && ($type === Type::VAR || $type === Type::REF))
                 ) {
                     return $this->parseForeachIterable($node, $name, $type);
-                } elseif ($this->isStdContainerType($type)) {
-                    return $this->parseForeachStdContainer($node);
                 }
             }
         }

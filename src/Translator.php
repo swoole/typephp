@@ -48,6 +48,7 @@ use TypePhp\Build\WasmInterfaceGenerator;
 use TypePhp\Config\ProjectYamlLoader;
 use TypePhp\Diagnostics\CompileTimeAttributeDiagnostic;
 use TypePhp\Entity\ArgInfo;
+use TypePhp\Entity\ArrayInitPlan;
 use TypePhp\Entity\ClassDef;
 use TypePhp\Entity\ClassLikeDef;
 use TypePhp\Entity\ConstantDef;
@@ -1350,6 +1351,14 @@ class Translator extends Preprocessor
         // Only the generated module entry allocates request-cache storage.
         // Keep <new> out of the shared PCH dependency set used by every source.
         $code .= '#include <new>' . PHP_EOL;
+        $nativeStatics = $this->nativeStaticProperties($this->getNativeObjectClassesInDeclarationOrder());
+        $staticContainers = array_filter(
+            $nativeStatics,
+            fn (PropertyDef $property): bool => $this->isNativeObjectClass($property->stdContainer['class'] ?? ''),
+        );
+        if ($staticContainers !== []) {
+            $code .= '#include <typephp_native_static.h>' . PHP_EOL;
+        }
 
         if ($this->isSapiBuild()) {
             $code .= '#include <typephp_opcode_table.h>' . PHP_EOL;
@@ -1440,8 +1449,24 @@ class Translator extends Preprocessor
             . max(1, $this->getStableIdRegistry()->capacity('function-resolution')) . ']{};' . PHP_EOL;
         $code .= $this->getIndent() . 'php::Var literal_array_map['
             . max(1, $this->getStableIdRegistry()->capacity('literal-array')) . '];' . PHP_EOL;
+        // Native static slots have no Zend property offset or symbol-table
+        // entry. Request storage owns ordinary PHPX values and scalar defaults.
+        foreach ($nativeStatics as $symbol => $property) {
+            if (!isset($staticContainers[$symbol])) {
+                $code .= $this->getIndent() . $this->nativeStaticPropertyType($property) . ' ' . $symbol . '{};' . PHP_EOL;
+            }
+        }
         $code .= '};' . PHP_EOL;
         $code .= 'static THREAD_LOCAL php_request_cache_storage *php_request_cache = nullptr;' . PHP_EOL;
+        foreach ($nativeStatics as $symbol => $property) {
+            $type = $this->nativeStaticPropertyType($property);
+            $slot = 'php_request_cache->' . $symbol;
+            if (isset($staticContainers[$symbol])) {
+                $code .= 'static THREAD_LOCAL php::NativeStaticContainer<' . $type . '> ' . $symbol . ';' . PHP_EOL;
+                $slot = $symbol . '.get()';
+            }
+            $code .= $type . ' &get_' . $symbol . '() { return ' . $slot . '; }' . PHP_EOL;
+        }
         if ($this->isBuildModeLib()) {
             // A dependency can be shared by several consumers (including a
             // diamond of libraries). Its request state has one owner per edge.
@@ -1803,6 +1828,23 @@ CODE;
             $code .= 'php::initGlobal(' . $this->genCharPtr($name) . ', ' . $this->escapeGlobalVar($name) . ');' . PHP_EOL;
         }
 
+        foreach ($nativeStatics as $symbol => $property) {
+            $slot = 'php_request_cache->' . $symbol;
+            if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
+                $code .= 'php::nativeGcRegisterRequestRoot(&' . $slot . ');' . PHP_EOL;
+            } elseif ($property->stdContainer !== null) {
+                $initial = $this->getStdContainerDefaultValueExpr($property->stdContainer['type']);
+                if ($initial !== null) {
+                    $code .= 'php::initializeStdContainer(' . $slot . ', ' . $initial . ');' . PHP_EOL;
+                }
+            } elseif ($property->default !== null) {
+                $plan = $property->arrayInitPlan ?? new ArrayInitPlan(
+                    $property->default, $property->defaultInit, $property->defaultClean,
+                );
+                $code .= $this->wrapArrayInitPlan($plan, $slot . ' = ' . $plan->expr . ';' . PHP_EOL);
+            }
+        }
+
         $code .= '// static property ' . PHP_EOL;
         foreach ($this->symbols->classes() as $classDef) {
             // Traits are never instantiated on their own; their static properties
@@ -1812,7 +1854,7 @@ CODE;
             // "Accessing static trait property" deprecation when the value is read
             // through `self::` from a consuming class. Skip traits here; the
             // consuming classes still initialise their own (flattened) copies.
-            if ($classDef->trait) {
+            if ($classDef->trait || $classDef->nativeObject) {
                 continue;
             }
             foreach ($classDef->properties as $property) {
@@ -1911,6 +1953,9 @@ CODE;
             }
             $code .= 'return FAILURE;' . PHP_EOL . '}' . PHP_EOL;
         }
+        foreach ($staticContainers as $symbol => $property) {
+            $code .= $symbol . '.requestInit();' . PHP_EOL;
+        }
         $code .= 'module_init();' . PHP_EOL;
 
         $embeddedEntryCode = '';
@@ -1973,6 +2018,9 @@ CODE;
             $code .= 'return SUCCESS;' . PHP_EOL . '}' . PHP_EOL;
         }
         $code .= 'php::request_shutdown();' . PHP_EOL;
+        foreach ($staticContainers as $symbol => $property) {
+            $code .= $symbol . '.requestShutdown();' . PHP_EOL;
+        }
         // Cleanup can run user destructors that still need this module's
         // caches and imported libraries. Release the dependencies afterwards.
         $code .= 'module_clean();' . PHP_EOL;
@@ -2188,11 +2236,6 @@ CODE;
     public function getModuleName(): string
     {
         return Constants::EXTENSION_PREFIX . $this->targetName;
-    }
-
-    public function getProjectNamespace(): string
-    {
-        return Constants::CPP_PROJECT_NAMESPACE_PREFIX . $this->targetName;
     }
 
     /**
@@ -8550,6 +8593,7 @@ CODE;
                     if ($childProp->type !== $parentProp->type
                         || $childProp->class !== $parentProp->class
                         || $childProp->nativeStorageType !== $parentProp->nativeStorageType
+                        || ($classDef->nativeObject && $childProp->stdContainer !== $parentProp->stdContainer)
                     ) {
                         $this->fatalError($classStmt,
                             "Declaration of `{$className}::\${$name}` must be compatible " .

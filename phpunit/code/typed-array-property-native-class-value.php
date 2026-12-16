@@ -3,6 +3,5 @@
 class TypedArrayPropertyNativeValue {}
 class TypedArrayPropertyNativeValueBox
 {
-    #[StdList(TypedArrayPropertyNativeValue::class)]
-    public array $values = [];
+    public std::list<TypedArrayPropertyNativeValue> $values = [];
 }

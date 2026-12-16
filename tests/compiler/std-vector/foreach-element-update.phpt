@@ -5,7 +5,7 @@ std containers allow non-structural element updates during foreach
 
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 1;
     $vector[] = 2;
     foreach ($vector as $vectorKey => $vectorValue) {
@@ -13,7 +13,7 @@ function main(): void
     }
     var_dump($vector[0], $vector[1]);
 
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     $map['a'] = 3;
     $map['b'] = 4;
     foreach ($map as $mapKey => $mapValue) {

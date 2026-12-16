@@ -29,21 +29,21 @@ function std_container_interface_mixed(mixed $value): mixed
 }
 
 function main() {
-    $vector = std::vector(StdContainerInterfaceValue::class);
+    $vector = std::vector<StdContainerInterfaceValue>();
     $vector[] = new StdContainerInterfaceImpl(1);
     $vector[] = std_container_interface_mixed(new StdContainerInterfaceImpl(2));
     var_dump($vector[0]->getValue());
     var_dump($vector[1]->getValue());
 
-    $array = std::array(StdContainerInterfaceValue::class, 1);
+    $array = std::array<StdContainerInterfaceValue, 1>();
     $array[0] = std_container_interface_mixed(new StdContainerInterfaceImpl(3));
     var_dump($array[0]->getValue());
 
-    $map = std::map(Type::String, StdContainerInterfaceValue::class);
+    $map = std::map<string, StdContainerInterfaceValue>();
     $map["item"] = std_container_interface_mixed(new StdContainerInterfaceImpl(4));
     var_dump($map["item"]->getValue());
 
-    $ordered = std::orderedMap(Type::String, StdContainerInterfaceValue::class);
+    $ordered = std::orderedMap<string, StdContainerInterfaceValue>();
     $ordered["item"] = std_container_interface_mixed(new StdContainerInterfaceImpl(5));
     var_dump($ordered["item"]->getValue());
 

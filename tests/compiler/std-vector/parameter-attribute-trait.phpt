@@ -1,10 +1,10 @@
 --TEST--
-StdVector parameter contracts in traits resolve self in the consuming class
+Generic vector parameters in traits resolve self in the consuming class
 --FILE--
 <?php
 trait VectorParameterConsumer
 {
-    public function accept(#[StdVector(self::class)] $vec): void
+    public function accept(std::vector<self> $vec): void
     {
         echo $vec[0]->id, "\n";
     }
@@ -16,7 +16,7 @@ class VectorParameterUser
 }
 function main(): void
 {
-    $vec = std::vector(VectorParameterUser::class);
+    $vec = std::vector<VectorParameterUser>();
     $vec[] = new VectorParameterUser(9);
     $receiver = new VectorParameterUser(1);
     $receiver->accept($vec);

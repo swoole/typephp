@@ -682,7 +682,7 @@ final class Fat16Volume
 
         $clusterSize = $this->sectorsPerCluster * 512;
         $needed = $this->ceilQuotient(strlen($contents), $clusterSize);
-        $clusters = std::vector(Type::Int);
+        $clusters = std::vector<int>();
         $candidate = 2;
         for ($index = 0; $index < $needed; $index++) {
             $candidate = $this->findFreeCluster($candidate);
@@ -774,7 +774,7 @@ final class Fat16Volume
 
         $clusterSize = $this->sectorsPerCluster * 512;
         $needed = $this->ceilQuotient(strlen($contents), $clusterSize);
-        $clusters = std::vector(Type::Int);
+        $clusters = std::vector<int>();
         $candidate = 2;
         for ($index = 0; $index < $needed; $index++) {
             $candidate = $this->findFreeCluster($candidate);

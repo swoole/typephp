@@ -8,7 +8,7 @@ function std_vector_unsafe_ptr_type_mismatch($source): void
 }
 
 function main() {
-    $vector = std::vector(Type::Int, 3);
+    $vector = std::vector<int>(3);
     try {
         std_vector_unsafe_ptr_type_mismatch($vector);
     } catch (TypeError $e) {

@@ -1,46 +1,47 @@
-# Typed PHP arrays and type annotations
+# Typed PHP arrays
 
-This document records current implementation boundaries. See [Unified Type Annotation Design](TYPE_ANNOTATIONS.md) for complete container contracts and target design, and [StdFunc / StdArgInfo](STD_FUNC_DESIGN.md) for proposed callback parameter rules (not implemented).
-
-`std::list(T)` and `std::dict(K, V)` retain PHP array storage and copy-on-write.
-Type annotations declare their key and value contracts on parameters and properties:
-
-Local values may also infer their types from non-empty initializers, for example `std::list([9, 3, 5])` and `std::dict(['v1' => 999, 'v2' => 1000])`. Entries may contain arbitrary expressions, but every static value type must match exactly, and explicit dict keys must all have the same Int or Str type. Any var/any/mixed key or value is a compile error because it cannot provide a trustworthy inferred contract.
+`std::list<T>` and `std::dict<K, V>` use Zend Arrays and preserve PHP copy-on-write. Lists allow negative and sparse integer keys and `[]` append. Dictionaries require explicit `int` or `string` keys. An integer-keyed dictionary and a list have distinct parameter types.
 
 ```php
 class State
 {
-    #[StdList(Type::Int)] public array $values = [];
-    #[StdDict(Type::Str, Type::Int)] public $counts = [];
+    public std::list<int> $values = [];
+    public std::dict<string, int> $counts = [];
 }
 
-function append(#[StdList(Type::Int)] array &$values): void
+function append_id(std::list<int> &$values): void
 {
     $values[] = 42;
 }
+
+function ids(array $input): std::list<int>
+{
+    return std::list<int>($input['ids']);
+}
+
+function main(): void
+{
+    $input = ['ids' => [7, 9], 'counts' => ['a' => 1]];
+    $values = ids($input);
+    $counts = std::dict<string, int>($input['counts']);
+    $copy = $values;
+    append_id($values);
+    var_dump(count($copy), count($values), $counts['a']); // 2, 3, 1
+}
 ```
 
-PHP types may be omitted or declared as compatible storage types: `array` for
-`StdList` / `StdDict`, and `box` for `StdVector` / `StdMap` / `StdOrderedMap`.
-Explicit `mixed`, `any`, nullable types, unions, and incompatible types are rejected.
+## Initialization and conversion
 
-`$source->toStdList(Type::Int)` and `$source->toStdDict(Type::Str, Type::Int)` convert values into new local typed arrays. A typed array with the same contract uses ordinary PHP array assignment. An ordinary array has every key and value checked strictly at runtime; other values first pass through `toArray()` and then receive the same checks. `ClassName::class` is accepted as a value type and checks that every value is an instance of that class. Conversion leaves the source array unchanged.
+- `std::list<int>()` creates an empty list. The compiler checks the entries of `std::list<int>([7, 9])` and `std::dict<string, int>(['a' => 1])` against the explicit type arguments.
+- `std::list<int>($raw)` is equivalent to `$raw->toStdList(Type::Int)`. Likewise, `std::dict<string, int>($raw)` and `$raw->toStdDict(Type::Str, Type::Int)` share the same conversion. The source is evaluated once. You can chain a method directly after an array access, as in `$input['ids']->toStdList(Type::Int)`.
+- Matching contracts use ordinary copy-on-write assignment. Other arrays require an O(n) scan of the actual keys and values. Other supported sources first convert to an array. Convert once when data enters typed code.
+- A mismatch throws `TypeError` without coercing elements or rewriting the source. `std::list<User>($raw)` requires each value to be a `User` instance. The corresponding keyword method accepts `User::class`. Zend Arrays cannot hold Native Objects.
+- PHP normalizes a key such as `'123'` to an integer in an ordinary array. Such an array fails the string-key check. Iterating an already typed string-key dictionary restores numeric keys to strings.
 
-**Performance:** Except for direct assignment from a typed array with the same contract, conversion traverses the entire array and checks every key and value, taking O(n) time. Non-array sources also run `toArray()` first. Repeated conversion of large arrays, especially inside loops, can be costly. Use these methods carefully; convert once at the typed boundary and reuse the result when possible.
+## Writes and passing
 
-Validation uses the array's actual runtime key types. PHP normalizes numeric string keys such as `'123'` to integer keys, so an ordinary array with such a key fails the strict `toStdDict(Type::Str, ...)` check. A `StdDict` with the same contract is assigned directly and is not checked again.
+Statically typed keys and values must match the declaration. Dynamic keys undergo strict runtime checks. A value type of `any` permits dynamic values. Local copies and reference assignments preserve the contract. Passing by reference requires identical generic types.
 
-List keys are integers, including negative and sparse keys; no bounds checks
-are inserted. Only lists allow `[]` append. Dicts require an explicit int or
-string key. Dynamic `any` / `var` keys get internal strict type checks, not coercion.
-Values require matching static types, except for `Type::Any` values.
+Read-only operations such as `count` are supported. Local typed arrays prohibit `std::ref()`, references to elements and dynamic calls that could mutate the array. An ordinary `array` parameter does not carry a trusted generic contract.
 
-Local typed arrays cannot escape to dynamic PHP through `std::ref()`, element
-references, or mutable/by-reference array functions. Matching annotated native
-parameters may accept references. String-key dict iteration converts numeric
-PHP keys back to strings without changing PHPX or HashTable storage.
-
-Property annotations currently check first-level direct element assignments.
-They do not provide complete protection against whole-property replacement,
-dynamic PHP object mutation, or object/property reference escapes. Property reads
-are not automatically promoted to closed-contract local typed arrays.
+Direct property element writes are checked. Dynamic code can still replace an entire property. For statically resolved properties without hooks, indexed reads and by-value iteration check the current element. Copying a whole property yields an ordinary PHP array. Use an explicit conversion to recover its type. See [Generic container types and storage](TYPE_ANNOTATIONS.md).

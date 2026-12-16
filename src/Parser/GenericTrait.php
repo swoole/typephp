@@ -46,7 +46,7 @@ trait GenericTrait
                 $entries = [];
                 $this->checkStdArrayShape($info, $initializer, [], $entries);
             } else {
-                $this->inferStdFlatInitializer($initializer, 'std::' . $kind, $kind === 'vector' ? 'positional' : 'map', $info);
+                $this->checkStdFlatInitializer($initializer, 'std::' . $kind, $kind === 'vector' ? 'positional' : 'map', $info);
             }
         }
 
@@ -118,22 +118,13 @@ trait GenericTrait
         if ($attribute === null) {
             return;
         }
-        $name = $attribute->args[0]->value ?? null;
-        if (!$name instanceof Node\Scalar\String_ || $function->generator || $function->returnsByRef) {
+        if ($function->generator || $function->returnsByRef) {
             $this->fatalError($node, 'Expected a container return by value on a non-generator');
         }
-        $args = array_slice($attribute->args, 1);
-        $kind = strtolower($name->value);
-        if ($kind === 'stdlist' || $kind === 'stddict') {
-            $info = $this->parseTypedArrayDefinition(substr($kind, 3), $args, $attribute);
-            $storage = Type::ARRAY;
-        } else {
-            $contract = new Node\Attribute(new Node\Name($name->value), $args, $attribute->getAttributes());
-            $info = $this->parseStdContract($contract);
-            $storage = Type::VAR;
-            if ($this->isNativeObjectClass($info['class'] ?? '')) {
-                $this->fatalError($node, 'Containers holding Native objects cannot escape their GC root through a return');
-            }
+        $info = $this->parseStdContract($attribute);
+        $storage = isset($info['decl']) ? Type::VAR : Type::ARRAY;
+        if ($this->isNativeObjectClass($info['class'] ?? '')) {
+            $this->fatalError($node, 'Containers holding Native objects cannot escape their GC root through a return');
         }
         if ($function->returnType !== $storage) {
             $this->fatalError($node, 'Incompatible storage for a container return');
@@ -207,7 +198,7 @@ trait GenericTrait
             }
             if ($value instanceof Expr\Variable) {
                 // Return the owning Var, never its borrowed C++ container reference.
-                return 'return ' . ($actual['boxExpr'] ?? $this->parseVariable($value)) . ';';
+                return 'return ' . $this->parseVariable($value) . ';';
             }
         }
         return 'return ' . $this->parseExprAsValue($value) . ';';
@@ -220,10 +211,15 @@ trait GenericTrait
             || isset($this->context->varTypeDegradations[$var])) {
             $this->fatalError($call, 'A returned Std container requires a new top-level local');
         }
-        $result = $this->parseExprAsValue($call);
-        $info['returned'] = true;
+        return $this->bindBoxedContainer($var, $info, $this->parseExprAsValue($call));
+    }
+
+    protected function bindBoxedContainer(string $var, array $info, string $result): string
+    {
+        $info['bindAtAssignment'] = true;
         $info = $this->registerStdStorage($var, $info);
         return "$var = $result;" . PHP_EOL . $this->getIndent()
+            . "if (UNEXPECTED(!$var.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL . $this->getIndent()
             . "auto &{$var}_ref = php::toStdContainer<{$info['decl']}>($var, {$info['typeId']})";
     }
 }

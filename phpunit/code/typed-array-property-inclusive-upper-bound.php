@@ -2,8 +2,7 @@
 
 class TypedArrayPropertyInclusiveUpperBound
 {
-    #[StdList(Type::String)]
-    public array $values = [];
+    public std::list<string> $values = [];
 }
 
 function writeTypedArrayPropertyInclusiveUpperBound(TypedArrayPropertyInclusiveUpperBound $box, int $index): void

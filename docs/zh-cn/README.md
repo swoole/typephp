@@ -21,13 +21,13 @@
 - [三套对象存储与传递模型](OBJECT_STORAGE_AND_PASSING_MODELS.md)：Zend Object、PHPX Box 与 Native Class Object 的职责、ABI 和不可替代边界。
 - [通用与扩展方法](UNIVERSAL_METHODS.md)、[Generator](YIELD_GENERATOR.md)。
 - [`#[Immutable]` 编译期只读契约](IMMUTABLE.md)：方法、参数、别名、调用边界与动态逃逸规则。
-- [强类型 PHP 数组与类型注解](TYPED_ARRAYS.md)：StdList/StdDict 元数据、直接写入检查与动态逃逸边界。
+- [强类型 PHP 数组](TYPED_ARRAYS.md)
 - [类继承](CLASS_INHERITANCE.md)、[混合 C++/PHP](MIXED_CPP_PHP.md)。
 
 ## 架构与维护
 
-- [类型注解统一设计](TYPE_ANNOTATIONS.md)：StdArray/StdVector/StdMap/StdOrderedMap/StdList/StdDict 的契约、存储、索引和动态边界，区分现有实现与目标设计。
-- [StdFunc / StdArgInfo 类型注解设计](STD_FUNC_DESIGN.md)：拟议的函数签名、Nullable、引用、Optional、Variadic 和调用端缺省值补齐；尚未实现。
+- [泛型容器契约与存储](TYPE_ANNOTATIONS.md)
+- [泛型回调签名](STD_FUNC_DESIGN.md)
 - [后端中立 IR](BACKEND_NEUTRAL_IR.md)
 - [TypePHP WASM 技术方案与实施计划](TYPEPHP_WASM_IMPLEMENTATION_PLAN.md)
 - [构建 TypePHP WASI 程序](WASI_BUILD.md)

@@ -15,23 +15,23 @@ class StdArrayComplexValue
 }
 
 function main() {
-    $strings = std::array(Type::String, 2);
+    $strings = std::array<string, 2>();
     $strings[0] = 321;
     var_dump($strings[0]);
 
-    $arrays = std::array(Type::Array, 2);
+    $arrays = std::array<array, 2>();
     $arrays[0] = ["name" => "array", "value" => 64];
     $array = $arrays[0];
     var_dump($array["name"]);
     var_dump($array["value"]);
 
-    $objects = std::array(Type::Object, 2);
+    $objects = std::array<object, 2>();
     $objects[0] = new StdArrayComplexValue(28);
     var_dump($objects[0] instanceof StdArrayComplexValue);
     $object = $objects[0]->toObject(StdArrayComplexValue::class);
     var_dump($object->getValue());
 
-    $variants = std::array(Type::Any, 2);
+    $variants = std::array<any, 2>();
     $variants[0] = 123;
     $variants[1] = "variant";
     var_dump($variants[0]);

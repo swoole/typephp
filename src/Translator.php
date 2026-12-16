@@ -6247,8 +6247,8 @@ CODE;
             $typeA = $paramA->type ? $this->typeNodeToString($paramA->type) : null;
             $typeB = $paramB->type ? $this->typeNodeToString($paramB->type) : null;
             if ($typeA !== $typeB
-                || $this->parseStdParameterDefinition($paramA) !== $this->parseStdParameterDefinition($paramB)
-                || $this->parseTypedArrayParameterDefinition($paramA) !== $this->parseTypedArrayParameterDefinition($paramB)) {
+                || $this->parseContainerDeclaration($paramA) !== $this->parseContainerDeclaration($paramB)
+                || $this->parseCallbackSignature($paramA) !== $this->parseCallbackSignature($paramB)) {
                 $this->fatalError(
                     $classStmt,
                     "Trait `{$traitA}` and Trait `{$traitB}` define the same abstract method `{$methodName}` " .

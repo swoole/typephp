@@ -15,7 +15,7 @@ function std_map_unsafe_ptr_update($source): void
 }
 
 function main() {
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     $map["a"] = 1;
     $map["b"] = 7;
     $map["c"] = 3;

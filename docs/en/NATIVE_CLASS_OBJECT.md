@@ -841,20 +841,20 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Local and Native Class static containers of types `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete `NativeClass::class` as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
-For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods can pass the container through `#[StdArray]`, `#[StdVector]`, `#[StdMap]` or `#[StdOrderedMap]` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit the PHP type and `&`.
+For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods can pass the container through `std::array<T, N>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
 
 ```php
 #[Native]
 class Foo { public int $value; }
 
-function bar(#[StdMap(Type::String, Foo::class)] $map): void
+function bar(std::map<string, Foo> $map): void
 {
     echo $map['user']->value;
 }
 
 function main(): void
 {
-    $map = std::map(Type::String, Foo::class);
+    $map = std::map<string, Foo>();
     $obj = new Foo();
     $obj->value = 2009;
     $map['user'] = $obj;
@@ -872,8 +872,7 @@ Using `Foo` and `bar` from the previous example, declare a static container on a
 #[Native]
 class Registry
 {
-    #[StdMap(Type::String, Foo::class)]
-    public static $map;
+    public static std::map<string, Foo> $map;
 }
 
 function main(): void
@@ -886,13 +885,13 @@ function main(): void
 }
 ```
 
-All four annotations accept a concrete Native element class. Omit the PHP type and default value. Each request starts with empty maps and vectors. Fixed arrays start with `null` elements. A request GC root traces the current contents after the writing function returns. Each request registers a fresh GC root.
+All four generic containers accept a concrete Native element class. Omit the default value. Each request starts with empty maps and vectors. Fixed arrays start with `null` elements. A request GC root traces the current contents after the writing function returns. Each request registers a fresh GC root.
 
 In **PHP-FPM extension mode**, a worker can serve many requests. PHPX blocks access before freeing Native objects. After `php::request_shutdown()` returns, the module clears all keys and values and reuses the empty containers. Vectors retain capacity, hash maps typically retain buckets, ordered maps release their nodes, and fixed arrays reset each element to `null`. Large containers can add cleanup time to each request and keep a worker's memory usage high. A regular `bin` program has one request and performs this cleanup once at process exit.
 
 Use a named class, `self::` or `parent::`. A subclass shares inherited storage unless it redeclares the property. The compiler supports indexed access, `count`, by-value `foreach` and direct calls with exactly matching parameter types. It rejects replacement, PHP references and `unset` of the entire container, dynamic property names and late static binding with `static::`.
 
-The compiler rejects `$map->toAny()`, `std::any($map)` and Box conversions. `StdList` and `StdDict` use PHP arrays, so they cannot store `$map` even with a `Type::Any` value type. The compiler also rejects storage in globals, function statics, instance properties or Zend class properties. It also rejects returns, closure captures, PHP references and dynamic ZendVM calls.
+The compiler rejects `$map->toAny()`, `std::any($map)` and Box conversions. `std::list<T>` and `std::dict<K, V>` use PHP arrays, so they cannot store `$map` even with a `any` value type. The compiler also rejects storage in globals, function statics, instance properties or Zend class properties. It also rejects returns, closure captures, PHP references and dynamic ZendVM calls.
 
 Any behavior crossing the ZendVM boundary should throw a FatalError at compile time. The compiler must not silently box or degrade, because that makes the performance model unpredictable.
 

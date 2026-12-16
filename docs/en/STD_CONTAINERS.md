@@ -1,6 +1,6 @@
 # Swoole AOT Strongly-Typed High-Performance Containers — Array Access Performance Improved by 10x
 
-This document focuses on C++ containers. StdArray / StdVector / StdMap / StdOrderedMap / StdList / StdDict are collectively type annotations. See [Unified Type Annotation Design](TYPE_ANNOTATIONS.md) for their contracts and storage boundaries, and [Typed PHP Arrays](TYPED_ARRAYS.md) for PHP-array list/dict storage.
+This guide covers four C++ containers and their [generic declarations](TYPE_ANNOTATIONS.md). For lists and dictionaries backed by Zend Arrays, see [Typed PHP arrays](TYPED_ARRAYS.md).
 
 > The [glossary](GLOSSARY.md) reserves Native Container for Std Containers of [Native Objects](NATIVE_CLASS_OBJECT.md).
 > They use direct C++ storage and support typed reference parameters and Native Class static properties.
@@ -108,7 +108,7 @@ Their goal is not to fully replace PHP Array, but to be used in performance-sens
 ```php
 function main(): void
 {
-    $array = std::array(Type::Int, 100);
+    $array = std::array<int, 100>();
 
     $array[0] = 123;
     $array[99] = 456;
@@ -130,10 +130,7 @@ Nested example:
 ```php
 function main(): void
 {
-    $matrix = std::array(
-        std::array(Type::Int, 4),
-        3
-    );
+    $matrix = std::array<int, [3, 4]>();
 
     $matrix[0][0] = 10;
     $matrix[2][3] = 99;
@@ -147,8 +144,8 @@ function main(): void
 ```php
 function main(): void
 {
-    $a = std::array(Type::Int, 3);
-    $b = std::array(std::array(Type::Int, 3), 2);
+    $a = std::array<int, 3>();
+    $b = std::array<int, [2, 3]>();
 
     $b[1][0] = 10;
     $b[1][1] = 20;
@@ -165,7 +162,7 @@ function main(): void
 ```php
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
 
     $vector[] = 1;
     $vector[] = 2;
@@ -179,7 +176,7 @@ function main(): void
 An initial length can also be specified:
 
 ```php
-$vector = std::vector(Type::Float, 1024);
+$vector = std::vector<float>(1024);
 ```
 
 Characteristics:
@@ -193,8 +190,8 @@ Characteristics:
 Vectors of the same type can be copied:
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Int);
+$a = std::vector<int>();
+$b = std::vector<int>();
 
 $b[] = 10;
 $b[] = 20;
@@ -221,10 +218,7 @@ During iteration you cannot perform structural modifications that may invalidate
 ```php
 function main(): void
 {
-    $map = std::orderedMap(
-        Type::String,
-        Type::Int
-    );
+    $map = std::orderedMap<string, int>();
 
     $map["a"] = 1;
     $map["b"] = 2;
@@ -243,7 +237,7 @@ Characteristics:
 Example:
 
 ```php
-$map = std::orderedMap(Type::Int, Type::Float);
+$map = std::orderedMap<int, float>();
 
 $map[10] = 1.25;
 $map[20] = 3.5;
@@ -252,8 +246,8 @@ $map[20] = 3.5;
 orderedMap containers of the same type can be copied:
 
 ```php
-$a = std::orderedMap(Type::Int, Type::Int);
-$b = std::orderedMap(Type::Int, Type::Int);
+$a = std::orderedMap<int, int>();
+$b = std::orderedMap<int, int>();
 
 $b[10] = 100;
 $a = $b;
@@ -266,10 +260,7 @@ $a = $b;
 ```php
 function main(): void
 {
-    $map = std::map(
-        Type::Int,
-        Type::Int
-    );
+    $map = std::map<int, int>();
 
     $map[100] = 1;
     $map[200] = 2;
@@ -288,8 +279,8 @@ Characteristics:
 map of the same type can be copied:
 
 ```php
-$a = std::map(Type::Int, Type::Int);
-$b = std::map(Type::Int, Type::Int);
+$a = std::map<int, int>();
+$b = std::map<int, int>();
 
 $b[1] = 42;
 $a = $b;
@@ -297,19 +288,7 @@ $a = $b;
 
 ## Supported Element Types
 
-Type symbols:
-
-```php
-Type::Int
-Type::Float
-Type::Bool
-Type::String
-Type::Array
-Type::Object
-Type::Any
-Type::Stream
-Type::Box
-```
+Built-in element types include `int`, `float`, `bool`, `string`, `array`, `object`, `any`, `stream`, `box`, `bigint`, `bigfloat` and `decimal`.
 
 Class names can also be used as the value type:
 
@@ -318,9 +297,9 @@ class User
 {
 }
 
-$vector = std::vector(User::class);
-$array = std::array(User::class, 10);
-$map = std::orderedMap(Type::String, User::class);
+$vector = std::vector<User>();
+$array = std::array<User, 10>();
+$map = std::orderedMap<string, User>();
 ```
 
 Class-typed containers check the object type at write time to prevent mixing in incorrect objects.
@@ -332,7 +311,7 @@ When a std container is assigned to an ordinary variable, it is automatically co
 ```php
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 1;
     $vector[] = 2;
 
@@ -345,8 +324,8 @@ function main(): void
 If the lvalue itself is a std container of the same type, a container copy is performed instead of converting to a PHP Array:
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Int);
+$a = std::vector<int>();
+$b = std::vector<int>();
 
 $a = $b; // std::vector copy
 ```
@@ -354,45 +333,36 @@ $a = $b; // std::vector copy
 If the types differ, the copy is not allowed:
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Float);
+$a = std::vector<int>();
+$b = std::vector<float>();
 
 $a = $b; // compile failure
 ```
 
-## UnsafePtr and native Function Parameters
+## Parameters and returns
 
-For scenarios where a std container reference needs to be passed between native functions, the `UnsafePtr` parameter can be used.
-
-The caller does not need to explicitly create an unsafe pointer:
+Use the full generic type for parameters and returns. A Box owns the ordinary Std Container. The callee checks the type and recovers a C++ reference, so callers can observe element updates.
 
 ```php
-function update(UnsafePtr $ptr): void
+function update(std::vector<int> $vector): void
 {
-    $vector = std::unsafe_cast(
-        std::vector(Type::Int),
-        $ptr
-    );
-
     $vector[0] = 100;
+}
+
+function values(): std::vector<int>
+{
+    return std::vector<int>([1, 2]);
 }
 
 function main(): void
 {
-    $vector = std::vector(Type::Int, 1);
-    update($vector); // the compiler automatically converts to an UnsafePtr box
+    $vector = values();
+    update($vector);
+    var_dump($vector[0]); // int(100)
 }
 ```
 
-Rules:
-
-- `UnsafePtr` can only be used as a native function or method parameter
-- the argument must be a std container variable
-- local variables are never `UnsafePtr`
-- the second argument of `std::unsafe_cast()` must be an `UnsafePtr` parameter in the current function signature
-- the runtime validates the container type ID; inconsistent types throw an exception
-
-This ensures that unsafe casts do not depend on user-written temporary code and also avoids propagating unsafe pointers in local variables.
+For an existing Box use `$vector = $boxes['items']->toStdVector(Type::Int);`. Mismatched container kinds or types throw `TypeError`. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
 
 ## A Brief Introduction to the Compilation Principle
 
@@ -417,7 +387,7 @@ std containers are different. The compiler records container metadata while pars
 For example:
 
 ```php
-$vector = std::vector(Type::Int);
+$vector = std::vector<int>();
 ```
 
 can generate something like:
@@ -429,7 +399,7 @@ php::StdVector<php::Int> vector;
 For another example:
 
 ```php
-$array = std::array(std::array(Type::Int, 3), 2);
+$array = std::array<int, [2, 3]>();
 ```
 
 can generate something like:
@@ -517,7 +487,7 @@ function main(int $argc, array $argv): void
     $u = (int)$argv[2];
     echo "u: $u\n";
     $r = rand(0, 10000);
-    $a = std::array(Type::Int, 10000);
+    $a = std::array<int, 10000>();
 
     $begin = microtime(true);
     for ($i = 0; $i < 10000; $i++) {
@@ -601,6 +571,6 @@ Swoole AOT's std containers provide a path better suited for compiler optimizati
 - use `std::orderedMap` / `std::map` to express strongly-typed mappings
 - an ordinary variable receiving a std container is automatically converted to a PHP Array
 - std containers of the same type support native copy
-- UnsafePtr supports safely passing container references between native functions
+- Generic parameters pass container references between functions
 
 They let PHP code maintain high readability while providing the AOT compiler with sufficiently clear type information, thereby achieving more stable and more predictable performance.

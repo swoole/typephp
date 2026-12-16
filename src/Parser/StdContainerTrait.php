@@ -13,8 +13,6 @@ use TypePhp\Type;
 use TypePhp\Generator\Symbol;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\StaticCall;
-use PhpParser\Node\Name;
-use PhpParser\Node\Identifier;
 use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\NodeAbstract;
 use PhpParser\Node;
@@ -24,76 +22,67 @@ use TypePhp\Syntax\GenericLowering;
 
 trait StdContainerTrait
 {
-    protected function validateStdAttributeType(Node\Param|Node\Stmt\Property $owner, string $name, string $storage): void
+    /** @return array{?array, ?array} C++ container or typed PHP array. */
+    protected function parseContainerDeclaration(Node\Param|Node\Stmt\Property $node): array
     {
-        $type = $owner->type;
-        if ($type === null) {
-            return;
+        $attribute = CompileTimeAttribute::find($node, GenericLowering::CONTAINER_ATTRIBUTE);
+        if ($attribute === null) {
+            return [null, null];
         }
-        if ($type instanceof Node\Name || $type instanceof Node\Identifier) {
-            [$resolvedType] = $this->resolveTypeDecl($type, $owner instanceof Node\Param
-                ? self::DECL_TYPE_OF_PARAM : self::DECL_TYPE_OF_PROPERTY);
-            if ($resolvedType === ($storage === 'box' ? Type::BOX : Type::ARRAY)) {
-                return;
+        $info = $this->parseStdContract($attribute);
+        $boxed = isset($info['decl']);
+        if ($node->type !== null) {
+            $this->fatalError($node, 'A generic declaration cannot specify another storage type');
+        }
+        if ($node instanceof Node\Param) {
+            if ($node->variadic || $node->default !== null || $node->isPromoted() || ($node->byRef && $boxed)) {
+                $this->fatalError($node, $boxed
+                    ? 'Std container does not support reference, variadic, defaulted or promoted parameters'
+                    : 'Typed array does not support variadic, defaulted or promoted parameters');
             }
         }
-        $this->fatalError($owner, $name . ': a PHP type cannot also be declared unless it is ' . $storage);
+        return $boxed ? [$info, null] : [null, $info];
     }
 
-    protected function parseStdParameterDefinition(Node\Param|Node\Stmt\Property $param): ?array
-    {
-        foreach (['StdArray', 'StdVector', 'StdMap', 'StdOrderedMap'] as $name) {
-            $attribute = CompileTimeAttribute::find($param, $name);
-            if ($attribute !== null) {
-                $this->validateStdAttributeType($param, $name, 'box');
-                $this->validateStdContainerParameterShape($param, $name);
-                return $this->parseStdContract($attribute);
-            }
-        }
-        return null;
-    }
-
+    /** The same normalized payload is used for factories, declarations and library imports. */
     protected function parseStdContract(Node\Attribute $attribute): array
     {
-        $name = CompileTimeAttribute::resolvedName($attribute);
-        $method = match (strtolower($name)) {
-            'stdarray' => 'array',
-            'stdvector' => 'vector',
-            'stdmap' => 'map',
-            'stdorderedmap' => 'orderedMap',
-            default => $this->fatalError($attribute, 'Unknown Std container contract'),
-        };
-        if ($method === 'array') {
-            return $this->parseStdArrayAttributeDefinition($attribute);
+        $name = $attribute->args[0]->value ?? null;
+        if (!$name instanceof Node\Scalar\String_ || !in_array($name->value, GenericLowering::CONTAINERS, true)) {
+            $this->fatalError($attribute, 'Unknown generic container type');
         }
-        $expected = $method === 'vector' ? 1 : 2;
-        if (count($attribute->args) !== $expected) {
-            $this->fatalError($attribute, $name . ' expects ' . $expected . ' type argument(s)');
-        }
-        foreach ($attribute->args as $argument) {
-            if ($argument->name !== null || $argument->unpack || $argument->byRef) {
-                $this->fatalError($argument, $name . ' requires positional type arguments');
-            }
-        }
-        // Compute the template independently of any function's local storage.
-        // Type IDs belong to the current build and are assigned on registration.
-        $owner = 'std::' . $method;
-        $value = $this->parseStdValueTypeInfo($attribute->args[$expected - 1]->value, $owner);
-        if ($method === 'vector') {
-            return $this->stdVectorInfo($value);
-        }
-        $key = $this->parseStdMapKeyType($attribute->args[0]->value, $owner);
-        return $this->stdMapInfo($method === 'map' ? 'map' : 'ordered_map', $key, $value);
+        return $this->parseContainerTypes($name->value, array_slice($attribute->args, 1), $attribute);
     }
 
-    private function stdVectorInfo(array $value, ?int $size = null): array
+    private function parseContainerTypes(string $kind, array $args, NodeAbstract $declaration): array
+    {
+        if ($kind === 'list' || $kind === 'dict') {
+            return $this->parseTypedArrayDefinition($kind, $args, $declaration);
+        }
+        $expected = $kind === 'vector' ? 1 : 2;
+        $owner = 'std::' . $kind;
+        if (count($args) !== $expected) {
+            $this->fatalError($declaration, $owner . ' expects ' . $expected . ' type argument(s)');
+        }
+        if ($kind === 'array') {
+            return $this->stdArrayInfo($args[0]->value, $args[1]->value, $declaration);
+        }
+        $value = $this->parseStdValueTypeInfo($args[$expected - 1]->value, $owner);
+        if ($kind === 'vector') {
+            return $this->stdVectorInfo($value);
+        }
+        $key = $this->parseStdMapKeyType($args[0]->value, $owner);
+        return $this->stdMapInfo($kind === 'map' ? 'map' : 'ordered_map', $key, $value);
+    }
+
+    private function stdVectorInfo(array $value): array
     {
         return [
             'kind' => 'vector',
             'decl' => Type::STD_VECTOR . '<' . $this->getStdContainerElementType($value['type'], $value['class']) . '>',
             'type' => $value['type'],
             'class' => $value['class'],
-            'size' => $size,
+            'size' => null,
         ];
     }
 
@@ -108,38 +97,20 @@ trait StdContainerTrait
         ];
     }
 
-    protected function validateStdContainerParameterShape(Node\Param|Node\Stmt\Property $owner, string $name): void
+    private function stdArrayInfo(Expr $element, Expr $shape, NodeAbstract $owner): array
     {
-        if ($owner instanceof Node\Param
-            && ($owner->byRef || $owner->variadic || $owner->default !== null || $owner->isPromoted())
-        ) {
-            $this->fatalError($owner, $name . ' does not support reference, variadic, defaulted or promoted parameters');
-        }
-    }
-
-    protected function parseStdArrayAttributeDefinition(Node\Attribute $attribute): array
-    {
-        if (count($attribute->args) !== 2) {
-            $this->fatalError($attribute, 'StdArray expects an element type and a size or dimensions array');
-        }
-        foreach ($attribute->args as $argument) {
-            if ($argument->name !== null || $argument->unpack || $argument->byRef) {
-                $this->fatalError($argument, 'StdArray requires positional type and dimension arguments');
-            }
-        }
-
-        $typeInfo = $this->parseStdValueTypeInfo($attribute->args[0]->value, 'StdArray');
-        $dimensions = $this->parseStdArrayAttributeDimensions($attribute->args[1]->value);
+        $typeInfo = $this->parseStdValueTypeInfo($element, 'std::array');
+        $dimensions = $this->parseStdArrayDimensions($shape);
         $totalElements = 1;
         foreach ($dimensions as $dimension) {
             if ($dimension !== 0 && $totalElements > intdiv(PHP_INT_MAX, $dimension)) {
-                $this->fatalError($attribute, 'StdArray dimensions are too large');
+                $this->fatalError($owner, 'std::array dimensions are too large');
             }
             $totalElements *= $dimension;
         }
         $bytesPerElement = $this->getStdValueTypeBytes($typeInfo['type']);
         if ($totalElements !== 0 && $totalElements > intdiv(PHP_INT_MAX, $bytesPerElement)) {
-            $this->fatalError($attribute, 'StdArray dimensions exceed the supported storage size');
+            $this->fatalError($owner, 'std::array dimensions exceed the supported storage size');
         }
 
         return [
@@ -157,27 +128,27 @@ trait StdContainerTrait
     }
 
     /** @return list<int> */
-    protected function parseStdArrayAttributeDimensions(NodeAbstract $expr): array
+    protected function parseStdArrayDimensions(NodeAbstract $expr): array
     {
         if ($this->isScalarInt($expr)) {
             $dimensions = [$expr->value];
         } elseif ($expr instanceof Expr\Array_) {
             if ($expr->items === []) {
-                $this->fatalError($expr, 'StdArray dimensions cannot be empty');
+                $this->fatalError($expr, 'std::array dimensions cannot be empty');
             }
             $dimensions = [];
             foreach ($expr->items as $item) {
                 if ($item->key !== null || $item->unpack || !$this->isScalarInt($item->value)) {
-                    $this->fatalError($item, 'StdArray dimensions must be a positional array of integer literals');
+                    $this->fatalError($item, 'std::array dimensions must be a positional array of integer literals');
                 }
                 $dimensions[] = $item->value->value;
             }
         } else {
-            $this->fatalError($expr, 'StdArray expects an integer size or a dimensions array');
+            $this->fatalError($expr, 'std::array expects an integer size or a dimensions array');
         }
         foreach ($dimensions as $dimension) {
             if ($dimension < 0) {
-                $this->fatalError($expr, 'StdArray dimensions cannot be negative');
+                $this->fatalError($expr, 'std::array dimensions cannot be negative');
             }
         }
         return $dimensions;
@@ -225,60 +196,12 @@ trait StdContainerTrait
             return '';
         }
 
-        $method = strtolower($expr->name->toString());
-        if (!in_array($method, ['array', 'vector', 'map', 'orderedmap'], true)) {
+        $attribute = $expr->getAttribute(GenericLowering::FACTORY);
+        if ($attribute === null) {
             return '';
         }
-
-        if ($attribute = $expr->getAttribute(GenericLowering::FACTORY)) {
-            $class = $this->parseStdContract($attribute)['class'] ?? '';
-            return $this->isNativeObjectClass($class) ? $class : '';
-        }
-        $initializer = $this->getStdValueInitializer($expr);
-        if ($initializer !== null) {
-            $inferred = $method === 'array'
-                ? $this->inferStdArrayInitializer($initializer)
-                : $this->inferStdFlatInitializer(
-                    $initializer,
-                    $method === 'orderedmap' ? 'std::orderedMap' : 'std::' . $method,
-                    $method === 'vector' ? 'positional' : 'map',
-                );
-            $class = $inferred['class'] ?? '';
-            return is_string($class) && $this->isNativeObjectClass($class) ? $class : '';
-        }
-
-        if ($method === 'array') {
-            $factory = $expr;
-            while ($factory instanceof StaticCall
-                && $this->isNameExpr($factory->class)
-                && $this->isIdExpr($factory->name)
-                && $this->isStdClassExpr($factory->class)
-                && strtolower($factory->name->toString()) === 'array'
-            ) {
-                if (count($factory->args) !== 2) {
-                    return '';
-                }
-                $value = $factory->args[0]->value;
-                if (!$value instanceof StaticCall) {
-                    $typeInfo = $this->parseStdValueTypeInfo($value, 'std::array');
-                    $class = $typeInfo['class'] ?? '';
-                    return is_string($class) && $this->isNativeObjectClass($class) ? $class : '';
-                }
-                $factory = $value;
-            }
-            return '';
-        }
-
-        $valueIndex = $method === 'vector' ? 0 : 1;
-        if (!isset($expr->args[$valueIndex])) {
-            return '';
-        }
-        $typeInfo = $this->parseStdValueTypeInfo(
-            $expr->args[$valueIndex]->value,
-            $method === 'orderedmap' ? 'std::orderedMap' : 'std::' . $method,
-        );
-        $class = $typeInfo['class'] ?? '';
-        return is_string($class) && $this->isNativeObjectClass($class) ? $class : '';
+        $class = $this->parseStdContract($attribute)['class'] ?? '';
+        return $this->isNativeObjectClass($class) ? $class : '';
     }
 
     protected function assertNativeStdContainerFunctionLocal(NodeAbstract $expr): void
@@ -994,7 +917,7 @@ trait StdContainerTrait
         }
         $type = Type::getReferencedType($this->detectTypeOfExpr($expr));
         if ($type === Type::VAR) {
-            $this->fatalError($expr, $owner . ' cannot infer an element type from var/any');
+            $this->fatalError($expr, $owner . ' requires a statically known element type');
         }
         if (!in_array($type, [
             Type::INT,
@@ -1009,7 +932,7 @@ trait StdContainerTrait
             Type::STREAM,
             Type::BOX,
         ], true)) {
-            $this->fatalError($expr, $owner . ' cannot infer a supported element type from this expression');
+            $this->fatalError($expr, $owner . ' unsupported initializer value type');
         }
         if ($type === Type::INT && $this->varIntTypes && $this->exprCanOverflowInt($expr)) {
             $this->fatalError($expr, $owner . ' integer values that may widen require an explicit toInt() or native integer conversion');
@@ -1017,33 +940,9 @@ trait StdContainerTrait
         return ['type' => $type, 'class' => $type === Type::OBJECT && $class !== '' ? $class : null];
     }
 
-    protected function assertSameStdInitializerValueType(
-        array $expected,
-        array $actual,
-        NodeAbstract $expr,
-        string $owner,
-    ): void {
-        if ($expected['type'] !== $actual['type']
-            || strcasecmp($expected['class'] ?? '', $actual['class'] ?? '') !== 0
-        ) {
-            $this->fatalError($expr, $owner . ' initializer values must all have exactly the same type');
-        }
-    }
-
-    /**
-     * Check a flat initializer against its declared types, or infer them when omitted.
-     *
-     * @param 'positional'|'integer'|'map' $keyMode
-     * @return array{type: string, class: ?string, keyType?: string, items: array}
-     */
-    protected function inferStdFlatInitializer(Expr\Array_ $array, string $owner, string $keyMode, ?array $declared = null): array
+    /** @param 'positional'|'integer'|'map' $keyMode */
+    protected function checkStdFlatInitializer(Expr\Array_ $array, string $owner, string $keyMode, array $declared): void
     {
-        if ($array->items === [] && $declared === null) {
-            $this->fatalError($array, $owner . ' cannot infer types from an empty array');
-        }
-
-        $valueInfo = $declared;
-        $keyType = $declared['keyType'] ?? null;
         foreach ($array->items as $item) {
             if ($item->unpack || $item->byRef) {
                 $this->fatalError($item, $owner . ' initializer does not support unpacking or references');
@@ -1065,86 +964,12 @@ trait StdContainerTrait
                 if ($keyMode === 'integer' && $actualKeyType !== Type::INT) {
                     $this->fatalError($item->key, $owner . ' initializer keys must have type int');
                 }
-                if ($keyType !== null && $keyType !== $actualKeyType) {
-                    $this->fatalError($item->key, $owner . ' initializer keys must all have exactly the same type');
+                if ($declared['keyType'] !== $actualKeyType) {
+                    $this->fatalError($item->key, $owner . ' initializer keys must match the declared key type');
                 }
-                $keyType = $actualKeyType;
-            } elseif ($keyMode === 'integer') {
-                $keyType ??= Type::INT;
             }
-
-            if ($declared !== null) {
-                $this->checkDeclaredStdValue($declared, $item->value, $owner);
-                continue;
-            }
-            $actualValueInfo = $this->inferStdInitializerValueType($item->value, $owner);
-            if ($valueInfo === null) {
-                $valueInfo = $actualValueInfo;
-            } else {
-                $this->assertSameStdInitializerValueType($valueInfo, $actualValueInfo, $item->value, $owner);
-            }
+            $this->checkDeclaredStdValue($declared, $item->value, $owner);
         }
-
-        $result = $valueInfo + ['items' => $array->items];
-        if ($keyMode !== 'positional') {
-            $result['keyType'] = $keyType ?? Type::INT;
-        }
-        return $result;
-    }
-
-    /**
-     * Infer the leaf type and rectangular shape of a nested std::array value.
-     *
-     * @return array{type: string, class: ?string, dimensions: list<int>, entries: list<array{path: list<int>, value: NodeAbstract}>}
-     */
-    protected function inferStdArrayInitializer(Expr\Array_ $array, string $owner = 'std::array'): array
-    {
-        if ($array->items === []) {
-            $this->fatalError($array, $owner . ' cannot infer types or dimensions from an empty array');
-        }
-
-        $leafInfo = null;
-        $childDimensions = null;
-        $entries = [];
-        $nested = null;
-        foreach ($array->items as $index => $item) {
-            if ($item->unpack || $item->byRef || $item->key !== null) {
-                $this->fatalError($item, $owner . ' initializer must be a positional array without unpacking or references');
-            }
-
-            $isNested = $item->value instanceof Expr\Array_;
-            if ($nested !== null && $nested !== $isNested) {
-                $this->fatalError($item->value, $owner . ' initializer must have a uniform rectangular shape');
-            }
-            $nested = $isNested;
-            if ($isNested) {
-                $child = $this->inferStdArrayInitializer($item->value, $owner);
-                if ($childDimensions !== null && $childDimensions !== $child['dimensions']) {
-                    $this->fatalError($item->value, $owner . ' initializer must have a uniform rectangular shape');
-                }
-                $childDimensions = $child['dimensions'];
-                $actualLeafInfo = ['type' => $child['type'], 'class' => $child['class']];
-                foreach ($child['entries'] as $entry) {
-                    array_unshift($entry['path'], $index);
-                    $entries[] = $entry;
-                }
-            } else {
-                $actualLeafInfo = $this->inferStdInitializerValueType($item->value, $owner);
-                $entries[] = ['path' => [$index], 'value' => $item->value];
-            }
-            if ($leafInfo === null) {
-                $leafInfo = $actualLeafInfo;
-            } else {
-                $this->assertSameStdInitializerValueType($leafInfo, $actualLeafInfo, $item->value, $owner);
-            }
-        }
-
-        return [
-            'type' => $leafInfo['type'],
-            'class' => $leafInfo['class'],
-            'dimensions' => [count($array->items), ...($childDimensions ?? [])],
-            'entries' => $entries,
-        ];
     }
 
     protected function parseStdContainerOffsetUnset(Expr\ArrayDimFetch $expr): string
@@ -1401,46 +1226,40 @@ trait StdContainerTrait
             'toStdArray'        => 'array',
             'toStdVector'       => 'vector',
             'toStdMap'          => 'map',
-            'toStdOrderedMap'   => 'orderedMap',
+            'toStdOrderedMap'   => 'orderedmap',
             default => $this->fatalError($expr, "Unknown std conversion method: {$methodName}"),
         };
 
-        if (!$this->isVarExpr($expr->var)) {
-            $this->fatalError($expr->var, "{$methodName}() must be called on a variable");
+        if ($this->isVarExpr($expr->var)) {
+            $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $this->parseVariable($expr->var));
         }
-        $sourceVar = $this->parseVariable($expr->var);
-        $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $sourceVar);
-        if (!$this->hasVar($sourceVar)) {
-            $this->fatalError($expr->var, 'Undefined variable `$' . $sourceVar . '`');
+        if ($this->isNativeObjectClass($this->detectClassOfExpr($expr->var))) {
+            $this->fatalError($expr, 'Native objects cannot be recovered as boxed containers');
         }
-
-        $name = new Name('std');
-        $method = new Identifier($containerType);
-        $fakeCall = new StaticCall($name, $method, $expr->args);
-        if ($containerType === 'array') {
-            $this->addLocalVar($var, Type::STD_ARRAY);
-            $this->parseStdArray($var, $fakeCall);
-        } elseif ($containerType === 'vector') {
-            $this->addLocalVar($var, Type::STD_VECTOR);
-            $this->parseStdVector($var, $fakeCall);
-        } elseif ($containerType === 'map') {
-            $this->addLocalVar($var, Type::STD_MAP);
-            $this->parseStdMap($var, $fakeCall);
-        } else {
-            $this->addLocalVar($var, Type::STD_ORDERED_MAP);
-            $this->parseStdOrderedMap($var, $fakeCall);
+        $args = $expr->args;
+        foreach ($args as $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name !== null || $arg->unpack || $arg->byRef) {
+                $this->fatalError($arg, "{$methodName}() requires positional type arguments");
+            }
         }
-        if ($this->getStdContainerNativeObjectClass($var) !== '') {
+        if ($containerType === 'vector' && count($args) === 2 && $this->isScalarInt($args[1]->value)) {
+            // The source Box owns the vector length. Only its element type identifies the contract.
+            array_pop($args);
+        }
+        $info = $this->parseContainerTypes($containerType, $args, $expr);
+        if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($expr, 'Std containers holding Native objects cannot be recovered from a Box');
         }
-        $this->context->bindStdBoxSource($var, $sourceVar);
-        return '// StdContainer<' . $this->getStdContainerVarInfo($var)['decl'] . '>(' . $sourceVar . ')';
+        // Evaluate the receiver at the call site and retain the Box even if
+        // an element or property used to obtain it is subsequently replaced.
+        $result = 'php::copyValue(' . $this->parseExprAsValue($expr->var) . ')';
+        return $this->bindBoxedContainer($var, $info, $result);
     }
 
     protected function parseStdMapKeyType(NodeAbstract $expr, string $owner): string
     {
         if (!$this->isClassConstFetch($expr) || !$this->isNameExpr($expr->class) || !$this->isIdExpr($expr->name)) {
-            $this->fatalError($expr, "{$owner} expects Type::Int or Type::String");
+            $this->fatalError($expr, "{$owner} expects int or string");
         }
         $className = ltrim($expr->class->toString(), '\\');
         $constName = $expr->name->name;
@@ -1450,7 +1269,7 @@ trait StdContainerTrait
         if (strcasecmp($className, 'Type') === 0 && in_array($constName, ['String', 'Str'], true)) {
             return Type::STR;
         }
-        $this->fatalError($expr, "{$owner} key only supports Type::Int or Type::String");
+        $this->fatalError($expr, "{$owner} key only supports int or string");
     }
 
     protected function getStdMapDecl(
@@ -1462,128 +1281,6 @@ trait StdContainerTrait
     {
         return $containerType . '<' . $keyType . ', '
             . $this->getStdContainerElementType($valueType, $class) . '>';
-    }
-
-    protected function parseStdArray(string $var, Expr\StaticCall $expr): string
-    {
-        $initializer = $this->getStdValueInitializer($expr);
-        if ($initializer !== null) {
-            $inferred = $this->inferStdArrayInitializer($initializer);
-            $type = $inferred['type'];
-            $dimensions = $inferred['dimensions'];
-            $totalElements = array_product($dimensions);
-            $info = [
-                'kind' => 'array',
-                'decl' => $this->getStdArrayDecl($type, $dimensions, $inferred['class']),
-                'type' => $type,
-                'class' => $inferred['class'],
-                'sizes' => array_reverse($dimensions),
-                'dimensions' => $dimensions,
-                'bytes' => $totalElements * $this->getStdValueTypeBytes($type),
-            ];
-            $this->registerStdStorage($var, $info);
-            return $this->genStdArrayValueInitializer($var, $info, $inferred['entries']);
-        }
-
-        $tmp = $expr;
-        $nesting = [];
-        $totalBytes = 0;
-
-        while (true) {
-            if (count($tmp->args) !== 2) {
-                $this->fatalError($tmp, 'std::array() expects two arguments');
-            }
-            if (!$this->isScalarInt($tmp->args[1]->value)) {
-                $this->fatalError($tmp, 'std::array() expects second argument to be an integer');
-            }
-            $byte = 0;
-            $size = $tmp->args[1]->value->value;
-            $nesting[] = $size;
-            $typeExpr = $tmp->args[0]->value;
-            if ($this->isClassConstFetch($typeExpr)) {
-                $typeInfo = $this->parseStdValueTypeInfo($typeExpr, 'std::array');
-                $type = $typeInfo['type'];
-                $byte = $this->getStdValueTypeBytes($type);
-                break;
-            }
-            if ($this->isStaticCall($typeExpr)) {
-                $tmp = $typeExpr;
-                if (!$this->isStdClassExpr($tmp->class) || !$this->isIdExpr($tmp->name) || strtolower($tmp->name->toString()) !== 'array') {
-                    $this->fatalError($tmp, 'An incorrect `std::array` definition');
-                }
-            } else {
-                $this->fatalError($tmp, 'std::array() expects first argument to be a class constant');
-            }
-        }
-        $totalBytes = array_product($nesting) * $byte;
-
-        $decl = $this->getStdArrayDecl($type, $nesting, $typeInfo['class']);
-        $this->registerStdStorage($var, [
-            'kind' => 'array',
-            'decl' => $decl,
-            'type' => $type,
-            'class' => $typeInfo['class'],
-            'sizes' => array_reverse($nesting),
-            'dimensions' => $nesting,
-            'bytes' => $totalBytes,
-        ]);
-        return '// ' . $decl;
-    }
-
-    protected function parseStdVector(string $var, Expr\StaticCall $expr): string
-    {
-        $initializer = $this->getStdValueInitializer($expr);
-        if ($initializer !== null) {
-            $inferred = $this->inferStdFlatInitializer($initializer, 'std::vector', 'positional');
-            $info = $this->stdVectorInfo($inferred);
-            $this->registerStdStorage($var, $info);
-            return $this->genStdVectorValueInitializer($var, $info, $inferred['items']);
-        }
-
-        if (count($expr->args) < 1 || count($expr->args) > 2) {
-            $this->fatalError($expr, 'std::vector() expects one or two arguments');
-        }
-        $typeInfo = $this->parseStdValueTypeInfo($expr->args[0]->value, 'std::vector');
-        $size = null;
-        if (count($expr->args) === 2) {
-            if (!$this->isScalarInt($expr->args[1]->value)) {
-                $this->fatalError($expr, 'std::vector() expects second argument to be an integer');
-            }
-            $size = $expr->args[1]->value->value;
-        }
-        $info = $this->stdVectorInfo($typeInfo, $size);
-        $this->registerStdStorage($var, $info);
-        return '// ' . $info['decl'];
-    }
-
-    protected function parseStdMap(string $var, Expr\StaticCall $expr): string
-    {
-        return $this->parseStdMapBase($var, $expr, 'std::map', 'map');
-    }
-
-    protected function parseStdOrderedMap(string $var, Expr\StaticCall $expr): string
-    {
-        return $this->parseStdMapBase($var, $expr, 'std::orderedMap', 'ordered_map');
-    }
-
-    private function parseStdMapBase(string $var, Expr\StaticCall $expr, string $funcName, string $kind): string
-    {
-        $initializer = $this->getStdValueInitializer($expr);
-        if ($initializer !== null) {
-            $inferred = $this->inferStdFlatInitializer($initializer, $funcName, 'map');
-            $info = $this->stdMapInfo($kind, $inferred['keyType'], $inferred);
-            $this->registerStdStorage($var, $info);
-            return $this->genStdMapValueInitializer($var, $info, $inferred['items']);
-        }
-
-        if (count($expr->args) !== 2) {
-            $this->fatalError($expr, $funcName . '() expects two arguments');
-        }
-        $keyType = $this->parseStdMapKeyType($expr->args[0]->value, $funcName);
-        $valueTypeInfo = $this->parseStdValueTypeInfo($expr->args[1]->value, $funcName);
-        $info = $this->stdMapInfo($kind, $keyType, $valueTypeInfo);
-        $this->registerStdStorage($var, $info);
-        return '// ' . $info['decl'];
     }
 
     /**

@@ -4,7 +4,7 @@ std class and method names, and the Type class name, are case-insensitive
 <?php
 function main(): void
 {
-    $values = StD::ArRaY(tYpE::Int, 2);
+    $values = StD::ArRaY<int, 2>();
     $values[0] = 10;
     $values[1] = 20;
 

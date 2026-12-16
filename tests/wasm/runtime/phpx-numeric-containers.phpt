@@ -12,13 +12,13 @@ function main(): void
     echo ($decimal * 4)->toString(), "\n";
     echo ($float + std::bigFloat('1'))->toString(), "\n";
 
-    $array = std::array(Type::Int, 2);
+    $array = std::array<int, 2>();
     $array[0] = 7;
-    $vector = std::vector(Type::String);
+    $vector = std::vector<string>();
     $vector[] = 'wasm';
-    $map = std::map(Type::String, Type::Int);
+    $map = std::map<string, int>();
     $map['answer'] = 42;
-    $ordered = std::orderedMap(Type::String, Type::Int);
+    $ordered = std::orderedMap<string, int>();
     $ordered['first'] = 1;
 
     echo $array[0], '|', $vector[0], '|', $map['answer'], '|', $ordered['first'], "\n";

@@ -6,17 +6,27 @@ final class TypedArrayPropertyTest extends \BaseTest
 {
     public function testPropertyDeclarationAndDirectWriteDiagnostics(): void
     {
-        $this->exec('unless it is array', 'typed-array-property-non-array-property.php');
-        $this->exec('expects 1 type argument', 'typed-array-property-no-arguments.php');
-        $this->exec('expects 2 type argument', 'typed-array-property-too-many-arguments.php');
-        $this->exec('key only supports Type::Int or Type::String', 'typed-array-property-invalid-map-key.php');
-        $this->exec('key only supports Type::Int or Type::String', 'typed-array-property-class-map-key.php');
-        $this->exec('StdDict properties do not support append writes', 'typed-array-property-map-append.php');
+        $this->exec('key only supports int or string', 'typed-array-property-invalid-map-key.php');
+        $this->exec('key only supports int or string', 'typed-array-property-class-map-key.php');
+        $this->exec('std::dict properties do not support append writes', 'typed-array-property-map-append.php');
         $this->exec('Typed array key must have type', 'typed-array-property-static-key-mismatch.php');
         $this->exec('Typed array value must have type', 'typed-array-property-static-value-mismatch.php');
         $this->exec('Typed array value must be an instance of TypedArrayPropertyExpectedUser', 'typed-array-property-static-class-mismatch.php');
         $this->exec('Typed PHP arrays cannot hold Native objects', 'typed-array-property-native-class-value.php');
         $this->exec('Typed array value must have type', 'typed-array-property-std-container-value.php');
+    }
+
+    public function testInvalidGenericPropertySyntax(): void
+    {
+        $parser = (new \TypePhp\Syntax\ParserFactory(true))->createForHostVersion();
+        foreach (['non-array-property', 'no-arguments', 'too-many-arguments'] as $name) {
+            try {
+                $parser->parse(file_get_contents(TYPEPHP_ROOT_PATH . '/phpunit/code/typed-array-property-' . $name . '.php'));
+                self::fail('Invalid property type was accepted: ' . $name);
+            } catch (\PhpParser\Error $error) {
+                self::assertStringContainsString('Syntax error', $error->getMessage());
+            }
+        }
     }
 
     public function testListIndexAllowsSparseAndNegativeKeysWithoutBoundsChecks(): void

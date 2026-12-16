@@ -6402,9 +6402,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 $code .= $this->genNativeStdContainerLocal($name, $this->getStdContainerVarInfo($name));
             } elseif ($this->isStdContainerType($type)) {
                 $info = $this->getStdContainerVarInfo($name);
-                if (isset($info['boxExpr'])) {
-                    $code .= 'auto &' . $name . '_ref = php::toStdContainer<' . $info['decl'] . '>(' . $info['boxExpr'] . ', ' . $info['typeId'] . ');';
-                } elseif (isset($info['returned'])) {
+                if (isset($info['bindAtAssignment'])) {
                     $code .= 'php::Var ' . $name . ';';
                 } else {
                     $code .= $this->genStdBoxLocal($name, $info);

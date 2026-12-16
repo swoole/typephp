@@ -5,14 +5,11 @@ TypedProperty enforces direct list and map writes for Zend and Native classes
 
 class ZendTypedPropertyBox
 {
-    #[StdList(Type::String)]
-    public array $names = [];
+    public std::list<string> $names = [];
 
-    #[StdDict(Type::Int, Type::String)]
-    public array $labels = [];
+    public std::dict<int, string> $labels = [];
 
-    #[StdDict(Type::String, Type::Int)]
-    public static array $staticCounters = [];
+    public static std::dict<string, int> $staticCounters = [];
 }
 
 class PromotedTypedPropertyBox
@@ -26,11 +23,9 @@ class PromotedTypedPropertyBox
 #[Native]
 class NativeTypedPropertyBox
 {
-    #[StdList(Type::Int)]
-    public array $values = [];
+    public std::list<int> $values = [];
 
-    #[StdDict(Type::String, Type::Int)]
-    public array $counters = [];
+    public std::dict<string, int> $counters = [];
 }
 
 function writeDynamicList(ZendTypedPropertyBox $box, any $key, string $value): void

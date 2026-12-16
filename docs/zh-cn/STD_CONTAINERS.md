@@ -1,6 +1,6 @@
 # Swoole AOT 强类型高性能容器，数组访问性能提升 10 倍
 
-本文侧重 C++ 容器。`StdArray` / `StdVector` / `StdMap` / `StdOrderedMap` / `StdList` / `StdDict` 统一称为“类型注解”，完整设计与不同存储边界见 [类型注解统一设计](TYPE_ANNOTATIONS.md)。普通 PHP 数组模型的 list/dict 见 [强类型 PHP 数组](TYPED_ARRAYS.md)。
+本文介绍四种 C++ 容器的[泛型声明](TYPE_ANNOTATIONS.md)和操作。保留 Zend Array 存储的 list 和 dict 见[强类型 PHP 数组](TYPED_ARRAYS.md)。
 
 > [术语表](GLOSSARY.md)中的 Native Container（原生容器）专指保存 [Native Object](NATIVE_CLASS_OBJECT.md) 的 Std 容器。
 > 它直接使用 C++ 存储，支持强类型引用参数和 Native Class 静态属性。普通 Std 容器局部变量通常使用 PHPX Box。
@@ -108,7 +108,7 @@ Swoole AOT 提供 `std` 容器，用来表达“这个容器的结构和元素�
 ```php
 function main(): void
 {
-    $array = std::array(Type::Int, 100);
+    $array = std::array<int, 100>();
 
     $array[0] = 123;
     $array[99] = 456;
@@ -130,10 +130,7 @@ function main(): void
 ```php
 function main(): void
 {
-    $matrix = std::array(
-        std::array(Type::Int, 4),
-        3
-    );
+    $matrix = std::array<int, [3, 4]>();
 
     $matrix[0][0] = 10;
     $matrix[2][3] = 99;
@@ -147,8 +144,8 @@ function main(): void
 ```php
 function main(): void
 {
-    $a = std::array(Type::Int, 3);
-    $b = std::array(std::array(Type::Int, 3), 2);
+    $a = std::array<int, 3>();
+    $b = std::array<int, [2, 3]>();
 
     $b[1][0] = 10;
     $b[1][1] = 20;
@@ -165,7 +162,7 @@ function main(): void
 ```php
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
 
     $vector[] = 1;
     $vector[] = 2;
@@ -179,7 +176,7 @@ function main(): void
 也可以指定初始长度：
 
 ```php
-$vector = std::vector(Type::Float, 1024);
+$vector = std::vector<float>(1024);
 ```
 
 特点：
@@ -193,8 +190,8 @@ $vector = std::vector(Type::Float, 1024);
 同类型 vector 可以 copy：
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Int);
+$a = std::vector<int>();
+$b = std::vector<int>();
 
 $b[] = 10;
 $b[] = 20;
@@ -221,10 +218,7 @@ foreach ($vector as $index => $value) {
 ```php
 function main(): void
 {
-    $map = std::orderedMap(
-        Type::String,
-        Type::Int
-    );
+    $map = std::orderedMap<string, int>();
 
     $map["a"] = 1;
     $map["b"] = 2;
@@ -243,7 +237,7 @@ function main(): void
 示例：
 
 ```php
-$map = std::orderedMap(Type::Int, Type::Float);
+$map = std::orderedMap<int, float>();
 
 $map[10] = 1.25;
 $map[20] = 3.5;
@@ -252,8 +246,8 @@ $map[20] = 3.5;
 同类型 orderedMap 容器可以 copy：
 
 ```php
-$a = std::orderedMap(Type::Int, Type::Int);
-$b = std::orderedMap(Type::Int, Type::Int);
+$a = std::orderedMap<int, int>();
+$b = std::orderedMap<int, int>();
 
 $b[10] = 100;
 $a = $b;
@@ -266,10 +260,7 @@ $a = $b;
 ```php
 function main(): void
 {
-    $map = std::map(
-        Type::Int,
-        Type::Int
-    );
+    $map = std::map<int, int>();
 
     $map[100] = 1;
     $map[200] = 2;
@@ -288,8 +279,8 @@ function main(): void
 同类型 map 可以 copy：
 
 ```php
-$a = std::map(Type::Int, Type::Int);
-$b = std::map(Type::Int, Type::Int);
+$a = std::map<int, int>();
+$b = std::map<int, int>();
 
 $b[1] = 42;
 $a = $b;
@@ -297,19 +288,7 @@ $a = $b;
 
 ## 支持的元素类型
 
-类型符号：
-
-```php
-Type::Int
-Type::Float
-Type::Bool
-Type::String
-Type::Array
-Type::Object
-Type::Any
-Type::Stream
-Type::Box
-```
+内置元素类型包括 `int`、`float`、`bool`、`string`、`array`、`object`、`any`、`stream`、`box`、`bigint`、`bigfloat` 和 `decimal`。
 
 也可以使用类名作为 value 类型：
 
@@ -318,9 +297,9 @@ class User
 {
 }
 
-$vector = std::vector(User::class);
-$array = std::array(User::class, 10);
-$map = std::orderedMap(Type::String, User::class);
+$vector = std::vector<User>();
+$array = std::array<User, 10>();
+$map = std::orderedMap<string, User>();
 ```
 
 类类型容器会在写入时检查对象类型，避免错误对象混入。
@@ -332,7 +311,7 @@ $map = std::orderedMap(Type::String, User::class);
 ```php
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 1;
     $vector[] = 2;
 
@@ -345,8 +324,8 @@ function main(): void
 如果左值本身是同类型 std 容器，则执行容器 copy，而不是转 PHP Array：
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Int);
+$a = std::vector<int>();
+$b = std::vector<int>();
 
 $a = $b; // std::vector copy
 ```
@@ -354,45 +333,36 @@ $a = $b; // std::vector copy
 如果类型不同，则不允许 copy：
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Float);
+$a = std::vector<int>();
+$b = std::vector<float>();
 
 $a = $b; // 编译失败
 ```
 
-## UnsafePtr 与 native 函数参数
+## 参数和返回值
 
-对于需要在 native 函数之间传递 std 容器引用的场景，可以使用 `UnsafePtr` 参数。
-
-调用方不需要显式创建 unsafe pointer：
+使用完整的泛型类型声明参数和返回值。普通 Std 容器由 Box 持有。参数入口在检查类型后恢复 C++ 引用，调用者可以看到元素修改。
 
 ```php
-function update(UnsafePtr $ptr): void
+function update(std::vector<int> $vector): void
 {
-    $vector = std::unsafe_cast(
-        std::vector(Type::Int),
-        $ptr
-    );
-
     $vector[0] = 100;
+}
+
+function values(): std::vector<int>
+{
+    return std::vector<int>([1, 2]);
 }
 
 function main(): void
 {
-    $vector = std::vector(Type::Int, 1);
-    update($vector); // 编译器自动转为 UnsafePtr box
+    $vector = values();
+    update($vector);
+    var_dump($vector[0]); // int(100)
 }
 ```
 
-规则：
-
-- `UnsafePtr` 只能作为 native 函数或方法参数使用
-- 实参必须是 std 容器变量
-- 局部变量不会是 `UnsafePtr`
-- `std::unsafe_cast()` 的第二个参数必须是当前函数签名中的 `UnsafePtr` 参数
-- 运行时会校验容器类型 ID，类型不一致会抛出异常
-
-这保证了 unsafe cast 不依赖用户手写临时代码，也避免在局部变量中传播不安全指针。
+从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector(Type::Int);`。容器的种类和类型必须匹配，否则抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
 
 ## 编译原理简介
 
@@ -417,7 +387,7 @@ std 容器则不同。编译器在解析代码时记录容器元信息：
 例如：
 
 ```php
-$vector = std::vector(Type::Int);
+$vector = std::vector<int>();
 ```
 
 可以生成类似：
@@ -429,7 +399,7 @@ php::StdVector<php::Int> vector;
 再例如：
 
 ```php
-$array = std::array(std::array(Type::Int, 3), 2);
+$array = std::array<int, [2, 3]>();
 ```
 
 可以生成类似：
@@ -517,7 +487,7 @@ function main(int $argc, array $argv): void
     $u = (int)$argv[2];
     echo "u: $u\n";
     $r = rand(0, 10000);
-    $a = std::array(Type::Int, 10000);
+    $a = std::array<int, 10000>();
 
     $begin = microtime(true);
     for ($i = 0; $i < 10000; $i++) {
@@ -601,6 +571,6 @@ Swoole AOT 的 std 容器提供了一条更适合编译优化的路径：
 - 用 `std::orderedMap` / `std::map` 表达强类型映射
 - 普通变量接收 std 容器时自动转 PHP Array
 - 同类型 std 容器之间支持原生 copy
-- UnsafePtr 支持 native 函数间安全地传递容器引用
+- 泛型参数在函数间传递容器引用
 
 它们让 PHP 代码在保持较高可读性的同时，为 AOT 编译器提供足够明确的类型信息，从而获得更稳定、更可预测的性能表现。

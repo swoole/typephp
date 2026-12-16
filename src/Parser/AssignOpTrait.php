@@ -15,7 +15,6 @@ use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
 use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
-use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait AssignOpTrait
@@ -745,7 +744,8 @@ trait AssignOpTrait
                         if ($this->hasVar($var)) {
                             $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
                         }
-                        if ($this->context->scopeLevel > 1) {
+                        if (!$resultUnused || $this->context->scopeLevel > 1 || $this->hasScopeGlobalVar($var)
+                            || $this->hasStaticVar($var) || isset($this->context->varTypeDegradations[$var])) {
                             $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
                         }
                         return $this->parseToStdAssign($var, $right);
@@ -773,23 +773,7 @@ trait AssignOpTrait
                             if ($this->context->scopeLevel > 1) {
                                 $this->fatalError($left, "Must create std::{$right->name->toString()} in the top-level scope of the function");
                             }
-                            if ($right->hasAttribute(GenericLowering::FACTORY)) {
-                                return $this->parseGenericFactory($right, $var);
-                            }
-                            if ($stdMethod === 'array') {
-                                $this->addLocalVar($var, Type::STD_ARRAY);
-                                return $this->parseStdArray($var, $right);
-                            }
-                            if ($stdMethod === 'vector') {
-                                $this->addLocalVar($var, Type::STD_VECTOR);
-                                return $this->parseStdVector($var, $right);
-                            }
-                            if ($stdMethod === 'map') {
-                                $this->addLocalVar($var, Type::STD_MAP);
-                                return $this->parseStdMap($var, $right);
-                            }
-                            $this->addLocalVar($var, Type::STD_ORDERED_MAP);
-                            return $this->parseStdOrderedMap($var, $right);
+                            return $this->parseGenericFactory($right, $var);
                         } else {
                             if (!$this->hasVar($var)) {
                                 $valueExpr = $this->parseStdCall($right);

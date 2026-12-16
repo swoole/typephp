@@ -3,7 +3,7 @@ std map: unset
 --FILE--
 <?php
 function main() {
-    $map = std::map(Type::String, Type::Int);
+    $map = std::map<string, int>();
     $map["alpha"] = 10;
     $map["beta"] = 20;
 

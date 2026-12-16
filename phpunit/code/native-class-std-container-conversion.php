@@ -8,6 +8,6 @@ class NativeConvertedContainerValue
 
 function native_container_conversion(): array
 {
-    $values = std::vector(NativeConvertedContainerValue::class);
+    $values = std::vector<NativeConvertedContainerValue>();
     return $values->toArray();
 }

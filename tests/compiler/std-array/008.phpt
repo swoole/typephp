@@ -8,7 +8,7 @@ function std_array_unsafe_ptr_type_mismatch($source): void
 }
 
 function main() {
-    $array = std::array(Type::Int, 3);
+    $array = std::array<int, 3>();
     try {
         std_array_unsafe_ptr_type_mismatch($array);
     } catch (TypeError $e) {

@@ -3,8 +3,8 @@ std array: nested same type copy
 --FILE--
 <?php
 function main() {
-    $a = std::array(Type::Int, 3);
-    $b = std::array(std::array(Type::Int, 3), 2);
+    $a = std::array<int, 3>();
+    $b = std::array<int, [2, 3]>();
 
     $b[1][0] = 10;
     $b[1][1] = 20;

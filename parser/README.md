@@ -58,4 +58,4 @@ await $copy;
 - 任务内应自行捕获异常。未捕获的任务异常会结束整个进程。参数使用值传递，避免依赖引用写回，编译器会拒绝能静态识别的引用参数。动态调用的签名在编译期可能不可知。
 - `std::chan()`、`std::latch()` 和 `std::socket()` 复用静态调用语法，编译时分别改写为通道、倒计数同步器和套接字的工厂调用。
 
-[Std 泛型](../docs/zh-cn/GENERICS.md)使用独立的 `GenericType` 和 `Expr_GenericCall` 节点。编译入口将参数与属性转换为现有类型注解，并在库 stub 中保留返回值和回调签名。
+[Std 泛型](../docs/zh-cn/GENERICS.md)使用独立的 `GenericType` 和 `Expr_GenericCall` 节点。编译入口将泛型声明转换为内部元数据，使库 stub 在保留参数、属性、返回值和回调签名的同时兼容 PHP 解析器。

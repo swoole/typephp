@@ -3,7 +3,7 @@ std vector: foreach
 --FILE--
 <?php
 function main() {
-    $a = std::vector(Type::Int);
+    $a = std::vector<int>();
     $n = 5;
     while($n--){
         $a[] = random_int(1, 1000);

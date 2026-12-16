@@ -15,7 +15,7 @@ class StdVectorRuntimeClassValueChild extends StdVectorRuntimeClassValue
 
 function std_vector_runtime_class_value(StdVectorRuntimeClassValue $value): void
 {
-    $vector = std::vector(StdVectorRuntimeClassValue::class);
+    $vector = std::vector<StdVectorRuntimeClassValue>();
 
     try {
         $vector[] = $value;

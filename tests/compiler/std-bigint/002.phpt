@@ -4,7 +4,7 @@ std bigint: map set/get
 <?php
 
 function main() {
-    $m = std::map(Type::Int, Type::BigInt);
+    $m = std::map<int, bigint>();
     $m[1] = 100;
     $m[2] = 200;
     $m[3] = 300;

@@ -103,10 +103,10 @@ Further, the present invention also provides a container reference passing mecha
 The present invention defines a set of strongly-typed container construction syntax in the dynamic language, for example:
 
 ```php
-$a = std::array(Type::Int, 100);
-$v = std::vector(Type::Float);
-$m = std::orderedMap(Type::String, Type::Int);
-$h = std::map(Type::Int, User::class);
+$a = std::array<int, 100>();
+$v = std::vector<float>();
+$m = std::orderedMap<string, int>();
+$h = std::map<int, User>();
 ```
 
 The compiler recognizes these construction expressions during the AOT stage, generates container meta-information, and converts them into C++ template instances:
@@ -204,7 +204,7 @@ typeId: type identifier generated from the above fields.
 For example:
 
 ```php
-$b = std::array(std::array(Type::Int, 3), 2);
+$b = std::array<int, [2, 3]>();
 ```
 
 The corresponding meta-information can be represented as:
@@ -225,8 +225,8 @@ typeId=automatically assigned integer
 Example:
 
 ```php
-$a = std::array(Type::Int, 3);
-$b = std::array(std::array(Type::Int, 3), 2);
+$a = std::array<int, 3>();
+$b = std::array<int, [2, 3]>();
 $a = $b[1];
 ```
 
@@ -252,8 +252,8 @@ The present invention divides assignment into two categories:
 The first category: the left value is a strongly-typed container and the right value is an exactly identical strongly-typed container:
 
 ```php
-$a = std::vector(Type::Int);
-$b = std::vector(Type::Int);
+$a = std::vector<int>();
+$b = std::vector<int>();
 $a = $b;
 ```
 
@@ -308,7 +308,7 @@ m.offsetSet(php::toString("x"), php::toInt(10L));
 For class-typed values:
 
 ```php
-$v = std::vector(User::class);
+$v = std::vector<User>();
 $v[] = new User();
 ```
 
@@ -342,15 +342,14 @@ To support low-copy passing of containers between Native functions, the present 
 User code:
 
 ```php
-function update(UnsafePtr $ptr): void
+function update(std::vector<int> $v): void
 {
-    $v = std::unsafe_cast(std::vector(Type::Int), $ptr);
     $v[0] = 100;
 }
 
 function main(): void
 {
-    $v = std::vector(Type::Int, 1);
+    $v = std::vector<int>(1);
     update($v);
 }
 ```

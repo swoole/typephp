@@ -8,7 +8,7 @@ function std_map_unsafe_ptr_type_mismatch($source): void
 }
 
 function main() {
-    $map = std::map(Type::Int, Type::Int);
+    $map = std::map<int, int>();
     try {
         std_map_unsafe_ptr_type_mismatch($map);
     } catch (TypeError $e) {

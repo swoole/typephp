@@ -3,7 +3,7 @@ std vector: unset
 --FILE--
 <?php
 function main() {
-    $a = std::vector(Type::Int);
+    $a = std::vector<int>();
     $a[] = 99;
     $a[] = 88;
     $a[] = 77;

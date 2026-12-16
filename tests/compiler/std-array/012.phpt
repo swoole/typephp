@@ -3,7 +3,7 @@ std array: foreach
 --FILE--
 <?php
 function main() {
-    $a = std::array(Type::Int, 5);
+    $a = std::array<int, 5>();
     foreach($a as $k => $item) {
         $a[$k] = random_int(1, 1000);
     }

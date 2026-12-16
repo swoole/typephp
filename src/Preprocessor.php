@@ -1477,13 +1477,12 @@ abstract class Preprocessor extends CompilerBase
                 $this->fatalError($param, 'Cannot use `$this` as parameter of class method');
             }
             $argInfo = new ArgInfo();
-            $argInfo->stdContainer = $this->parseStdParameterDefinition($param);
-            $argInfo->typedArray = $this->parseTypedArrayParameterDefinition($param);
+            [$argInfo->stdContainer, $argInfo->typedArray] = $this->parseContainerDeclaration($param);
             if ($argInfo->typedArray !== null && $functionDef->generator) {
                 $this->fatalError($param, 'Typed array parameters are not supported on generators');
             }
             if ($argInfo->stdContainer !== null && $functionDef->generator) {
-                $this->fatalError($param, 'Std container parameter attributes are not supported on generators');
+                $this->fatalError($param, 'Std container parameters are not supported on generators');
             }
             $type = $this->parseParameterType($param, $argInfo, $name);
             if ($argInfo->typedArray !== null) {
@@ -2854,8 +2853,7 @@ abstract class Preprocessor extends CompilerBase
     protected function parseClassPropertyDef(Node\Stmt\Property $v): void
     {
         $this->validateClassPropertyHookPlacement($v);
-        $typedArray = $this->parseTypedArrayPropertyDefinition($v);
-        $stdContainer = $this->parseStdParameterDefinition($v);
+        [$stdContainer, $typedArray] = $this->parseContainerDeclaration($v);
         $nativeStatic = $this->classDef->nativeObject && $v->isStatic();
         if (!$nativeStatic && $this->isNativeObjectClass($stdContainer['class'] ?? '')) {
             $this->fatalError($v, 'Std container properties cannot hold Native objects unless static on a Native class');

@@ -1,45 +1,44 @@
 --TEST--
-StdArray parameter annotations restore checked fixed-shape containers
+Generic fixed array parameters restore checked fixed-shape containers
 --FILE--
 <?php
-use StdArray as MatrixOf;
 
 class ArrayAnnotationUser
 {
     public function __construct(public int $id) {}
 }
 
-function update_matrix(#[MatrixOf(Type::Int, [2, 3])] box $matrix): void
+function update_matrix(std::array<int, [2, 3]> $matrix): void
 {
     $matrix[1][2] = 42;
     echo count($matrix), ':', count($matrix[0]), ':', $matrix[1][2], "\n";
 }
 
-function update_line(#[StdArray(Type::Int, 2)] $line): void
+function update_line(std::array<int, 2> $line): void
 {
     $line[1] = 9;
 }
 
-function read_user(#[StdArray(ArrayAnnotationUser::class, 2)] $users): void
+function read_user(std::array<ArrayAnnotationUser, 2> $users): void
 {
     echo $users[1]->id, "\n";
 }
 
 function main(): void
 {
-    $matrix = std::array(std::array(Type::Int, 3), 2);
+    $matrix = std::array<int, [2, 3]>();
     update_matrix($matrix);
     var_dump($matrix[1][2]);
 
-    $line = std::array(Type::Int, 2);
+    $line = std::array<int, 2>();
     update_line($line);
     var_dump($line[1]);
 
-    $users = std::array(ArrayAnnotationUser::class, 2);
+    $users = std::array<ArrayAnnotationUser, 2>();
     $users[1] = new ArrayAnnotationUser(7);
     read_user($users);
 
-    $wrongShape = std::array(std::array(Type::Int, 2), 3);
+    $wrongShape = std::array<int, [3, 2]>();
     try {
         update_matrix($wrongShape);
     } catch (TypeError $error) {

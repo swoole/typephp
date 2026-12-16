@@ -4,7 +4,7 @@ Typed PHP arrays strictly check dynamic keys without changing PHPX or coercing k
 <?php
 function main(): void
 {
-    $list = std::list(Type::Int);
+    $list = std::list<int>();
     $key = std::any(50);
     $list[$key] = 7;
     var_dump($list[$key], isset($list[$key]), empty($list[$key]));
@@ -12,7 +12,7 @@ function main(): void
     unset($list[$key]);
     var_dump(isset($list[$key]), count($list));
 
-    $dict = std::dict(Type::Str, Type::Int);
+    $dict = std::dict<string, int>();
     $name = std::any('123');
     $dict[$name] = 9;
     var_dump($dict[$name], key_exists(array: $dict, key: $name), $dict->get($name));

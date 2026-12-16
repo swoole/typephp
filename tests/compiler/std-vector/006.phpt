@@ -10,7 +10,7 @@ function std_vector_unsafe_ptr_update($source): void
 }
 
 function main() {
-    $vector = std::vector(Type::Int, 3);
+    $vector = std::vector<int>(3);
     $vector[0] = 1;
     $vector[1] = 7;
     $vector[2] = 3;

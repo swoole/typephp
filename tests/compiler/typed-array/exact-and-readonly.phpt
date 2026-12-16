@@ -5,7 +5,7 @@ Typed array explicit key conversions, readonly calls and dynamic by-value COW is
 function dynamic_mutator(array &$array): void { $array[] = 'wrong'; }
 function main(): void
 {
-    $list = std::list(Type::Int);
+    $list = std::list<int>();
     $key = std::any(50);
     $list[$key->toInt()] = 7;
     $list[] = 8;
@@ -17,7 +17,7 @@ function main(): void
     $alias =& $list;
     @$callback($alias);
     var_dump(count($list));
-    $dict = std::dict(Type::Str, Type::Int);
+    $dict = std::dict<string, int>();
     $stringKey = std::any('123');
     $dict[$stringKey->toString()] = 9;
     var_dump(array_keys($dict), $dict['123']);

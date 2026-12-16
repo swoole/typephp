@@ -8,7 +8,7 @@ function std_map_unsafe_ptr_type_mismatch($source): void
 }
 
 function main() {
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     try {
         std_map_unsafe_ptr_type_mismatch($map);
     } catch (TypeError $e) {

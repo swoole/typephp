@@ -9,6 +9,6 @@ class NativeGlobalContainerValue
 function native_global_container(): void
 {
     global $values;
-    $values = std::vector(NativeGlobalContainerValue::class);
+    $values = std::vector<NativeGlobalContainerValue>();
     $values[] = new NativeGlobalContainerValue();
 }

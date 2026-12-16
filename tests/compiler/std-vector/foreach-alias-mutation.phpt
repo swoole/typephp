@@ -8,7 +8,7 @@ function append_to_std_vector($container): void {
 }
 
 function main() {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 1;
     $vector[] = 2;
 

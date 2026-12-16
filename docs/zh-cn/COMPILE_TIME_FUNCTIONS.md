@@ -5,7 +5,7 @@
 ## 全局函数名
 
 TypePHP 不再为编译器指令保留任何全局函数名。编译期 API 最终只占用两个全局类符号：
-`Type::*` 仅用于扩展方法等元数据中的类型表示，`std::*` 承载 TypePHP 内置函数。
+`Type::*` 用于转换关键词方法和扩展方法元数据中的类型表示，`std::*` 承载 TypePHP 内置函数。
 对象类型断言使用 `std::object()` 或等价的 `toObject()` 关键词方法。
 
 遵循 PHP 规则，`std` / `Type` 类名以及 `std` 方法名不区分大小写；`Type::*`
@@ -60,7 +60,7 @@ if ($value->instanceOf(User::class)) {
 
 ## `std::` 编译期入口
 
-当前 `std::` 编译期入口共 17 个。
+下表列出常用的 `std::` 编译期函数。
 
 | 名称 | 作用 | 主要限制 |
 | --- | --- | --- |
@@ -75,14 +75,21 @@ if ($value->instanceOf(User::class)) {
 | `std::ref($target)` | 显式以引用方式传递目标。 | 只接受变量、数组元素或对象属性，且仅可作为调用参数的引用包装器。 |
 | `std::expected($condition)` | 标记条件通常为真。 | 只接受一个非展开参数并返回 bool。 |
 | `std::unexpected($condition)` | 标记条件通常为假。 | 只接受一个非展开参数并返回 bool。 |
-| `std::array($type, $size[, ...$sizes])` | 构造固定大小 std array。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `std::vector($type[, $size])` | 构造 std vector。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `std::map($keyType, $valueType)` | 构造 std map。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `std::orderedMap($keyType, $valueType)` | 构造 std ordered map。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `std::list($valueType)` | 创建整数键强类型 PHP 数组，支持负数、稀疏索引和追加。 | 新函数局部变量首次赋值；动态键严格检查，禁止动态引用修改。 |
-| `std::dict($keyType, $valueType)` | 创建强类型 PHP 字典，键为 `Type::Int` 或 `Type::Str`。 | 新函数局部变量首次赋值；必须显式提供键，不支持追加。 |
 
-list/dict 保留普通 PHP 数组存储和写时复制。值要求静态类型匹配，`any` / `var` 键插入内部严格检查；仅允许只读动态 PHP 数组调用，禁止 `std::ref()`。参数使用完全一致的 `StdList` / `StdDict` 类型注解，PHP 类型可省略或为 `array`，不允许 `mixed`；同类型的原生 `&` 参数可以修改调用方。详细示例及边界见[强类型 PHP 数组与类型注解](TYPED_ARRAYS.md)。
+## 泛型容器
+
+TypePHP AOT 文件使用显式类型实参。PHP 运行时无法解析此语法。初始化列表按声明逐项检查。参数、属性和返回值使用相同的[泛型类型](TYPE_ANNOTATIONS.md)，省略末尾的构造括号。
+
+| 创建示例 | 用途 |
+| --- | --- |
+| `std::array<int, [3, 4]>()` | 创建 3 行 4 列的定长数组。 |
+| `std::vector<float>(1024)` | 创建初始长度为 1024 的向量。省略长度时为空。 |
+| `std::map<string, int>()` | 创建哈希映射。 |
+| `std::orderedMap<int, string>()` | 创建按键排序的映射。 |
+| `std::list<int>($raw)` | 从已有值转换为整数键 PHP 数组。允许追加。 |
+| `std::dict<string, int>($raw)` | 从已有值转换为 PHP 字典。要求显式键。 |
+
+映射和字典的键限 `int` 和 `string`。list 和 dict 也可以用空括号创建空数组。见[强类型 PHP 数组](TYPED_ARRAYS.md)。
 
 ## Std 容器转换关键词方法
 
@@ -90,12 +97,14 @@ list/dict 保留普通 PHP 数组存储和写时复制。值要求静态类型�
 
 | 名称 | 作用 | 主要限制 |
 | --- | --- | --- |
-| `toStdArray(...)` | 将变量包装为 std array。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `toStdVector(...)` | 将变量包装为 std vector。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `toStdMap(...)` | 将变量包装为 std map。 | 只能在变量首次赋值的顶层作用域使用。 |
-| `toStdOrderedMap(...)` | 将变量包装为 std ordered map。 | 只能在变量首次赋值的顶层作用域使用。 |
+| `toStdArray(Type::Int, 3)` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
+| `toStdVector(Type::Int)` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
+| `toStdMap(Type::Str, Type::Int)` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
+| `toStdOrderedMap(Type::Int, Type::Str)` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
 | `toStdList($valueType)` | 转为整数键强类型 PHP 数组。 | 同契约来源直接赋值；其他来源逐项严格校验键和值。 |
 | `toStdDict($keyType, $valueType)` | 转为强类型 PHP 字典。 | 键类型只能为 `Type::Int` 或 `Type::Str`；其他规则同 `toStdList()`。 |
+
+前四种方法检查已有 Box 的种类、元素类型和维度，类型不符时抛出 `TypeError`。例如 `$items = $boxes['items']->toStdVector(Type::Int);` 会保留原 Box，后续替换数组元素不影响该局部变量。后两种方法和泛型 list、dict 的已有值转换共用逻辑。
 
 ## 不计入本文清单的机制
 

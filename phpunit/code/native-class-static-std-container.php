@@ -8,6 +8,6 @@ class NativeStaticContainerValue
 
 function native_static_container(): void
 {
-    static $values = std::vector(NativeStaticContainerValue::class);
+    static $values = std::vector<NativeStaticContainerValue>();
     $values[] = new NativeStaticContainerValue();
 }

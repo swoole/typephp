@@ -4,7 +4,8 @@ std bigfloat: vector push_back and read
 <?php
 
 function main() {
-    $v = std::vector(Type::BigFloat);
+    ini_set('precision', 17);
+    $v = std::vector<bigfloat>();
     $v[] = 3.14;
     $v[] = 2.71;
     $v[] = 100;

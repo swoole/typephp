@@ -17,16 +17,13 @@ class Entry
 #[Native]
 class Registry
 {
-    #[StdMap(Type::String, Entry::class)]
-    public static $map;
+    public static std::map<string, Entry> $map;
 
     public static ?Entry $single;
 
-    #[StdVector(Entry::class)]
-    protected static $entries;
+    protected static std::vector<Entry> $entries;
 
-    #[StdArray(Entry::class, [2, 3])]
-    private static $grid;
+    private static std::array<Entry, [2, 3]> $grid;
 
     public function save(): void
     {
@@ -43,8 +40,7 @@ class Registry
 #[Native]
 class ChildRegistry extends Registry
 {
-    #[StdOrderedMap(Type::Int, Entry::class)]
-    public static $ordered;
+    public static std::orderedMap<int, Entry> $ordered;
 
     public function transfer(): void
     {
@@ -53,7 +49,7 @@ class ChildRegistry extends Registry
     }
 }
 
-function populate(#[StdMap(Type::String, Entry::class)] $map): void
+function populate(std::map<string, Entry> $map): void
 {
     $item = new Entry();
     $item->id = 42;

@@ -3,7 +3,7 @@ std map: 001
 --FILE--
 <?php
 function main() {
-    $map = std::map(Type::Int, Type::Int);
+    $map = std::map<int, int>();
     $map[10] = 32;
     $map[10] += 10;
     $map[20] = 7;

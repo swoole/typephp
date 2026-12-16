@@ -8,21 +8,17 @@ final class TypedArrayReadItem
 
 class TypedArrayReadBox
 {
-    #[StdList(Type::Int)]
-    public array $numbers = [2, 3];
+    public std::list<int> $numbers = [2, 3];
 
-    #[StdList(TypedArrayReadItem::class)]
-    public array $items = [];
+    public std::list<TypedArrayReadItem> $items = [];
 
-    #[StdDict(Type::String, Type::Int)]
-    public static array $counts = ['3' => 4];
+    public static std::dict<string, int> $counts = ['3' => 4];
 }
 
 #[Native]
 class TypedArrayNativeReadBox
 {
-    #[StdList(Type::Int)]
-    public array $numbers = [5, 6];
+    public std::list<int> $numbers = [5, 6];
 }
 
 function typedArrayPropertySum(TypedArrayReadBox $box): int

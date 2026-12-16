@@ -12,7 +12,7 @@ function std_vector_runtime_scalar_mixed(mixed $value): mixed
 }
 
 function main() {
-    $vector = std::vector(StdVectorRuntimeScalarValue::class);
+    $vector = std::vector<StdVectorRuntimeScalarValue>();
 
     try {
         $vector[] = std_vector_runtime_scalar_mixed(123);

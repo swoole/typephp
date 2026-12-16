@@ -21,21 +21,21 @@ Given `#[Native] class Point {}`, `Point` is a Native Class and `new Point()` cr
 
 | Term | Meaning in TypePHP |
 | --- | --- |
-| **Std Container** | One of TypePHP's four C++ containers, corresponding to `StdArray`, `StdVector`, `StdMap` and `StdOrderedMap`. Supported elements include scalars, Zend Objects and Native Objects. |
+| **Std Container** | One of TypePHP's four C++ containers, corresponding to `std::array<T, N>`, `std::vector<T>`, `std::map<K, V>` and `std::orderedMap<K, V>`. Supported elements include scalars, Zend Objects and Native Objects. |
 | **Native Container** | The subset of Std Containers that store Native Object pointers directly. The owner registers a container GC root. AOT functions and methods with matching parameter types access the same container by C++ reference. |
 | **Zend Array** or **PHP array** | PHP's `array`, backed by a `zend_array` and wrapped by PHPX as `php::Array`. It stores elements as `zval` values and follows PHP copy-on-write semantics. |
-| **Typed PHP Array** | A Zend Array with a `StdList` or `StdDict` key and value contract. The annotation preserves the underlying PHP array storage. |
+| **Typed PHP Array** | A Zend Array with a `std::list<T>` or `std::dict<K, V>` key and value contract. |
 | **PHPX Box** | A mechanism for carrying a C++ value in a Zend resource. Ordinary local Std Containers and high-precision numbers can use a Box. A Native Container cannot be boxed. |
 
 Using the `Point` and `User` declarations above, the same map factory can produce different kinds of containers.
 
 | Expression | Classification | Reason |
 | --- | --- | --- |
-| `std::map(Type::String, Point::class)` | Native Container, a kind of Std Container | Native Object values |
-| `std::map(Type::String, User::class)` | Ordinary Std Container | Zend Object values |
-| `std::map(Type::String, Type::Int)` | Ordinary Std Container | Integer values |
-| `std::array(Point::class, 4)` | Native Container, a kind of Std Container | Fixed array of Native Objects |
-| `std::list(Type::Int)`, `std::dict(Type::Str, Type::Int)` | Typed PHP Array, a kind of Zend Array | PHP array storage |
+| `std::map<string, Point>()` | Native Container, a kind of Std Container | Native Object values |
+| `std::map<string, User>()` | Ordinary Std Container | Zend Object values |
+| `std::map<string, int>()` | Ordinary Std Container | Integer values |
+| `std::array<Point, 4>()` | Native Container, a kind of Std Container | Fixed array of Native Objects |
+| `std::list<int>()`, `std::dict<string, int>()` | Typed PHP Array, a kind of Zend Array | PHP array storage |
 | `[new User()]`, `[]` | Zend Array | Ordinary PHP array |
 
 ## Properties and scope
@@ -48,8 +48,7 @@ class Registry
     public static int $count = 0;
     public static array $events = [];
 
-    #[StdMap(Type::String, Point::class)]
-    public static $points;
+    public static std::map<string, Point> $points;
 }
 ```
 

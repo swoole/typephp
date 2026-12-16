@@ -3,7 +3,7 @@ std orderedMap: unset
 --FILE--
 <?php
 function main() {
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     $map["alpha"] = 10;
     $map["beta"] = 20;
     $map["gamma"] = 30;

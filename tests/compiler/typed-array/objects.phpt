@@ -2,7 +2,6 @@
 Typed list/dict class values propagate through foreach and native method parameters
 --FILE--
 <?php
-use StdList as ListOf;
 class TypedUser
 {
     public function __construct(public int $id) {}
@@ -10,13 +9,13 @@ class TypedUser
 }
 class TypedReceiver
 {
-    public function fill(#[StdDict(Type::Str, TypedUser::class)] &$users): void
+    public function fill(std::dict<string, TypedUser> &$users): void
     {
         $users['123'] = new TypedUser(9);
         $users['alice'] = new TypedUser(7);
     }
 }
-function show(#[ListOf(TypedUser::class)] $users): void
+function show(std::list<TypedUser> $users): void
 {
     foreach ($users as $key => $user) {
         echo $key, ':', $user->id, ':', $user->name(), "\n";
@@ -24,10 +23,10 @@ function show(#[ListOf(TypedUser::class)] $users): void
 }
 function main(): void
 {
-    $list = std::list(TypedUser::class);
+    $list = std::list<TypedUser>();
     $list[] = new TypedUser(1);
     show($list);
-    $dict = std::dict(Type::Str, TypedUser::class);
+    $dict = std::dict<string, TypedUser>();
     $receiver = new TypedReceiver();
     $receiver->fill($dict);
     $copy = $dict;

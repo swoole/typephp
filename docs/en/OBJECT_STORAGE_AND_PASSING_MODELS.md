@@ -23,7 +23,7 @@ the long-term coexistence of the three models and does not target a "unified obj
 
 ## 2. Overview
 
-The [glossary](GLOSSARY.md) defines a Native Container as a Std Container that holds Native Object pointers. Native GC traces these objects through a container root. A Zend Array, including a `StdList` or `StdDict`, cannot hold Native Objects.
+The [glossary](GLOSSARY.md) defines a Native Container as a Std Container that holds Native Object pointers. Native GC traces these objects through a container root. A Zend Array, including a `std::list<T>` or `std::dict<K, V>`, cannot hold Native Objects.
 
 | Dimension | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
@@ -101,11 +101,11 @@ auto &values_ref = values.toBox<php::StdContainerBox<Container>>()->container;
 
 `php::Var` is responsible for the lifecycle and necessary boundary passing; the concrete container reference is used for subsequent element access, avoiding re-extracting the Box on every operation. The container's key/value/length and other generic information are jointly saved by the compiler and the concrete C++ template type.
 
-Named functions and methods can declare an ordinary Std Container parameter with an annotation such as `#[StdVector(Type::Int)] $values`.
+Named functions and methods can declare an ordinary Std Container parameter with a generic type such as `std::vector<int> $values`.
 A `php::Var` holds the Box across the call. The callee checks its type and recovers a reference to the concrete C++ container.
 
 Native Containers pass directly by C++ reference. The compiler requires an exact match for the container kind, key and value types, and fixed array dimensions where applicable.
-Use the [type annotation](TYPE_ANNOTATIONS.md) alone, omitting PHP's `&` and `box`.
+Use the [generic type](TYPE_ANNOTATIONS.md) alone, omitting PHP's `&` and `box`.
 
 ### 4.3 Box Boundaries
 

@@ -54,6 +54,8 @@ PHP;
     public static function invalidSyntax(): iterable
     {
         foreach ([
+            'std::array<int>()', 'std::array<int, [0 => 2]>()', 'std::vector<"int">()',
+            'std::list<int, string>()', 'std::dict<int, string, bool>()', 'std::orderedMap<int>()',
             'std::array<int, 3, 4>()', 'std::array<int, []>()', 'std::array<int, [$n, 4]>()',
             'std::array<int, [2 + 1, 4]>()', 'std::array<int, -1>()', 'std::vector<int, string>()',
             'std::map<int>()', 'std::dict<string, 3>()', 'std::list<int>(...$args)',
@@ -61,6 +63,10 @@ PHP;
             'std::func<(int): int>()', 'std::vector<int>(1, 2)',
         ] as $expr) {
             yield $expr => ['$v = ' . $expr . ';'];
+        }
+        foreach (['array', 'vector', 'map', 'orderedMap', 'list', 'dict'] as $kind) {
+            yield "legacy $kind factory" => ["std::{$kind}(Type::Int);"];
+            yield "implicit $kind initializer" => ["std::{$kind}([1]);"];
         }
         yield 'closure parameter' => ['$fn = fn(std::list<int> $x) => 1;'];
         yield 'reference return' => ['function &f(): std::list<int> {}'];
@@ -129,7 +135,13 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'dict key' => ['function f() { $a = std::dict<string,int>([3]); }', 'explicit key'];
         yield 'list value' => ['function f() { $a = std::list<int>(["a"]); }', 'declared element type'];
         yield 'vector value' => ['function f() { $a = std::vector<int>([1, 2.5]); }', 'declared element type'];
-        yield 'duplicate' => ['function f(#[StdVector(Type::Int)] std::vector<int> $x) {}', 'cannot be repeated'];
+        foreach (['Array', 'Vector', 'Map', 'OrderedMap', 'List', 'Dict'] as $kind) {
+            yield "legacy $kind parameter" => ['function f(#[Std' . $kind . '] $x) {}', 'has been removed'];
+            yield "legacy $kind property" => ['class C { #[Std' . $kind . '] public $x; }', 'has been removed'];
+        }
+        yield 'legacy attribute alias' => ['use StdVector as V; function f(#[V] $x) {}', 'has been removed'];
+        yield 'unpacked box type' => ['function f($x, $args) { $v = $x->toStdVector(...$args); }', 'positional type arguments'];
+        yield 'named box type' => ['function f($x) { $v = $x->toStdMap(key: Type::Str, value: Type::Int); }', 'positional type arguments'];
         yield 'wrong return' => ['function f(): std::array<int,[2,3]> { return std::array<int,[3,2]>(); }', 'matching'];
         yield 'missing return' => ['function f(bool $v): std::vector<int> { if ($v) { return std::vector<int>(); } }', 'All normal paths'];
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];

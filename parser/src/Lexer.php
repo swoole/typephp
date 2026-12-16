@@ -66,9 +66,8 @@ final class Lexer extends Emulative
             return false;
         }
         $member = self::nextToken($tokens, $scope);
-        if (!in_array(strtolower($tokens[$member]->text), [
-            'array', 'vector', 'map', 'orderedmap', 'list', 'dict', 'func',
-        ], true)) {
+        $name = strtolower($tokens[$member]->text);
+        if ($name !== 'func' && !in_array($name, GenericLowering::CONTAINERS, true)) {
             return false;
         }
         $open = self::nextToken($tokens, $member);

@@ -8,6 +8,6 @@ class NativeReferencedContainerValue
 
 function native_container_reference(): void
 {
-    $values = std::vector(NativeReferencedContainerValue::class);
+    $values = std::vector<NativeReferencedContainerValue>();
     $alias =& $values;
 }

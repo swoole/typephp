@@ -8,6 +8,6 @@ class NativeArrowContainerValue
 
 function native_container_arrow(): Closure
 {
-    $values = std::vector(NativeArrowContainerValue::class);
+    $values = std::vector<NativeArrowContainerValue>();
     return static fn(): int => count($values);
 }

@@ -15,23 +15,23 @@ class StdVectorComplexValue
 }
 
 function main() {
-    $strings = std::vector(Type::String);
+    $strings = std::vector<string>();
     $strings[] = 123;
     var_dump($strings[0]);
 
-    $arrays = std::vector(Type::Array);
+    $arrays = std::vector<array>();
     $arrays[] = ["name" => "vector", "value" => 42];
     $array = $arrays[0];
     var_dump($array["name"]);
     var_dump($array["value"]);
 
-    $objects = std::vector(Type::Object);
+    $objects = std::vector<object>();
     $objects[] = new StdVectorComplexValue(7);
     var_dump($objects[0] instanceof StdVectorComplexValue);
     $object = $objects[0]->toObject(StdVectorComplexValue::class);
     var_dump($object->getValue());
 
-    $variants = std::vector(Type::Any);
+    $variants = std::vector<any>();
     $variants[] = 99;
     $variants[] = "mixed";
     var_dump($variants[0]);

@@ -1,6 +1,5 @@
 <?php
 class TypedArrayPropertyNoArguments
 {
-    #[StdList]
-    public array $value = [];
+    public std::list<> $value = [];
 }

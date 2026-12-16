@@ -1,5 +1,5 @@
 --TEST--
-Generic Std factories share annotation storage and preserve fixed shapes, lengths and PHP array references
+Generic Std factories share typed storage and preserve fixed shapes, lengths and PHP array references
 --FILE--
 <?php
 function fill(std::array<int, [3, 4]> $matrix): void
@@ -7,7 +7,7 @@ function fill(std::array<int, [3, 4]> $matrix): void
     $matrix[2][3] = 42;
 }
 
-function read_cell(#[StdArray(Type::Int, [3, 4])] box $matrix): int
+function read_cell(std::array<int, [3, 4]> $matrix): int
 {
     return $matrix[2][3];
 }
@@ -20,7 +20,7 @@ function append_id(std::list<int> &$ids): void
 function main(): void
 {
     $a = std::array<int, [3, 4]>();
-    $b = std::array(std::array(Type::Int, 4), 3);
+    $b = std::array<int, [3, 4]>([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]);
     fill($a);
     fill($b);
     var_dump(read_cell($a), read_cell($b));

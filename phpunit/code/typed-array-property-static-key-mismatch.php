@@ -1,8 +1,7 @@
 <?php
 class TypedArrayPropertyStaticKeyMismatch
 {
-    #[StdDict(Type::Int, Type::String)]
-    public array $value = [];
+    public std::dict<int, string> $value = [];
 }
 function typedArrayPropertyStaticKeyMismatch(TypedArrayPropertyStaticKeyMismatch $box): void
 {

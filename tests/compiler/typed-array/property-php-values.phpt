@@ -1,12 +1,12 @@
 --TEST--
-StdList and StdDict properties support statically typed PHP array/object/any values
+Generic list and dict properties support statically typed PHP array/object/any values
 --FILE--
 <?php
 class PhpValueProperties
 {
-    #[StdList(Type::Array)] public array $arrays = [];
-    #[StdList(Type::Object)] public array $objects = [];
-    #[StdDict(Type::Str, Type::Any)] public array $values = [];
+    public std::list<array> $arrays = [];
+    public std::list<object> $objects = [];
+    public std::dict<string, any> $values = [];
 }
 function putArray(PhpValueProperties $s, array $value): void { $s->arrays[] = $value; }
 function putObject(PhpValueProperties $s, object $value): void { $s->objects[] = $value; }

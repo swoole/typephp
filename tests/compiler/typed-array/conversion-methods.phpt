@@ -19,7 +19,7 @@ function make_source(): array {
     return [13];
 }
 
-function receive_list(#[StdList(Type::Int)] array $values): int {
+function receive_list(std::list<int> $values): int {
     return $values[0];
 }
 
@@ -50,7 +50,7 @@ function main(): void {
     $integerDict = $integerKeys->toStdDict(Type::Int, Type::Str);
     var_dump($integerDict[10]);
 
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 11;
     $fromVector = $vector->toStdList(Type::Int);
     var_dump($fromVector[0]);
@@ -90,7 +90,7 @@ function main(): void {
         $badObjects->toStdList(ConvertedValue::class);
     } catch (TypeError $error) { echo "class rejected\n"; }
     try {
-        $otherType = std::list(Type::Str);
+        $otherType = std::list<string>();
         $otherType[] = 'not an integer';
         $otherType->toStdList(Type::Int);
     } catch (TypeError $error) { echo "different contract rejected\n"; }

@@ -1,6 +1,5 @@
 <?php
 class TypedArrayPropertyInvalidMapKey
 {
-    #[StdDict(Type::Bool, Type::String)]
-    public array $value = [];
+    public std::dict<bool, string> $value = [];
 }

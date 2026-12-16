@@ -109,7 +109,7 @@ final class PhpArrayArithmeticTest extends BaseTest
         yield 'instance property' => ['class State { public array $a = []; } function bad(State $s) { $s->a + true; }', 'array + bool'];
         yield 'instance property compound' => ['class State { public array $a = []; } function bad(State $s) { $s->a += 2.5; }', 'array += float'];
         yield 'static property compound' => ['class State { public static array $a = []; } function bad() { State::$a *= 2; }', 'array *= int'];
-        yield 'typed list' => ['function main() { $a = std::list([1]); $a + 2; }', 'array + int'];
+        yield 'typed list' => ['function main() { $a = std::list<int>([1]); $a + 2; }', 'array + int'];
         yield 'union result' => ['function main() { ([1] + [2]) + 2; }', 'array + int'];
         yield 'stored union result' => ['function main() { $a = [1] + [2]; $a * 2; }', 'array * int'];
         yield 'ternary arrays' => ['function bad(bool $c) { ($c ? [1] : [2]) + false; }', 'array + bool'];

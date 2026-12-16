@@ -115,42 +115,6 @@ final readonly class Constructor
 {
 }
 
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdArray
-{
-    public function __construct(string $valueType, int|array $sizeOrDimensions) {}
-}
-
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdVector
-{
-    public function __construct(string $valueType) {}
-}
-
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdMap
-{
-    public function __construct(string $keyType, string $valueType) {}
-}
-
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdOrderedMap
-{
-    public function __construct(string $keyType, string $valueType) {}
-}
-
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdList
-{
-    public function __construct(string $valueType) {}
-}
-
-#[Attribute(Attribute::TARGET_PARAMETER | Attribute::TARGET_PROPERTY)]
-final readonly class StdDict
-{
-    public function __construct(string $keyType, string $valueType) {}
-}
-
 /**
  * Public compile-time type symbols shared by MethodsFor providers and std containers.
  * This root class is deliberately distinct from the compiler-internal TypePhp\Type.
@@ -245,35 +209,5 @@ class std
     public static function unexpected(mixed $condition): bool
     {
         return (bool) $condition;
-    }
-
-    public static function array(mixed $typeOrValues, ?int $size = null): array
-    {
-        return [];
-    }
-
-    public static function orderedMap(mixed $keyTypeOrValues, mixed $valueType = null): array
-    {
-        return [];
-    }
-
-    public static function map(mixed $keyTypeOrValues, mixed $valueType = null): array
-    {
-        return [];
-    }
-
-    public static function vector(mixed $valueTypeOrValues, ?int $size = null): array
-    {
-        return [];
-    }
-
-    public static function list(mixed $valueTypeOrValues): array
-    {
-        return [];
-    }
-
-    public static function dict(mixed $keyTypeOrValues, mixed $valueType = null): array
-    {
-        return [];
     }
 }

@@ -3,8 +3,8 @@ std map: same type copy
 --FILE--
 <?php
 function main() {
-    $a = std::map(Type::Int, Type::Int);
-    $b = std::map(Type::Int, Type::Int);
+    $a = std::map<int, int>();
+    $b = std::map<int, int>();
 
     $b[10] = 100;
     $b[20] = 200;

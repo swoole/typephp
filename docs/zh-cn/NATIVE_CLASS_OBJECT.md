@@ -876,22 +876,21 @@ Box 不能保存 Native Object。局部容器和 Native Class 的静态容器属
 仍然不能保存 Native Object。
 
 含 Native 元素的局部容器由创建它的函数顶层局部变量持有。编译器为它生成 C++ 存储和
-容器 GC 根。直接调用函数或方法时，可以用 `#[StdArray]`、`#[StdVector]`、
-`#[StdMap]` 或 `#[StdOrderedMap]` 声明参数。编译器要求容器种类、键类型、
-元素类和数组各维大小完全匹配。参数省略 PHP 类型和 `&`。
+容器 GC 根。直接调用函数或方法时，可以用 `std::array<T, N>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、
+元素类和数组各维大小完全匹配。参数不写 `&`。
 
 ```php
 #[Native]
 class Foo { public int $value; }
 
-function bar(#[StdMap(Type::String, Foo::class)] $map): void
+function bar(std::map<string, Foo> $map): void
 {
     echo $map['user']->value;
 }
 
 function main(): void
 {
-    $map = std::map(Type::String, Foo::class);
+    $map = std::map<string, Foo>();
     $obj = new Foo();
     $obj->value = 2009;
     $map['user'] = $obj;
@@ -911,8 +910,7 @@ function main(): void
 #[Native]
 class Registry
 {
-    #[StdMap(Type::String, Foo::class)]
-    public static $map;
+    public static std::map<string, Foo> $map;
 }
 
 function main(): void
@@ -925,14 +923,14 @@ function main(): void
 }
 ```
 
-四种注解均支持具体 Native Class 元素。省略 PHP 类型和默认值。每个请求独立初始化容器，Map 和 Vector 初始为空，定长数组的元素初始为 `null`。请求级 GC 根跟踪当前元素，即使写入它们的函数已返回。每个请求都会重新登记 GC 根。
+四种泛型容器都支持具体 Native Class 元素。静态容器属性省略默认值。每个请求独立初始化容器，Map 和 Vector 初始为空，定长数组的元素初始为 `null`。请求级 GC 根跟踪当前元素，即使写入它们的函数已返回。每个请求都会重新登记 GC 根。
 
 **PHP-FPM 扩展模式**下，同一 worker 可以连续处理多个请求。PHPX 在回收 Native 对象前停止静态容器访问，`php::request_shutdown()` 返回后清除键和值。下一次请求复用空容器。Vector 可以保留容量，Map 通常保留桶，OrderedMap 释放树节点，定长数组逐项置空。大容器会增加每次请求结束时的清理开销，也可能使 worker 长期保留峰值容量。普通 `bin` 程序只有一个请求，在进程退出时清理一次。
 
 可用具体类名、`self::` 或 `parent::` 访问。未重新声明属性的子类共享父类的容器。允许下标操作、`count`、按值 `foreach` 及类型完全匹配的直接传参。属性本身不能整体赋值、取引用或 `unset`。不支持动态属性名或 `static::` 晚期静态绑定。
 
-编译器拒绝 `$map->toAny()`、`std::any($map)` 和 Box 转换。`StdList`、`StdDict`
-底层使用 PHP 数组，即使值类型为 `Type::Any` 也不能存入 `$map`。容器不能存入
+编译器拒绝 `$map->toAny()`、`std::any($map)` 和 Box 转换。`std::list<T>`、`std::dict<K, V>`
+底层使用 PHP 数组，即使值类型为 `any` 也不能存入 `$map`。容器不能存入
 global、函数内 static 变量、实例属性或 Zend 类属性，不能返回、捕获、取 PHP 引用或传入 ZendVM 动态调用。
 
 任何跨越 ZendVM 边界的行为都应在编译期抛出 FatalError。编译器不得静默装箱或降级，因为这会使性能模型不可预测。

@@ -16,10 +16,10 @@ class NativeContainerValue
 
 function main(): void
 {
-    $array = std::array(NativeContainerValue::class, 1);
-    $vector = std::vector(NativeContainerValue::class);
-    $map = std::map(Type::String, NativeContainerValue::class);
-    $ordered = std::orderedMap(Type::Int, NativeContainerValue::class);
+    $array = std::array<NativeContainerValue, 1>();
+    $vector = std::vector<NativeContainerValue>();
+    $map = std::map<string, NativeContainerValue>();
+    $ordered = std::orderedMap<int, NativeContainerValue>();
 
     $first = ($array[0] = new NativeContainerValue(11));
     $second = ($vector[] = new NativeContainerValue(22));

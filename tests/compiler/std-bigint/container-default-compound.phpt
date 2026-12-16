@@ -8,7 +8,7 @@ function inspect_bigint_array($source): void {
 }
 
 function main() {
-    $integers = std::array(Type::BigInt, 2);
+    $integers = std::array<bigint, 2>();
     var_dump($integers[0]->toString());
     $integers[0] += 5;
     var_dump($integers[0]->toString());
@@ -16,13 +16,13 @@ function main() {
     unset($integers[0]);
     var_dump($integers[0]->toString());
 
-    $floats = std::vector(Type::BigFloat, 1);
+    $floats = std::vector<bigfloat>(1);
     $floats[0] += 2;
     var_dump($floats[0]->toString());
     unset($floats[0]);
     var_dump($floats[0]->toString());
 
-    $decimals = std::map(Type::String, Type::Decimal);
+    $decimals = std::map<string, decimal>();
     $decimals['total'] += 3;
     var_dump($decimals['total']->toString());
 }

@@ -16,7 +16,7 @@ function std_vector_unsafe_ptr_class_type_mismatch($source): void
 }
 
 function main() {
-    $vector = std::vector(StdVectorUnsafeCastBase::class);
+    $vector = std::vector<StdVectorUnsafeCastBase>();
     try {
         std_vector_unsafe_ptr_class_type_mismatch($vector);
     } catch (TypeError $e) {

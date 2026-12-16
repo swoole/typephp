@@ -5,8 +5,8 @@ This document records the compile-time functions, keyword methods, and related c
 ## Global function names
 
 TypePHP does not reserve global function names for compiler directives. The
-compile-time API occupies two global class symbols: `Type::*` only describes
-types for extension-method metadata, while `std::*` contains TypePHP built-in
+compile-time API occupies two global class symbols: `Type::*` describes
+types in conversion keyword methods and extension-method metadata, while `std::*` contains TypePHP built-in
 functions. Object type assertions use `std::object()` or the equivalent
 `toObject()` keyword method.
 
@@ -65,7 +65,7 @@ Native pointers to Zend.
 
 ## `std::` compile-time entry points
 
-There are currently 17 `std::` compile-time entry points.
+The following table lists commonly used `std::` compile-time functions.
 
 | Name | Purpose | Main limitation |
 | --- | --- | --- |
@@ -80,14 +80,21 @@ There are currently 17 `std::` compile-time entry points.
 | `std::ref($target)` | Explicitly passes a target by reference. | Only accepts variables, array elements, or object properties and is only valid as a call argument wrapper. |
 | `std::expected($condition)` | Marks a condition as usually true. | Accepts exactly one non-unpacked argument and returns bool. |
 | `std::unexpected($condition)` | Marks a condition as usually false. | Accepts exactly one non-unpacked argument and returns bool. |
-| `std::array($type, $size[, ...$sizes])` | Constructs a fixed-size std array. | Can only be used in the top-level scope of the variable's first assignment. |
-| `std::vector($type[, $size])` | Constructs a std vector. | Can only be used in the top-level scope of the variable's first assignment. |
-| `std::map($keyType, $valueType)` | Constructs a std map. | Can only be used in the top-level scope of the variable's first assignment. |
-| `std::orderedMap($keyType, $valueType)` | Constructs a std ordered map. | Can only be used in the top-level scope of the variable's first assignment. |
-| `std::list($valueType)` | Creates an integer-key typed PHP array with negative/sparse indices and append. | First assignment of a new function-local variable; strict dynamic keys, no dynamic reference mutation. |
-| `std::dict($keyType, $valueType)` | Creates a typed PHP dictionary with `Type::Int` or `Type::Str` keys. | First assignment of a new function-local variable; explicit keys required, no append. |
 
-Lists and dicts retain PHP array storage and copy-on-write. Values require matching static types, while dynamic `any` / `var` keys receive internal strict checks. Only read-only dynamic PHP array calls are allowed, without `std::ref()`. Parameters need exactly matching `StdList` / `StdDict` type annotations, with the PHP type omitted or declared as `array`, never `mixed`; matching native `&` parameters can modify the caller's array. See [Typed PHP Arrays and Type Annotations](TYPED_ARRAYS.md) for examples and boundary details.
+## Generic containers
+
+TypePHP AOT files require explicit type arguments. PHP itself cannot parse this syntax. Initializer entries are checked against the declared types. Parameters, properties and return types use the same [generic types](TYPE_ANNOTATIONS.md) without the final constructor parentheses.
+
+| Construction | Purpose |
+| --- | --- |
+| `std::array<int, [3, 4]>()` | Create a fixed array with three rows and four columns. |
+| `std::vector<float>(1024)` | Create a vector with 1024 elements. Omit the length to start empty. |
+| `std::map<string, int>()` | Create a hash map. |
+| `std::orderedMap<int, string>()` | Create a map ordered by key. |
+| `std::list<int>($raw)` | Convert a value to an integer-keyed PHP array that permits append. |
+| `std::dict<string, int>($raw)` | Convert a value to a PHP dictionary that requires explicit keys. |
+
+Maps and dictionaries accept `int` or `string` keys. Empty parentheses create an empty list or dictionary. See [Typed PHP arrays](TYPED_ARRAYS.md).
 
 ## Std container conversion keyword methods
 
@@ -95,12 +102,14 @@ There are currently 6 Std container conversion keyword methods.
 
 | Name | Purpose | Main limitation |
 | --- | --- | --- |
-| `toStdArray(...)` | Wraps the variable as a std array. | Can only be used in the top-level scope of the variable's first assignment. |
-| `toStdVector(...)` | Wraps the variable as a std vector. | Can only be used in the top-level scope of the variable's first assignment. |
-| `toStdMap(...)` | Wraps the variable as a std map. | Can only be used in the top-level scope of the variable's first assignment. |
-| `toStdOrderedMap(...)` | Wraps the variable as a std ordered map. | Can only be used in the top-level scope of the variable's first assignment. |
+| `toStdArray(Type::Int, 3)` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdVector(Type::Int)` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdMap(Type::Str, Type::Int)` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdOrderedMap(Type::Int, Type::Str)` | Recover a container from a Box. | Assign to a new local at function top level. |
 | `toStdList($valueType)` | Converts to an integer-key typed PHP array. | An identical contract copies directly; other sources receive strict key and value checks. |
 | `toStdDict($keyType, $valueType)` | Converts to a typed PHP dictionary. | Keys must be `Type::Int` or `Type::Str`; other rules match `toStdList()`. |
+
+The first four methods check the existing Box against the requested kind, element types and dimensions. A mismatch throws `TypeError`. For example, `$items = $boxes['items']->toStdVector(Type::Int);` retains the Box even if the array entry is replaced. The last two methods share the conversion rules of generic lists and dictionaries.
 
 ## Mechanisms not counted in this list
 

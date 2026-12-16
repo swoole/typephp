@@ -13,7 +13,7 @@ namespace StdVectorUnsafeCastNs {
 
         public static function run(): void
         {
-            $vector = std::vector(self::class);
+            $vector = std::vector<self>();
             self::update($vector);
         }
     }

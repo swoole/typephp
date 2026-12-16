@@ -3,8 +3,7 @@ class TypedArrayPropertyExpectedUser {}
 class TypedArrayPropertyOtherUser {}
 class TypedArrayPropertyClassMismatchBox
 {
-    #[StdList(TypedArrayPropertyExpectedUser::class)]
-    public array $users = [];
+    public std::list<TypedArrayPropertyExpectedUser> $users = [];
 }
 function typedArrayPropertyStaticClassMismatch(TypedArrayPropertyClassMismatchBox $box): void
 {

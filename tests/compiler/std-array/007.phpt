@@ -10,7 +10,7 @@ function std_array_unsafe_ptr_update($source): void
 }
 
 function main() {
-    $array = std::array(Type::Int, 3);
+    $array = std::array<int, 3>();
     $array[0] = 1;
     $array[1] = 7;
     $array[2] = 3;

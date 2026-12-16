@@ -14,7 +14,7 @@ namespace NativeBuiltinOperations {
     function size(Value $value): int { return count($value); }
     function missing(?Value $value): bool { return is_null($value); }
     function vectorSize(): int {
-        $vector = std::vector(Type::Int, 2);
+        $vector = std::vector<int>(2);
         $vector[] = 3;
         return count($vector);
     }

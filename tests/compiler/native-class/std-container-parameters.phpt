@@ -8,14 +8,14 @@ class Foo
     public int $value;
 }
 
-function baz(#[StdMap(Type::String, Foo::class)] $map): void
+function baz(std::map<string, Foo> $map): void
 {
     $other = new Foo();
     $other->value = $map['user']->value + 1;
     $map['user'] = $other;
 }
 
-function bar(#[StdMap(Type::String, Foo::class)] $map)
+function bar(std::map<string, Foo> $map)
 {
     echo $map['user']->value, "\n";
     baz($map);
@@ -27,10 +27,10 @@ function bar(#[StdMap(Type::String, Foo::class)] $map)
 class Receiver
 {
     public function forward(
-        #[StdMap(Type::String, Foo::class)] $map,
-        #[StdVector(Foo::class)] $vector,
-        #[StdArray(Foo::class, [2, 3])] $matrix,
-        #[StdOrderedMap(Type::Int, Foo::class)] $ordered
+        std::map<string, Foo> $map,
+        std::vector<Foo> $vector,
+        std::array<Foo, [2, 3]> $matrix,
+        std::orderedMap<int, Foo> $ordered
     ): void {
         $vector[] = $map['user'];
         $matrix[1][2] = $vector[1];
@@ -42,14 +42,14 @@ class Receiver
 
 function main(): void
 {
-    $map = std::map(Type::String, Foo::class);
+    $map = std::map<string, Foo>();
     $obj = new Foo();
     $obj->value = 2009;
     $map['user'] = $obj;
     bar($map);
-    $vector = std::vector(Foo::class, 1);
-    $matrix = std::array(std::array(Foo::class, 3), 2);
-    $ordered = std::orderedMap([4 => $obj]);
+    $vector = std::vector<Foo>(1);
+    $matrix = std::array<Foo, [2, 3]>();
+    $ordered = std::orderedMap<int, Foo>([4 => $obj]);
     $receiver = new Receiver();
     $receiver->forward($map, $vector, $matrix, $ordered);
     var_dump($map['user']->value, $vector[1]->value, $matrix[1][2]->value, $ordered[4]->value);

@@ -596,14 +596,6 @@ class FunctionContext
         return $this->stdStorage[$name] ?? null;
     }
 
-    public function bindStdBoxSource(string $name, string $source): void
-    {
-        if (!isset($this->stdStorage[$name])) {
-            throw new \LogicException('A Box source requires registered std container storage');
-        }
-        $this->stdStorage[$name]['boxExpr'] = $source;
-    }
-
     public function isStdContainerIterating(string $name): bool
     {
         return !empty($this->stdContainerIterationDepths[$name]);

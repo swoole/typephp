@@ -16,7 +16,6 @@ use PhpParser\Node\Expr\CallLike;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
 use PhpParser\PhpVersion;
 use PhpParser\PrettyPrinter;
 use TypePhp\Analysis\CompilationStatistics;
@@ -105,6 +104,7 @@ use TypePhp\Resolver\PropertyAccessResolver;
 use TypePhp\Resolver\PropertyAccessResult;
 use TypePhp\Resolver\Reflection;
 use TypePhp\Symbol\SymbolRepository;
+use TypePhp\Syntax\ParserFactory;
 use TypePhp\TypeSystem\CompositeTypeCheckerTrait;
 use TypePhp\TypeSystem\CompoundTypeDeclarationValidationTrait;
 use TypePhp\TypeSystem\NativeTypeCompatibilityTrait;
@@ -497,6 +497,8 @@ abstract class CompilerBase implements PropertyAccessContext
 
     /** @var array<string, array<Node\Stmt>> Prepared declaration ASTs keyed by real path. */
     protected array $preparedFileAsts = [];
+    /** @var array<string, true> Required TypePHP async runtime components. */
+    protected array $asyncComponents = [];
     protected bool $traitDeclarationsComposed = false;
     protected bool $declarationExpressionsFinalized = false;
     protected bool $methodOverrideFlagsFinalized = false;
@@ -825,7 +827,7 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->phpVersion = '8.' . $matches[1] . '.0';
         // php-parser's emulative lexer permits the compiler runtime to be
         // older than the selected PHP language version.
-        $this->parser = (new ParserFactory())->createForVersion(PhpVersion::fromString($this->phpVersion));
+        $this->parser = (new ParserFactory(true))->createForVersion(PhpVersion::fromString($this->phpVersion));
         $this->astCache = null;
     }
 
@@ -1351,7 +1353,18 @@ abstract class CompilerBase implements PropertyAccessContext
     /** @return list<string> */
     public function getExtensionDependencies(): array
     {
-        return $this->extensionDependencies;
+        // Derive the driver requirement from the prepared AST on both fresh
+        // and cached builds. Explicit dependencies keep their order and spelling.
+        $dependencies = $this->extensionDependencies;
+        if ($this->asyncComponents !== []) {
+            foreach ($dependencies as $extension) {
+                if (strcasecmp($extension, 'swoole') === 0) {
+                    return $dependencies;
+                }
+            }
+            $dependencies[] = 'swoole';
+        }
+        return $dependencies;
     }
 
     public function getMarch(): string
@@ -3877,6 +3890,9 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function detectTypeOfExpr($expr): string
     {
+        if ($expr instanceof Expr\StaticCall && $expr->hasAttribute('typephpAsync')) {
+            return Type::VAR;
+        }
         if ($expr instanceof Expr\ErrorSuppress) {
             return $this->detectTypeOfExpr($expr->expr);
         }
@@ -6070,7 +6086,7 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($phpVersion === $this->phpVersion) {
             return $this->getAstCache()->load($file, $source);
         }
-        $parser = (new ParserFactory())->createForVersion(PhpVersion::fromString($phpVersion));
+        $parser = (new ParserFactory(true))->createForVersion(PhpVersion::fromString($phpVersion));
         return (new AstCache($parser, $this->buildDir, $phpVersion))->load($file, $source);
     }
 

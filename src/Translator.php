@@ -1974,12 +1974,12 @@ CODE;
             $entryFile = $entryFunction->sourceFile;
             $entryFileArg = $this->genCharPtr($entryFile, true);
             $entryLineOffset = max(0, $entryFunction->startLine - 1);
-            if (count($entryFunction->argInfoList) == 2) {
-                $entryScript = 'global $argc, $argv; main($argc, $argv);';
-            } else {
-                $entryScript = 'main();';
-            }
-
+            $withArguments = count($entryFunction->argInfoList) === 2;
+            $entryScript = $withArguments ? 'global $argc, $argv; ' : '';
+            $arguments = $withArguments ? '$argc, $argv' : '';
+            $entryScript .= $this->asyncComponents !== []
+                ? '\TypePhp\Async\Driver::runMain("main", [' . $arguments . ']);'
+                : 'main(' . $arguments . ');';
             $entryScriptArg = $this->genCharPtr($entryScript, true);
             if ($entryLineOffset > 0) {
                 // entryLineOffset is main()'s source start line minus one. The
@@ -2067,9 +2067,9 @@ CODE;
             $code .= '}' . PHP_EOL;
         }
 
-        // Runtime requirements are declared explicitly in project YAML. Source
-        // analysis is used separately to select php-builder extension sources.
-        $extensionDependencies = $this->extensionDependencies;
+        // Only declared dependencies and required language runtimes belong
+        // in the Zend module table. General inference is specific to php-builder.
+        $extensionDependencies = $this->getExtensionDependencies();
         if ($extensionDependencies === []) {
             $moduleHeader = '    STANDARD_MODULE_HEADER,';
         } else {
@@ -2173,7 +2173,7 @@ CODE;
      */
     private function resolvePhpBuilderExtensions(): array
     {
-        $dependencies = $this->extensionDependencies;
+        $dependencies = $this->getExtensionDependencies();
         $seen = [];
         $sourceIndex = $this->isPhpBuilderBuild() && $this->sapiPhpSourceDirectory !== null
             ? PhpSourceExtensionIndex::forSource($this->sapiPhpSourceDirectory)

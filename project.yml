@@ -53,6 +53,8 @@ sources:
 
 embedded-files:
   - ./native/embedded_opcode_compiler.cc
+  - ./native/async_runtime.inc
+  - ./native/async
 
 ignore:
   - ./src/Assert.php

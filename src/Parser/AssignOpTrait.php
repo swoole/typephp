@@ -469,6 +469,19 @@ trait AssignOpTrait
         bool $resultUnused = false,
     ): string {
         $this->assertImmutableMutationTarget($left);
+        $async = $right->getAttribute('typephpAsync');
+        if ($async !== null) {
+            if (!$left instanceof Variable || !is_string($left->name)) {
+                $this->fatalError($left, 'async results require a simple var variable');
+            }
+            $destination = $this->parseWritableIdentifier($left);
+            if ($async === 'await') {
+                $this->requireVar($left, $destination);
+            }
+            if ($this->hasVar($destination) && $this->getRawVarType($destination) !== Type::VAR) {
+                $this->fatalError($left, $async . ' requires var storage for $' . $destination);
+            }
+        }
         $this->recordImmutableAlias($left, $right);
         $typedArrayAssignment = $this->parseTypedArrayAssignment($left, $right);
         if ($typedArrayAssignment !== null) {

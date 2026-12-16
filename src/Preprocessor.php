@@ -471,6 +471,19 @@ abstract class Preprocessor extends CompilerBase
                 $this->fatalPhpParserError($error);
             }
 
+            $components = isset($ast[0]) ? $ast[0]->getAttribute('typephpAsyncRuntime', []) : [];
+            if ($components !== []) {
+                if (!$this->isBuildModeBin() || !$this->hasSapi('embed') || $this->isSapiBuild()) {
+                    $this->fatalError($ast[0], 'Async operations require bin mode with the embed SAPI');
+                }
+                if ($this->isNanoPolicyMode() || $this->isWasiTarget()) {
+                    $this->fatalError($ast[0], 'async requires the Zend runtime and Swoole');
+                }
+                foreach ($components as $component) {
+                    $this->asyncComponents[$component] = true;
+                }
+            }
+
             $this->stubImportLibrary = $this->stubFile && $this->hasLibraryImportAnnotation($ast)
                 ? $this->getExternalImportLibraryName($this->file)
                 : '';

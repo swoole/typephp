@@ -633,11 +633,48 @@ trait SourcePipelineTrait
     {
         $files = $this->getFiles($path);
         $this->prepareBuildEnvironment();
+        // A recursive source directory may contain a previous build.
+        $runtimeDir = realpath($this->getBuildDir() . '/cache/runtime');
+        if ($runtimeDir !== false) {
+            $files = array_values(array_filter($files, static fn (string $file): bool =>
+                dirname(realpath($file) ?: $file) !== $runtimeDir));
+        }
         $preparedKey = $this->preparedProjectKey($files);
         if (!$this->restorePreparedProject($preparedKey)) {
             $files = $this->preprocessProjectFiles($files, $preparedKey);
+        } else {
+            // A snapshot restores declarations, but not the compilation file list.
+            $files = array_merge($files, $this->materializeAsyncRuntime());
         }
         return $this->finalizePreparedProject($files);
+    }
+
+    private const array ASYNC_SOURCES = [
+        'runtime' => 'async_runtime.inc',
+        'chan' => 'async/chan.inc',
+        'latch' => 'async/latch.inc',
+        'socket' => 'async/socket.inc',
+    ];
+
+    /** @return list<string> */
+    private function materializeAsyncRuntime(): array
+    {
+        $files = [];
+        foreach (self::ASYNC_SOURCES as $component => $path) {
+            if (!isset($this->asyncComponents[$component])) {
+                continue;
+            }
+            $source = file_get_contents(__DIR__ . '/../../native/' . $path);
+            if (!is_string($source)) {
+                throw new \RuntimeException("Cannot read TypePHP runtime source {$path}");
+            }
+            $runtime = $this->getBuildDir() . '/cache/runtime/async_' . $component . '.php';
+            if (!is_file($runtime) || file_get_contents($runtime) !== $source) {
+                AtomicFile::write($runtime, $source);
+            }
+            $files[] = $runtime;
+        }
+        return $files;
     }
 
     private function prepareBuildEnvironment(): void
@@ -771,7 +808,7 @@ trait SourcePipelineTrait
             );
             $requiredExtensions = SapiExtensionRequirements::merge(
                 $this->phpBuilderExtensions,
-                $this->extensionDependencies,
+                $this->getExtensionDependencies(),
                 $composerDependencies,
                 $sourceDependencies ?? [],
             );
@@ -934,6 +971,11 @@ trait SourcePipelineTrait
                     $this->error('Syntax error in ' . $file . ': ' . $e->getMessage());
                 }
             }
+        }
+        foreach ($this->materializeAsyncRuntime() as $runtime) {
+            $this->prepareFile($runtime);
+            $files[] = $runtime;
+            ++$inputCount;
         }
         // Trait declarations can only be flattened after the complete source
         // set has been prepared: a consuming class may precede its Trait file.

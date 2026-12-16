@@ -61,6 +61,7 @@ return (new PhpCsFixer\Config())
     ->setFinder(
         PhpCsFixer\Finder::create()
             ->exclude(['html', 'vendor', 'parser/upstream'])
+            ->notPath('parser/src/GeneratedParser.php')
             ->in(__DIR__)
     )
     ->setUsingCache(false);

@@ -14,7 +14,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\FunctionLike;
 use PhpParser\Parser;
-use PhpParser\ParserFactory;
+use TypePhp\Syntax\ParserFactory;
 
 /**
  * Static coverage inventory for PHPT sources and PHPUnit compiler fixtures.

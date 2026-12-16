@@ -1447,6 +1447,9 @@ trait MethodCallTrait
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
+        if ($expr->getAttribute('typephpAsync') === 'async') {
+            $this->validateAsyncArguments($expr);
+        }
         $this->validateImmutableCall($expr);
         $parentPropertyHookCall = $this->parseParentPropertyHookCall($expr);
         if ($parentPropertyHookCall !== null) {

@@ -9,6 +9,7 @@
 - [不兼容性分类](PHP_INCOMPATIBILITY_CLASSIFICATION.md)：区分 Hard Limit、Intentional Rule、Pending 和 Partial。
 - [兼容性工程准则](COMPATIBILITY_POLICY.md)：PHP 兼容性工作的优先级、PHPX 抽象边界与 Code Review 规则。
 - [强类型原生引用设计](TYPED_NATIVE_REFERENCE_DESIGN.md)：引用参数只允许编译期推断；其他调用必须显式 `std::ref()`，不再推进运行时自动识别。
+- [异步程序](ASYNC.md) 介绍入口协程、任务等待、通道、倒计数同步器和套接字。
 - [编译器命令行](COMPILER_CLI.md)：当前 CLI 参数和项目配置。
 - [编译模式](COMPILATION_MODES.md)：binary、extension、library 模式。
 - [快速入门](QUICKSTART.md)：最小编译流程。

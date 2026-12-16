@@ -481,13 +481,19 @@ trait IncrementalCompilationTrait
         }
 
         $sourceDirectory = dirname(__DIR__);
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($sourceDirectory, \FilesystemIterator::SKIP_DOTS),
-        );
+        $root = dirname($sourceDirectory);
         $sources = [];
-        foreach ($iterator as $entry) {
-            if ($entry->isFile() && $entry->getExtension() === 'php') {
-                $sources[] = $entry->getPathname();
+        foreach (self::ASYNC_SOURCES as $path) {
+            $sources[] = $root . '/native/' . $path;
+        }
+        foreach ([$sourceDirectory, $root . '/parser/src'] as $directory) {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            );
+            foreach ($iterator as $entry) {
+                if ($entry->isFile() && $entry->getExtension() === 'php') {
+                    $sources[] = $entry->getPathname();
+                }
             }
         }
         sort($sources, SORT_STRING);

@@ -371,6 +371,44 @@ trait CallArgumentGenerator
         });
     }
 
+    // AsyncLowering captures values before launching a task. Passing a copy to
+    // a known reference parameter would silently discard a caller-visible write.
+    protected function validateAsyncArguments(Expr\StaticCall $start): void
+    {
+        $task = $start->args[0]->value;
+        $operands = $start->args[1]->value;
+        if (!$task instanceof Expr\ArrowFunction || !$operands instanceof Expr\Array_
+            || !$task->expr instanceof Expr\CallLike) {
+            throw new \LogicException('Invalid lowered async call');
+        }
+        $call = $task->expr;
+        if ($call instanceof Expr\MethodCall) {
+            // Resolve the receiver in the caller, before it becomes an untyped parameter.
+            $call = clone $call;
+            $call->var = $operands->items[0]->value;
+        }
+        $function = $this->resolveCalledFunctionDef($call);
+        $builtin = $call instanceof Expr\FuncCall && $call->name instanceof Node\Name
+            ? $this->resolveStaticFunctionCallTarget($call->name)['target'] : null;
+        foreach ($call->getArgs() as $index => $arg) {
+            if ($function !== null) {
+                $parameter = $arg->name === null
+                    ? $this->getArgInfoByIndex($function, $index)
+                    : $this->findParameterByName($function, $arg->name->name);
+                $byRef = $parameter?->byRef;
+            } elseif ($builtin !== null) {
+                $byRef = $arg->name === null
+                    ? $this->isReferenceArgument($builtin, '', $index)
+                    : $this->isReferenceNamedArgument($builtin, '', $arg->name->name);
+            } else {
+                continue;
+            }
+            if ($byRef) {
+                $this->fatalError($arg, 'async does not support reference arguments');
+            }
+        }
+    }
+
     protected function isReferenceArgument($funcName, $className, $argIndex): bool
     {
         $argInfo = $this->getAotCallArgInfo($funcName, $className, $argIndex);
@@ -428,6 +466,11 @@ trait CallArgumentGenerator
             return null;
         }
 
+        return $this->findParameterByName($functionDef, $argName);
+    }
+
+    private function findParameterByName(FunctionDef $functionDef, string $argName): ?ArgInfo
+    {
         $variadicArgInfo = null;
         foreach ($functionDef->argInfoList as $argInfo) {
             if ($argInfo->variadic) {

@@ -29,5 +29,13 @@ final class WrapperArgumentMoveTest extends TestCase
             $code,
         );
         $this->assertStringNotContainsString('php::takeValue(this_)', $code);
+        $this->assertStringContainsString('raw_arg_text = php::getCallArgView(1);', $code);
+        $this->assertStringContainsString('arg_text = php::toStringExact(raw_arg_text);', $code);
+        $this->assertStringContainsString('raw_arg_count = php::getCallArgView(4);', $code);
+        $this->assertStringContainsString('raw_arg_key = php::getCallArgView(1);', $code);
+        $this->assertStringContainsString('raw_arg_step = php::getCallArg(1, ', $code);
+        $this->assertStringContainsString('php::RefWrap<php::Int> wrap_arg_number(php::getCallArgByRef(0));', $code);
+        $this->assertStringContainsString('wrap_arg_number.commit();', $code);
+        $this->assertStringContainsString('php::BuiltinArrayRef(values).arg(), ([]() -> php::Array', $code);
     }
 }

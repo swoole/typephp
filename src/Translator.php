@@ -6828,6 +6828,10 @@ CODE;
                 } else {
                     if ($argInfo->byRef) {
                         $argExpr = 'php::getCallArgByRef(' . $k . ')';
+                    } elseif ($this->isStrictScalarType($argInfo->type)) {
+                        // The check and conversion finish before the next
+                        // argument. Only the native or owning value escapes.
+                        $argExpr = 'php::getCallArgView(' . $k . ')';
                     } else {
                         $argExpr = 'php::getCallArg(' . $k . ')';
                     }
@@ -6837,12 +6841,10 @@ CODE;
                 $expr = '';
                 if (Type::isTypedRefType($argInfo->type)) {
                     $referencedType = Type::getReferencedType($argInfo->type);
-                    $refVar = 'ref_' . $var;
                     $wrapVar = 'wrap_' . $var;
                     $refWrapVars[] = $wrapVar;
-                    $cppCode .= $this->getIndent() . Type::REF . ' ' . $refVar . ' = ' . $argExpr . ';' . PHP_EOL;
                     $cppCode .= $this->getIndent() . 'php::RefWrap<' . $referencedType . '> '
-                        . $wrapVar . '(' . $refVar . ');' . PHP_EOL;
+                        . $wrapVar . '(' . $argExpr . ');' . PHP_EOL;
                     $cppCode .= $this->getIndent() . $cppType . ' ' . $var . ' = '
                         . $wrapVar . '.typed();' . PHP_EOL;
                 } elseif ($this->isStrictScalarType($argInfo->type)) {
@@ -6854,7 +6856,9 @@ CODE;
                         $displayName,
                         (string) ($k + 1)
                     );
-                    $expr = $this->convertExprFromType($argInfo->type, $rawVar);
+                    $expr = $argInfo->type === Type::STR
+                        ? 'php::toStringExact(' . $rawVar . ')'
+                        : $this->convertExprFromType($argInfo->type, $rawVar);
                 } elseif ($argInfo->type === Type::OBJECT && $declaredClass === '' && $argInfo->typeCheck) {
                     $expr = $this->convertCompositeObjectArgument($argExpr, $argInfo, $displayName, $k);
                 } elseif ($argInfo->type === Type::OBJECT && $declaredClass !== '') {

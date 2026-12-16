@@ -973,6 +973,15 @@ trait CallArgumentGenerator
                 'Native objects cannot cross a dynamic PHP/ZendVM call boundary'
             );
         }
+        // An immutable literal can initialize its argument slot directly.
+        // Its cached template has no receiver or runtime reads to snapshot.
+        if ($arg->value instanceof Expr\Array_ && !$this->bigintTypes && !$this->decimalTypes
+            && $this->context->getMaterializedExpression($arg->value) === null) {
+            $bindings = [];
+            if ($this->isCacheableArrayLiteral($arg->value, $bindings)) {
+                return $this->parseArg($arg);
+            }
+        }
         // C++17 evaluates fixed argument array elements from left to right, but a
         // later argument may emit captured prelude statements while being lowered.
         // Those statements are placed before the whole outer call and would

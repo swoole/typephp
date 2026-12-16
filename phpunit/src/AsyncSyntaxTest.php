@@ -85,9 +85,11 @@ $c = std::chan(1);
 $d = \std::CHAN(2);
 $l = std::latch(count($urls));
 $s = std::socket(AF_INET, SOCK_STREAM);
+$router = std::router(':9501');
+$other = \std::ROUTER('127.0.0.1:0', []);
 PHP);
-        self::assertSame(['runtime', 'chan', 'latch', 'socket'], $ast[0]->getAttribute('typephpAsyncRuntime'));
-        foreach (['Channel', 'Channel', 'Latch', 'Socket'] as $i => $class) {
+        self::assertSame(['runtime', 'chan', 'latch', 'socket', 'router'], $ast[0]->getAttribute('typephpAsyncRuntime'));
+        foreach (['Channel', 'Channel', 'Latch', 'Socket', 'Router', 'Router'] as $i => $class) {
             $call = $ast[0]->stmts[$i]->expr->expr;
             self::assertSame('TypePhp\\Async\\' . $class, $call->class->toString());
             self::assertSame('create', $call->name->name);
@@ -97,6 +99,7 @@ PHP);
 namespace App;
 std::int(1);
 Vendor\std::chan(2);
+Vendor\std::router(':9501');
 namespace\std::latch(2);
 $o->socket();
 socket();
@@ -115,6 +118,7 @@ PHP);
         yield ['async f(...);'];
         yield ['async f(&$x);'];
         yield ['std::chan(...);'];
+        yield ['std::router(...);'];
     }
 
     #[DataProvider('invalidSyntax')]

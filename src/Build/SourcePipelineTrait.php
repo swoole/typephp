@@ -650,29 +650,33 @@ trait SourcePipelineTrait
     }
 
     private const array ASYNC_SOURCES = [
-        'runtime' => 'async_runtime.inc',
-        'chan' => 'async/chan.inc',
-        'latch' => 'async/latch.inc',
-        'socket' => 'async/socket.inc',
+        'runtime' => ['async_runtime.inc'],
+        'chan' => ['async/chan.inc'],
+        'latch' => ['async/latch.inc'],
+        'socket' => ['async/socket.inc'],
+        'router' => ['async/fast_route.inc', 'async/http.inc', 'async/router.inc'],
     ];
 
     /** @return list<string> */
     private function materializeAsyncRuntime(): array
     {
         $files = [];
-        foreach (self::ASYNC_SOURCES as $component => $path) {
+        $directory = $this->getBuildDir() . '/cache/runtime/';
+        foreach (self::ASYNC_SOURCES as $component => $paths) {
             if (!isset($this->asyncComponents[$component])) {
                 continue;
             }
-            $source = file_get_contents(__DIR__ . '/../../native/' . $path);
-            if (!is_string($source)) {
-                throw new \RuntimeException("Cannot read TypePHP runtime source {$path}");
+            foreach ($paths as $path) {
+                $source = file_get_contents(__DIR__ . '/../../native/' . $path);
+                if (!is_string($source)) {
+                    throw new \RuntimeException("Cannot read TypePHP runtime source {$path}");
+                }
+                $runtime = $directory . str_replace(['/', '.inc'], ['_', '.php'], $path);
+                if (!is_file($runtime) || file_get_contents($runtime) !== $source) {
+                    AtomicFile::write($runtime, $source);
+                }
+                $files[] = $runtime;
             }
-            $runtime = $this->getBuildDir() . '/cache/runtime/async_' . $component . '.php';
-            if (!is_file($runtime) || file_get_contents($runtime) !== $source) {
-                AtomicFile::write($runtime, $source);
-            }
-            $files[] = $runtime;
         }
         return $files;
     }

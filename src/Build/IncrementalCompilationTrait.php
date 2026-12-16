@@ -483,8 +483,10 @@ trait IncrementalCompilationTrait
         $sourceDirectory = dirname(__DIR__);
         $root = dirname($sourceDirectory);
         $sources = [];
-        foreach (self::ASYNC_SOURCES as $path) {
-            $sources[] = $root . '/native/' . $path;
+        foreach (self::ASYNC_SOURCES as $paths) {
+            foreach ($paths as $path) {
+                $sources[] = $root . '/native/' . $path;
+            }
         }
         foreach ([$sourceDirectory, $root . '/parser/src'] as $directory) {
             $iterator = new \RecursiveIteratorIterator(

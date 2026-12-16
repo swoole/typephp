@@ -223,7 +223,7 @@ PHP;
         global $translator;
         $other = $this->directory . '/other.php';
         file_put_contents($this->sourceFile, '<?php function one() { return std::chan(1); }');
-        file_put_contents($other, '<?php function two() { std::chan(2); return std::latch(0); }');
+        file_put_contents($other, '<?php function two() { std::chan(2); std::router(":9501"); return std::latch(0); }');
         $compiler = CompilerTest::create($this->directory);
         $translator = $compiler;
         (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);
@@ -231,7 +231,10 @@ PHP;
             $compiler, [$this->sourceFile, $other], 'async-factories',
         );
         self::assertSame(
-            ['program.php', 'other.php', 'async_runtime.php', 'async_chan.php', 'async_latch.php'],
+            [
+                'program.php', 'other.php', 'async_runtime.php', 'async_chan.php', 'async_latch.php',
+                'async_fast_route.php', 'async_http.php', 'async_router.php',
+            ],
             array_map('basename', $files),
         );
         $compiler = CompilerTest::create($this->directory);
@@ -240,10 +243,10 @@ PHP;
         self::assertTrue((new \ReflectionMethod($compiler, 'restorePreparedProject'))->invoke(
             $compiler, 'async-factories',
         ));
-        unlink($files[3]);
+        unlink($files[5]);
         $restored = (new \ReflectionMethod($compiler, 'materializeAsyncRuntime'))->invoke($compiler);
         self::assertSame(array_slice($files, 2), $restored);
-        self::assertFileExists($files[3]);
+        self::assertFileExists($files[5]);
     }
 
     private function createCountingParser(): CountingParser

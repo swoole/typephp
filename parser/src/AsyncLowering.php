@@ -19,6 +19,7 @@ final class AsyncLowering extends NodeVisitorAbstract
         'chan' => 'TypePhp\\Async\\Channel',
         'latch' => 'TypePhp\\Async\\Latch',
         'socket' => 'TypePhp\\Async\\Socket',
+        'router' => 'TypePhp\\Async\\Router',
     ];
 
     /** @var array<string, true> */

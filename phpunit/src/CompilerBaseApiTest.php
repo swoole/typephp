@@ -768,6 +768,7 @@ YAML);
             'channel only' => ['std::chan(1);', '', ['swoole']],
             'latch only' => ['std::latch(0);', '', ['swoole']],
             'socket only' => ['std::socket(AF_INET, SOCK_STREAM);', '', ['swoole']],
+            'router only' => ['std::router(":9501");', '', ['swoole']],
             'await only' => ['await $value;', 'ext-deps: [curl]', ['curl', 'swoole']],
             'already declared' => ['async strlen("abc");', 'ext-deps: [SWOOLE, curl]', ['SWOOLE', 'curl']],
         ];
@@ -805,6 +806,7 @@ YAML);
             'channel' => [CompilerBase::BUILD_MODE_EXT, 'std::chan(1);'],
             'latch' => [CompilerBase::BUILD_MODE_LIB, 'std::latch(1);'],
             'socket' => [CompilerBase::BUILD_MODE_EXT, 'std::socket(AF_INET, SOCK_STREAM);'],
+            'router' => [CompilerBase::BUILD_MODE_EXT, 'std::router(":9501");'],
         ];
     }
 

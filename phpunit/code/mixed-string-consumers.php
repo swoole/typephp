@@ -10,6 +10,10 @@ function mixedConsumers(array $values, array $map, string $key): array
         $out[] = strtoupper($v['name']);
         $out[] = strlen($v);
         $out[] = strlen($v['name']);
+        $out[] = strlen($v[0]);
+        $out[] = strlen($v[$key]);
+        $out[] = strlen($v[strtolower($key)]);
+        $out[] = $v['price'] * $v[$key];
         $out[] = array_key_exists('name', $v);
         $out[] = array_key_exists($key, $v);
         $out[] = array_key_exists($v->name, $map);

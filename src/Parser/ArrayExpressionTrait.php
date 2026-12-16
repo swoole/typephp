@@ -76,11 +76,28 @@ trait ArrayExpressionTrait
         return $args === null ? null : 'typephp_copy_dim(' . $args . ')';
     }
 
-    private function dimensionReadArguments(Expr $expr, bool $allowInteger = false): ?string
+    /** Existing string-only consumers take a literal key. */
+    private function dimensionReadArguments(Expr $expr): ?string
     {
-        if (!$expr instanceof Expr\ArrayDimFetch
-            || !($expr->dim instanceof Node\Scalar\String_ || ($allowInteger && $expr->dim instanceof Node\Scalar\Int_))
-            || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
+        if (!$expr instanceof Expr\ArrayDimFetch || !$expr->dim instanceof Node\Scalar\String_) {
+            return null;
+        }
+        return $this->mixedDimensionReadArguments($expr);
+    }
+
+    /** Only local reads and scalar literals can be passed without changing evaluation order. */
+    private function mixedDimensionReadArguments(Expr\ArrayDimFetch $expr): ?string
+    {
+        $dim = $expr->dim;
+        if ($dim instanceof Expr\Variable) {
+            if (!is_string($dim->name) || $this->isSuperGlobal($dim->name)
+                || $this->context->getMaterializedExpression($dim) !== null) {
+                return null;
+            }
+        } elseif (!$dim instanceof Node\Scalar\String_ && !$dim instanceof Node\Scalar\Int_) {
+            return null;
+        }
+        if (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
             || $this->isWasiTarget() || $this->isSuperGlobal($expr->var->name)
             || $this->context->getMaterializedExpression($expr) !== null
             || $this->getTypedArrayAccessDefinition($expr) !== null
@@ -89,11 +106,12 @@ trait ArrayExpressionTrait
             return null;
         }
         $base = $this->parseIdentifier($expr->var);
-        if (!$this->isPlainMixedLocal($expr->var, $base)) {
+        if (!$this->isPlainMixedLocal($expr->var, $base) || $this->detectTypeOfExpr($expr->var) !== Type::VAR
+            || $this->context->getConstantLiteral($base) !== null) {
             return null;
         }
-        $key = $this->parseIdentifier($expr->dim);
-        if ($expr->dim instanceof Node\Scalar\Int_ && $this->getDirectArrayOperandType($expr->dim, $key) !== Type::INT) {
+        $key = $this->parseIdentifier($dim);
+        if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
             return null;
         }
         return $base . ', ' . $key;

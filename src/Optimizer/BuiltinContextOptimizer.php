@@ -1333,10 +1333,15 @@ trait BuiltinContextOptimizer
                 . strlen($value->right->value) . ', ' . $args . ')';
         }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
-            && $this->isContextBuiltinCall($expr, $name, 1, 1)
-            && ($read = $this->mixedReadValue($value)) !== null) {
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $read . ')';
+            && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments($value)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_dim_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
+            }
+            if (($read = $this->mixedReadValue($value)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $read . ')';
+            }
         }
         return $this->genTrimConsumer($name, $expr, $config);
     }

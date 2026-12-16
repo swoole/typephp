@@ -893,9 +893,7 @@ trait AssignOpTrait
         $var = $this->parseWritableIdentifier($left);
         if ($resultUnused && !$foldIntoDeclaration && $right instanceof Expr\ArrayDimFetch
             && $finalVarType === Type::VAR && $this->isPlainMixedLocal($left, $var)
-            && ($args = $this->dimensionReadArguments($right, true)) !== null
-            && $this->detectTypeOfExpr($right->var) === Type::VAR
-            && $this->context->getConstantLiteral($this->parseIdentifier($right->var)) === null) {
+            && ($args = $this->mixedDimensionReadArguments($right)) !== null) {
             return 'typephp_read_dim_into(' . $var . ', ' . $args . ')';
         }
         if ($right instanceof Expr\BinaryOp\Concat) {

@@ -854,6 +854,16 @@ trait BinaryOpTrait
             return $this->normalizeNativeObjectValueExpr($expr, $value);
         }
 
+        // Snapshot the bucket directly into the ordered operand. A later
+        // operand may replace the array or modify a referenced element.
+        if ($numeric && !$preserveReference && $expr instanceof Expr\ArrayDimFetch
+            && ($args = $this->mixedDimensionReadArguments($expr)) !== null) {
+            $tmpVar = $this->addTmpVar(Type::VAR);
+            $this->addBeforeStmtLine('typephp_read_dim_into(' . $tmpVar . ', ' . $args . ');');
+            $this->scheduleTemporaryCleanup($tmpVar);
+            return $tmpVar;
+        }
+
         if ($expr instanceof Expr\PropertyFetch) {
             $previous = $expr->getAttribute('aotIntegerPropertyOperand', false);
             $expr->setAttribute('aotIntegerPropertyOperand', $numeric);

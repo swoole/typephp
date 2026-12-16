@@ -29,6 +29,14 @@ final class WrapperArgumentMoveTest extends TestCase
             $code,
         );
         $this->assertStringNotContainsString('php::takeValue(this_)', $code);
+        $this->assertMatchesRegularExpression(
+            '/ZEND_METHOD\(PhpunitWrapperArgumentMoveTarget, visit\) \{\s*php::Object this_\(typephp_static_method_scope\(execute_data\)\);/',
+            $code,
+        );
+        $this->assertMatchesRegularExpression(
+            '/ZEND_METHOD\(PhpunitWrapperArgumentMoveTarget, consume\) \{\s*php::Object this_\(&execute_data->This\);/',
+            $code,
+        );
         $this->assertStringContainsString('raw_arg_text = php::getCallArgView(1);', $code);
         $this->assertStringContainsString('arg_text = php::toStringExact(raw_arg_text);', $code);
         $this->assertStringContainsString('raw_arg_count = php::getCallArgView(4);', $code);

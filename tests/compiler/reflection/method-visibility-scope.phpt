@@ -45,7 +45,6 @@ function main(): void
     var_dump($factory->invoke(null));
 
     $hidden = new ReflectionMethod(ReflectionVisibilityBox::class, 'hidden');
-    $hidden->setAccessible(true);
     var_dump($hidden->invoke(new ReflectionVisibilityBox()));
 
     var_dump(ReflectionVisibilityBox::mapProtected());

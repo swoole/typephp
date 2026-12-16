@@ -6970,7 +6970,10 @@ CODE;
         $name = $classDef->getNamespacedName();
         $cppCode = 'ZEND_METHOD(' . $name . ', ' . $methodDef->name . ') {' . PHP_EOL;
         $this->indentLevel++;
-        $cppCode .= $this->getIndent() . Type::OBJECT . ' this_(&execute_data->This);' . PHP_EOL;
+        $receiver = ($methodDef->flags & Modifiers::STATIC)
+            ? 'typephp_static_method_scope(execute_data)'
+            : '&execute_data->This';
+        $cppCode .= $this->getIndent() . Type::OBJECT . ' this_(' . $receiver . ');' . PHP_EOL;
         $this->indentLevel--;
         $fn = self::PREFIX . $this->getNativeMethodName($classDef, $methodDef);
         $cppCode .= $this->genWrapperFunctionArgs(

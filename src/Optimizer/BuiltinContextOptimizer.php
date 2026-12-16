@@ -432,6 +432,103 @@ trait BuiltinContextOptimizer
         return $this->mixedReadValue($value);
     }
 
+    private function isStablePushValue(Expr $value): bool
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return false;
+        }
+        if ($value instanceof Node\Scalar\String_ || $value instanceof Node\Scalar\Int_
+            || $this->isScalarBool($value) || $this->isNull($value)) {
+            return true;
+        }
+        if (!$value instanceof Expr\Variable || !is_string($value->name) || $this->isSuperGlobal($value->name)
+            || $this->getTypedArrayDefinition($value) !== null) {
+            return false;
+        }
+        $name = $this->parseIdentifier($value);
+        return !$this->isStdContainer($name) && ($this->isPlainMixedLocal($value, $name)
+            || $this->getDirectArrayOperandType($value, $name) !== null);
+    }
+
+    /** Pass a writable local directly. A reference proxy would force COW on every mutation. */
+    protected function genLocalArrayBuiltin(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        [$min, $max] = match ($name) {
+            'array_push' => [1, PHP_INT_MAX],
+            'array_unshift' => [2, PHP_INT_MAX],
+            'array_splice' => [2, 4],
+            default => [1, 1],
+        };
+        $input = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, $min, $max)
+            || !$input instanceof Expr\Variable || !is_string($input->name) || $this->isSuperGlobal($input->name)
+            || $this->getTypedArrayDefinition($input) !== null
+            || $this->context->getMaterializedExpression($input) !== null) {
+            return false;
+        }
+        $local = $this->parseIdentifier($input);
+        $typed = $this->getDirectArrayOperandType($input, $local) === Type::ARRAY && !$this->isStdContainer($local);
+        if (!$typed && !$this->isPlainMixedLocal($input, $local)) {
+            return false;
+        }
+        if ($name === 'shuffle') {
+            if (!$typed) {
+                return false;
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'php::fn::shuffle(' . $local . ')';
+        }
+        if ($name === 'array_splice' || $name === 'array_unshift') {
+            $splice = $name === 'array_splice';
+            if (!$typed || !$this->usesNativeScalarStorage(Type::INT)) {
+                return false;
+            }
+            // Reuse ordinary argument evaluation and its snapshots, including
+            // replacement arrays that alias the target. Zend can use the same
+            // argument list if the actual table needs reindexing or coercion.
+            $args = $this->parseCallArgs($expr->args, $name);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $splice ? Type::ARRAY : Type::INT);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, $splice);
+            return 'php::fn::' . $name . '(' . $this->getFuncPtr($name) . ', ' . $args . ')';
+        }
+        if ($name === 'array_push') {
+            if (!$this->usesNativeScalarStorage(Type::INT)) {
+                return false;
+            }
+            $values = array_slice($expr->args, 1);
+            $ordered = false;
+            foreach ($values as $arg) {
+                if ($this->isReferenceWrapperCall($arg->value)) {
+                    return false;
+                }
+                $ordered = $ordered || !$this->isStablePushValue($arg->value);
+            }
+            // A fixed array slot survives argument evaluation. Capture any
+            // effectful values left to right before PHPX separates the table.
+            if ($ordered) {
+                if (!$typed) {
+                    return false;
+                }
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_array_push_values(' . $local . ', ' . $this->parseCallArgs($values) . ')';
+            }
+            $args = $typed ? [$local] : [$this->builtinResolver($name), $local];
+            foreach ($values as $arg) {
+                $args[] = $this->parseExpr($arg->value);
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return ($typed ? 'php::fn::array_push' : 'typephp_array_push') . '(' . implode(', ', $args) . ')';
+        }
+        $op = match ($name) {
+            'array_pop' => 'Pop',
+            'array_shift' => 'Shift',
+            default => ucfirst($name),
+        };
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_array_op<TypePhpArrayOp::' . $op . '>(' . $this->builtinResolver($name) . ', ' . $local . ')';
+    }
+
     protected function genArrayRange(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $slice = $name === 'array_slice';

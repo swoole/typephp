@@ -761,6 +761,17 @@ trait UniversalMethodCall
             }
         }
 
+        if ($def['handler'] === 'php_fn_ref' && $isVar && $expr->var instanceof Expr\Variable && $args === $expr->args
+            && in_array($def['fn'], ['array_push', 'array_pop', 'array_shift', 'array_unshift', 'array_splice'], true)) {
+            $call = new Expr\FuncCall(new Node\Name\FullyQualified($def['fn']), [new Node\Arg($expr->var), ...$args]);
+            $code = $this->genLocalArrayBuiltin($def['fn'], $call, []);
+            if ($code !== false) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, $call->getAttribute(self::ATTR_LOWERED_TYPE));
+                $expr->setAttribute(self::ATTR_OWNED_RESULT, $call->getAttribute(self::ATTR_OWNED_RESULT));
+                return $code;
+            }
+        }
+
         $call = match ($def['handler']) {
             'calc_op'              => $this->genUniversalCalcOp($receiver, $def['op'], $args),
             'calc_inc'             => '(' . $receiver . ' + 1)',

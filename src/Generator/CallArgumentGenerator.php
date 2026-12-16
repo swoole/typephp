@@ -742,7 +742,12 @@ trait CallArgumentGenerator
                 if ($this->isVarExpr($arg->value)) {
                     $name = $this->parseIdentifier($arg->value);
                     if ($byRef) {
-                        $this->addPositionalCallArg($this->parseArgRefVar($arg, $name), $arrayArgsVar, $list_args, $forceArrayArgs);
+                        if (!$forceArrayArgs && $className === '' && !$preserveExistingReferences
+                            && $this->canPassBuiltinArrayRef($arg, $name, $funcName, $i, $args)) {
+                            $list_args[] = 'php::BuiltinArrayRef(' . $name . ').arg()';
+                        } else {
+                            $this->addPositionalCallArg($this->parseArgRefVar($arg, $name), $arrayArgsVar, $list_args, $forceArrayArgs);
+                        }
                         continue;
                     }
                     if (!$this->hasVar($name)) {
@@ -839,6 +844,35 @@ trait CallArgumentGenerator
             );
             return $result;
         });
+    }
+
+    /** Only a fixed VarList keeps the temporary reference alive through the call. */
+    private function canPassBuiltinArrayRef(Node\Arg $arg, string $name, string $function, int $index, array $args): bool
+    {
+        if ($this->getDirectArrayOperandType($arg->value, $name) !== Type::ARRAY
+            || $this->isStdContainer($name) || $this->getTypedArrayDefinition($arg->value) !== null
+            || $this->context->getMaterializedExpression($arg->value) !== null
+            || !$this->isInternalFunction($function) || $this->hasFunction($function)
+            || (Reflection::getFunction($function)?->getExtensionName() !== 'standard' && $function !== 'socket_select')) {
+            return false;
+        }
+        foreach ($args as $argument) {
+            if (!$argument instanceof Node\Arg || $argument->unpack || $argument->name !== null) {
+                return false;
+            }
+        }
+        // array_multisort interleaves array references and sort flags in
+        // untyped parameters. Here the actual argument is a fixed array.
+        if ($function === 'array_multisort') {
+            return true;
+        }
+        $type = Reflection::getFunctionParameter($function, $index)?->getType();
+        foreach ($type instanceof \ReflectionUnionType ? $type->getTypes() : [$type] as $member) {
+            if ($member instanceof \ReflectionNamedType && $member->getName() === 'array') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function isExistingReferenceCallArg(Node\Arg $arg): bool

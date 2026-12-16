@@ -354,6 +354,11 @@ trait FuncCallOptimizer
             'is_callable'        => ['handler' => 'genIsCallable'],
         ];
 
+        foreach (['array_push', 'array_pop', 'array_shift', 'array_unshift', 'array_splice', 'shuffle',
+            'reset', 'end', 'next', 'prev', 'current', 'key'] as $name) {
+            $extra[$name] = ['handler' => 'genLocalArrayBuiltin'];
+        }
+
         // PHPX implements these directly with <cctype>. They remain
         // available even when the target libphp has no ext/ctype.
         foreach (self::CTYPE_FUNCTIONS as $name) {

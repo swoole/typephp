@@ -1,9 +1,10 @@
 # Std 容器参数类型注解
 
-`StdArray`、`StdVector`、`StdMap`、`StdOrderedMap` 是 TypePHP 内置的 Box 容器类型注解。
+`StdArray`、`StdVector`、`StdMap`、`StdOrderedMap` 是 TypePHP 内置的 Std 容器类型注解。
 它们描述容器种类和元素类型，并自动完成以前需要手写的 `toStd*()` 类型恢复。
 
-本文记录现有 Box 容器参数实现。包含 `StdList` / `StdDict` 的统一规则见
+本文只讨论使用 Box 的普通 Std 容器参数。[Native Container](GLOSSARY.md) 直接使用 C++ 引用传参。
+包含 `StdList` / `StdDict` 的统一规则见
 [类型注解统一设计](TYPE_ANNOTATIONS.md)；拟议函数签名见 [StdFunc / StdArgInfo](STD_FUNC_DESIGN.md)。
 
 ```php

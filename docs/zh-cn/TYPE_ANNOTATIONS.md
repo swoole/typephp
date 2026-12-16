@@ -15,12 +15,14 @@
 
 ## 类型模型与存储
 
+下表前四种 Std 容器的普通局部变量通常使用 PHPX Box。[Native Container（原生容器）](GLOSSARY.md) 直接保存 Native Object 指针，按 C++ 引用传参。Native Class 的静态 Std 容器属性也直接使用 C++ 存储，是否属于 Native Container 取决于元素类型。
+
 | 类型注解 | 创建值 | 存储与传递 | 核心契约 |
 |---|---|---|---|
-| `StdArray(T, sizeOrDimensions)` | `std::array(T, N)` 或现有嵌套工厂 | PHPX Box，具体 C++ 定长模板实例 | 叶子类型、完整维度、禁止空洞 |
-| `StdVector(T)` | `std::vector(T[, size])` | PHPX Box，具体 C++ 模板实例 | 连续整数索引、元素类型 |
-| `StdMap(K, V)` | `std::map(K, V)` | PHPX Box，C++ 哈希映射 | 键和值类型 |
-| `StdOrderedMap(K, V)` | `std::orderedMap(K, V)` | PHPX Box，C++ 有序映射 | 键和值类型 |
+| `StdArray(T, sizeOrDimensions)` | `std::array(T, N)` 或现有嵌套工厂 | 具体 C++ 定长模板实例 | 叶子类型、完整维度、禁止空洞 |
+| `StdVector(T)` | `std::vector(T[, size])` | 具体 C++ 模板实例 | 连续整数索引、元素类型 |
+| `StdMap(K, V)` | `std::map(K, V)` | C++ 哈希映射 | 键和值类型 |
+| `StdOrderedMap(K, V)` | `std::orderedMap(K, V)` | C++ 有序映射 | 键和值类型 |
 | `StdList(T)` | `std::list(T)` | 普通 PHP array，保留 COW | 整数键、值类型、允许追加 |
 | `StdDict(K, V)` | `std::dict(K, V)` | 普通 PHP array，保留 COW | 键和值类型、必须显式提供键 |
 | `StdFunc(R, args)` | 已有函数或闭包值 | 拟议的带签名 callable | 参数、返回值、引用与缺省调用规则 |

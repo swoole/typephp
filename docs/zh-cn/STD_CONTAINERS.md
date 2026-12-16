@@ -2,9 +2,9 @@
 
 本文侧重 C++ 容器。`StdArray` / `StdVector` / `StdMap` / `StdOrderedMap` / `StdList` / `StdDict` 统一称为“类型注解”，完整设计与不同存储边界见 [类型注解统一设计](TYPE_ANNOTATIONS.md)。普通 PHP 数组模型的 list/dict 见 [强类型 PHP 数组](TYPED_ARRAYS.md)。
 
-> Std Container 默认使用 PHPX Box。含 [Native 对象](NATIVE_CLASS_OBJECT.md) 的容器使用 C++ 存储，支持强类型引用参数及 Native Class 静态属性。它与普通 Zend Object、Native
-> Class Object 的存储和传递边界见
-> [OBJECT_STORAGE_AND_PASSING_MODELS.md](OBJECT_STORAGE_AND_PASSING_MODELS.md)。
+> [术语表](GLOSSARY.md)中的 Native Container（原生容器）专指保存 [Native Object](NATIVE_CLASS_OBJECT.md) 的 Std 容器。
+> 它直接使用 C++ 存储，支持强类型引用参数和 Native Class 静态属性。普通 Std 容器局部变量通常使用 PHPX Box。
+> 详见[对象存储与传递模型](OBJECT_STORAGE_AND_PASSING_MODELS.md)。
 
 Swoole AOT 编译器为 PHP 提供了一组 `std` 强类型容器，用于在 AOT 编译场景下替代部分性能敏感路径中的 PHP Array。它们保留接近 PHP 的访问语法，同时让编译器获得明确的元素类型、键类型和容器结构，从而生成更直接、更低开销的 C++ 代码。
 

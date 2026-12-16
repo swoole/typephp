@@ -787,6 +787,7 @@ GitHub Actions 会在 PHP 8.4 和 8.5 上分别运行 PHPUnit 与自举 PHPT。�
 
 ## 文档
 
+- [TypePHP 术语表](docs/zh-cn/GLOSSARY.md) —— 类、对象、容器与运行时
 - [快速入门](docs/zh-cn/QUICKSTART.md) —— 最小编译流程
 - [内嵌 PHP 依赖](docs/zh-cn/EMBEDDED_FILES.md) —— 将 Composer vendor 和运行时资源打包进可执行文件
 - [变更记录](CHANGELOG.md) —— 破坏性变更与 1.0 前升级说明

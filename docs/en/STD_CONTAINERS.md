@@ -2,10 +2,9 @@
 
 This document focuses on C++ containers. StdArray / StdVector / StdMap / StdOrderedMap / StdList / StdDict are collectively type annotations. See [Unified Type Annotation Design](TYPE_ANNOTATIONS.md) for their contracts and storage boundaries, and [Typed PHP Arrays](TYPED_ARRAYS.md) for PHP-array list/dict storage.
 
-> Std Containers use PHPX Box by default. Containers with [Native objects](NATIVE_CLASS_OBJECT.md) use direct C++ storage and support typed reference parameters and Native Class static properties. For their storage
-> and passing boundary relative to ordinary Zend Objects and Native
-> Class Objects, see
-> [OBJECT_STORAGE_AND_PASSING_MODELS.md](OBJECT_STORAGE_AND_PASSING_MODELS.md).
+> The [glossary](GLOSSARY.md) reserves Native Container for Std Containers of [Native Objects](NATIVE_CLASS_OBJECT.md).
+> They use direct C++ storage and support typed reference parameters and Native Class static properties.
+> Ordinary local Std Containers typically use PHPX Box. See [object storage and passing](OBJECT_STORAGE_AND_PASSING_MODELS.md).
 
 The Swoole AOT compiler provides PHP with a set of `std` strongly-typed containers for replacing PHP Arrays in some performance-sensitive paths under AOT compile scenarios. They keep access syntax close to PHP while letting the compiler obtain a definite element type, key type, and container structure, thereby generating more direct, lower-overhead C++ code.
 

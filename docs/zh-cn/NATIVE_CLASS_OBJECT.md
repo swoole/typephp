@@ -1,5 +1,7 @@
 # Native Class Object 设计与实现
 
+本文沿用的 Native Class Object 指 Native Class 的实例，统一称为 Native Object。参见[术语表](GLOSSARY.md)。
+
 > 状态：核心方案已实现，正在进行最终整体验证。固定布局、Native Call、精确 tracing GC、
 > 构造/克隆/析构、Trait、Getter/Setter、Property Hook、抽象类、单继承、有限虚分派、
 > Interface 编译期契约及项目级 global slot 预发现均已落地。逐项实现证据见

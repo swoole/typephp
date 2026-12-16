@@ -8,7 +8,7 @@
 TypePHP 当前存在三套对象存储与传递机制：
 
 1. 普通 PHP/Zend Object；
-2. PHPX Box，包括 Std Container 和高精度类型；
+2. PHPX Box，包括装箱的 Std 容器和高精度类型；
 3. `#[Native]` Native Class Object。
 
 三者并非同一设计的历史残留，而是分别解决三类互相冲突的问题：
@@ -23,9 +23,11 @@ TypePHP 当前存在三套对象存储与传递机制：
 
 ## 2. 总览
 
+按[术语表](GLOSSARY.md)的定义，Native Container 是保存 Native Object 指针的 Std 容器。Native GC 通过容器根追踪这些对象。Zend Array（包括 `StdList` 和 `StdDict`）无法保存 Native Object。
+
 | 维度 | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
-| 典型值 | 普通 PHP class 实例 | Std Container、BigInt、BigFloat、Decimal | `#[Native] class` 实例 |
+| 典型值 | 普通 PHP class 实例 | 装箱的 Std 容器、BigInt、BigFloat、Decimal | `#[Native] class` 实例 |
 | 主要表示 | `zend_object` / zval | `zend_resource` + `php::Box *` | Native Heap 中的 C++ struct + 裸指针 |
 | 类型身份 | `zend_class_entry *` | Box C++ 动态类型、`type_info`/类型 ID | 编译期 Native class，descriptor 保存动态类型 |
 | 生命周期 | Zend 引用计数 + Zend 循环 GC | Zend resource 引用计数调用 Box destructor | Wren 风格精确、非移动 mark-sweep GC |
@@ -88,9 +90,9 @@ Zend resource 的析构回调最终调用 `Box::destroy()`。Box 因而可以经
 - `StdContainerBox<map-like type>`；
 - BigInt、BigFloat、Decimal 等高精度值。
 
-### 4.2 Std Container 的热路径
+### 4.2 使用 Box 的 Std 容器
 
-Std Container 局部变量具有两层表示：
+使用 Box 的 Std 容器局部变量具有两层表示。
 
 ```cpp
 php::Var values = php::Var(new php::StdContainerBox<Container>(type_id));
@@ -100,22 +102,11 @@ auto &values_ref = values.toBox<php::StdContainerBox<Container>>()->container;
 `php::Var` 负责生命周期和必要的边界传递，具体容器引用用于后续元素访问，避免每次操作都
 重复提取 Box。容器的 key/value/长度等泛型信息由编译器和具体 C++ 模板类型共同保存。
 
-Std Container 跨 TypePHP 函数传递时，PHP 函数签名无法表达以下 C++ 类型信息：
+具名函数和方法可以用 `#[StdVector(Type::Int)] $values` 等注解声明普通 Std 容器参数。
+调用时由 `php::Var` 持有 Box，入口代码校验类型并恢复具体的 C++ 容器引用。详见[Std 容器参数类型注解](STD_CONTAINER_PARAMETER_ATTRIBUTES.md)。
 
-```text
-std::vector<int>
-std::vector<string>
-std::map<string, App\User>
-```
-
-PHP 参数最多只能声明一个非泛型类名或伪类型，不能同时携带容器种类、key 类型、value
-类型、数组维度和长度。当前使用 `UnsafePtr`/`std::unsafe_cast()` 加编译器类型 ID 校验，
-而不是把所有组合生成为 PHP class。
-
-具名函数和方法参数可以通过 `#[StdVector(Type::Int)] $values` 等内置注解声明容器类型，
-由编译器自动生成类型校验及容器引用恢复。调用边界仍然使用 Box/`php::Var`，不引入独立
-泛型 ABI；返回值、属性和其他传播点也没有因此获得完整泛型系统。
-具体规则见 [Std 容器参数类型注解](STD_CONTAINER_PARAMETER_ATTRIBUTES.md)。
+Native Container 直接通过 C++ 引用传递。编译器要求容器种类、键值类型和定长数组维度等信息完全匹配。
+参数只写[类型注解](TYPE_ANNOTATIONS.md)，省略 PHP 的 `&` 和 `box`。
 
 ### 4.3 Box 的边界
 
@@ -170,7 +161,7 @@ Native Object 使用 PHPX 中独立的 Wren 风格精确、非移动、stop-the-
 
 - Native 局部变量、参数、返回临时值和 global/static slot 进入精确 root frame；
 - Native 对象 descriptor 负责 trace Native pointer 字段；
-- Std Container 保存 Native pointer 时注册专用 container root frame；
+- Native Container 的所有者注册容器根，跟踪容器中的 Native Object。
 - 循环引用由 tracing GC 回收，不依赖引用计数降为零；
 - 16-byte GC header 保存收集器所需的最小状态；
 - `__destruct()` 由 Native finalization 执行，而不是由 Zend object destructor 执行。
@@ -242,7 +233,7 @@ Native pointer 要求完整静态类型。普通 PHP 对象需要 Reflection、�
 
 允许的转换必须具有明确语义：
 
-- Std Container 转 PHP array：复制容器数据；
+- 可转换的普通 Std 容器会将数据复制到 PHP 数组。Native Container 中的对象无法直接复制到 Zend Array。
 - Native Object 的 `toArray()` 等实体方法：由用户定义并显式复制数据；
 - 高精度类型的显式标量转换：产生新的 PHP 标量值；
 - 普通 Zend Object 不会自动变成 Native Object。

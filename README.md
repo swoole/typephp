@@ -868,6 +868,7 @@ rules and a PHPT whenever runtime output or diagnostics are observable.
 
 ## Documentation
 
+- [TypePHP glossary](docs/en/GLOSSARY.md) — classes, objects, containers and runtime terminology
 - [Quick Start](docs/en/QUICKSTART.md) — minimal compilation flow
 - [Embedded PHP dependencies](docs/en/EMBEDDED_FILES.md) — package Composer vendor and runtime resources in an executable
 - [Change log](CHANGELOG.md) — breaking changes and pre-1.0 upgrade notes

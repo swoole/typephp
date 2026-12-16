@@ -15,12 +15,14 @@ See [StdFunc and StdArgInfo](STD_FUNC_DESIGN.md), [typed PHP arrays](TYPED_ARRAY
 
 ## Type and storage models
 
+Ordinary local variables for the first four Std Containers typically use PHPX Box. [Native Containers](GLOSSARY.md) store Native Object pointers directly and pass by C++ reference. Static Std Container properties on Native Classes also use direct C++ storage. Their element type determines whether they qualify as Native Containers.
+
 | Type annotation | Value factory | Storage and passing | Contract |
 |---|---|---|---|
-| `StdArray(T, sizeOrDimensions)` | `std::array(T, N)` or existing nested factories | PHPX Box containing fixed-size C++ template instances | Leaf type, full shape, no holes |
-| `StdVector(T)` | `std::vector(T[, size])` | PHPX Box containing a C++ template instance | Contiguous integer indices and element type |
-| `StdMap(K, V)` | `std::map(K, V)` | PHPX Box containing a C++ hash map | Key and value types |
-| `StdOrderedMap(K, V)` | `std::orderedMap(K, V)` | PHPX Box containing a C++ ordered map | Key and value types |
+| `StdArray(T, sizeOrDimensions)` | `std::array(T, N)` or existing nested factories | Fixed-size C++ template instances | Leaf type, full shape, no holes |
+| `StdVector(T)` | `std::vector(T[, size])` | C++ template instance | Contiguous integer indices and element type |
+| `StdMap(K, V)` | `std::map(K, V)` | C++ hash map | Key and value types |
+| `StdOrderedMap(K, V)` | `std::orderedMap(K, V)` | C++ ordered map | Key and value types |
 | `StdList(T)` | `std::list(T)` | Ordinary PHP array with COW | Integer keys, value type, append permitted |
 | `StdDict(K, V)` | `std::dict(K, V)` | Ordinary PHP array with COW | Key and value types, explicit keys required |
 | `StdFunc(R, args)` | Existing function or closure value | Proposed signature-bearing callable | Parameters, result, references, and omission rules |

@@ -8,7 +8,7 @@
 TypePHP currently has three object storage and passing mechanisms:
 
 1. Ordinary PHP/Zend Objects;
-2. PHPX Box, including Std Containers and high-precision types;
+2. PHPX Box, including boxed Std Containers and high-precision types;
 3. `#[Native]` Native Class Objects.
 
 These three are not historical residue of the same design, but separately solve three mutually conflicting problems:
@@ -23,9 +23,11 @@ the long-term coexistence of the three models and does not target a "unified obj
 
 ## 2. Overview
 
+The [glossary](GLOSSARY.md) defines a Native Container as a Std Container that holds Native Object pointers. Native GC traces these objects through a container root. A Zend Array, including a `StdList` or `StdDict`, cannot hold Native Objects.
+
 | Dimension | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
-| Typical value | Ordinary PHP class instance | Std Container, BigInt, BigFloat, Decimal | `#[Native] class` instance |
+| Typical value | Ordinary PHP class instance | Boxed Std Container, BigInt, BigFloat, Decimal | `#[Native] class` instance |
 | Primary representation | `zend_object` / zval | `zend_resource` + `php::Box *` | C++ struct in Native Heap + raw pointer |
 | Type identity | `zend_class_entry *` | Box C++ dynamic type, `type_info`/type ID | Compile-time Native class, dynamic type saved in descriptor |
 | Lifecycle | Zend reference counting + Zend cycle GC | Zend resource reference counting calling the Box destructor | Wren-style precise, non-moving mark-sweep GC |
@@ -88,9 +90,9 @@ Current main users include:
 - `StdContainerBox<map-like type>`;
 - High-precision values such as BigInt, BigFloat, and Decimal.
 
-### 4.2 The Std Container Hot Path
+### 4.2 Boxed Std Containers
 
-Std Container local variables have a two-layer representation:
+A boxed local Std Container has two layers.
 
 ```cpp
 php::Var values = php::Var(new php::StdContainerBox<Container>(type_id));
@@ -99,20 +101,11 @@ auto &values_ref = values.toBox<php::StdContainerBox<Container>>()->container;
 
 `php::Var` is responsible for the lifecycle and necessary boundary passing; the concrete container reference is used for subsequent element access, avoiding re-extracting the Box on every operation. The container's key/value/length and other generic information are jointly saved by the compiler and the concrete C++ template type.
 
-When a Std Container is passed across TypePHP functions, the PHP function signature cannot express the following C++ type information:
+Named functions and methods can declare an ordinary Std Container parameter with an annotation such as `#[StdVector(Type::Int)] $values`.
+A `php::Var` holds the Box across the call. The callee checks its type and recovers a reference to the concrete C++ container.
 
-```text
-std::vector<int>
-std::vector<string>
-std::map<string, App\User>
-```
-
-A PHP parameter can at most declare a non-generic class name or pseudo-type; it cannot simultaneously carry the container kind, key type, value
-type, array dimensions, and length. The current approach uses `UnsafePtr`/`std::unsafe_cast()` with compiler type ID checking,
-rather than generating every combination as a PHP class.
-
-In theory, parameter and return value annotations could be added to describe generics, but this would require maintaining extra metadata at every declaration, call, return, property, and propagation point,
-and PHP Reflection still cannot fully express it. This standalone generic ABI is not being introduced for now.
+Native Containers pass directly by C++ reference. The compiler requires an exact match for the container kind, key and value types, and fixed array dimensions where applicable.
+Use the [type annotation](TYPE_ANNOTATIONS.md) alone, omitting PHP's `&` and `box`.
 
 ### 4.3 Box Boundaries
 
@@ -167,7 +160,7 @@ Native Objects use an independent Wren-style precise, non-moving, stop-the-world
 
 - Native local variables, parameters, return temporaries, and global/static slots enter a precise root frame;
 - The Native object descriptor is responsible for tracing Native pointer fields;
-- When a Std Container saves a Native pointer, a dedicated container root frame is registered;
+- The owner of a Native Container registers a root to trace its Native Objects.
 - Cyclic references are collected by the tracing GC, without relying on reference counts dropping to zero;
 - The 16-byte GC header saves the minimal state required by the collector;
 - `__destruct()` is executed by Native finalization, not by the Zend object destructor.
@@ -239,7 +232,7 @@ changes, and would also make compiler boundaries no longer reliable.
 
 Allowed conversions must have clear semantics:
 
-- Std Container to PHP array: copies container data;
+- Converting a supported ordinary Std Container to a PHP array copies the data. Native Objects in a Native Container cannot be copied directly into a Zend Array.
 - Entity methods of Native Object such as `toArray()`: defined by the user and explicitly copy data;
 - Explicit scalar conversion of high-precision types: produces new PHP scalar values;
 - Ordinary Zend Object does not automatically become a Native Object.

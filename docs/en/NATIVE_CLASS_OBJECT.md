@@ -1,5 +1,7 @@
 # Native Class Object Design and Implementation
 
+This document uses Native Class Object for an instance of a Native Class. The [glossary](GLOSSARY.md) calls this a Native Object.
+
 > Status: the core design is implemented and is undergoing final end-to-end validation. Fixed layout, Native Call, precise tracing GC,
 > construction/cloning/destruction, Trait, Getter/Setter, Property Hook, abstract classes, single inheritance, limited virtual dispatch,
 > compile-time Interface contracts, and project-level global slot pre-discovery have all landed. Item-by-item implementation evidence is in

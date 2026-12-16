@@ -53,19 +53,17 @@ final class SliceConsumerOptimizationTest extends BaseTest
         self::assertNull(BinaryFormat::unpackReadExtent(BinaryFormat::unpack('C*')));
     }
 
-    public function testOnlyProvenSuffixesUseTheUnserializeHelper(): void
+    public function testUnserializeKeepsItsZendCallFrame(): void
     {
         $code = $this->generate();
-        foreach (['sliceUnserialize', 'sliceUnserializeNull', 'sliceUnserializeNamed', 'sliceimported__packet'] as $name) {
-            $body = $this->body($code, $name);
-            self::assertStringContainsString('php::fn::unserialize_substr(', $body);
-            self::assertStringNotContainsString('php::fn::substr(', $body);
-            self::assertStringContainsString('php::binary::snapshot(', $body);
-        }
-        foreach (['sliceUnserializeBounded', 'sliceUnserializeNegative', 'sliceUnserializeMixed',
+        foreach (['directUnserialize', 'sliceUnserialize', 'sliceUnserializeNull', 'sliceUnserializeNamed',
+            'sliceimported__packet', 'sliceUnserializeBounded', 'sliceUnserializeNegative', 'sliceUnserializeMixed',
             'sliceUnserializeNullable', 'sliceshadow__packet'] as $name) {
-            self::assertStringNotContainsString('php::fn::unserialize_substr(', $this->body($code, $name));
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('php::call(get_persistent_func(', $body, $name);
+            self::assertStringNotContainsString('php::fn::unserialize', $body, $name);
         }
+        self::assertStringContainsString('php::fn::substr(', $this->body($code, 'sliceUnserialize'));
         self::assertStringNotContainsString('json_decode_substr', $code);
     }
 }

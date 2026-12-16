@@ -100,6 +100,13 @@ function main(): void
 {
     require dirname(__DIR__, 3) . '/vendor/autoload.php';
     verifyCompiledCompletionCallbacks();
+    // Exercise both the array mutation AST and the ordinary method result
+    // in the bootstrapped compiler's universal method dispatcher.
+    $items = [1];
+    $items->push(2);
+    if ($items->count() !== 2) {
+        throw new RuntimeException('Unexpected universal method result');
+    }
     $context = new BootstrapPropertyAccessContext();
     $returnType = (string) (new ReflectionMethod(BootstrapPropertyAccessContext::class, 'copy'))->getReturnType();
     if ($context->copy() !== $context || $returnType !== BootstrapPropertyAccessContext::class) {

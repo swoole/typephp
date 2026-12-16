@@ -87,7 +87,8 @@ trait FuncCallOptimizer
             'md5', 'sha1', 'hash', 'print_r',
             'base64_encode', 'base64_decode',
             'urlencode', 'urldecode', 'rawurlencode', 'rawurldecode',
-            'json_encode', 'json_decode', 'serialize', 'unserialize',
+            // unserialize needs its Zend frame for warnings and user callbacks.
+            'json_encode', 'json_decode', 'serialize',
             'is_a', 'is_subclass_of',
             'uniqid',
             'dirname', 'basename',
@@ -110,7 +111,6 @@ trait FuncCallOptimizer
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
             'dirname' => ['handler' => 'genDirnameContext'],
-            'unserialize' => ['handler' => 'genUnserializeContext'],
             'implode' => ['handler' => 'genKeyJoinContext'],
             'trim' => ['handler' => 'genSubstringConsumer'],
             'ltrim' => ['handler' => 'genSubstringConsumer'],

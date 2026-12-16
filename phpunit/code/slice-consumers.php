@@ -9,6 +9,7 @@ namespace {
     function sliceUnpackDynamic(string $s, string $f): array|false { return unpack($f, substr($s, 0, 4)); }
     function sliceUnpackEffect(string $s, int $p): array|false { return unpack('Cvalue', substr($s, $p++, 1)); }
     function sliceUnpackOuterOffset(string $s): array|false { return unpack('Cvalue', substr($s, 2), 1); }
+    function directUnserialize(string $s): mixed { return unserialize($s); }
     function sliceUnserialize(string $s, array $options): mixed { return unserialize(substr($s, 2), $options); }
     function sliceUnserializeNull(string $s): mixed { return unserialize(substr($s, 2, null)); }
     function sliceUnserializeBounded(string $s): mixed { return unserialize(substr($s, 2, 99)); }

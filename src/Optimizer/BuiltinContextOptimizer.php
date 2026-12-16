@@ -1253,35 +1253,6 @@ trait BuiltinContextOptimizer
                 && !$this->hasScopeGlobalVar($offset->name) && !$this->hasStaticVar($offset->name));
     }
 
-    protected function genUnserializeContext(string $name, Expr\FuncCall $expr, array $config): string|false
-    {
-        $slice = $expr->args[0]->value ?? null;
-        $consumer = clone $expr;
-        $consumer->args[0] = new Node\Arg(new Node\Scalar\String_(''));
-        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
-            || !$this->isContextBuiltinCall($expr, 'unserialize', 1, 2)
-            || !$slice instanceof Expr || !$this->isContextBuiltinCall($slice, 'substr', 2, 3)
-            // The parser's scanner needs the original terminating NUL. Only
-            // an omitted or literal-null length statically proves a suffix.
-            || (isset($slice->args[2]) && !$this->isNull($slice->args[2]->value))
-            || !$this->hasOptimizerSafeReflectedArguments('substr', $slice, [])
-            || !$this->hasOptimizerSafeReflectedArguments($name, $consumer, $config)) {
-            return $this->dispatchFuncCall($name, $expr, $config);
-        }
-
-        // Capture substr's operands before evaluating the consumer's options;
-        // an option expression may replace the original input.
-        $arguments = [
-            $this->binaryArgument($slice->args[0], Type::STR, true),
-            $this->binaryArgument($slice->args[1], Type::INT),
-        ];
-        if (isset($expr->args[1])) {
-            $arguments[] = $this->binaryArgument($expr->args[1], Type::ARRAY);
-        }
-        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
-        return 'php::fn::unserialize_substr(' . implode(', ', $arguments) . ')';
-    }
-
     protected function genExplodeCountContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $split = $expr->args[0]->value ?? null;

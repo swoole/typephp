@@ -22,6 +22,13 @@ function main(): void {
     set_error_handler(function(int $level, string $message, string $file, int $line) use (&$warnings): bool {
         $warnings[] = [$level,$message]; return true;
     });
+    // The native decoder attributes diagnostics to the active Zend frame.
+    unserialize('bad');
+    boundedDecode('xxbad');
+    tailDecode('xxbad', 2, []);
+    foreach ($warnings as $warning) {
+        echo $warning[1], "\n";
+    }
     foreach (['','i:42;','b:0;','a:1:{s:1:"x";i:7;}','s:3:"abc";','xxi:42;','bad',"xxi:4;\0more"] as $s) {
         foreach ([-PHP_INT_MAX-1,-99,-2,0,2,99,PHP_INT_MAX] as $p) {
             foreach ([[],['allowed_classes'=>false],['max_depth'=>1]] as $options) {
@@ -53,6 +60,9 @@ function main(): void {
 }
 ?>
 --EXPECT--
+unserialize(): Error at offset 0 of 3 bytes
+unserialize(): Error at offset 0 of 1 bytes
+unserialize(): Error at offset 0 of 3 bytes
 mismatches:0
 42
 wakeup

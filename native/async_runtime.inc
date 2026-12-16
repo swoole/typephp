@@ -85,6 +85,10 @@ final class Driver
     // inside it, so even the first blocking operation can suspend normally.
     public static function runMain(callable $main, array $args): void
     {
+        $version = phpversion('swoole');
+        if ($version === false || version_compare($version, '6.3.0', '<')) {
+            throw new \RuntimeException('TypePHP async requires Swoole 6.3.0 or later');
+        }
         if (!Runtime::enableCoroutine()) {
             throw new \RuntimeException('Cannot enable Swoole coroutine hooks');
         }

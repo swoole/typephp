@@ -1,14 +1,19 @@
 --TEST--
-std::router dispatches FastRoute paths with the original Swoole request and response
+std::router shares Std HTTP objects across middleware and routes
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
-function request(int $port, string $path): string
+use Std\Http\Request;
+use Std\Http\Response;
+
+function request(int $port, string $path, string $body = ''): string
 {
     $socket = std::socket(AF_INET, SOCK_STREAM);
     $socket->connect('127.0.0.1', $port, 2.0);
-    $socket->send("GET $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", 2.0);
+    $method = $body === '' ? 'GET' : 'POST';
+    $length = strlen($body);
+    $socket->send("$method $path HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: $length\r\n\r\n$body", 2.0);
     $raw = '';
     while (true) {
         $chunk = $socket->recv(4096, 2.0);
@@ -25,17 +30,26 @@ function main(): void
 {
     $app = std::router('127.0.0.1:0');
     $app->group('/api', function ($api) {
-        $api->use(function ($req, $resp, $next) {
-            $req->server['seen'] = 'yes';
+        $api->use(function (Request $req, Response $resp, $next) {
+            $resp->status(201);
             $next();
         });
-        $api->get('/user/{id:\d+}', function ($req, $resp) {
-            var_dump($req instanceof Swoole\Http\Request, $resp instanceof Swoole\Http\Response);
-            $resp->end($req->server['route_params']['id'] . '/' . $req->get['id'] . '/' . $req->server['seen']);
+        $api->get('/user/{id:\d+}', function (Request $req, Response $resp) {
+            usleep(1000);
+            var_dump($req->raw() instanceof Swoole\Http\Request, $resp->raw() instanceof Swoole\Http\Response);
+            var_dump(isset($req->raw()->server['route_params']), $resp->isWritable());
+            $resp->end($req->param('id') . '/' . $req->query('id') . '/' . $req->header('HOST'));
         });
     });
     $app->get('/health', function ($req, $resp) {
-        $resp->end(isset($req->server['seen']) ? 'unexpected' : 'ok');
+        $resp->end($req->method() . ' ' . $req->path());
+    });
+    $app->post('/json', function (Request $req, Response $resp) {
+        try {
+            $resp->status(201)->json(['value' => $req->json()]);
+        } catch (JsonException $e) {
+            $resp->status(400)->end('invalid json');
+        }
     });
     $running = async $app->start();
     try {
@@ -43,6 +57,8 @@ function main(): void
         echo request($app->port(), '/api/user/abc'), "\n";
         echo request($app->port(), '/health'), "\n";
         echo request($app->port(), '/health/extra'), "\n";
+        echo request($app->port(), '/json', '{"id":2}'), "\n";
+        echo request($app->port(), '/json', '{'), "\n";
     } finally {
         $app->shutdown();
     }
@@ -53,8 +69,12 @@ function main(): void
 --EXPECT--
 bool(true)
 bool(true)
-200 42/query/yes
+bool(false)
+bool(true)
+201 42/query/localhost
 404 Not Found
-200 ok
+200 GET /health
 404 Not Found
+201 {"value":{"id":2}}
+400 invalid json
 bool(true)

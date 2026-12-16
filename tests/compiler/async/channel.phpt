@@ -1,7 +1,7 @@
 --TEST--
 std::chan preserves false and null, supports nonblocking operations and drains on close
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 use TypePhp\Async\TimeoutException;

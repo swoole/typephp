@@ -1,7 +1,7 @@
 --TEST--
 Async main runs inside a coroutine, receives CLI arguments and drains detached tasks
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --ARGS--
 typephp
 --FILE--

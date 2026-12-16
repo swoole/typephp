@@ -1,7 +1,7 @@
 --TEST--
 A suspended task keeps its operands and wakes multiple waiting coroutines
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 use Swoole\Coroutine;

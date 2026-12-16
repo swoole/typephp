@@ -1,7 +1,7 @@
 --TEST--
 Timed channel operations and a suspended latch preserve the next valid result
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 use TypePhp\Async\TimeoutException;

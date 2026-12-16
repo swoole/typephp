@@ -1,7 +1,7 @@
 --TEST--
 std::socket accepts a wrapped TCP client and exchanges data with the main coroutine
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 function serve(object $server): bool

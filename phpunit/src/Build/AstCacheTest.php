@@ -233,7 +233,7 @@ PHP;
         self::assertSame(
             [
                 'program.php', 'other.php', 'async_runtime.php', 'async_chan.php', 'async_latch.php',
-                'async_fast_route.php', 'async_http.php', 'async_router.php',
+                'async_fast_route.php', 'async_http_message.php', 'async_http.php', 'async_router.php',
             ],
             array_map('basename', $files),
         );

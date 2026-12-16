@@ -654,7 +654,7 @@ trait SourcePipelineTrait
         'chan' => ['async/chan.inc'],
         'latch' => ['async/latch.inc'],
         'socket' => ['async/socket.inc'],
-        'router' => ['async/fast_route.inc', 'async/http.inc', 'async/router.inc'],
+        'router' => ['async/fast_route.inc', 'async/http_message.inc', 'async/http.inc', 'async/router.inc'],
     ];
 
     /** @return list<string> */

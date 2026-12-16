@@ -1,7 +1,7 @@
 --TEST--
 std::latch counts unique keys, wakes waiting tasks and keeps results across waits
 --SKIPIF--
-<?php if (!extension_loaded('swoole')) die('skip requires Swoole'); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 function waitForBatch(object $latch): array

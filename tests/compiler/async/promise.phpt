@@ -1,7 +1,7 @@
 --TEST--
 Async captures operands in order and await replaces only the specified variables
 --SKIPIF--
-<?php if (!extension_loaded("swoole")) die("skip requires Swoole"); ?>
+<?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
 function nextNumber(int $value): int

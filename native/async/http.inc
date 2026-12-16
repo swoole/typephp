@@ -2,6 +2,8 @@
 
 namespace TypePhp\Async;
 
+use Std\Http\Request;
+use Std\Http\Response;
 use TypePhp\Async\FastRoute\BadRouteException;
 use TypePhp\Async\FastRoute\Dispatcher;
 use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased;
@@ -46,9 +48,8 @@ final class HttpHandler
                 $response->end('Method Not Allowed');
                 return;
             }
-            $request->server['route_params'] = $result[2];
             $handler = $result[1];
-            $handler($request, $response);
+            $handler(new Request($request, $result[2]), new Response($response));
         } catch (\Throwable $error) {
             error_log('HTTP request failed: ' . $error->getMessage());
             if ($response->isWritable()) {
@@ -63,10 +64,10 @@ final class HttpHandler
 final class HttpNext
 {
     private mixed $handler;
-    private object $request;
-    private object $response;
+    private Request $request;
+    private Response $response;
 
-    public function __construct(callable $handler, object $request, object $response)
+    public function __construct(callable $handler, Request $request, Response $response)
     {
         $this->handler = $handler;
         $this->request = $request;

@@ -2,6 +2,8 @@
 
 namespace TypePhp\Async;
 
+use Std\Http\Request;
+use Std\Http\Response;
 use Swoole\Coroutine\Http\Server;
 use TypePhp\Async\FastRoute\DataGenerator\GroupCountBased;
 use TypePhp\Async\FastRoute\RouteParser\Std as RouteParser;
@@ -79,7 +81,7 @@ final class Router
 
     private static function wrap(callable $middleware, callable $next): \Closure
     {
-        return static function (object $request, object $response) use ($middleware, $next): void {
+        return static function (Request $request, Response $response) use ($middleware, $next): void {
             $middleware($request, $response, new HttpNext($next, $request, $response));
         };
     }

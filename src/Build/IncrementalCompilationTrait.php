@@ -93,6 +93,7 @@ trait IncrementalCompilationTrait
 
         $this->incrementalSourceHashes = [];
         $this->incrementalSemanticHashes = [];
+        $this->incrementalEffectiveHashes = [];
         $state = $this->getIncrementalBuildState();
         $this->incrementalGeneratorFingerprint = $this->getIncrementalGeneratorFingerprint();
         // Semantic hashes must be recorded on the first build too, otherwise

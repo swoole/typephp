@@ -163,6 +163,32 @@ PHP);
         self::assertSame([], $this->metadata($consumer)['conversionSymbolsUsed']);
     }
 
+    public function testReinitializationDropsHashesOfDeletedFiles(): void
+    {
+        $compiler = $this->convertProject();
+        $deleted = $this->directory . '/independent.php';
+        $deletedKey = realpath($deleted);
+        self::assertArrayHasKey($deletedKey, $this->effectiveHashes($compiler));
+
+        unlink($deleted);
+        $remaining = glob($this->directory . '/*.php');
+        $this->invoke($compiler, 'initializeIncrementalCompilation', $compiler->getSortedFiles($remaining));
+
+        self::assertArrayNotHasKey($deletedKey, $this->effectiveHashes($compiler));
+    }
+
+    /** @return array<string, string> */
+    private function effectiveHashes(CompilerTest $compiler): array
+    {
+        $reflection = new \ReflectionClass($compiler);
+        while ($reflection && !$reflection->hasProperty('incrementalEffectiveHashes')) {
+            $reflection = $reflection->getParentClass();
+        }
+        $property = $reflection->getProperty('incrementalEffectiveHashes');
+        $property->setAccessible(true);
+        return $property->getValue($compiler);
+    }
+
     private function convertProject(): CompilerTest
     {
         global $translator;

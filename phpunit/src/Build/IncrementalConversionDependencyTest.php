@@ -88,6 +88,29 @@ PHP);
         );
     }
 
+    public function testLineShiftInvalidatesSourceUsingLineMagicConstant(): void
+    {
+        $file = $this->directory . '/independent.php';
+        file_put_contents($file, "<?php\nfunction independentAnswer(): int { return __LINE__; }\n");
+        $this->convertProject();
+
+        $contents = (string) file_get_contents($file);
+        file_put_contents($file, "<?php\n// shifted\n" . substr($contents, 5));
+        $changed = $this->convertProject();
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
+    }
+
+    public function testLineShiftInvalidatesDebugBuildsEvenWithoutLineMagicConstant(): void
+    {
+        $base = $this->directory . '/base.php';
+        $this->convertProject(true);
+
+        $contents = (string) file_get_contents($base);
+        file_put_contents($base, "<?php\n// shifted\n" . substr($contents, 5));
+        $changed = $this->convertProject(true);
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $base));
+    }
+
     public function testChangedBodyDependencyInvalidatesItsConsumersEvenWithTheSameMtime(): void
     {
         $this->convertProject();
@@ -189,10 +212,15 @@ PHP);
         return $property->getValue($compiler);
     }
 
-    private function convertProject(): CompilerTest
+    private function convertProject(bool $debug = false): CompilerTest
     {
         global $translator;
         $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+        if ($debug) {
+            $property = new \ReflectionProperty($compiler, 'debug');
+            $property->setAccessible(true);
+            $property->setValue($compiler, true);
+        }
         $compiler->setTargetName('conversion_deps');
         $compiler->setBuildMode(CompilerBase::BUILD_MODE_EXT);
         $this->invoke($compiler, 'setBuildDir', $this->directory . '/build');

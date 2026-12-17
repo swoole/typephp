@@ -9,8 +9,6 @@ trait IncrementalCompilationTrait
     private string $incrementalBuildStateFile = '';
     /** @var array<string, string> */
     private array $incrementalSourceHashes = [];
-    /** @var array<string, string> Semantic hashes, computed only for files whose raw hash changed. */
-    private array $incrementalSemanticHashes = [];
     /** @var array<string, string> Hashes used for dirty decisions (semantic when available). */
     private array $incrementalEffectiveHashes = [];
     /** @var array<string, list<string>> Dependencies found before body conversion. */
@@ -48,24 +46,46 @@ trait IncrementalCompilationTrait
 
     /**
      * Hash the tokens that can affect generated code. Comments and whitespace
-     * never reach a translation unit, so editing docs must not invalidate the
-     * file or its transitive consumers. Keep token boundaries explicit to avoid
-     * collisions between differing token sequences with the same concatenation.
+     * are ignored only when they cannot affect line numbers or a compiler
+     * directive. Sources that use __LINE__, and debug builds, preserve the
+     * newline count; @import-library comments are always kept. Keep token
+     * boundaries explicit to avoid collisions between differing token sequences
+     * with the same concatenation.
      */
     private function hashPhpSourceSemantically(string $contents): string
     {
-        $parts = [];
-        foreach (token_get_all($contents) as $token) {
-            if (is_array($token)) {
-                if ($token[0] === T_COMMENT
-                    || $token[0] === T_DOC_COMMENT
-                    || $token[0] === T_WHITESPACE) {
-                    continue;
+        $tokens = token_get_all($contents);
+        $lineSensitive = $this->debug;
+        if (!$lineSensitive) {
+            foreach ($tokens as $token) {
+                if (is_array($token) && $token[0] === T_LINE) {
+                    $lineSensitive = true;
+                    break;
                 }
-                $parts[] = $token[0] . ':' . $token[1];
+            }
+        }
+
+        $parts = [];
+        foreach ($tokens as $token) {
+            if (!is_array($token)) {
+                $parts[] = $token;
                 continue;
             }
-            $parts[] = $token;
+            [$id, $text] = $token;
+            if ($id === T_COMMENT || $id === T_DOC_COMMENT || $id === T_WHITESPACE) {
+                if ($id !== T_WHITESPACE && preg_match('/@import-library\b/', $text) === 1) {
+                    $parts[] = 'directive:' . $text;
+                    continue;
+                }
+                if ($lineSensitive) {
+                    $newlines = substr_count($text, "\n");
+                    if ($newlines > 0) {
+                        $parts[] = 'newlines:' . $newlines;
+                    }
+                }
+                continue;
+            }
+            $parts[] = $id . ':' . $text;
         }
         return hash('sha256', implode("\0", $parts));
     }
@@ -92,7 +112,6 @@ trait IncrementalCompilationTrait
         sort($phpFiles, SORT_STRING);
 
         $this->incrementalSourceHashes = [];
-        $this->incrementalSemanticHashes = [];
         $this->incrementalEffectiveHashes = [];
         $state = $this->getIncrementalBuildState();
         $this->incrementalGeneratorFingerprint = $this->getIncrementalGeneratorFingerprint();
@@ -121,7 +140,6 @@ trait IncrementalCompilationTrait
                         throw new \RuntimeException('Cannot hash PHP source: ' . $file);
                     }
                     $semanticHash = $this->hashPhpSourceSemantically($contents);
-                    $this->incrementalSemanticHashes[$file] = $semanticHash;
                     $effectiveHash = $semanticHash;
                 }
             }

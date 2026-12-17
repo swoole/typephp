@@ -557,6 +557,20 @@ PHP);
         self::assertStringContainsString('43', file_get_contents($extension));
     }
 
+    public function testStubImportLibraryAnnotationChangeInvalidatesTheStub(): void
+    {
+        $this->prepareNativeStub();
+        $this->convertProject();
+        $contents = (string) file_get_contents($this->provider);
+        $withAnnotation = preg_replace('/^<\?php\s*/', "<?php\n/** @import-library */\n", $contents, 1);
+        self::assertIsString($withAnnotation);
+        file_put_contents($this->provider, $withAnnotation);
+
+        $second = $this->convertProject();
+        self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $this->provider));
+        self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $this->consumer));
+    }
+
     public function testMissingStubHeaderIsRegeneratedAndInvalidatesConsumers(): void
     {
         $this->prepareNativeStub();

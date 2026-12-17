@@ -11,7 +11,7 @@ Use `std::vector`, `std::array`, `std::map` and `std::orderedMap` to construct n
 | `$v = std::vector<int>($data);` with a PHP array | Validate entries and insert them into a new vector |
 | `$v = std::vector<int>($box);` with a Box | Check the full type and copy the container |
 | `$v = std::vector<int>($other);` with a matching vector | Copy the C++ vector directly |
-| `$v = $box->toStdVector(Type::Int);` | Check and share the existing Box |
+| `$v = $box->toStdVector<int>();` | Check and share the existing Box |
 | Pass a container and return that parameter | The caller, parameter and result share a Box |
 | `$dst = $src;` with two existing independent containers of the same type | Copy the contents into the destination and retain its Box |
 
@@ -20,7 +20,7 @@ Element copies follow the underlying C++ container's copy rules. Zend Object ele
 ```php
 function inspect_box($box): void
 {
-    $shared = $box->toStdVector(Type::Int);
+    $shared = $box->toStdVector<int>();
     $copy = std::vector<int>($box);
     $copy[0] = 99;
     $shared[] = 30;

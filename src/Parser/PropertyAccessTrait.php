@@ -1137,6 +1137,10 @@ trait PropertyAccessTrait
         $vars = $node->vars;
         $lines = [];
         foreach ($vars as $var) {
+            if ($var instanceof Expr\Variable && is_string($var->name)
+                && isset($this->context->callbackSignatures[$this->parseVariable($var)])) {
+                $this->fatalError($var, 'Cannot unset a std::func variable');
+            }
             $this->assertImmutableMutationTarget($var);
             $this->assertNotNullsafeWriteContext($var);
             $this->assertNativePropertyHookDirectWriteTarget($var);

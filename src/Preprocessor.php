@@ -1507,7 +1507,7 @@ abstract class Preprocessor extends CompilerBase
             $argInfo->variadic = $param->variadic;
             $argInfo->property = $param->isPromoted();
             $argInfo->callbackSignature = $this->parseCallbackSignature($param);
-            $argInfo->immutable = CompileTimeAttribute::consume($param, 'Immutable') || $argInfo->callbackSignature !== null;
+            $argInfo->immutable = CompileTimeAttribute::consume($param, 'Immutable');
             if ($argInfo->callbackSignature !== null && $functionDef->generator) {
                 $this->fatalError($param, 'std::func parameters are not supported on generators');
             }
@@ -1732,6 +1732,7 @@ abstract class Preprocessor extends CompilerBase
         }
 
         $this->prepareContainerReturn($v, $functionDef);
+        $this->prepareCallbackReturn($v, $functionDef);
         $multiReturn = !$this->method && !$functionDef->containerReturn ? $this->getOptimizableMultiReturn($v, $functionDef) : null;
         if ($multiReturn !== null) {
             $functionDef->multiReturnCount = count($multiReturn->items);

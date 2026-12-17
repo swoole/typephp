@@ -385,6 +385,18 @@ trait CallArgumentGenerator
             throw new \LogicException('Invalid lowered async call');
         }
         $call = $task->expr;
+        if ($call instanceof Expr\FuncCall && $call->name instanceof Expr\Variable) {
+            // The first operand is the callable before AsyncLowering replaced it.
+            $target = $operands->items[0]->value;
+            if ($target instanceof Expr\Variable && is_string($target->name)) {
+                $signature = $this->context->callbackSignatures[$this->parseVariable($target)] ?? null;
+                foreach ($signature['params'] ?? [] as $type) {
+                    if (Type::isAnyRefType($type)) {
+                        $this->fatalError($target, 'async does not support reference arguments');
+                    }
+                }
+            }
+        }
         if ($call instanceof Expr\MethodCall) {
             // Resolve the receiver in the caller, before it becomes an untyped parameter.
             $call = clone $call;
@@ -664,12 +676,15 @@ trait CallArgumentGenerator
         bool $separateNamedArgs = true,
         bool $forceArrayArgs = false,
         bool $preserveExistingReferences = false,
+        array $callbackParams = [],
     ): string {
         $this->assertCallArgumentLimit($args);
         // Nested calls need independent bridge identities and commit points.
         // Within one call, typed aliases that share a canonical native root
         // must reuse one RefWrap so Zend observes one reference identity.
-        return $this->context->withTypedRefBridgeScope(function () use ($args, $funcName, $className, $separateNamedArgs, $forceArrayArgs, $preserveExistingReferences): string {
+        return $this->context->withTypedRefBridgeScope(function () use (
+            $args, $funcName, $className, $separateNamedArgs, $forceArrayArgs, $preserveExistingReferences, $callbackParams
+        ): string {
             $afterStmtStart = $this->context->statements->afterCount();
             $list_args = [];
             $arrayArgsVar = null;
@@ -696,6 +711,10 @@ trait CallArgumentGenerator
             foreach ($args as $i => $arg) {
                 if ($this->isPlaceholderExpr($arg)) {
                     throw new PlaceHolder();
+                }
+                if (isset($callbackParams[$i]) && Type::isAnyRefType($callbackParams[$i])) {
+                    $this->addPositionalCallArg($this->parseReferenceCallArgValue($arg), $arrayArgsVar, $list_args, $forceArrayArgs);
+                    continue;
                 }
                 if (!$arg->unpack && $arg->value instanceof Expr\ConstFetch) {
                     $arg = $this->normalizeBareFunctionCallableArgument(

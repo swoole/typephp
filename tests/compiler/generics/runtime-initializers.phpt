@@ -20,7 +20,7 @@ function first(std::vector<int> $v): int
 
 function copies($box): void
 {
-    $shared = $box->toStdVector(Type::Int);
+    $shared = $box->toStdVector<int>();
     $copy = std::vector<int>($box);
     $copy[0] = 99;
     $shared[] = 30;

@@ -11,7 +11,7 @@
 | `$v = std::vector<int>($data);`，来源为 PHP 数组 | 校验后逐项写入新向量 |
 | `$v = std::vector<int>($box);`，来源为 Box | 检查完整类型后复制构造 |
 | `$v = std::vector<int>($other);`，来源为同类型向量 | 直接复制底层 C++ 向量 |
-| `$v = $box->toStdVector(Type::Int);` | 校验后共享原 Box |
+| `$v = $box->toStdVector<int>();` | 校验后共享原 Box |
 | 传入参数，再返回该参数 | 调用者、参数和返回值共享原 Box |
 | 已有独立的同类型容器之间执行 `$dst = $src;` | 将内容复制到已有目标，目标保留自己的 Box |
 
@@ -20,7 +20,7 @@
 ```php
 function inspect_box($box): void
 {
-    $shared = $box->toStdVector(Type::Int);
+    $shared = $box->toStdVector<int>();
     $copy = std::vector<int>($box);
     $copy[0] = 99;
     $shared[] = 30;

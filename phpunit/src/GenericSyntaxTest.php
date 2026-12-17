@@ -8,7 +8,9 @@ use TypePhp\CompilerTest;
 use TypePhp\Exception\SyntaxError;
 use TypePhp\Exception\TestError;
 use TypePhp\Generator\LibraryImportStubGenerator;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Syntax\Node\GenericCall;
+use TypePhp\Syntax\Node\GenericConversion;
 use TypePhp\Syntax\Node\GenericType;
 use TypePhp\Syntax\ParserFactory;
 
@@ -27,6 +29,7 @@ $grid = \std::array<int, [3, 4]>();
 $s = (string) $n;
 $b = std::map < 3 && CONST_A > 1;
 $c = 1 << 2 >> 1;
+function change(std::func<(int &, string, bool&): int> $fn): void {}
 PHP;
             $ast = $parser->parse($source);
             $signature = $ast[0]->params[0]->type;
@@ -41,6 +44,126 @@ PHP;
             self::assertInstanceOf(Expr\Cast\String_::class, $ast[2]->expr->expr);
             self::assertInstanceOf(Expr\BinaryOp\BooleanAnd::class, $ast[3]->expr->expr);
             self::assertInstanceOf(Expr\BinaryOp\ShiftRight::class, $ast[4]->expr->expr);
+            $params = $ast[5]->params[0]->type->arguments;
+            self::assertSame([true, false, true], array_map(
+                static fn($type) => $type->getAttribute('byRef', false), $params,
+            ));
+        }
+    }
+
+    public function testComparisonsKeepTheUpstreamAst(): void
+    {
+        $source = <<<'PHP'
+<?php
+f(std::map < A, B > ($x));
+f(std::map/**/<A,B>($x));
+f(std::map
+    <A,B>($x));
+f(std::map<A,B> $x);
+f(1, std::map<A,B> $x);
+f(std::map<3,4>($x));
+f(std::map<A + B,C>($x));
+f(std::map<A,B + C>($x));
+f(std::vector<A,B>($x));
+f(std::array<A,[1 + 2]>($x));
+f(std::func<A,B>($x));
+f((std::map < A), (B > $x));
+f(User::map<A,B>($x));
+f(App\std::map<A,B>($x));
+f(std::other<A,B>($x));
+f($obj->map<A,B>($x));
+f(factory<A,B>($x));
+$a = [std::map<A, B > $x];
+$b = std::map<A == B > $x;
+$c = std::map<3 and 4 > $x;
+$d = std::map<A ? B : C > $x;
+$e = std::map <=> $n;
+$f = std::map <= $n && std::map >= $n;
+$g = std::map << 2 >> 1;
+$h = $ok ? std::func<(A) : B > ($x);
+$i = $ok ? std::func<(A) : B > $x;
+$j = $ok ? $obj->toStdFunc<(A) : B > ($x);
+$k = $obj->toStdFunc();
+$l = $obj->toStdFunc < $x;
+f($obj->toStdMap<A, B> ($x));
+f($obj->toStdDict < A, B > ($x));
+$m = $obj->toStdVector < $x && $y > 1;
+$n = $obj->toStdArray <= 3;
+function outer(#[Attr(std::map<A,B> $x)] $x, $y = [1, std::map<A,B> $x]) {
+    return f(std::map<A,B> $x);
+}
+PHP;
+        foreach (['8.4', '8.5'] as $version) {
+            $target = PhpVersion::fromString($version);
+            $expected = (new PhpParser\ParserFactory())->createForVersion($target)->parse($source);
+            foreach ([false, true] as $lower) {
+                $actual = (new ParserFactory($lower))->createForVersion($target)->parse($source);
+                self::assertEquals($expected, $actual);
+            }
+        }
+    }
+
+    public function testAdjacentBuiltinsKeepGenericPriority(): void
+    {
+        $source = <<<'PHP'
+<?php
+f(std::map<A,B>($x));
+f(\STD::orderedMap< /* key */ string, App\User > ($x));
+function read(std::map<string, Item> $items, std::array<int, [2, 3,]> $matrix,
+              std::dict<string, array> &$dict, std::func<(int &, string): bool> $test): std::list<int> {}
+class Items {
+    public static std::map<int, \Item> $byId;
+    public function get(#[Attr] std::vector<Item> $items, std::map<int, namespace\Item> $map): std::vector<Item> {}
+    public function &list($key, #[Attr([1, 2])] std::map<string, Item> $map) {}
+    public function __construct(public readonly std::vector<Item> $items) {}
+}
+$ok = std::vector<int>($x) >= $n;
+$fn = $callbacks['fn']->toStdFunc<(int &, string): bool>();
+PHP;
+        foreach (['8.4', '8.5'] as $version) {
+            $parser = (new ParserFactory())->createForVersion(PhpVersion::fromString($version));
+            $ast = $parser->parse($source);
+            foreach ([$ast[0], $ast[1]] as $stmt) {
+                self::assertCount(1, $stmt->expr->args);
+                self::assertInstanceOf(GenericCall::class, $stmt->expr->args[0]->value);
+            }
+            $members = $ast[3]->stmts;
+            foreach ([...$ast[2]->params, ...$members[1]->params, $members[0], $members[2]->params[1],
+                $members[3]->params[0]] as $declaration) {
+                self::assertInstanceOf(GenericType::class, $declaration->type);
+            }
+            self::assertInstanceOf(GenericType::class, $ast[2]->returnType);
+            self::assertInstanceOf(Expr\BinaryOp\GreaterOrEqual::class, $ast[4]->expr->expr);
+            $conversion = $ast[5]->expr->expr;
+            self::assertInstanceOf(GenericConversion::class, $conversion);
+            self::assertTrue($conversion->generic->arguments[0]->getAttribute('byRef'));
+            self::assertSame('bool', $conversion->generic->result->toString());
+        }
+    }
+
+    public function testConversionTypeArgumentsStayOutOfRuntimeCalls(): void
+    {
+        $source = <<<'PHP'
+<?php
+$boxes[0]->toStdArray<int, [2, 3]>();
+$boxes[1]->toStdVector<\App\User>();
+$boxes[2]->toStdMap<string, int>();
+$boxes[3]->toStdOrderedMap<int, string>();
+$a->toStdList<bool>();
+$a->toStdDict<string, array>();
+PHP;
+        foreach (['8.4', '8.5'] as $version) {
+            $target = PhpVersion::fromString($version);
+            $raw = (new ParserFactory())->createForVersion($target)->parse($source);
+            $lowered = (new ParserFactory(true))->createForVersion($target)->parse($source);
+            foreach (['array', 'vector', 'map', 'orderedmap', 'list', 'dict'] as $i => $kind) {
+                self::assertInstanceOf(GenericConversion::class, $raw[$i]->expr);
+                self::assertSame($kind, $raw[$i]->expr->generic->name->name);
+                $call = $lowered[$i]->expr;
+                self::assertSame([], $call->args);
+                $key = $i < 4 ? GenericLowering::BOX_CONVERSION : GenericLowering::ARRAY_CONVERSION;
+                self::assertSame($kind, $call->getAttribute($key)->args[0]->value->value);
+            }
         }
     }
 
@@ -54,6 +177,15 @@ PHP;
     public static function invalidSyntax(): iterable
     {
         foreach ([
+            '$obj->toStdFunc <(): void>()', '$obj->toStdFunc<(): int>($x)', '$obj->other<(): int>()',
+            '$obj->toStdVector <int>()', '$obj->toStdVector<int>(3)', '$obj->toStdMap<int>()',
+            '$obj->toStdArray<int>()', '$obj->toStdArray<int, $length>()', '$obj->toStdList<int, string>()',
+            '$obj->toStdDict<int, int>($x)', '$obj->toStdVector<Type::Int>()', '$obj->toStdVector<User::class>()',
+            '$obj->toStdOther<int>()', 'User::toStdList<int>()', '$obj?->toStdList<int>()',
+            '$obj->toStdVector<(int): int>()', '$obj->toStdFunc<int>()', '$obj->toStdVector<std::list<int>>()',
+            'toStdFunc<(): int>()', 'User::toStdFunc<(): int>()', '$obj?->toStdFunc<(): int>()',
+            'std::vector <int>()', 'std::array/**/<int, 4>()', 'User::map<int, string>()',
+            'std::other<int>()', 'factory<int>()', '$obj->map<int>()',
             'std::array<int>()', 'std::array<int, [0 => 2]>()', 'std::vector<"int">()',
             'std::list<int, string>()', 'std::dict<int, string, bool>()', 'std::orderedMap<int>()',
             'std::array<int, 3, 4>()', 'std::array<int, []>()', 'std::array<int, [$n, 4]>()',
@@ -65,11 +197,25 @@ PHP;
             yield $expr => ['$v = ' . $expr . ';'];
         }
         foreach (['array', 'vector', 'map', 'orderedMap', 'list', 'dict'] as $kind) {
+            $method = 'toStd' . ucfirst($kind);
+            $arguments = match ($kind) {
+                'array' => 'Type::Int, 3',
+                'vector', 'list' => 'Type::Int',
+                default => 'Type::Str, Type::Int',
+            };
+            yield "legacy $method" => ["\$v = \$x->{$method}({$arguments});"];
             yield "legacy $kind factory" => ["std::{$kind}(Type::Int);"];
             yield "implicit $kind initializer" => ["std::{$kind}([1]);"];
         }
+        yield 'spaced signature' => ['function f(std::func <(int): int> $fn) {}'];
+        yield 'spaced type' => ['function f(std::map <int, string> $values) {}'];
+        yield 'truncated member' => ['std::'];
+        yield 'truncated dimensions' => ['std::array<int, [1,'];
+        yield 'truncated signature' => ['function f(std::func<(int &,'];
         yield 'closure parameter' => ['$fn = fn(std::list<int> $x) => 1;'];
         yield 'reference return' => ['function &f(): std::list<int> {}'];
+        yield 'callback reference return' => ['function f(std::func<(int): int &> $fn) {}'];
+        yield 'container references' => ['function f(std::vector<int &> $items) {}'];
     }
 
     public function testPhpLibraryStubPreservesTypesAndClassAliases(): void
@@ -80,6 +226,8 @@ use Example\User as Item;
 class User {}
 function copyMap(std::map<int, Item> $items): std::map<int, Item> { return $items; }
 function callIt(std::func<(string): int> $fn): int { return $fn('hi'); }
+function makeLength(): std::func<(string): int> { return fn($text) => \strlen($text); }
+function mutate(std::func<(int &): void> $fn): void { $v = 1; $fn($v); }
 PHP, function (CompilerTest $compiler, string $file): void {
             $generator = new LibraryImportStubGenerator(
                 (new ReflectionProperty($compiler, 'parser'))->getValue($compiler),
@@ -87,7 +235,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
             );
             $stub = $generator->generate([$file], []);
             self::assertStringContainsString('StdReturn(', $stub);
-            self::assertStringContainsString('StdSignature(', $stub);
+            self::assertSame(3, substr_count($stub, 'StdSignature('));
+            self::assertStringContainsString("'int&'", $stub);
             self::assertSame(2, substr_count($stub, '\Example\User::class'));
             self::assertNotEmpty((new PhpParser\ParserFactory())->createForHostVersion()->parse($stub));
             $compiler->addFiles([$file]);
@@ -140,8 +289,12 @@ PHP, function (CompilerTest $compiler, string $file): void {
             yield "legacy $kind property" => ['class C { #[Std' . $kind . '] public $x; }', 'has been removed'];
         }
         yield 'legacy attribute alias' => ['use StdVector as V; function f(#[V] $x) {}', 'has been removed'];
-        yield 'unpacked box type' => ['function f($x, $args) { $v = $x->toStdVector(...$args); }', 'positional type arguments'];
-        yield 'named box type' => ['function f($x) { $v = $x->toStdMap(key: Type::Str, value: Type::Int); }', 'positional type arguments'];
+        yield 'invalid recovery key' => ['function f($x) { $v = $x->toStdMap<float, int>(); }', 'int or string'];
+        yield 'runtime type constant' => ['function f() { echo Type::Int; }', 'compile-time attributes'];
+        yield 'imported runtime type constant' => ['namespace App; use Type as T; function f() { echo T::String; }', 'compile-time attributes'];
+        yield 'invalid dict key' => ['function f($x) { $v = $x->toStdDict<bool, int>(); }', 'int or string'];
+        yield 'standalone box conversion' => ['function f($x) { $x->toStdVector<int>(); }', 'top-level'];
+        yield 'nested box conversion' => ['function f($x) { if ($x) { $v = $x->toStdVector<int>(); } }', 'top-level'];
         yield 'wrong return' => ['function f(): std::array<int,[2,3]> { return std::array<int,[3,2]>(); }', 'matching'];
         yield 'missing return' => ['function f(bool $v): std::vector<int> { if ($v) { return std::vector<int>(); } }', 'All normal paths'];
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];
@@ -149,6 +302,58 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'callback argument' => ['function f(std::func<(int): int> $cb) { $cb("x"); }', 'argument type'];
         yield 'callback count' => ['function f(std::func<(): void> $cb) { $cb(1); }', 'argument count'];
         yield 'callback mismatch' => ['function f(std::func<(int): int> $cb) {} function g() { f(fn(int $n): string => "x"); }', 'matching callback'];
+        yield 'missing reference' => ['function f(std::func<(int &): int> $cb) {} function g() { f(fn(int $n): int => $n); }', 'matching callback'];
+        yield 'unexpected reference' => ['function f(std::func<(int): int> $cb) {} function g() { f(fn(int &$n): int => $n); }', 'matching callback'];
+        yield 'forwarded reference' => ['function f(std::func<(int &): void> $cb) {} function g(std::func<(int): void> $cb) { f($cb); }', 'matching callback'];
+        yield 'named reference' => ['function f(std::func<(int): void> $cb) {} function g(int &$n): void {} function h() { f(g(...)); }', 'matching callback'];
+        yield 'literal reference' => ['function f(std::func<(int &): void> $cb) { $cb(1); }', 'writable'];
+        yield 'temporary reference' => ['function f(std::func<(int &): void> $cb, int $n) { $cb($n + 1); }', 'writable'];
+        yield 'wrong reference type' => ['function f(std::func<(int &): void> $cb, string $s) { $cb($s); }', 'argument type'];
+        yield 'object reference' => ['function f(std::func<(object &): void> $cb) {}', 'cannot take a reference'];
+        foreach (['Stream', 'Box', 'User', 'bigint', 'decimal', 'void'] as $type) {
+            yield "$type reference" => ['function f(std::func<(' . $type . ' &): void> $cb) {}', 'Unsupported std::func type'];
+        }
+        yield 'object to mixed reference' => ['function f(std::func<(mixed &): void> $cb, object $v) { $cb($v); }', 'cannot take a reference'];
+        yield 'stream to mixed reference' => ['function f(std::func<(mixed &): void> $cb) { $v = fopen(__FILE__, "r"); $cb($v); }', 'cannot take a reference'];
+        yield 'object property to mixed reference' => ['class C { public object $item; } function f(std::func<(mixed &): void> $cb, C $v) { $cb($v->item); }', 'cannot take a reference'];
+        yield 'box property to mixed reference' => ['class C { public std::vector<int> $items; } function f(std::func<(mixed &): void> $cb, C $v) { $cb($v->items); }', 'cannot take a reference'];
+        yield 'async reference callback' => ['function f(std::func<(int &): void> $cb, int $v) { async $cb($v); }', 'async does not support reference arguments'];
+        yield 'container to mixed reference' => ['function f(std::func<(mixed &): void> $cb) { $v = std::vector<int>(); $cb($v); }', 'cannot be passed by reference'];
+        yield 'typed array reference' => ['function f(std::func<(array &): void> $cb) { $v = std::list<int>(); $cb($v); }', 'Typed arrays'];
+        yield 'readonly reference' => ['class C { public readonly int $v; } function f(std::func<(int &): void> $cb, C $v) { $cb($v->v); }', 'readonly'];
+        yield 'explicit reference' => ['function f(std::func<(mixed): void> $cb, int $x) { $cb(std::ref($x)); }', 'explicit reference'];
+        yield 'named function' => ['function f(std::func<(int): int> $cb) {} function g(int $x): int {return $x;} function h() { f(g(...)); }', 'matching callback'];
+        yield 'local count' => ['function f() { $fn = function(int $a, string $b) {}; $fn = function(int $a) {}; }', 'matching callback'];
+        yield 'parameter reassignment' => ['function f(std::func<(int): int> $fn) { $fn = fn(string $s) => 42; }', 'matching callback'];
+        yield 'local reference' => ['function f() { $fn = function(int &$a) {}; $fn = function(int $b) {}; }', 'matching callback'];
+        yield 'local return' => ['function f() { $fn = fn(int $a) => $a; $fn = fn(int $x) => (string) $x; }', 'matching callback'];
+        yield 'local call' => ['function f() { $fn = fn(int $a) => $a; $fn("bad"); }', 'argument type'];
+        yield 'return signature' => ['function f(): std::func<(int): int> { return fn(string $s) => 3; }', 'matching callback'];
+        yield 'missing callback return' => ['function f(bool $ok): std::func<(): int> { if ($ok) return fn() => 1; }', 'All normal paths'];
+        yield 'implicit dynamic' => ['function f(std::func<(int): int> $cb) {} function g() { $x = fn($n) => $n; f($x); }', 'matching callback'];
+        yield 'partial return' => ['function f(std::func<(int): int> $cb) {} function g() { f(function ($n) { if ($n) return 1; }); }', 'matching callback'];
+        yield 'mixed results' => ['function f(std::func<(int): int> $cb) {} function g() { f(function ($n) { if ($n) return 1; return "x"; }); }', 'matching callback'];
+        yield 'known conversion' => ['function f() { $fn = fn(int $a) => $a; $g = $fn->toStdFunc<(string): int>(); }', 'matching callback'];
+        yield 'non closure conversion' => ['function f() { $x = 123; $fn = $x->toStdFunc<(): void>(); }', 'anonymous Closure'];
+        yield 'object ref conversion' => ['function f($x) { $fn = $x->toStdFunc<(object &): void>(); }', 'cannot take a reference'];
+        yield 'returned call' => ['function f(): std::func<(int): int> {return fn($n) => $n;} function g() { f()("x"); }', 'argument type'];
+        yield 'converted call' => ['function f($x) { $x->toStdFunc<(int): int>()("x"); }', 'argument type'];
+        yield 'callback unset' => ['function f() { $cb = fn() => 4; unset($cb); }', 'Cannot unset'];
+        yield 'captured signature' => ['function f() { $fn = fn(int $v) => $v; $wrapper = fn() => $fn("bad"); $wrapper(); }', 'argument type'];
+        yield 'aliased callback' => ['function f() { $fn = fn() => 1; $alias =& $fn; }', 'std::func'];
+        yield 'foreach target' => ['function f(array $a) { $fn = fn() => 1; foreach ($a as $fn) {} }', 'std::func'];
+        yield 'ternary mismatch' => ['function f(bool $ok) { $fn = $ok ? fn(int $v) => $v : fn(string $s) => $s; }', 'matching callback'];
+        yield 'erased signature' => ['function f(std::func<(): int> $cb) {} function g() { $arr = [fn() => 1]; f($arr[0]); }', 'matching callback'];
+        yield 'callback variable to named' => ['function f() { $fn = fn(int $n) => $n; $fn = abs(...); }', 'matching callback'];
+        yield 'conversion from named' => ['function f() { $fn = abs(...)->toStdFunc<(int): int>(); }', 'anonymous Closure'];
+        yield 'illegal void return' => ['function f() { $fn = function (): void { return 42; }; }', 'void'];
+        yield 'illegal void arrow' => ['function f() { $fn = fn(): void => 42; }', 'void'];
+        yield 'bare return' => ['function f() { $fn = function (): mixed { return; }; }', 'return'];
+        yield 'loop break' => ['function f() { $fn = function (int $n): int { while (true) { if ($n) break; return 1; } }; }', 'return'];
+        yield 'switch break' => ['function f() { $fn = function (int $n): int { switch ($n) { case 0: break; default: return 1; } }; }', 'return'];
+        yield 'declared mismatch' => ['function f() { $fn = fn(int $v): int => "bad"; }', 'closure return'];
+        yield 'incomplete result' => ['function f() { $fn = function (int $x): int { if ($x) return $x; }; }', 'return'];
+        yield 'object not closure' => ['function f() { $x = new stdClass(); $cb = $x->toStdFunc<(): void>(); }', 'anonymous Closure'];
         yield 'dynamic' => ['function f(std::func<(): void> $cb) {} function g($cb) { f($cb); }', 'matching callback'];
     }
 }

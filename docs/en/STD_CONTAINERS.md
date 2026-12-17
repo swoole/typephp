@@ -364,7 +364,7 @@ function main(): void
 }
 ```
 
-For an existing Box use `$vector = $boxes['items']->toStdVector(Type::Int);`. Mismatched container kinds or types throw `TypeError`. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
+For an existing Box use `$vector = $boxes['items']->toStdVector<int>();`. Mismatched container kinds or types throw `TypeError`. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
 
 Use a generic constructor to create an independent container from a PHP array or Box. `std::vector<int>($data)` requires a PHP array satisfying `array_is_list()`. `std::vector<int>($box)` checks and copies a vector. See [runtime initialization](STD_CONTAINER_INITIALIZATION.md) for all four container kinds.
 

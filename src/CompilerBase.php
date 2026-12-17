@@ -106,6 +106,7 @@ use TypePhp\Resolver\PropertyAccessResolver;
 use TypePhp\Resolver\PropertyAccessResult;
 use TypePhp\Resolver\Reflection;
 use TypePhp\Symbol\SymbolRepository;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Syntax\ParserFactory;
 use TypePhp\TypeSystem\CompositeTypeCheckerTrait;
 use TypePhp\TypeSystem\CompoundTypeDeclarationValidationTrait;
@@ -3191,6 +3192,12 @@ abstract class CompilerBase implements PropertyAccessContext
                 $this->parseIdentifier($v->expr),
             );
         }
+        if (!$this->context->inClosure && $this->functionDef->callbackReturn !== null) {
+            $expected = $this->functionDef->callbackReturn;
+            if ($v->expr === null || $this->callbackValueSignature($v->expr, $expected) !== $expected) {
+                $this->fatalError($v, 'Return requires a matching callback signature');
+            }
+        }
         if (!$this->context->inClosure && $this->functionDef->containerReturn !== null) {
             return $this->parseContainerReturn($v, $this->functionDef->containerReturn);
         }
@@ -3897,6 +3904,9 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function detectTypeOfExpr($expr): string
     {
+        if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
+            return Type::OBJECT;
+        }
         if ($expr instanceof Expr\StaticCall && $expr->hasAttribute('typephpAsync')) {
             return Type::VAR;
         }
@@ -4111,6 +4121,10 @@ abstract class CompilerBase implements PropertyAccessContext
             case 'Expr_FuncCall':
                 if ($expr->isFirstClassCallable()) {
                     return Type::OBJECT;
+                }
+                if ($expr->name instanceof Expr\CallLike
+                    && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
+                    return $signature['result'];
                 }
                 if ($expr->name instanceof Expr\Variable && is_string($expr->name->name)
                     && isset($this->context->callbackSignatures[$this->parseVariable($expr->name)])) {

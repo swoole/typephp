@@ -364,7 +364,7 @@ function main(): void
 }
 ```
 
-从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector(Type::Int);`。容器的种类和类型必须匹配，否则抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
+从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector<int>();`。容器的种类和类型必须匹配，否则抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
 
 从 PHP 数组或已有 Box 创建独立容器时使用泛型构造表达式。`std::vector<int>($data)` 要求 PHP 数组满足 `array_is_list()`。`std::vector<int>($box)` 校验类型后复制向量。四种容器的规则见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
 

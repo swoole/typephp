@@ -326,6 +326,12 @@ trait FunctionCallTrait
             }
         }
 
+        if ($expr->name instanceof Expr\CallLike && !$expr->isFirstClassCallable()
+            && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
+            $target = $this->addTmpVar(Type::VAR);
+            $this->addBeforeStmtLine($target . ' = ' . $this->parseExprAsValue($expr->name) . ';');
+            return $this->parseSignedCallbackCall($expr, $target, $signature);
+        }
         $callableClass = $this->detectClassOfExpr($expr->name);
         if ($this->isNativeObjectClass($callableClass)) {
             if ($expr->isFirstClassCallable()) {

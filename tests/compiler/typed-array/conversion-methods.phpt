@@ -25,74 +25,74 @@ function receive_list(std::list<int> $values): int {
 
 function main(): void {
     $rawList = [4, 5];
-    $list = $rawList->toStdList(Type::Int);
-    $copy = $list->toStdList(Type::Int);
+    $list = $rawList->toStdList<int>();
+    $copy = $list->toStdList<int>();
     $copy[] = 6;
     var_dump($list, $copy);
 
     $rawDict = ['answer' => 42];
-    $dict = $rawDict->toStdDict(Type::Str, Type::Int);
+    $dict = $rawDict->toStdDict<string, int>();
     var_dump($dict['answer']);
 
     $number = 9;
-    $fromScalar = $number->toStdList(Type::Int);
+    $fromScalar = $number->toStdList<int>();
     var_dump($fromScalar);
 
     $object = new ConvertedSource();
-    $fromObject = $object->toStdDict(Type::Str, Type::Int);
+    $fromObject = $object->toStdDict<string, int>();
     var_dump($fromObject);
 
     $dynamic = std::any([7, 8]);
-    $fromDynamic = $dynamic->toStdList(Type::Int);
-    var_dump($fromDynamic[1], receive_list($rawList->toStdList(Type::Int)));
+    $fromDynamic = $dynamic->toStdList<int>();
+    var_dump($fromDynamic[1], receive_list($rawList->toStdList<int>()));
 
     $integerKeys = [10 => 'ten'];
-    $integerDict = $integerKeys->toStdDict(Type::Int, Type::Str);
+    $integerDict = $integerKeys->toStdDict<int, string>();
     var_dump($integerDict[10]);
 
     $vector = std::vector<int>();
     $vector[] = 11;
-    $fromVector = $vector->toStdList(Type::Int);
+    $fromVector = $vector->toStdList<int>();
     var_dump($fromVector[0]);
 
     $native = new ConvertedNativeSource();
-    $fromNative = $native->toStdList(Type::Int);
+    $fromNative = $native->toStdList<int>();
     var_dump($fromNative[0]);
-    $fromCall = make_source()->toStdList(Type::Int);
+    $fromCall = make_source()->toStdList<int>();
     var_dump($fromCall[0]);
 
     $rawObjects = [new ConvertedValue(), new ConvertedChild()];
-    $objects = $rawObjects->toStdList(ConvertedValue::class);
+    $objects = $rawObjects->toStdList<ConvertedValue>();
     var_dump(count($objects), $objects[1] instanceof ConvertedChild);
 
     try {
         $badListKeys = ['name' => 1];
-        $badListKeys->toStdList(Type::Int);
+        $badListKeys->toStdList<int>();
     } catch (TypeError $error) { echo "list key rejected\n"; }
     try {
         $badListValues = [1, 'two'];
-        $badListValues->toStdList(Type::Int);
+        $badListValues->toStdList<int>();
     } catch (TypeError $error) { echo "list value rejected\n"; }
     try {
         $badDictKeys = [1 => 1];
-        $badDictKeys->toStdDict(Type::Str, Type::Int);
+        $badDictKeys->toStdDict<string, int>();
     } catch (TypeError $error) { echo "dict key rejected\n"; }
     try {
         $normalizedNumericKey = ['123' => 1];
-        $normalizedNumericKey->toStdDict(Type::Str, Type::Int);
+        $normalizedNumericKey->toStdDict<string, int>();
     } catch (TypeError $error) { echo "normalized key rejected\n"; }
     try {
         $badDictValues = ['one' => 'wrong'];
-        $badDictValues->toStdDict(Type::Str, Type::Int);
+        $badDictValues->toStdDict<string, int>();
     } catch (TypeError $error) { echo "dict value rejected\n"; }
     try {
         $badObjects = [new stdClass()];
-        $badObjects->toStdList(ConvertedValue::class);
+        $badObjects->toStdList<ConvertedValue>();
     } catch (TypeError $error) { echo "class rejected\n"; }
     try {
         $otherType = std::list<string>();
         $otherType[] = 'not an integer';
-        $otherType->toStdList(Type::Int);
+        $otherType->toStdList<int>();
     } catch (TypeError $error) { echo "different contract rejected\n"; }
 }
 ?>

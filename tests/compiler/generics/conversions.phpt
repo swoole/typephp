@@ -26,9 +26,9 @@ function main(): void
     $copy[] = 4;
     $dict = scores($raw);
     var_dump(count($list), $copy[2], $dict['a']);
-    $counts = $raw['scores']->toStdDict(Type::Str, Type::Int);
+    $counts = $raw['scores']->toStdDict<string, int>();
     var_dump($counts['a']);
-    var_dump(sum_ids($raw['ids']->toStdList(Type::Int)));
+    var_dump(sum_ids($raw['ids']->toStdList<int>()));
     var_dump(sum_ids(std::list<int>(source()['ids'])));
     $dynamic = std::any(['k' => 9]);
     $converted = std::dict<string, int>($dynamic);

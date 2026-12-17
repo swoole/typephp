@@ -52,7 +52,7 @@ $raw = [1, 2];
 $v = std::vector<int>($raw);
 $copy = std::vector<int>($v);
 $boxes = ['v' => $v];
-$shared = $boxes['v']->toStdVector(Type::Int);
+$shared = $boxes['v']->toStdVector<int>();
 $fromBox = std::vector<int>($boxes['v']);
 $map = std::map<int, int>([1, 2]);
 $ordered = std::orderedMap<int, int>([1, 2]);

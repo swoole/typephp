@@ -118,8 +118,12 @@ trait ImmutableSupportTrait
             || $type === Type::OBJECT;
     }
 
-    protected function assertImmutableMutationTarget(NodeAbstract $target): void
+    protected function assertImmutableMutationTarget(NodeAbstract $target, bool $simpleAssignment = false): void
     {
+        if (!$simpleAssignment && $target instanceof Node\Expr\Variable && is_string($target->name)
+            && isset($this->context->callbackSignatures[$this->escapeVarName($target->name)])) {
+            $this->fatalError($target, 'std::func only allows assignment of a matching callback');
+        }
         if ($target instanceof Node\Expr\List_ || $target instanceof Node\Expr\Array_) {
             foreach ($target->items as $item) {
                 if ($item !== null) {

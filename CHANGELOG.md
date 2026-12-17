@@ -11,12 +11,23 @@ AOT sources only. Files executed by Zend PHP or compiled by OPcache still requir
   generic types. For example, `std::vector(Type::Int)` becomes `std::vector<int>()`, and
   `#[StdVector(Type::Int)] box $v` becomes `std::vector<int> $v`. Initializers also require
   type arguments. Use `std::array<int, [3, 4]>` for three rows of four integers.
+- Write `<` immediately after the built-in generic name. A space, line break or comment
+  before `<` leaves the expression to PHP's comparison grammar.
 - Named functions and methods can return matching generic containers and accept fixed callback
-  signatures such as `std::func<(string): int>`. Ordinary Std container parameters and results
+  signatures such as `std::func<(string): int>`. Mark reference parameters with `&`, as in
+  `std::func<(int &, string): void>`. Ordinary Std container parameters and results
   share a Box. Typed PHP arrays (`std::list` and `std::dict`) retain copy-on-write.
+- Local closures infer fixed signatures when the compiler can determine their types.
+  Pass anonymous functions or arrow functions to `std::func` parameters and return them
+  from named functions or methods. Wrap named callables explicitly in a closure.
+  Recover a dynamic Closure with `$value->toStdFunc<(int): string>()`. PHPX checks
+  the exact signature once at conversion. Rebuild PHPX and generated code together.
+- All six container conversion methods now require generic type arguments. Replace
+  `$box->toStdVector(Type::Int)` with `$box->toStdVector<int>()` and use
+  `$rows->toStdList<User>()` for a list of objects. Reserve `Type::*` for compile-time attributes.
 - Construct `std::array`, `std::vector`, `std::map` and `std::orderedMap` from checked PHP arrays
-  or copy a matching container or Box. Use `$box->toStdVector(Type::Int)` to share its vector
-  and `std::vector<int>($box)` to copy it. All six conversion methods remain available.
+  or copy a matching container or Box. Use `$box->toStdVector<int>()` to share its vector
+  and `std::vector<int>($box)` to copy it.
   Update the PHPX headers together with the compiler.
 - Native classes support AOT-only static properties with request cleanup. Containers of Native
   Objects can live in local variables or Native static properties and pass by typed reference.
@@ -41,9 +52,12 @@ OPcache 编译的文件仍须使用 PHP 语法。
   将 `std::vector(Type::Int)` 改为 `std::vector<int>()`，将 `#[StdVector(Type::Int)] box $v`
   改为 `std::vector<int> $v`。提供初始化列表时也必须写出类型。三行四列的定长数组写作 `std::array<int, [3, 4]>`。
 - 具名函数和方法可以返回类型匹配的泛型容器，也可用 `std::func<(string): int>` 等签名声明回调参数。
+  参数类型后加 `&` 表示按引用传递，例如 `std::func<(int &, string): void>`。
   普通 Std 容器传参和返回时共享 Box。`std::list` 和 `std::dict` 保留 PHP 数组的写时复制语义。
+- 六种容器转换方法统一使用泛型。将 `$box->toStdVector(Type::Int)` 改为 `$box->toStdVector<int>()`。
+  类名直接写在尖括号里，例如 `$rows->toStdList<User>()`。`Type::*` 仅用于编译期注解。
 - `std::array`、`std::vector`、`std::map` 和 `std::orderedMap` 可校验并导入 PHP 数组，也可复制同型容器或 Box。
-  `$box->toStdVector(Type::Int)` 共享原向量，`std::vector<int>($box)` 创建副本。六个转换方法均保留。
+  `$box->toStdVector<int>()` 共享原向量，`std::vector<int>($box)` 创建副本。
   更新编译器时请同步更新 PHPX 头文件。
 - Native Class 支持仅供 AOT 代码访问的静态属性，请求结束时清理。包含 Native Object 的容器可由局部变量或
   Native Class 静态属性持有，支持按强类型引用传参。

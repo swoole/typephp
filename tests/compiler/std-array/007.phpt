@@ -4,7 +4,7 @@ std array: unsafe_cast
 <?php
 function std_array_unsafe_ptr_update($source): void
 {
-    $array = $source->toStdArray(Type::Int, 3);
+    $array = $source->toStdArray<int, 3>();
     var_dump($array[1]);
     $array[2] = 9;
 }

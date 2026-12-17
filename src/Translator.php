@@ -6832,6 +6832,7 @@ CODE;
 
         $callParams = '';
         $refWrapVars = [];
+        $typedRefArgs = [];
         $copyDirectly = $this->canCopyFrameArgumentsDirectly($functionDef);
         foreach ($functionDef->argInfoList as $k => $argInfo) {
             if ($copyDirectly) {
@@ -6888,8 +6889,16 @@ CODE;
                     $refWrapVars[] = $wrapVar;
                     $cppCode .= $this->getIndent() . 'php::RefWrap<' . $referencedType . '> '
                         . $wrapVar . '(' . $argExpr . ');' . PHP_EOL;
+                    // Two Zend arguments may reference the same slot. Bind both
+                    // T& parameters to the first proxy so writes are visible immediately.
+                    $binding = $wrapVar . '.typed()';
+                    foreach ($typedRefArgs[$referencedType] ?? [] as $previousWrap => $previousArg) {
+                        $binding = $wrapVar . '.ref().unwrap_ptr() == ' . $previousWrap . '.ref().unwrap_ptr()'
+                            . ' ? ' . $previousArg . ' : ' . $binding;
+                    }
+                    $typedRefArgs[$referencedType][$wrapVar] = $var;
                     $cppCode .= $this->getIndent() . $cppType . ' ' . $var . ' = '
-                        . $wrapVar . '.typed();' . PHP_EOL;
+                        . $binding . ';' . PHP_EOL;
                 } elseif ($this->isStrictScalarType($argInfo->type)) {
                     $rawVar = 'raw_' . $var;
                     $cppCode .= $this->getIndent() . Type::VAR . ' ' . $rawVar . ' = ' . $argExpr . ';' . PHP_EOL;
@@ -7786,6 +7795,9 @@ CODE;
         string $childClass,
         string $parentClass,
     ): bool {
+        if ($parentFuncDef->callbackReturn !== $childFuncDef->callbackReturn) {
+            return false;
+        }
         if ($parentFuncDef->containerReturn !== null || $childFuncDef->containerReturn !== null) {
             return $parentFuncDef->containerReturn === $childFuncDef->containerReturn;
         }

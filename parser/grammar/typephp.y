@@ -14,6 +14,13 @@ tp_generic:
           { $$ = GenericType[$3, $5, $7]; }
 ;
 
+tp_conversion:
+      array_object_dereferenceable T_OBJECT_OPERATOR X_STD_CONVERSION '<' tp_type_args '>' '(' ')'
+          { $$ = GenericConversion[$1, $3, $5, null]; }
+    | array_object_dereferenceable T_OBJECT_OPERATOR X_STD_CONVERSION '<' tp_signature ':' tp_type '>' '(' ')'
+          { $$ = GenericConversion[$1, $3, $5, $7]; }
+;
+
 tp_type_args:
       tp_type                                  { init($1); }
     | tp_type ',' tp_type                      { $$ = array($1, $3); }
@@ -43,8 +50,14 @@ tp_signature:
 ;
 
 tp_parameters:
-      tp_type                                  { init($1); }
-    | tp_parameters ',' tp_type                { push($1, $3); }
+      tp_parameter                             { init($1); }
+    | tp_parameters ',' tp_parameter           { push($1, $3); }
+;
+
+tp_parameter:
+      tp_type
+    | tp_type T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG
+          { $$ = $1; $$->setAttribute('byRef', true); }
 ;
 
 tp_cast:

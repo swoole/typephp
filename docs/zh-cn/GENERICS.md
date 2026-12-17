@@ -2,6 +2,8 @@
 
 TypePHP AOT 源文件支持内置容器和回调签名的泛型写法。直接交给 ZendVM 或 OPcache 的 PHP 文件继续使用 PHP 语法。六种容器统一使用显式泛型。初始化列表中的元素用于检查类型，不能省略类型实参。
 
+泛型名称必须紧贴左尖括号 `<`。写成 `std::map<string, int>`，名称与 `<` 之间不能有空格、换行或注释。尖括号内可以留空格。
+
 ## 创建容器
 
 ```php
@@ -25,13 +27,13 @@ $ids = std::list<int>($input['ids']);
 $counts = std::dict<string, int>($input['counts']);
 
 // 关键词方法可以直接接在数组下标之后
-$other = $input['ids']->toStdList(Type::Int);
-$stats = $input['counts']->toStdDict(Type::Str, Type::Int);
+$other = $input['ids']->toStdList<int>();
+$stats = $input['counts']->toStdDict<string, int>();
 ```
 
 两种写法使用相同的转换逻辑。来源表达式只执行一次。已知同类型的 list 或 dict 直接共享数组并保留写时复制。普通数组按实际键和值逐项检查，失败时抛出 `TypeError`。直接写在泛型构造中的数组字面量由编译器逐项检查。
 
-如果数组元素存放的是已有的 PHPX Box，可用 `$items = $boxes['items']->toStdVector(Type::Int);` 恢复容器。局部变量持有该 Box，替换原数组元素后仍可访问。四种 Box 恢复方法见[容器转换关键词方法](COMPILE_TIME_FUNCTIONS.md#std-容器转换关键词方法)。
+如果数组元素存放的是已有的 PHPX Box，可用 `$items = $boxes['items']->toStdVector<int>();` 恢复容器。局部变量持有该 Box，替换原数组元素后仍可访问。四种 Box 恢复方法见[容器转换关键词方法](COMPILE_TIME_FUNCTIONS.md#std-容器转换关键词方法)。
 
 ## 从数组和 Box 创建独立容器
 
@@ -49,7 +51,7 @@ var_dump($items[0], $copy[0]); // int(10), int(99)
 
 向量和定长数组只接受满足 `array_is_list()` 的 PHP 数组，定长数组还会逐层检查长度。映射按实际键类型逐项检查，list 只能用于整数键映射。元素类型错误抛出 `TypeError`，list 结构或长度不符抛出 `ValueError`。
 
-从已有 Box 构造时，`std::vector<int>($box)` 校验类型并复制内容。需要修改原容器时用 `$box->toStdVector(Type::Int)`。详见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
+从已有 Box 构造时，`std::vector<int>($box)` 校验类型并复制内容。需要修改原容器时用 `$box->toStdVector<int>()`。详见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
 
 ## 维度与存储
 
@@ -94,7 +96,7 @@ function main(): void
 - 含 Native Object 的 [Native Container](GLOSSARY.md) 仍须由局部变量或 Native Class 的请求级静态属性持有。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
 - 声明泛型返回值或下述回调参数的函数与方法仅供 TypePHP 静态解析的调用使用。首版不支持生成器、匿名函数的泛型声明或自定义泛型。
 
-## 回调参数
+## 强类型回调
 
 ```php
 function measure(std::func<(string): int> $fn, string $text): int
@@ -121,4 +123,33 @@ function main(): void
 
 签名按顺序列出参数类型，之后写返回类型。支持 `int`、`float`、`bool`、`string`、`array`、`object` 和 `mixed`，返回类型另可用 `void`。
 
-首版支持直接传入显式声明类型的闭包和箭头函数、可静态解析的具名函数一等可调用语法（如 `length_of(...)`），以及转发签名相同的回调参数。参数绑定不可修改。调用时按位置传值，编译器检查参数数量和类型。动态 callable、普通变量中保存的闭包、引用参数、默认值和可变参数暂不支持。
+可以传入匿名函数、箭头函数或已有的同签名函数值。参数按位置传递。编译器检查参数数量、类型和引用标记。例如 `std::func<(int &, string): void>` 的第一个参数按引用传递。
+
+```php
+function makeLength(): std::func<(string): int>
+{
+    return fn($s) => strlen($s);
+}
+
+function main(): void
+{
+    $length = makeLength();
+    $callbacks = ['length' => $length];
+    $read = $callbacks['length']->toStdFunc<(string): int>();
+    echo $read('abc'); // 3
+}
+```
+
+从 PHP 数组取出的值已失去静态签名。用 `toStdFunc` 恢复时，类型不符会抛出 `TypeError`。类型推断、引用、赋值和运行时匹配详见[强类型函数与闭包](STD_FUNC_DESIGN.md)。
+
+## 区分泛型与比较运算
+
+```php
+f(std::map<int, string>($data)); // 一个参数，创建 Map
+f(std::map < A, B > ($x));       // 两个参数，分别比较大小
+f((std::map < A), (B > $x));     // 用括号明确两个比较表达式
+```
+
+当同一段代码可以有两种解释时，紧贴 `<`、符合内置类型参数结构和调用位置的写法优先按泛型解析。例如 `f(std::map<A,B>($x))` 会解析为一个参数，随后由编译器检查键和值的类型。若要比较类常量，建议给比较表达式加括号。
+
+用户定义的类、函数和方法不支持泛型。普通 PHP 运算符 `<=`、`>=`、`<=>`、`<<` 和 `>>` 保持原有含义。

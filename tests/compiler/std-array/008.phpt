@@ -4,7 +4,7 @@ std array: unsafe_cast type mismatch
 <?php
 function std_array_unsafe_ptr_type_mismatch($source): void
 {
-    $array = $source->toStdArray(Type::Float, 3);
+    $array = $source->toStdArray<float, 3>();
 }
 
 function main() {

@@ -4,7 +4,7 @@ std vector: unsafe_cast type mismatch
 <?php
 function std_vector_unsafe_ptr_type_mismatch($source): void
 {
-    $vector = $source->toStdVector(Type::Float);
+    $vector = $source->toStdVector<float>();
 }
 
 function main() {

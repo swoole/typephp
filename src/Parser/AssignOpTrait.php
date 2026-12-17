@@ -15,6 +15,7 @@ use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
 use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait AssignOpTrait
@@ -249,6 +250,9 @@ trait AssignOpTrait
         $chain = array_reverse($chain);
         $list  = [];
 
+        if (($signature = $this->callbackValueSignature($next)) !== null) {
+            $this->context->callbackSignatures[$tmpVar] = $signature;
+        }
         $list[] = $tmpVar . ' = ' . $this->parseExpr($next);
         $rightVar  = new Variable($tmpVar);
         foreach ($chain as $var) {
@@ -468,7 +472,8 @@ trait AssignOpTrait
         bool $foldIntoDeclaration = false,
         bool $resultUnused = false,
     ): string {
-        $this->assertImmutableMutationTarget($left);
+        $this->assertImmutableMutationTarget($left, true);
+        $this->bindCallbackAssignment($left, $right);
         $async = $right->getAttribute('typephpAsync');
         if ($async !== null) {
             if (!$left instanceof Variable || !is_string($left->name)) {
@@ -738,18 +743,16 @@ trait AssignOpTrait
                     $this->checkVarAssignExpr($left, $this->getVarType($var), Type::OBJECT);
                 }
             } else {
-                if ($this->isMethodCall($right) and $this->isNamedMethod($right->name)) {
+                if ($right instanceof Expr\MethodCall && $right->hasAttribute(GenericLowering::BOX_CONVERSION)) {
                     $methodName = $right->name->toString();
-                    if (in_array($methodName, ['toStdArray', 'toStdVector', 'toStdMap', 'toStdOrderedMap'], true)) {
-                        if ($this->hasVar($var)) {
-                            $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
-                        }
-                        if (!$resultUnused || $this->context->scopeLevel > 1 || $this->hasScopeGlobalVar($var)
-                            || $this->hasStaticVar($var) || isset($this->context->varTypeDegradations[$var])) {
-                            $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
-                        }
-                        return $this->parseToStdAssign($var, $right);
+                    if ($this->hasVar($var)) {
+                        $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
                     }
+                    if (!$resultUnused || $this->context->scopeLevel > 1 || $this->hasScopeGlobalVar($var)
+                        || $this->hasStaticVar($var) || isset($this->context->varTypeDegradations[$var])) {
+                        $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
+                    }
+                    return $this->parseToStdAssign($var, $right);
                 }
                 if ($this->isFuncCallExpr($right) and $this->isNameExpr($right->name)) {
                     $type = $type === Type::VOID ? Type::VAR : $type;

@@ -490,14 +490,20 @@ trait SsaPropOptimizer
             if ($node instanceof Expr\MethodCall || $node instanceof Expr\NullsafeMethodCall) {
                 $this->collectPropEvents($node->var, $objName, $events);
             }
-            foreach ($node->args as $arg) {
+            $callbackParams = [];
+            if ($node instanceof Expr\FuncCall && $node->name instanceof Expr) {
+                $callbackParams = $node->name instanceof Expr\Variable && is_string($node->name->name)
+                    ? $this->context->callbackSignatures[$this->parseVariable($node->name)]['params'] ?? null : null;
+            }
+            foreach ($node->args as $index => $arg) {
                 // A first-class callable such as $object->method(...) stores a
                 // VariadicPlaceholder in args. It denotes callable creation,
                 // not an argument expression, and has no byRef/value fields.
                 if (!$arg instanceof Node\Arg) {
                     continue;
                 }
-                $propName = $arg->byRef ? $this->getPropNameOfObj($arg->value, $objName) : null;
+                $byRef = $arg->byRef || $callbackParams === null || (isset($callbackParams[$index]) && Type::isAnyRefType($callbackParams[$index]));
+                $propName = $byRef ? $this->getPropNameOfObj($arg->value, $objName) : null;
                 if ($propName !== null) {
                     $events[] = ['kind' => 'danger', 'prop' => $propName];
                     $this->collectPropEventsInDynamicParts($arg->value, $objName, $events);

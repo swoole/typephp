@@ -26,6 +26,7 @@
 namespace TypePhp\Analysis;
 
 use TypePhp\Parser\AstNodeType;
+use TypePhp\Type;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
@@ -184,6 +185,9 @@ class SsaBuilder
     /** @var array Parameter byRef flags: paramName => bool */
     private array $paramByRef = [];
 
+    /** @var array<string, array<int, true>> Reference positions in std::func parameters. */
+    private array $callbackReferences = [];
+
     /** @var array<string, int> goto label → block ID */
     private array $labelBlocks = [];
 
@@ -205,6 +209,14 @@ class SsaBuilder
             $paramName = $argInfo->phpName ?: $argInfo->name;
             $this->params[] = $paramName;
             $this->paramByRef[$paramName] = $argInfo->byRef ?? false;
+            if (isset($argInfo->callbackSignature)) {
+                $this->callbackReferences[$paramName] = [];
+            }
+            foreach ($argInfo->callbackSignature['params'] ?? [] as $index => $type) {
+                if (Type::isAnyRefType($type)) {
+                    $this->callbackReferences[$paramName][$index] = true;
+                }
+            }
         }
     }
 
@@ -1375,11 +1387,12 @@ class SsaBuilder
     /**
      * Handle function/method calls that receive variables by reference.
      *
-     * Two mechanisms in TypePHP:
+     * Reference sources:
      *   1. Explicit &$var at call site: func(&$x) — detected via $arg->byRef
      *   2. std::ref() pseudo-function: func(std::ref($x)) — used for dynamic calls
      *      where the compiler can't statically determine if the parameter is byRef.
      *      The compiler detects std::ref() via isStdRefCall() and unwraps it during codegen.
+     *   3. Reference positions declared by a std::func parameter.
      *
      * When a variable is passed by reference to a function call, the function
      * may modify it. We model this as:
@@ -1435,7 +1448,14 @@ class SsaBuilder
     {
         if ($expr instanceof Expr\FuncCall || $expr instanceof Expr\MethodCall
             || $expr instanceof Expr\StaticCall || $expr instanceof Expr\NullsafeMethodCall) {
-            $this->collectCallByRefArgs($expr->args, $callStmt, $pushedVars);
+            $references = [];
+            if ($expr instanceof Expr\FuncCall && $expr->name instanceof Expr) {
+                // Local and recovered callback signatures may only become known
+                // during lowering. Do not propagate a stale value past such a call.
+                $references = $expr->name instanceof Expr\Variable && is_string($expr->name->name)
+                    ? $this->callbackReferences[$expr->name->name] ?? null : null;
+            }
+            $this->collectCallByRefArgs($expr->args, $callStmt, $pushedVars, $references);
         }
 
         foreach ($expr->getSubNodeNames() as $subNodeName) {
@@ -1455,22 +1475,20 @@ class SsaBuilder
     /**
      * Collect variables passed by reference in call arguments.
      *
-     * Handles both:
-     *   - Explicit &$var (arg->byRef === true)
-     *   - std::ref($var) pseudo-function wrapping
-     *
      * @param Node\Arg[] $args
+     * @param array<int, true>|null $references Unknown signatures may write any variable argument.
      */
-    private function collectCallByRefArgs(array $args, Node $callStmt, array &$pushedVars): void
+    private function collectCallByRefArgs(array $args, Node $callStmt, array &$pushedVars, ?array $references): void
     {
-        foreach ($args as $arg) {
+        foreach ($args as $index => $arg) {
             if ($arg instanceof Node\VariadicPlaceholder) {
                 continue;
             }
             $varName = null;
 
-            // Case 1: Explicit &$var at call site
-            if ($arg->byRef && $arg->value instanceof Expr\Variable && is_string($arg->value->name)) {
+            // Explicit &$var or an implicit reference in a signed callback.
+            if (($arg->byRef || $references === null || isset($references[$index]))
+                && $arg->value instanceof Expr\Variable && is_string($arg->value->name)) {
                 $varName = $arg->value->name;
             }
 

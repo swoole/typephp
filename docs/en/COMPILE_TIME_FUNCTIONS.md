@@ -5,9 +5,9 @@ This document records the compile-time functions, keyword methods, and related c
 ## Global function names
 
 TypePHP does not reserve global function names for compiler directives. The
-compile-time API occupies two global class symbols: `Type::*` describes
-types in conversion keyword methods and extension-method metadata, while `std::*` contains TypePHP built-in
-functions. Object type assertions use `std::object()` or the equivalent
+compile-time API uses `Type::*` only in compile-time attributes such as
+`#[MethodsFor(Type::Int)]`. The `std` class provides TypePHP built-in functions.
+Object type assertions use `std::object()` or the equivalent
 `toObject()` keyword method.
 
 The `std` / `Type` class names and `std` method names are case-insensitive, as
@@ -98,18 +98,18 @@ Maps and dictionaries accept `int` or `string` keys. Empty parentheses create an
 
 ## Std container conversion keyword methods
 
-There are currently 6 Std container conversion keyword methods.
+All six methods put types in `<>` and take no runtime arguments. Use class names directly, as in `toStdList<User>()`. For multiple dimensions, write `toStdArray<int, [3, 4]>()`.
 
 | Name | Purpose | Main limitation |
 | --- | --- | --- |
-| `toStdArray(Type::Int, 3)` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdVector(Type::Int)` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdMap(Type::Str, Type::Int)` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdOrderedMap(Type::Int, Type::Str)` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdList($valueType)` | Converts to an integer-key typed PHP array. | An identical contract copies directly; other sources receive strict key and value checks. |
-| `toStdDict($keyType, $valueType)` | Converts to a typed PHP dictionary. | Keys must be `Type::Int` or `Type::Str`; other rules match `toStdList()`. |
+| `toStdArray<int, 3>()` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdVector<int>()` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdMap<string, int>()` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdOrderedMap<int, string>()` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdList<V>()` | Converts to an integer-key typed PHP array. | An identical contract copies directly; other sources receive strict key and value checks. |
+| `toStdDict<K, V>()` | Converts to a typed PHP dictionary. | Keys must be `int` or `string`; other rules match `toStdList<T>()`. |
 
-The first four methods check the existing Box against the requested kind, element types and dimensions. A mismatch throws `TypeError`. For example, `$items = $boxes['items']->toStdVector(Type::Int);` retains the Box even if the array entry is replaced. The last two methods share the conversion rules of generic lists and dictionaries.
+The first four methods check the existing Box against the requested kind, element types and dimensions. A mismatch throws `TypeError`. For example, `$items = $boxes['items']->toStdVector<int>();` retains the Box even if the array entry is replaced. The last two methods share the conversion rules of generic lists and dictionaries.
 
 ## Mechanisms not counted in this list
 

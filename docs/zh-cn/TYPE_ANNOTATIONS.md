@@ -38,7 +38,7 @@ function main(): void
 }
 ```
 
-如果 `foo()` 声明返回 `std::vector<int>`，用 `$a = foo();` 即可保留该次调用返回的 Box。`$v = foo()->toStdVector(Type::Int);` 也保留该次调用返回的 Box，已知返回类型时可以省略恢复方法。`$copy = std::vector<int>(foo());` 则[复制构造](STD_CONTAINER_INITIALIZATION.md)独立向量。若 `foo()` 每次都创建新容器，多次调用得到的容器彼此独立。要复制已经接收的向量，直接使用 `$copy = std::vector<int>($a);`。
+如果 `foo()` 声明返回 `std::vector<int>`，用 `$a = foo();` 即可保留该次调用返回的 Box。`$v = foo()->toStdVector<int>();` 也保留该次调用返回的 Box，已知返回类型时可以省略恢复方法。`$copy = std::vector<int>(foo());` 则[复制构造](STD_CONTAINER_INITIALIZATION.md)独立向量。若 `foo()` 每次都创建新容器，多次调用得到的容器彼此独立。要复制已经接收的向量，直接使用 `$copy = std::vector<int>($a);`。
 
 普通 Std 容器参数不能使用 `&`、默认值、可变参数或属性提升。声明容器返回类型的函数供 AOT 直接调用，每条正常路径都必须返回类型完全匹配的值。接收 C++ 容器时，在函数顶层用一条独立赋值创建新局部变量。参数绑定和返回值接收都会检查 Box 的类型并恢复 C++ 容器引用。
 
@@ -50,8 +50,8 @@ function main(): void
 
 [强类型 PHP 数组](TYPED_ARRAYS.md)保留写时复制。相同契约可按引用传递。局部变量赋值传递契约，普通 PHP 数组或整个动态属性的值需要显式校验。`std::list<int>($raw)` 与 `std::dict<string, int>($raw)` 可直接用作匹配的按值实参或返回值。
 
-数组中已有的 Box 可用 `$items = $boxes['items']->toStdVector(Type::Int);` 取出。该局部变量持有原 Box。六个[转换关键词方法](COMPILE_TIME_FUNCTIONS.md#std-容器转换关键词方法)都保留原有参数写法。
+数组中已有的 Box 可用 `$items = $boxes['items']->toStdVector<int>();` 取出。该局部变量持有原 Box。六个[转换关键词方法](COMPILE_TIME_FUNCTIONS.md#std-容器转换关键词方法)统一使用泛型，括号内不传参数。
 
 ## 元数据
 
-声明缓存及库 stub 保存容器种类、键值类型、解析后的类名和完整维度。声明变更会使相关调用方的缓存失效。库 stub 使用兼容 PHP 的内部元数据，供 TypePHP 重新导入。直接交给 ZendVM 或 OPcache 的文件仍须使用 PHP 语法。回调参数另见[泛型回调签名](STD_FUNC_DESIGN.md)。
+声明缓存及库 stub 保存容器种类、键值类型、解析后的类名和完整维度。声明变更会使相关调用方的缓存失效。库 stub 使用兼容 PHP 的内部元数据，供 TypePHP 重新导入。直接交给 ZendVM 或 OPcache 的文件仍须使用 PHP 语法。回调参数另见[强类型函数与闭包](STD_FUNC_DESIGN.md)。

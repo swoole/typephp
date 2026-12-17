@@ -106,8 +106,8 @@ final class CompileTimeAttributeRegistry
             'Generic containers require a parameter or property', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS);
         $add(GenericLowering::RETURN_ATTRIBUTE, [self::TARGET_FUNCTION, self::TARGET_METHOD],
             'StdReturn requires a named function or method', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS);
-        $add(GenericLowering::SIGNATURE_ATTRIBUTE, [self::TARGET_PARAMETER],
-            'StdSignature requires a callback parameter', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS,
+        $add(GenericLowering::SIGNATURE_ATTRIBUTE, [self::TARGET_PARAMETER, self::TARGET_FUNCTION, self::TARGET_METHOD],
+            'StdSignature requires a callback parameter or result', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS,
             true, [GenericLowering::CONTAINER_ATTRIBUTE]);
 
         return $definitions;

@@ -16,6 +16,7 @@ final class Parser extends GeneratedParser
     protected function createTokenMap(): array
     {
         return parent::createTokenMap() + [
+            Lexer::STD_CONVERSION => $this->tokenToSymbol[self::X_STD_CONVERSION],
             Lexer::STD_GENERIC => $this->tokenToSymbol[self::X_STD_GENERIC],
             Lexer::ASYNC => $this->tokenToSymbol[self::X_ASYNC],
             Lexer::AWAIT => $this->tokenToSymbol[self::X_AWAIT],

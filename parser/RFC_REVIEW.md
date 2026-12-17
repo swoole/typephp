@@ -66,7 +66,7 @@ Promise 是 Zend Object。普通赋值共享同一个 Promise，任务只执行�
 | 创建 | 覆盖 `array`、`vector`、`map`、`orderedMap`、`list` 和 `dict`。`std::vector<int>(1024)` 的初始长度为 1024。`std::map<string, int>([])` 可创建空映射。非空初始化按声明逐项检查键和值 |
 | 参数和属性 | `std::map<int, User>` 直接声明完整的键值类型，类名按命名空间和别名解析 |
 | 返回值 | `bar(): std::vector<string>` 要求函数所有正常出口都返回匹配容器。调用端必须恢复类型并保持所有权。普通 Std 容器可复用 Box。返回 Native Container 还涉及存储和 GC 根转移，不能返回局部容器的引用 |
-| 回调 | `std::func<(): void>`、`std::func<(string): int>`、`std::func<(int, string): bool>` 依次列出参数类型和返回类型。首版要求可静态验证的固定签名。引用、可变参数和动态回调暂缓，参见 [泛型回调签名](../docs/zh-cn/STD_FUNC_DESIGN.md) |
+| 回调 | `std::func<(): void>`、`std::func<(string): int>`、`std::func<(int, string): bool>` 依次列出参数类型和返回类型。首版要求可静态验证的固定签名。参数类型后加 `&` 表示引用。引用返回值、可变参数和动态回调暂缓，参见 [强类型函数与闭包](../docs/zh-cn/STD_FUNC_DESIGN.md) |
 
 ### 定长数组与强类型 PHP 数组
 
@@ -74,13 +74,19 @@ Promise 是 Zend Object。普通赋值共享同一个 Promise，任务只执行�
 
 `std::array<int, 16>` 与 `std::array<int, [16]>` 等价。只接受非负整数字面量或非空维度列表，检查总元素数和字节数是否溢出。只有定长数组允许多维结构，统一用维度列表表达。禁止将泛型容器作为另一容器的类型实参。
 
-`std::list<int>` 和 `std::dict<string, int>` 支持从已有值转换，与 `toStdList()` 和 `toStdDict()` 共享检查逻辑。沿用[强类型 PHP 数组](../docs/zh-cn/TYPED_ARRAYS.md)的 Zend Array 存储、写时复制、键约束和引用规则。
+`std::list<int>` 和 `std::dict<string, int>` 支持从已有值转换，与 `toStdList<T>()` 和 `toStdDict<K, V>()` 共享检查逻辑。沿用[强类型 PHP 数组](../docs/zh-cn/TYPED_ARRAYS.md)的 Zend Array 存储、写时复制、键约束和引用规则。
 
 ## 3. 解析与工具链
 
 `std::chan()`、`std::latch()` 和 `std::socket()` 解析为 `Expr\StaticCall`。即使源文件没有 `async` 或 `await`，使用任一工厂也会引入异步运行时和 Swoole 依赖。
 
 泛型识别限定在 TypePHP 方言的 Std 类型和工厂位置。PHP 8.4 和 8.5 将 `std::array` 和 `std::list` 的成员名分别标记为 `T_ARRAY` 和 `T_LIST`。两者还会将 `std::func<(string): int>` 中的 `(string)` 合成 `T_STRING_CAST`。只在签名的参数列表位置按单参数类型解析这类 token，保留原始行号和字节位置。
+
+泛型名与 `<` 必须相邻。词法器只为 `std` 或 `\std` 的六种内置容器和 `func` 及其对应的七个转换方法检查类型参数结构及使用位置。空格、换行和注释均可阻止识别。转换方法还要求 `>` 后跟空参数列表。例如 `$box->toStdMap<string, int>()` 是容器转换，`f($obj->toStdMap<A, B> ($x))` 仍然是两个比较表达式。
+
+- `f(std::map<A,B>($x))` 优先按一个泛型实参解析。`f(std::map < A, B > ($x))` 保留两个比较实参。
+- `function f(std::map<A,B> $x)` 声明一个参数。`f(std::map<A,B> $x)` 保留两个比较实参。属性、参数和返回类型需要各自匹配声明位置。
+- `std::func` 不能构造，`$ok ? std::func<(A) : B > ($x)` 中的冒号属于三元表达式。新增泛型产生式时须同步检查词法前瞻和 `GenericSyntaxTest` 中的上游 AST 对照用例。
 
 `async()`、`await()`、`$obj->async()` 和普通 PHP 的比较、移位及类型转换需要保持原有解析。特别是 `async (function () {})();` 也能被 PHP 解释为调用名为 async 的函数后再调用返回值。需要为这类二义性制定明确规则。
 

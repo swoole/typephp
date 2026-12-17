@@ -1,5 +1,5 @@
 --TEST--
-Std function signatures accept typed closures and named first-class functions
+Std function signatures accept typed closures and forwarded callbacks
 --FILE--
 <?php
 function length_of(string $value): int { return strlen($value); }
@@ -11,7 +11,7 @@ function finish(std::func<(): void> $fn): void { $fn(); }
 function main(): void
 {
     var_dump(measure(fn(string $s): int => strlen($s), 'abc'));
-    var_dump(forward(length_of(...)));
+    var_dump(forward(fn($s) => length_of($s)));
     var_dump(check_pair(fn(int $n, string $s): bool => strlen($s) === $n));
     finish(function (): void { echo "ok\n"; });
 }

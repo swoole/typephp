@@ -116,7 +116,7 @@ final readonly class Constructor
 }
 
 /**
- * Public compile-time type symbols shared by MethodsFor providers and std containers.
+ * Public type symbols for compile-time attributes such as MethodsFor.
  * This root class is deliberately distinct from the compiler-internal TypePhp\Type.
  */
 final class Type

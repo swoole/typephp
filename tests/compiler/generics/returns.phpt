@@ -59,7 +59,7 @@ function main(): void
 
     $source = std::vector<int>([10]);
     $direct = same_vector($source);
-    $recovered = same_vector($source)->toStdVector(Type::Int);
+    $recovered = same_vector($source)->toStdVector<int>();
     $copy = std::vector<int>(same_vector($source));
     $direct[0] = 20;
     $recovered[] = 30;

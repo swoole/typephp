@@ -45,10 +45,10 @@ trait ClosureGenerator
             . ', { ' . $this->genClosureParameterDescriptors($params) . ' }, php::ClosureStrictTypes::Enabled)';
     }
 
-    private function genClosureParameterDescriptors(array $params): string
+    private function genClosureParameterDescriptors(array $params, ?array $signature = null): string
     {
         $descriptors = [];
-        foreach ($params as $param) {
+        foreach ($params as $index => $param) {
             $name = is_string($param->var->name)
                 ? $param->var->name
                 : $this->unescapeVarName($this->parseIdentifier($param->var));
@@ -56,7 +56,8 @@ trait ClosureGenerator
                 . $this->genCharPtr($name, true) . ', '
                 . $this->escapeBool($param->byRef) . ', '
                 . $this->escapeBool($param->variadic) . ', '
-                . $this->escapeBool(!$param->variadic && $param->default === null) . '}';
+                . $this->escapeBool(!$param->variadic && $param->default === null)
+                . ($signature ? ', ' . self::callbackTypeMask($signature['params'][$index]) : '') . '}';
         }
         return implode(', ', $descriptors);
     }
@@ -156,6 +157,7 @@ trait ClosureGenerator
         }
 
         $expr = $candidate['closure'];
+        $this->bindCallbackAssignment($assign->var, $expr);
         $uses = $expr instanceof Expr\ArrowFunction
             ? $this->collectArrowFunctionUses($expr)
             : $expr->uses;
@@ -231,6 +233,9 @@ trait ClosureGenerator
                     // Mutating one call must not change the creation-site snapshot.
                     $captureCopies .= $this->getIndent() . $this->getRawVarType($binding['name']) . ' ' . $binding['name']
                         . ' = ' . $binding['snapshot'] . ';' . PHP_EOL;
+                }
+                if ($binding['signature'] !== null) {
+                    $this->context->callbackSignatures[$binding['name']] = $binding['signature'];
                 }
                 if ($binding['typedArray'] !== null) {
                     $this->context->registerTypedArrayContract($binding['name'], $binding['typedArray']);
@@ -342,6 +347,9 @@ trait ClosureGenerator
 
     private function importCapturedClosureValue(FunctionContext $outer, string $name, string $value, bool $byRef, ?int $captureIndex = null): string
     {
+        if (isset($outer->callbackSignatures[$name])) {
+            $this->context->callbackSignatures[$name] = $outer->callbackSignatures[$name];
+        }
         $type = Type::getReferencedType($outer->localVars[$name] ?? Type::VAR);
         $class = $outer->declaredObjects[$name] ?? $outer->objects[$name] ?? $outer->stableObjects[$name] ?? '';
         if ($byRef || isset($this->context->varTypeDegradations[$name])
@@ -393,6 +401,9 @@ trait ClosureGenerator
                 return null;
             }
 
+            if ($useItem->byRef && isset($this->context->callbackSignatures[$name])) {
+                $this->fatalError($useItem, 'std::func cannot be captured by reference');
+            }
             $rawType = $this->getRawVarType($name);
             $valueType = Type::getReferencedType($rawType);
             $snapshot = null;
@@ -434,6 +445,7 @@ trait ClosureGenerator
                 'immutable' => isset($this->context->immutableVars[$name]),
                 'immutableObject' => isset($this->context->immutableObjectVars[$name]),
                 'typedArray' => $this->context->getTypedArrayContract($name),
+                'signature' => $this->context->callbackSignatures[$name] ?? null,
             ];
         }
         return ['cpp' => $cpp, 'bindings' => $bindings];
@@ -545,6 +557,7 @@ trait ClosureGenerator
 
     private function doGenClosure(Expr\ArrowFunction|Expr\Closure $expr, array $params, array $uses = []): string
     {
+        $signature = $this->closureSignature($expr);
         // Closure signatures flow through the same declaration validation in
         // parseTypeDecl() as named functions (e.g. callable inside an
         // intersection or DNF member). Bare class names are skipped here: the
@@ -780,8 +793,9 @@ trait ClosureGenerator
                 . '} catch (zend_object *) {' . PHP_EOL
                 . '    // Zend releases the callback frame before the outer PHPX boundary rethrows.' . PHP_EOL
                 . '}' . PHP_EOL
-                . '}, { ' . $this->genClosureParameterDescriptors($params)
-                . ' }, php::ClosureStrictTypes::Enabled, ' . $this->escapeBool($contextRequired) . ' };' . PHP_EOL;
+                . '}, { ' . $this->genClosureParameterDescriptors($params, $signature)
+                . ' }, php::ClosureStrictTypes::Enabled, ' . $this->escapeBool($contextRequired)
+                . ($signature ? ', ' . self::callbackTypeMask($signature['result']) : '') . ' };' . PHP_EOL;
         } else {
             $code = $this->getIndent() . 'php::ClosureFn ' . $tmpVar . ' = []('
                 . 'INTERNAL_FUNCTION_PARAMETERS, ' . Type::OBJECT . ' &this_, '
@@ -800,6 +814,9 @@ trait ClosureGenerator
                     $this->fatalError($useItem->var, 'Incorrect Closure use syntax, only variable names are allowed');
                 }
                 if ($useItem->byRef) {
+                    if (isset($oriContext->callbackSignatures[$var])) {
+                        $this->fatalError($useItem, 'std::func cannot be captured by reference');
+                    }
                     // For a closure use clause, a by-reference capture may create
                     // the variable in place if it does not exist yet
                     $oriContext->registerReferenceCaptureLocal($var);
@@ -987,6 +1004,10 @@ trait ClosureGenerator
         }
         if ($this->detectTypeOfExpr($expr->expr) === Type::VOID) {
             return $this->genArrowFunctionVoidReturn($beforeCode, $code, $afterCode);
+        }
+        if ($expr->returnType instanceof Node\Identifier && strtolower($expr->returnType->name) === 'void'
+            && !$expr->expr instanceof Expr\Throw_ && !$expr->expr instanceof Expr\Exit_) {
+            $this->fatalError($expr, 'A void arrow function cannot return a value');
         }
         if ($this->isClosureScalarReturnProven($expr->expr)) {
             if ($afterCode !== '') {

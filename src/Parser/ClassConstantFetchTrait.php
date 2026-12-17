@@ -158,6 +158,11 @@ trait ClassConstantFetchTrait
                 return $this->getLiteralString($class);
             }
         }
+        // Global Type descriptors are consumed by the attribute readers.
+        // A project class with its own constants follows normal PHP lookup.
+        if (strcasecmp($class, 'Type') === 0 && !$this->hasClass($class)) {
+            $this->fatalError($expr, "Type::{$const} is only available in compile-time attributes");
+        }
         if (($self or $this->isNameExpr($expr->class)) and $this->isIdExpr($expr->name)) {
             if ($this->hasClass($class)) {
                 $classDef = $this->getClass($class);

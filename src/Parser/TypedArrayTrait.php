@@ -77,15 +77,8 @@ trait TypedArrayTrait
         if ($expr instanceof Expr\Assign || $expr instanceof Expr\AssignRef) {
             return $this->getTypedArrayDefinition($expr->expr);
         }
-        if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier) {
-            $kind = match ($expr->name->name) {
-                'toStdList' => 'list',
-                'toStdDict' => 'dict',
-                default => null,
-            };
-            if ($kind !== null) {
-                return $this->parseTypedArrayDefinition($kind, $expr->args, $expr);
-            }
+        if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::ARRAY_CONVERSION)) {
+            return $this->parseStdContract($expr->getAttribute(GenericLowering::ARRAY_CONVERSION));
         }
         if ($expr instanceof Expr\StaticCall && $expr->class instanceof Node\Name
             && $expr->name instanceof Node\Identifier && $this->isStdClassExpr($expr->class)
@@ -103,8 +96,7 @@ trait TypedArrayTrait
 
     protected function parseTypedArrayConversionCall(Expr\MethodCall $call): string
     {
-        $kind = $call->name->toString() === 'toStdList' ? 'list' : 'dict';
-        $definition = $this->parseTypedArrayDefinition($kind, $call->args, $call);
+        $definition = $this->parseStdContract($call->getAttribute(GenericLowering::ARRAY_CONVERSION));
         if ($this->isVarExpr($call->var)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects($call, $this->parseIdentifier($call->var));
         }
@@ -563,7 +555,7 @@ trait TypedArrayTrait
 
     protected function functionRequiresNativeAbi(\TypePhp\Entity\FunctionDef $function): bool
     {
-        return $function->containerReturn !== null
+        return $function->containerReturn !== null || $function->callbackReturn !== null
             || $this->functionUsesNativeObject($function) || $this->functionUsesTypedParameters($function);
     }
 }

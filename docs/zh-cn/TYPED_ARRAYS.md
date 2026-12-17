@@ -33,7 +33,7 @@ function main(): void
 ## 初始化与转换
 
 - `std::list<int>()` 创建空数组。`std::list<int>([7, 9])` 和 `std::dict<string, int>(['a' => 1])` 在编译期逐项检查字面量。类型实参必填。
-- `std::list<int>($raw)` 与 `$raw->toStdList(Type::Int)` 等价。`std::dict<string, int>($raw)` 与 `$raw->toStdDict(Type::Str, Type::Int)` 等价。来源表达式只求值一次。可以直接在下标后调用，如 `$input['ids']->toStdList(Type::Int)`。
+- `std::list<int>($raw)` 与 `$raw->toStdList<int>()` 等价。`std::dict<string, int>($raw)` 与 `$raw->toStdDict<string, int>()` 等价。来源表达式只求值一次。可以直接在下标后调用，如 `$input['ids']->toStdList<int>()`。
 - 同一契约的来源直接赋值，保留写时复制。普通数组按实际键和值逐项校验，时间复杂度为 O(n)。其他受支持的来源先转成数组。建议只在数据进入强类型边界时转换一次。
 - 不匹配时抛出 `TypeError`，不会转换单个值或改写来源。`std::list<User>($raw)` 要求每个值都是 `User` 的实例，等价的方法参数是 `User::class`。Native Object 不能存入 Zend Array。
 - PHP 将普通数组中的 `'123'` 键规范化为整数。这样的数组无法通过字符串键字典的严格校验。已声明的字符串键字典在遍历时将数字键还原为字符串。

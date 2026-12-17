@@ -4,6 +4,7 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use PhpParser\NodeFinder;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Syntax\GenericLowering;
 use TypePhp\Transform\CompileTimeAttribute;
@@ -186,13 +187,13 @@ trait GenericTrait
             $this->fatalError($node, 'Incompatible storage for a container return');
         }
         $function->containerReturn = $info;
-        if (!$function->stub && $node->getStmts() !== null && !$this->endsWithContainerReturn($node->getStmts())) {
+        if (!$function->stub && $node->getStmts() !== null && !$this->endsWithReturn($node->getStmts())) {
             $this->fatalError($node, 'All normal paths must return a matching container');
         }
     }
 
-    /** Conservative proof. Loops and incomplete branches require an explicit final return. */
-    private function endsWithContainerReturn(array $statements): bool
+    /** Prove that control cannot reach the end of the statement list. */
+    private function endsWithReturn(array $statements): bool
     {
         do {
             $last = array_pop($statements);
@@ -200,20 +201,38 @@ trait GenericTrait
         if ($last === null) {
             return false;
         }
+        if ($last instanceof Node\Stmt\While_ || $last instanceof Node\Stmt\Do_ || $last instanceof Node\Stmt\For_) {
+            $condition = $last instanceof Node\Stmt\For_ ? ($last->cond[array_key_last($last->cond)] ?? null) : $last->cond;
+            $unconditional = $condition === null
+                || ($condition instanceof Expr\ConstFetch && strtolower($condition->name->toString()) === 'true')
+                || ($condition instanceof Node\Scalar\Int_ && $condition->value !== 0);
+            return $unconditional && !(new NodeFinder())->findFirstInstanceOf($last->stmts, Node\Stmt\Break_::class);
+        }
+        if ($last instanceof Node\Stmt\Switch_) {
+            // Cases can fall through to the final arm. A break or continue
+            // could bypass it, even if the case itself ends in a return.
+            $default = false;
+            foreach ($last->cases as $case) {
+                $default = $default || $case->cond === null;
+            }
+            return $default && $this->endsWithReturn($last->cases[array_key_last($last->cases)]->stmts)
+                && !(new NodeFinder())->findFirst($last->cases, static fn(Node $node): bool =>
+                    $node instanceof Node\Stmt\Break_ || $node instanceof Node\Stmt\Continue_);
+        }
         if ($last instanceof Node\Stmt\If_ && $last->else !== null) {
             foreach ([$last, ...$last->elseifs, $last->else] as $branch) {
-                if (!$this->endsWithContainerReturn($branch->stmts)) {
+                if (!$this->endsWithReturn($branch->stmts)) {
                     return false;
                 }
             }
             return true;
         }
         if ($last instanceof Node\Stmt\TryCatch) {
-            if ($last->finally && $this->endsWithContainerReturn($last->finally->stmts)) {
+            if ($last->finally && $this->endsWithReturn($last->finally->stmts)) {
                 return true;
             }
             foreach ([$last, ...$last->catches] as $branch) {
-                if (!$this->endsWithContainerReturn($branch->stmts)) {
+                if (!$this->endsWithReturn($branch->stmts)) {
                     return false;
                 }
             }

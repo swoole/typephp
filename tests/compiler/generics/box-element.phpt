@@ -4,10 +4,10 @@ Box recovery from an array element snapshots the owner at the conversion site
 <?php
 function change(array $boxes): void
 {
-    $matrix = $boxes['matrix']->toStdArray(Type::Int, [2, 3]);
-    $map = $boxes['map']->toStdMap(Type::Str, Type::Int);
-    $ordered = $boxes['ordered']->toStdOrderedMap(Type::Int, Type::Str);
-    $items = $boxes['items']->toStdVector(Type::Int);
+    $matrix = $boxes['matrix']->toStdArray<int, [2, 3]>();
+    $map = $boxes['map']->toStdMap<string, int>();
+    $ordered = $boxes['ordered']->toStdOrderedMap<int, string>();
+    $items = $boxes['items']->toStdVector<int>();
     $boxes['items'] = null;
     $matrix[1][2] = 7;
     $map['key'] = 8;

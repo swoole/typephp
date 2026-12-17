@@ -1222,32 +1222,13 @@ trait StdContainerTrait
 
     protected function parseToStdAssign(string $var, Expr\MethodCall $expr): string
     {
-        $methodName = $expr->name->toString();
-        $containerType = match ($methodName) {
-            'toStdArray'        => 'array',
-            'toStdVector'       => 'vector',
-            'toStdMap'          => 'map',
-            'toStdOrderedMap'   => 'orderedmap',
-            default => $this->fatalError($expr, "Unknown std conversion method: {$methodName}"),
-        };
-
         if ($this->isVarExpr($expr->var)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $this->parseVariable($expr->var));
         }
         if ($this->isNativeObjectClass($this->detectClassOfExpr($expr->var))) {
             $this->fatalError($expr, 'Native objects cannot be recovered as boxed containers');
         }
-        $args = $expr->args;
-        foreach ($args as $arg) {
-            if (!$arg instanceof Node\Arg || $arg->name !== null || $arg->unpack || $arg->byRef) {
-                $this->fatalError($arg, "{$methodName}() requires positional type arguments");
-            }
-        }
-        if ($containerType === 'vector' && count($args) === 2 && $this->isScalarInt($args[1]->value)) {
-            // The source Box owns the vector length. Only its element type identifies the contract.
-            array_pop($args);
-        }
-        $info = $this->parseContainerTypes($containerType, $args, $expr);
+        $info = $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($expr, 'Std containers holding Native objects cannot be recovered from a Box');
         }

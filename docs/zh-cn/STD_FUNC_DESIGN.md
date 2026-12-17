@@ -1,45 +1,135 @@
-# 泛型回调签名
+# 强类型函数与闭包
 
-在具名函数或方法的参数位置，用 `std::func<(参数类型列表): 返回类型>` 描述固定签名。签名只写类型，参数按调用顺序排列。例如 `std::func<(int, string): bool>` 表示接受一个整数、一个字符串并返回布尔值的回调。零参数保留 `()`，无返回值显式写 `void`。
+`std::func<(string): int>` 表示接收一个字符串、返回一个整数的函数。编译器根据签名检查赋值、传参、返回值和调用。开发者通常只需在函数或方法的接口上写出签名。
+
+## 使用闭包
 
 ```php
-function length_of(string $text): int
-{
-    return strlen($text);
-}
-
 function measure(std::func<(string): int> $fn, string $text): int
 {
     return $fn($text);
 }
 
-function forward(std::func<(string): int> $fn): int
+function makeMeasure(): std::func<(string): int>
 {
-    return measure($fn, 'abcdef');
-}
-
-function finish(std::func<(): void> $fn): void
-{
-    $fn();
+    return fn(string $s) => strlen($s);
 }
 
 function main(): void
 {
-    var_dump(measure(fn(string $s): int => strlen($s), 'abc')); // 3
-    var_dump(forward(length_of(...))); // 6
-    finish(function (): void { echo "ok\n"; });
+    $length = makeMeasure();
+    echo measure($length, 'abc');              // 3
+    echo measure(fn($s) => strlen($s), 'abcd'); // 4
 }
 ```
 
-## 编译期检查
+用箭头函数或匿名函数创建强类型函数。已有的同签名值可以直接赋值、传递或返回。零参数写 `()`，无返回值写 `void`，例如 `std::func<(): void>`。
 
-- 参数和返回值支持 `int`、`float`、`bool`、`string`、`array`、`object` 和 `mixed`。`void` 仅用于返回值。
-- 在调用点直接传入显式声明类型的闭包、箭头函数、可静态解析的具名函数一等可调用语法，或转发同签名的回调参数。函数入口要求参数数量、参数类型和返回类型匹配。
-- 回调绑定不可重新赋值。调用回调时按位置传值，编译器检查数量和类型，并使用声明的返回类型检查后续表达式。
-- 该签名只用于 AOT 直接调用。不能构造 `std::func`、将其声明为属性或作为返回类型。声明缓存和导出的库 stub 必须保留签名。
+`std::func` 只表示类型，没有构造函数。字符串函数名、数组形式的 callable、可调用对象和具名函数的一等可调用写法（如 `strlen(...)`）都不能初始化它。需要调用具名函数时，可以用 `fn(string $s) => strlen($s)` 明确约定接口。
 
-## 当前限制
+## 推断签名
 
-首版暂不支持动态 callable、普通变量中保存的闭包、引用参数、默认值、可变参数、可空签名或泛型容器作为回调的参数类型。回调本身也不能作为引用、可选、可变或属性提升参数。
+```php
+$log = function (int $id, string $name) {}; // (int, string): void
+$size = fn(string $s) => strlen($s);        // (string): int
+$identity = fn($x) => $x;                  // 普通动态 Closure
+```
 
-后续若支持可选参数，需在调用端补齐默认值并校验缺省与显式 `null` 的区别。引用参数需要证明来源可写且引用可安全传递。容器参数需要透传[完整容器类型和所有权](TYPE_ANNOTATIONS.md)。这些规则在开放相应签名前需要单独设计和验证。
+1. **参数**优先采用显式声明。已知目标签名时，可以补全省略的参数类型。例如上面的 `measure` 将 `$s` 确定为 `string`，闭包体也按此类型检查。参数数量和 `&` 必须写对。缺少参数类型且没有目标签名时保留动态闭包，不根据后续调用猜测类型。
+2. **返回值**优先采用显式声明，并检查函数体。省略声明时，所有正常结束的路径都不返回值（包括空函数体和 `return;`）则推断为 `void`。所有正常路径都返回同一已知类型时，采用该类型。抛出异常的路径不参与合并。若所有路径都抛出异常，则无法推断返回类型。
+3. **无法确定返回类型**时，强类型上下文要求显式声明。分支返回不同类型时可以显式声明 `mixed`。部分路径没有返回值时，还需补全返回语句。禁止把未知签名自动当作 `mixed` 或 `void`。
+
+## 赋值和传递
+
+```php
+$fn = function (int $a, string $b) {};
+$fn = function (int $id, string $name) {}; // 可以，参数名不同
+$fn = function (int $a) {};                // 编译错误，缺少一个参数
+$fn = function (int &$a, string $b) {};    // 编译错误，引用标记不同
+$fn = fn(int $a, string $b) => $a;         // 编译错误，返回 int
+```
+
+局部变量首次获得强类型函数时确定签名。后续赋值、分支合流、函数传参和返回值都要求签名完全一致。签名包含参数数量、按顺序排列的参数类型、每个参数的引用标记和返回类型。参数名、捕获的变量和函数体不参与比较。
+
+函数可以把收到的回调直接返回，也可以把形参改为另一个同签名回调。重新赋值只影响当前函数内的形参，调用方仍持有原来的闭包。
+
+比较签名时不做隐式转换、协变或逆变。`mixed` 只能与 `mixed` 匹配，`void` 只能与 `void` 匹配。调用时按位置传参，`mixed` 形参可以接收不同的 PHP 值。编译器按返回类型检查后续表达式。
+
+## 让回调修改原变量
+
+在需要修改的参数类型后加 `&`。下面的回调会同时修改编号、姓名和启用状态。
+
+```php
+<?php
+function apply(std::func<(int &, string &, bool &): int> $fn): void
+{
+    $id = 1;
+    $name = 'Alice';
+    $active = false;
+    $result = $fn($id, $name, $active);
+    var_dump($id, $name, $active, $result);
+}
+
+function main(): void
+{
+    apply(function (int &$id, string &$name, bool &$active): int {
+        $id++;
+        $name = 'Bob';
+        $active = true;
+        return $id;
+    });
+}
+```
+
+程序依次输出 `2`、`"Bob"`、`true` 和 `2`。签名里的 `int &` 要和实现里的 `int &$id` 对应。调用时直接写 `$fn($id, $name, $active)`，编译器会根据签名传递引用。也可以混合使用两种参数，例如 `std::func<(int &, string): void>` 只有第一个参数按引用传递。
+
+引用参数支持 `int`、`string`、`float`、`bool`、`array` 和 `mixed`。实参必须可写，不能传常量或计算结果。固定类型的对象、流、Box 和 Std 容器不能作为引用传入，即使形参写成 `mixed &` 也一样。
+
+## 从动态值恢复签名
+
+```php
+$fn = fn(int $id, string $name) => $name;
+$array = ['fn' => $fn];
+
+$value = $array['fn']; // var
+$read = $array['fn']->toStdFunc<(int, string): string>();
+echo $read(1, 'Alice'); // Alice
+
+$read('1', 'Alice'); // 编译错误，首个参数必须是 int
+```
+
+将强类型函数写入 PHP 数组，或通过 `var`、`mixed`、`object`、`callable`、`Closure` 传递时，接收方失去静态签名。原变量 `$fn` 的签名不受影响。动态值不能直接传给要求 `std::func` 的接口。
+
+`toStdFunc` 显式检查当前值，并返回指向同一闭包的强类型值。它保留捕获状态，不调用闭包、不转换参数，也不修改原数组。后续替换数组元素不影响已恢复的值。
+
+| 情况 | 处理 |
+| --- | --- |
+| 静态已知的签名冲突、非法目标签名或确定不是闭包的值 | 编译错误 |
+| 动态值不是匿名闭包、缺少完整签名或签名不匹配 | 转换时抛出 `TypeError` |
+| 实际签名与目标完全相同 | 转换成功，后续调用无需重复比较签名 |
+
+例如，若上面的数组元素在运行时换成了 `fn(int $id, string $name) => $id`，转换便会因为返回类型为 `int` 而失败。无需等到第一次调用才发现问题。
+
+## 语法边界
+
+- 参数类型支持 `int`、`float`、`bool`、`string`、`array`、`object` 和 `mixed`。返回值另支持 `void`。
+- 只支持固定参数。排除默认值、可变参数、引用返回、生成器、可空类型和嵌套泛型签名。回调参数本身不能按引用传递、设为可选参数或提升为属性。
+- 泛型语法限于内置 Std 容器、`std::func` 类型及其对应的七个转换关键词方法。此设计不开放用户自定义泛型或 `std::func` 属性声明。
+
+## 编译器与 PHPX 的职责
+
+**编译器**负责推断和检查签名，在声明缓存和库 stub 中保留完整的参数及返回签名。局部闭包若能直接编译为 C++ 调用，就不必为类型恢复创建 Zend 对象。需要生成 Zend Closure 时，编译器把已经验证的签名交给 PHPX，包括从上下文和函数体推断出的类型。
+
+**PHPX** 使用 Zend 的 `arg_info` 保存参数、引用标记和返回类型。零参数函数也有返回类型。未声明类型与显式 `mixed` 不同。同一 AOT 闭包表达式的所有实例共享只读签名，捕获的变量仍由各实例分别持有。无捕获闭包也可以恢复类型。
+
+### 精确匹配签名
+
+PHPX 为固定签名生成 64 位 `type_id`。返回类型和每个参数各占 4 位。参数的低 3 位表示类型，最高位表示引用。类型码从 1 开始，0 留给无法编码的签名。编码包含顺序，既不依赖项目注册顺序，也没有哈希碰撞。
+
+| 签名来源 | 转换时的检查 |
+| --- | --- |
+| 最多 15 个参数的 PHPX 闭包 | 检查闭包来源、参数数量和固定签名约束，再比较两个 ID |
+| 超过 15 个参数的 PHPX 闭包 | 按顺序比对完整 Zend 类型和引用标记 |
+| 普通 PHP 匿名闭包 | 要求完整的类型声明，按顺序比对 Zend 签名 |
+
+PHPX 把 ID 存在自己分配的签名前缀中。读取前先确认这是 PHPX 创建的内部匿名闭包。普通 PHP 函数和方法的一等可调用对象不能通过转换绕过初始化限制。参数默认值、可变参数、生成器和引用返回值均不参与恢复。转换成功后保留原闭包的所有权，后续调用仍执行正常的参数和返回值检查。

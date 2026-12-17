@@ -222,6 +222,13 @@ trait ForeachTrait
 
     protected function parseForeach(Foreach_ $node): string
     {
+        if ($this->context->callbackSignatures) {
+            foreach ([$node->keyVar, $node->valueVar] as $target) {
+                if ($target !== null) {
+                    $this->assertImmutableMutationTarget($target);
+                }
+            }
+        }
         if (($container = $this->stdContainerOperand($node->expr)) !== null) {
             return $this->parseForeachStdContainer($node, $container);
         }

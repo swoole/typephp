@@ -3,7 +3,7 @@ std high precision containers: defaults, compound writes and unset
 --FILE--
 <?php
 function inspect_bigint_array($source): void {
-    $alias = $source->toStdArray(Type::BigInt, 2);
+    $alias = $source->toStdArray<bigint, 2>();
     var_dump($alias[0]->toString());
 }
 

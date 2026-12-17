@@ -2437,9 +2437,20 @@ CODE;
     private array $generatedCompileInputCache = [];
 
     /** @param array<string, true> $visited */
-    private function hashGeneratedCompileInput(\HashContext $context, string $file, array &$visited): void
-    {
-        $real = realpath($file);
+    private function hashGeneratedCompileInput(
+        \HashContext $context,
+        string $file,
+        array &$visited,
+        bool $resolved = false,
+    ): void {
+        // $resolved paths are already normalized by realpath() when collected
+        // into resolvedHeaders, so they can key the visited set directly. Most
+        // calls revisit shared headers; short-circuiting here avoids a
+        // realpath() + stat() per edge (tens of thousands per build).
+        if ($resolved && isset($visited[$file])) {
+            return;
+        }
+        $real = $resolved ? $file : realpath($file);
         // Generated files can be replaced atomically while a parallel build is
         // finishing. realpath() may therefore succeed immediately before the
         // old directory entry disappears. Treat that race like a cache miss:
@@ -2494,7 +2505,7 @@ CODE;
             }
         }
         foreach ($input['resolvedHeaders'] as $resolved) {
-            $this->hashGeneratedCompileInput($context, $resolved, $visited);
+            $this->hashGeneratedCompileInput($context, $resolved, $visited, true);
         }
     }
 

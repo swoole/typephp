@@ -2533,21 +2533,21 @@ CODE;
             $resolvedHeaders = [];
             foreach ($input['headers'] as $header) {
                 $candidate = $includeRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $header);
-                $resolved = realpath($candidate);
-                if ($resolved === false
-                    || ($resolved !== $includeRoot
-                        && !str_starts_with($resolved, $includeRoot . DIRECTORY_SEPARATOR))) {
+                $resolvedHeader = realpath($candidate);
+                if ($resolvedHeader === false
+                    || ($resolvedHeader !== $includeRoot
+                        && !str_starts_with($resolvedHeader, $includeRoot . DIRECTORY_SEPARATOR))) {
                     continue;
                 }
-                $resolvedHeaders[] = $resolved;
+                $resolvedHeaders[] = $resolvedHeader;
             }
             $input['resolvedHeaders'] = $resolvedHeaders;
             if ($memoize) {
                 $this->generatedCompileInputCache[$real] = $input;
             }
         }
-        foreach ($input['resolvedHeaders'] as $resolved) {
-            $this->hashGeneratedCompileInput($context, $resolved, $visited, true);
+        foreach ($input['resolvedHeaders'] as $headerPath) {
+            $this->hashGeneratedCompileInput($context, $headerPath, $visited, true);
         }
     }
 

@@ -3007,7 +3007,7 @@ CODE;
     private function compileWithProcessPoolUncached(array $sourceFiles, int $job): array
     {
         $totalFiles = count($sourceFiles);
-        $this->climate->lightBlue("Starting parallel compilation with {$job} jobs for {$totalFiles} files");
+        $this->climate->lightBlue("Preparing native compilation for {$totalFiles} files with {$job} jobs");
         $progress = null;
         if (!$this->noProgress) {
             $progress = new Progressbar();
@@ -3052,6 +3052,13 @@ CODE;
             $taskMetadata[$object] = $task;
         }
 
+        $toCompile = count($tasks);
+        $this->climate->lightBlue(sprintf(
+            'Compilation plan: %d cached, %d to compile (%d total)',
+            $completedBeforeDispatch,
+            $toCompile,
+            $totalFiles,
+        ));
         if ($completedBeforeDispatch > 0 && !$this->noProgress) {
             $progress->renderInPlace($completedBeforeDispatch, $totalFiles, 'Compiling');
         }

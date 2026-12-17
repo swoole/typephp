@@ -2328,6 +2328,13 @@ CODE;
         if (!$this->isNativeSourceFile($sourceFile)) {
             return false;
         }
+        // Only C/C++ translation units are safe to scan with the preprocessor
+        // include regex below. Objective-C (.m/.mm) uses #import/modules and
+        // assembly (.s/.S) uses assembler include directives; leave those
+        // uncached rather than risk a stale object.
+        if (!in_array(strtolower(pathinfo($sourceFile, PATHINFO_EXTENSION)), ['c', 'cc', 'cpp', 'cxx'], true)) {
+            return false;
+        }
         return !$this->isPhpxMiscFile($sourceFile)
             && !isset($this->nanoRuntimeSources[$sourceFile])
             && !$this->isGeneratedProjectSource($sourceFile)
@@ -2344,16 +2351,21 @@ CODE;
         }
         $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
         $cachedKey = is_file($metadataFile) ? file_get_contents($metadataFile) : false;
-        return is_string($cachedKey)
-            && trim($cachedKey) === $this->getExternalObjectCacheKey($sourceFile, $objectFile);
+        if (!is_string($cachedKey)) {
+            return false;
+        }
+        $key = $this->getExternalObjectCacheKey($sourceFile, $objectFile);
+        return $key !== null && trim($cachedKey) === $key;
     }
 
-    private function getExternalObjectCacheKey(string $sourceFile, string $objectFile): string
+    private function getExternalObjectCacheKey(string $sourceFile, string $objectFile): ?string
     {
         $context = hash_init('sha256');
         hash_update($context, $this->getMiscObjectCacheKey($sourceFile, $objectFile));
         $visited = [];
-        $this->hashExternalCompileInput($context, $sourceFile, $visited);
+        if (!$this->hashExternalCompileInput($context, $sourceFile, $visited)) {
+            return null;
+        }
         return hash_final($context);
     }
 
@@ -2363,9 +2375,25 @@ CODE;
         $paths = [$this->getIncludePaths(), $this->userIncludePaths];
         $paths[] = [$this->getBuildDir() . '/include'];
         $paths[] = [dirname($sourceFile)];
+        // The compiler also searches environment-provided include directories.
+        // On Windows this is where the MSVC/Windows SDK headers come from; GCC
+        // exposes the same idea through CPATH and the language-specific vars.
+        foreach (['INCLUDE', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH'] as $name) {
+            $value = getenv($name);
+            if (!is_string($value) || $value === '') {
+                continue;
+            }
+            $entries = preg_split('/' . preg_quote(PATH_SEPARATOR, '/') . '/', $value);
+            if (is_array($entries)) {
+                $paths[] = $entries;
+            }
+        }
         $result = [];
         foreach ($paths as $group) {
             foreach ($group as $path) {
+                if (!is_string($path) || $path === '') {
+                    continue;
+                }
                 $real = realpath($path);
                 if ($real !== false && is_dir($real)) {
                     $result[$real] = true;
@@ -2376,23 +2404,32 @@ CODE;
     }
 
     /** @param array<string, true> $visited */
-    private function hashExternalCompileInput(\HashContext $context, string $file, array &$visited): void
+    private function hashExternalCompileInput(\HashContext $context, string $file, array &$visited): bool
     {
         $real = realpath($file);
-        if ($real === false || !is_file($real) || isset($visited[$real])) {
-            return;
+        if ($real === false || !is_file($real)) {
+            return true;
+        }
+        if (isset($visited[$real])) {
+            return true;
         }
         $visited[$real] = true;
         $contents = @file_get_contents($real);
         if (!is_string($contents)) {
-            return;
+            return false;
         }
         hash_update($context, 'external-v1' . "\0" . str_replace('\\', '/', $real)
             . "\0" . hash('sha256', $contents) . "\0");
 
-        preg_match_all('/^\s*#\s*include\s*([<"])([^>"]+)[>"]/m', $contents, $matches, PREG_SET_ORDER);
+        // A macro include's target is not visible in the source. Disable the
+        // cache for this unit instead of hashing an incomplete dependency graph.
+        if (preg_match('/^\s*#\s*(?:include|import)\s+[^<"\s]/m', $contents) === 1) {
+            return false;
+        }
+
+        preg_match_all('/^\s*#\s*(?:include|import)\s*([<"])([^>"]+)[>"]/m', $contents, $matches, PREG_SET_ORDER);
         if ($matches === []) {
-            return;
+            return true;
         }
         $includePaths = $this->getExternalIncludePaths($real);
         foreach ($matches as $match) {
@@ -2400,18 +2437,23 @@ CODE;
             if ($match[1] === '"') {
                 $candidate = dirname($real) . DIRECTORY_SEPARATOR . $header;
                 if (is_file($candidate)) {
-                    $this->hashExternalCompileInput($context, $candidate, $visited);
+                    if (!$this->hashExternalCompileInput($context, $candidate, $visited)) {
+                        return false;
+                    }
                     continue;
                 }
             }
             foreach ($includePaths as $path) {
                 $candidate = $path . DIRECTORY_SEPARATOR . $header;
                 if (is_file($candidate)) {
-                    $this->hashExternalCompileInput($context, $candidate, $visited);
+                    if (!$this->hashExternalCompileInput($context, $candidate, $visited)) {
+                        return false;
+                    }
                     break;
                 }
             }
         }
+        return true;
     }
 
     protected function getGeneratedObjectCacheKey(string $sourceFile, string $objectFile): string
@@ -2720,9 +2762,12 @@ CODE;
             $this->writeMiscObjectCacheMetadata($cppFile, $objectFile);
         }
         if ($task['external_source']) {
-            $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
-            if (file_put_contents($metadataFile, $this->getExternalObjectCacheKey($cppFile, $objectFile) . PHP_EOL) === false) {
-                throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
+            $key = $this->getExternalObjectCacheKey($cppFile, $objectFile);
+            if ($key !== null) {
+                $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+                if (file_put_contents($metadataFile, $key . PHP_EOL) === false) {
+                    throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
+                }
             }
         }
         if ($task['generated_project']) {
@@ -3018,7 +3063,7 @@ CODE;
             throw new \Exception('Compilation failed for: ' . implode(', ', $failedFiles));
         }
 
-        $this->climate->green("Successfully compiled {$totalFiles} files");
+        $this->climate->green("Successfully prepared {$totalFiles} files");
         return $objectFiles;
     }
 
@@ -3144,7 +3189,9 @@ CODE;
         if ($result['failures'] !== []) {
             throw new \Exception('Compilation failed for: ' . implode(', ', $result['failures']));
         }
-        $this->climate->green("Successfully compiled {$totalFiles} files");
+        $this->climate->green(
+            "Successfully prepared {$totalFiles} files ({$completedBeforeDispatch} cached, {$toCompile} compiled)",
+        );
         // Parallel completion and cache-hit order are intentionally unrelated
         // to dependency order. Return objects in the stable source-list order
         // so the link command (and therefore its cache key) is reproducible.

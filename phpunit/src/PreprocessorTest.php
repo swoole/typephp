@@ -237,6 +237,40 @@ class PreprocessorTest extends TestCase
         $this->assertNotSame($key2, $this->externalCacheKey($source, $object));
     }
 
+    public function testExternalSourceCacheKeyTracksImportsAndSkipsMacroIncludes(): void
+    {
+        $source = $this->testDir . '/imported.cpp';
+        $header = $this->testDir . '/imported.h';
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int imported();');
+        file_put_contents($source, '#import "imported.h"' . PHP_EOL . 'int imported() { return 1; }');
+        $object = $this->compiler->getObjectFile($source);
+        $key = $this->externalCacheKey($source, $object);
+        $this->assertNotNull($key);
+
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int imported(); int extra();');
+        $this->assertNotSame($key, $this->externalCacheKey($source, $object));
+
+        $macro = $this->testDir . '/macro.cpp';
+        file_put_contents($macro, '#include PLUGIN_HEADER' . PHP_EOL);
+        $this->assertNull($this->externalCacheKey($macro, $this->compiler->getObjectFile($macro)));
+    }
+
+    public function testExternalSourceClassificationLeavesObjectiveCAndAssemblyUncached(): void
+    {
+        $ref = $this->ref;
+        while ($ref && !$ref->hasMethod('isExternalNativeSource')) {
+            $ref = $ref->getParentClass();
+        }
+        $method = $ref->getMethod('isExternalNativeSource');
+        $method->setAccessible(true);
+
+        foreach (['plugin.mm', 'plugin.s'] as $name) {
+            $path = $this->testDir . '/' . $name;
+            file_put_contents($path, '');
+            $this->assertFalse($method->invoke($this->compiler, $path), $name);
+        }
+    }
+
     public function testExternalSourceClassificationExcludesGeneratedUnits(): void
     {
         $source = $this->testDir . '/native.c';
@@ -254,7 +288,7 @@ class PreprocessorTest extends TestCase
         $this->assertFalse($method->invoke($this->compiler, $this->testDir . '/notes.txt'));
     }
 
-    private function externalCacheKey(string $source, string $object): string
+    private function externalCacheKey(string $source, string $object): ?string
     {
         $ref = $this->ref;
         while ($ref && !$ref->hasMethod('getExternalObjectCacheKey')) {
@@ -262,7 +296,8 @@ class PreprocessorTest extends TestCase
         }
         $method = $ref->getMethod('getExternalObjectCacheKey');
         $method->setAccessible(true);
-        return $method->invoke($this->compiler, $source, $object);
+        $key = $method->invoke($this->compiler, $source, $object);
+        return is_string($key) ? $key : null;
     }
 
     // ========================================================================

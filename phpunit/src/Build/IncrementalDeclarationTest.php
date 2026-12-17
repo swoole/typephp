@@ -383,6 +383,30 @@ PHP);
         );
     }
 
+    public function testMemoizedGeneratedCacheKeyMatchesUncachedKeyByteForByte(): void
+    {
+        $compiler = $this->convertProject();
+        $cpp = $this->invoke($compiler, 'getCppFile', $this->consumer);
+        $object = $compiler->getObjectFile($cpp);
+
+        $uncachedKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+
+        $memo = $this->findProperty($compiler, 'memoizeGeneratedCompileInputs');
+        $cache = $this->findProperty($compiler, 'generatedCompileInputCache');
+        $includeRoot = $this->findProperty($compiler, 'generatedIncludeRoot');
+        $memo->setValue($compiler, true);
+        $cache->setValue($compiler, []);
+        $includeRoot->setValue($compiler, null);
+        try {
+            $firstKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+            $secondKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+            self::assertSame($uncachedKey, $firstKey);
+            self::assertSame($firstKey, $secondKey);
+        } finally {
+            $memo->setValue($compiler, false);
+        }
+    }
+
     public function testSdkHeaderUpdatesInvalidateGeneratedObjectsWithoutChangingProjectCode(): void
     {
         $compiler = $this->convertProject();
@@ -701,10 +725,18 @@ PHP);
 
     private function property(CompilerTest $compiler, string $name): mixed
     {
+        return $this->findProperty($compiler, $name)->getValue($compiler);
+    }
+
+    private function findProperty(CompilerTest $compiler, string $name): \ReflectionProperty
+    {
         $reflection = new ReflectionClass($compiler);
+        while ($reflection !== false && !$reflection->hasProperty($name)) {
+            $reflection = $reflection->getParentClass();
+        }
         $property = $reflection->getProperty($name);
         $property->setAccessible(true);
-        return $property->getValue($compiler);
+        return $property;
     }
 
     private function removeDirectory(string $directory): void

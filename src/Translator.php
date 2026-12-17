@@ -2431,8 +2431,9 @@ CODE;
     }
     private bool $memoizeGeneratedCompileInputs = false;
     private ?int $generatedSdkHeaderMtime = null;
+    private string|false|null $generatedIncludeRoot = null;
 
-    /** @var array<string, array{digest: string, headers: array}> */
+    /** @var array<string, array{digest: string, headers: array, resolvedHeaders: ?array}> */
     private array $generatedCompileInputCache = [];
 
     /** @param array<string, true> $visited */
@@ -2448,31 +2449,51 @@ CODE;
             return;
         }
         $visited[$real] = true;
-        $input = $this->memoizeGeneratedCompileInputs ? ($this->generatedCompileInputCache[$real] ?? null) : null;
+        $memoize = $this->memoizeGeneratedCompileInputs;
+        $input = $memoize ? ($this->generatedCompileInputCache[$real] ?? null) : null;
         if ($input === null) {
             $contents = @file_get_contents($real);
             if (!is_string($contents)) {
                 return;
             }
             preg_match_all('/^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]/m', $contents, $matches);
-            $input = ['digest' => hash('sha256', $contents), 'headers' => $matches[1] ?? []];
-            if ($this->memoizeGeneratedCompileInputs) {
+            $input = ['digest' => hash('sha256', $contents), 'headers' => $matches[1] ?? [], 'resolvedHeaders' => null];
+            if ($memoize) {
                 $this->generatedCompileInputCache[$real] = $input;
             }
         }
         hash_update($context, 'digest-v2' . "\0" . str_replace('\\', '/', $real) . "\0" . $input['digest'] . "\0");
-        $includeRoot = realpath($this->getIncludeDir());
+
+        if ($memoize && $this->generatedIncludeRoot !== null) {
+            $includeRoot = $this->generatedIncludeRoot;
+        } else {
+            $includeRoot = realpath($this->getIncludeDir());
+            if ($memoize) {
+                $this->generatedIncludeRoot = $includeRoot;
+            }
+        }
         if ($includeRoot === false) {
             return;
         }
-        foreach ($input['headers'] as $header) {
-            $candidate = $includeRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $header);
-            $resolved = realpath($candidate);
-            if ($resolved === false
-                || ($resolved !== $includeRoot
-                    && !str_starts_with($resolved, $includeRoot . DIRECTORY_SEPARATOR))) {
-                continue;
+
+        if ($input['resolvedHeaders'] === null) {
+            $resolvedHeaders = [];
+            foreach ($input['headers'] as $header) {
+                $candidate = $includeRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $header);
+                $resolved = realpath($candidate);
+                if ($resolved === false
+                    || ($resolved !== $includeRoot
+                        && !str_starts_with($resolved, $includeRoot . DIRECTORY_SEPARATOR))) {
+                    continue;
+                }
+                $resolvedHeaders[] = $resolved;
             }
+            $input['resolvedHeaders'] = $resolvedHeaders;
+            if ($memoize) {
+                $this->generatedCompileInputCache[$real] = $input;
+            }
+        }
+        foreach ($input['resolvedHeaders'] as $resolved) {
             $this->hashGeneratedCompileInput($context, $resolved, $visited);
         }
     }
@@ -2934,12 +2955,14 @@ CODE;
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
         $this->generatedSdkHeaderMtime = null;
+        $this->generatedIncludeRoot = null;
         try {
             return $this->compileSourceFileUncached($sourceFiles);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
             $this->generatedSdkHeaderMtime = null;
+            $this->generatedIncludeRoot = null;
         }
     }
 
@@ -2995,12 +3018,14 @@ CODE;
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
         $this->generatedSdkHeaderMtime = null;
+        $this->generatedIncludeRoot = null;
         try {
             return $this->compileWithProcessPoolUncached($sourceFiles, $job);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
             $this->generatedSdkHeaderMtime = null;
+            $this->generatedIncludeRoot = null;
         }
     }
 

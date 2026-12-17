@@ -2317,6 +2317,103 @@ CODE;
         return hash('sha256', $this->buildCompileFileCommand($sourceFile, $objectFile) . "\0" . serialize($abi));
     }
 
+    /**
+     * Project-provided native sources (project.yml `sources:` C/C++ files) are
+     * immutable build inputs like the PHP sources, so they can share the object
+     * cache. Unlike generated units they use relative includes and SDK headers,
+     * so the key must hash the whole local include graph.
+     */
+    private function isExternalNativeSource(string $sourceFile): bool
+    {
+        if (!$this->isNativeSourceFile($sourceFile)) {
+            return false;
+        }
+        return !$this->isPhpxMiscFile($sourceFile)
+            && !isset($this->nanoRuntimeSources[$sourceFile])
+            && !$this->isGeneratedProjectSource($sourceFile)
+            && !$this->isProjectRuntimeEntryFile($sourceFile);
+    }
+
+    private function hasExternalObjectFileCache(string $sourceFile, string $objectFile): bool
+    {
+        if ($this->climate->arguments->defined('force')
+            || $this->enableProfiler
+            || !is_file($sourceFile)
+            || !is_file($objectFile)) {
+            return false;
+        }
+        $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+        $cachedKey = is_file($metadataFile) ? file_get_contents($metadataFile) : false;
+        return is_string($cachedKey)
+            && trim($cachedKey) === $this->getExternalObjectCacheKey($sourceFile, $objectFile);
+    }
+
+    private function getExternalObjectCacheKey(string $sourceFile, string $objectFile): string
+    {
+        $context = hash_init('sha256');
+        hash_update($context, $this->getMiscObjectCacheKey($sourceFile, $objectFile));
+        $visited = [];
+        $this->hashExternalCompileInput($context, $sourceFile, $visited);
+        return hash_final($context);
+    }
+
+    /** @return list<string> */
+    private function getExternalIncludePaths(string $sourceFile): array
+    {
+        $paths = [$this->getIncludePaths(), $this->userIncludePaths];
+        $paths[] = [$this->getBuildDir() . '/include'];
+        $paths[] = [dirname($sourceFile)];
+        $result = [];
+        foreach ($paths as $group) {
+            foreach ($group as $path) {
+                $real = realpath($path);
+                if ($real !== false && is_dir($real)) {
+                    $result[$real] = true;
+                }
+            }
+        }
+        return array_keys($result);
+    }
+
+    /** @param array<string, true> $visited */
+    private function hashExternalCompileInput(\HashContext $context, string $file, array &$visited): void
+    {
+        $real = realpath($file);
+        if ($real === false || !is_file($real) || isset($visited[$real])) {
+            return;
+        }
+        $visited[$real] = true;
+        $contents = @file_get_contents($real);
+        if (!is_string($contents)) {
+            return;
+        }
+        hash_update($context, 'external-v1' . "\0" . str_replace('\\', '/', $real)
+            . "\0" . hash('sha256', $contents) . "\0");
+
+        preg_match_all('/^\s*#\s*include\s*([<"])([^>"]+)[>"]/m', $contents, $matches, PREG_SET_ORDER);
+        if ($matches === []) {
+            return;
+        }
+        $includePaths = $this->getExternalIncludePaths($real);
+        foreach ($matches as $match) {
+            $header = str_replace('/', DIRECTORY_SEPARATOR, $match[2]);
+            if ($match[1] === '"') {
+                $candidate = dirname($real) . DIRECTORY_SEPARATOR . $header;
+                if (is_file($candidate)) {
+                    $this->hashExternalCompileInput($context, $candidate, $visited);
+                    continue;
+                }
+            }
+            foreach ($includePaths as $path) {
+                $candidate = $path . DIRECTORY_SEPARATOR . $header;
+                if (is_file($candidate)) {
+                    $this->hashExternalCompileInput($context, $candidate, $visited);
+                    break;
+                }
+            }
+        }
+    }
+
     protected function getGeneratedObjectCacheKey(string $sourceFile, string $objectFile): string
     {
         $context = hash_init('sha256');
@@ -2535,7 +2632,8 @@ CODE;
      *     options: CompileOptions,
      *     cacheable_misc: bool,
      *     nano_runtime: bool,
-     *     generated_project: bool
+     *     generated_project: bool,
+     *     external_source: bool
      * }|null
      */
     private function prepareCompileFileTask(
@@ -2548,6 +2646,10 @@ CODE;
         $isNanoRuntimeSource = isset($this->nanoRuntimeSources[$cppFile]);
         $isGeneratedProjectSource = $this->isGeneratedProjectSource($cppFile)
             || $this->isProjectRuntimeEntryFile($cppFile);
+        $isExternalSource = !$isCacheableMiscFile
+            && !$isNanoRuntimeSource
+            && !$isGeneratedProjectSource
+            && $this->isExternalNativeSource($cppFile);
         if ($isCacheableMiscFile && $this->hasMiscObjectFileCache($cppFile)) {
             if (!$parallel) {
                 $this->climate->darkGray('[cache] skip: ' . $cppFile);
@@ -2560,8 +2662,11 @@ CODE;
         if ($isGeneratedProjectSource && $this->hasGeneratedObjectFileCache($cppFile, $objectFile)) {
             return null;
         }
+        if ($isExternalSource && $this->hasExternalObjectFileCache($cppFile, $objectFile)) {
+            return null;
+        }
 
-        if ($isCacheableMiscFile || $isGeneratedProjectSource) {
+        if ($isCacheableMiscFile || $isGeneratedProjectSource || $isExternalSource) {
             $this->invalidateMiscObjectCache($objectFile);
         }
 
@@ -2572,14 +2677,21 @@ CODE;
             'cacheable_misc' => $isCacheableMiscFile,
             'nano_runtime' => $isNanoRuntimeSource,
             'generated_project' => $isGeneratedProjectSource,
+            'external_source' => $isExternalSource,
         ];
     }
 
-    /** @param array{cacheable_misc: bool, nano_runtime: bool, generated_project: bool} $task */
+    /** @param array{cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool} $task */
     private function finalizeCompileFileTask(string $cppFile, string $objectFile, array $task): void
     {
         if ($task['cacheable_misc'] || $task['nano_runtime']) {
             $this->writeMiscObjectCacheMetadata($cppFile, $objectFile);
+        }
+        if ($task['external_source']) {
+            $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+            if (file_put_contents($metadataFile, $this->getExternalObjectCacheKey($cppFile, $objectFile) . PHP_EOL) === false) {
+                throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
+            }
         }
         if ($task['generated_project']) {
             $this->writeGeneratedObjectCacheMetadata($cppFile, $objectFile);

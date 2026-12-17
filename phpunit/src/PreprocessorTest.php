@@ -215,6 +215,56 @@ class PreprocessorTest extends TestCase
         $this->assertSame('foo.cc.o', basename($ccObject));
     }
 
+    public function testExternalSourceCacheKeyTracksSourceAndHeaders(): void
+    {
+        $source = $this->testDir . '/plugin.cc';
+        $header = $this->testDir . '/plugin.h';
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int plug();');
+        file_put_contents($source, '#include "plugin.h"' . PHP_EOL . 'int plug() { return 1; }');
+
+        $object = $this->compiler->getObjectFile($source);
+        $key1 = $this->externalCacheKey($source, $object);
+        $this->assertSame($key1, $this->externalCacheKey($source, $object));
+
+        // A changed local header must invalidate the object through the
+        // relative include graph.
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int plug(); int extra();');
+        $this->assertNotSame($key1, $this->externalCacheKey($source, $object));
+        $key2 = $this->externalCacheKey($source, $object);
+
+        // A changed source body must invalidate too.
+        file_put_contents($source, '#include "plugin.h"' . PHP_EOL . 'int plug() { return 2; }');
+        $this->assertNotSame($key2, $this->externalCacheKey($source, $object));
+    }
+
+    public function testExternalSourceClassificationExcludesGeneratedUnits(): void
+    {
+        $source = $this->testDir . '/native.c';
+        file_put_contents($source, 'int native_fn(void) { return 0; }');
+        $object = $this->compiler->getObjectFile($source);
+        $this->assertNotSame('', $this->externalCacheKey($source, $object));
+
+        $ref = $this->ref;
+        while ($ref && !$ref->hasMethod('isExternalNativeSource')) {
+            $ref = $ref->getParentClass();
+        }
+        $method = $ref->getMethod('isExternalNativeSource');
+        $method->setAccessible(true);
+        $this->assertTrue($method->invoke($this->compiler, $source));
+        $this->assertFalse($method->invoke($this->compiler, $this->testDir . '/notes.txt'));
+    }
+
+    private function externalCacheKey(string $source, string $object): string
+    {
+        $ref = $this->ref;
+        while ($ref && !$ref->hasMethod('getExternalObjectCacheKey')) {
+            $ref = $ref->getParentClass();
+        }
+        $method = $ref->getMethod('getExternalObjectCacheKey');
+        $method->setAccessible(true);
+        return $method->invoke($this->compiler, $source, $object);
+    }
+
     // ========================================================================
     // getMethodName
     // ========================================================================

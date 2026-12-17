@@ -57,6 +57,37 @@ PHP);
         }
     }
 
+    public function testCommentOnlyChangeDoesNotInvalidateFileOrConsumers(): void
+    {
+        $this->convertProject();
+        $base = $this->directory . '/base.php';
+        file_put_contents(
+            $base,
+            '<?php // documentation only' . PHP_EOL
+                . '/** explanatory docblock */' . PHP_EOL
+                . 'class RootAnswer { public function value(): int { return 11; } }',
+        );
+        $changed = $this->convertProject();
+        foreach (['base.php', 'consumer.php', 'independent.php'] as $name) {
+            self::assertFalse(
+                $this->invoke($changed, 'shouldRegeneratePhpFile', $this->directory . '/' . $name),
+                $name,
+            );
+        }
+    }
+
+    public function testWhitespaceOnlyChangeDoesNotInvalidateFileOrConsumers(): void
+    {
+        $this->convertProject();
+        $base = $this->directory . '/base.php';
+        file_put_contents($base, str_replace('{', ' { ', file_get_contents($base)));
+        $changed = $this->convertProject();
+        self::assertFalse($this->invoke($changed, 'shouldRegeneratePhpFile', $base));
+        self::assertFalse(
+            $this->invoke($changed, 'shouldRegeneratePhpFile', $this->directory . '/consumer.php'),
+        );
+    }
+
     public function testChangedBodyDependencyInvalidatesItsConsumersEvenWithTheSameMtime(): void
     {
         $this->convertProject();

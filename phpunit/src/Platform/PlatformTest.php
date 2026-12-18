@@ -233,7 +233,7 @@ class PlatformTest extends TestCase
 
     public function testWindowsMissingPhpxLibrariesAreFatalDiagnostics(): void
     {
-        $root = sys_get_temp_dir() . '\\typephp-missing-phpx-' . bin2hex(random_bytes(6));
+        $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-missing-phpx-' . bin2hex(random_bytes(6));
         mkdir($root);
 
         try {
@@ -315,6 +315,15 @@ class PlatformTest extends TestCase
 
         $this->assertSame('src\app.php', $windows->removeCommonPrefix('C:\project', 'C:/project/src/app.php'));
         $this->assertSame('src/app.php', $linux->removeCommonPrefix('/project', '/project/src/app.php'));
+    }
+
+    public function testWindowsBuildPathsAcrossDrives(): void
+    {
+        $windows = new Windows();
+        $build = 'C:\temp\build';
+        $this->assertSame('drive-D\src\app', $windows->removeCommonPrefix($build, 'd:/src/app'));
+        $this->assertSame('drive-E\src\app', $windows->removeCommonPrefix($build, 'E:\src\app'));
+        $this->assertSame('src\app', $windows->removeCommonPrefix($build, 'c:/temp/src/app'));
     }
 
     public function testPlatformPathPrefixRemovalUsesPathSegments(): void

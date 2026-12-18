@@ -17,11 +17,11 @@ runs:
 
     - name: Build Swoole for the active PHP SDK
       id: swoole
-      uses: swoole/swoole-src/.github/actions/setup-swoole@438ce2aab1351d5a2ba9b2f8d727980e3793fe46
+      uses: swoole/swoole-src/.github/actions/setup-swoole@c4c0d6398be2d146fd83beb318091c52fc34a662
       env:
         TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
       with:
-        version: 91684404a17043dfb131b6b0cfe7c8bdff36e974 # 6.3.2-dev
+        version: 5c40e876a076df40fa7f10cbc624c4c68e90b4ae # 6.3.2-dev
         configure-options: --enable-swoole-thread ${{ runner.os == 'Windows' && '--enable-php-sockets' || '--enable-sockets' }}
         jobs: ${{ env.BUILD_JOBS }}
         require-embed: 'true'

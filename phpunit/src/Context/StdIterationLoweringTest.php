@@ -2,12 +2,12 @@
 
 namespace TypePhp\Tests\Context;
 
-use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use TypePhp\CompilerTest;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Exception\TestError;
+use TypePhp\Syntax\ParserFactory;
 
 final class StdIterationLoweringTest extends TestCase
 {
@@ -37,21 +37,21 @@ final class StdIterationLoweringTest extends TestCase
 
     private function statement(string $source): mixed
     {
-        return (new ParserFactory())->createForNewestSupportedVersion()->parse('<?php ' . $source)[0];
+        return (new ParserFactory(true))->createForHostVersion()->parse('<?php ' . $source)[0];
     }
 
-    private function register(string $method, string $arguments): void
+    private function register(string $factory): void
     {
-        $this->invoke($method, 'values', $this->statement('std::unused(' . $arguments . ');')->expr);
+        $this->invoke('parseAssign', $this->statement('$values = ' . $factory . ';')->expr);
     }
 
     public static function failures(): iterable
     {
         $containers = [
-            'array' => ['parseStdArray', 'Type::Int, 2'],
-            'vector' => ['parseStdVector', 'Type::Int, 2'],
-            'map' => ['parseStdMap', 'Type::Int, Type::Int'],
-            'ordered map' => ['parseStdOrderedMap', 'Type::Int, Type::Int'],
+            'array' => 'std::array<int, 2>()',
+            'vector' => 'std::vector<int>()',
+            'map' => 'std::map<int, int>()',
+            'ordered map' => 'std::orderedMap<int, int>()',
         ];
         $failures = [
             'reference target' => ['foreach ($values as &$item) {}', 'Cannot use &'],
@@ -59,27 +59,27 @@ final class StdIterationLoweringTest extends TestCase
             'value target' => ['foreach ($values as [$item]) {}', 'Cannot assign value'],
             'loop body' => ['foreach ($values as $item) { $$bad; }', 'The `$$` syntax'],
         ];
-        foreach ($containers as $kind => [$method, $arguments]) {
+        foreach ($containers as $kind => $factory) {
             foreach ($failures as $name => [$source, $message]) {
-                yield $kind . ': ' . $name => [$method, $arguments, $source, $message, $kind !== 'array'];
+                yield $kind . ': ' . $name => [$factory, $source, $message, $kind !== 'array'];
             }
         }
     }
 
     #[DataProvider('failures')]
     public function testEveryLoweringFailureRestoresIndentationAndIterationState(
-        string $method,
-        string $arguments,
+        string $factory,
         string $source,
         string $message,
         bool $mutable,
     ): void {
-        $this->register($method, $arguments);
+        $this->register($factory);
         $context = $this->context();
         $info = $context->getStdStorageInfo('values');
+        self::assertNotNull($info);
         $node = $this->statement($source);
         try {
-            $this->invoke('parseForeachStdContainer', $node);
+            $this->invoke('parseForeach', $node);
             self::fail('Expected foreach lowering to fail');
         } catch (TestError $error) {
             self::assertStringContainsString($message, $error->getMessage());
@@ -90,19 +90,19 @@ final class StdIterationLoweringTest extends TestCase
         self::assertSame(0, $context->scopeLevel);
         $this->invoke('assertStdContainerStructureMutable', $node, 'values');
         $valid = $this->statement('foreach ($values as $item) {}');
-        $code = $this->invoke('parseForeachStdContainer', $valid);
+        $code = $this->invoke('parseForeach', $valid);
         self::assertSame($mutable ? 1 : 0, substr_count($code, '.iterationGuard()'));
         self::assertFalse($context->isStdContainerIterating('values'));
     }
 
     public function testFailedNestedLoweringCannotDropTheOuterIterationRestriction(): void
     {
-        $this->register('parseStdVector', 'Type::Int, 2');
+        $this->register('std::vector<int>()');
         $context = $this->context();
         $context->withStdContainerIteration('values', function () use ($context): void {
             $node = $this->statement('foreach ($values as &$item) {}');
             try {
-                $this->invoke('parseForeachStdContainer', $node);
+                $this->invoke('parseForeach', $node);
                 self::fail('Expected the invalid reference target');
             } catch (TestError) {
             }

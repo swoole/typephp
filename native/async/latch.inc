@@ -1,6 +1,8 @@
 <?php
 
-namespace TypePhp\Async;
+namespace Std;
+
+use TypePhp\Async\Completion;
 
 final class Latch
 {

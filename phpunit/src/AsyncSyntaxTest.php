@@ -77,7 +77,7 @@ CODE;
             self::assertSame(['runtime'], $ast[0]->getAttribute('typephpAsyncRuntime'));
             foreach ([$ast[0]->expr, $ast[1]->expr->expr] as $start) {
                 self::assertSame('async', $start->getAttribute('typephpAsync'));
-                self::assertSame('TypePhp\Async\Promise', $start->class->toString());
+                self::assertSame('Std\Promise', $start->class->toString());
                 self::assertSame('start', $start->name->name);
                 $task = $start->args[0]->value;
                 self::assertInstanceOf(Expr\Closure::class, $task);
@@ -95,7 +95,7 @@ CODE;
         self::assertCount(3, $ast);
         self::assertSame(['runtime'], $ast[0]->getAttribute('typephpAsyncRuntime'));
         $start = $ast[0]->expr->expr;
-        self::assertSame('TypePhp\Async\Promise', $start->class->toString());
+        self::assertSame('Std\Promise', $start->class->toString());
         self::assertSame('start', $start->name->name);
         $task = $start->args[0]->value;
         self::assertTrue($task->static);
@@ -131,7 +131,7 @@ PHP);
         self::assertSame(['runtime', 'chan', 'latch', 'socket', 'router'], $ast[0]->getAttribute('typephpAsyncRuntime'));
         foreach (['Channel', 'Channel', 'Latch', 'Socket', 'Router', 'Router'] as $i => $class) {
             $call = $ast[0]->stmts[$i]->expr->expr;
-            self::assertSame('TypePhp\\Async\\' . $class, $call->class->toString());
+            self::assertSame('Std\\' . $class, $call->class->toString());
             self::assertSame('create', $call->name->name);
         }
         $ordinary = $parser->parse(<<<'PHP'

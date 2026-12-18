@@ -4,8 +4,6 @@ namespace TypePhp\Async;
 
 use Swoole\Coroutine;
 use Swoole\Coroutine\Channel as SwooleChannel;
-use Swoole\Event;
-use Swoole\Runtime;
 
 // Each suspended coroutine owns its wakeup channel. Publish the result before
 // waking anyone: a push can immediately transfer control to a waiting task.
@@ -44,6 +42,12 @@ trait Completion
         }
     }
 }
+
+namespace Std;
+
+use Swoole\Coroutine;
+use TypePhp\Async\Completion;
+use TypePhp\Async\Driver;
 
 final class Promise
 {
@@ -131,7 +135,7 @@ final class Promise
     public static function result(mixed $promise): mixed
     {
         if (!$promise instanceof self) {
-            throw new \TypeError('await expects a TypePHP Promise');
+            throw new \TypeError('await expects a Std\\Promise');
         }
         if (!$promise->completed && $promise->taskId === Coroutine::getCid()) {
             throw new \LogicException('An async task cannot await itself');
@@ -140,6 +144,12 @@ final class Promise
         return $promise->value;
     }
 }
+
+namespace TypePhp\Async;
+
+use Swoole\Coroutine;
+use Swoole\Event;
+use Swoole\Runtime;
 
 final class Driver
 {
@@ -150,6 +160,11 @@ final class Driver
         $version = phpversion('swoole');
         if ($version === false || version_compare($version, '6.3.0', '<')) {
             throw new \RuntimeException('TypePHP async requires Swoole 6.3.0 or later');
+        }
+        // Swoole defaults to poll on macOS for cross-process IPC. This
+        // single-process driver must select kqueue before creating the reactor.
+        if (PHP_OS_FAMILY === 'Darwin' && !\swoole_async_set(['enable_kqueue' => true])) {
+            throw new \RuntimeException('Cannot enable kqueue for TypePHP async');
         }
         if (!Runtime::enableCoroutine()) {
             throw new \RuntimeException('Cannot enable Swoole coroutine hooks');

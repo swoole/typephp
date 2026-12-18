@@ -1,6 +1,6 @@
 <?php
 
-namespace TypePhp\Async;
+namespace Std;
 
 use Swoole\Coroutine\Socket as SwooleSocket;
 

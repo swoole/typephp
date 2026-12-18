@@ -86,5 +86,5 @@ int(60)
 bool(true)
 int(60)
 int(60)
-await expects a TypePHP Promise
-await expects a TypePHP Promise
+await expects a Std\Promise
+await expects a Std\Promise

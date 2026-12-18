@@ -29,7 +29,7 @@ function main(): void
         echo $e->getMessage(), "\n";
     }
     try {
-        unserialize('O:21:"TypePhp\\Async\\Promise":0:{}');
+        unserialize('O:11:"Std\\Promise":0:{}');
     } catch (LogicException $e) {
         echo $e->getMessage(), "\n";
     }

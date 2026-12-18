@@ -16,13 +16,13 @@ final class AsyncLowering extends NodeVisitorAbstract
 {
     public const BLOCK = 'typephpAsyncBlock';
 
-    private const PROMISE = 'TypePhp\\Async\\Promise';
+    private const PROMISE = 'Std\\Promise';
 
     private const FACTORIES = [
-        'chan' => 'TypePhp\\Async\\Channel',
-        'latch' => 'TypePhp\\Async\\Latch',
-        'socket' => 'TypePhp\\Async\\Socket',
-        'router' => 'TypePhp\\Async\\Router',
+        'chan' => 'Std\\Channel',
+        'latch' => 'Std\\Latch',
+        'socket' => 'Std\\Socket',
+        'router' => 'Std\\Router',
     ];
 
     /** @var array<string, true> */

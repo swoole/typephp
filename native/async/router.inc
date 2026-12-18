@@ -2,10 +2,7 @@
 
 namespace TypePhp\Async;
 
-use TypePhp\Async\FastRoute\BadRouteException;
 use TypePhp\Async\FastRoute\DataGenerator\GroupCountBased;
-use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased as RouteDispatcher;
-use TypePhp\Async\FastRoute\RouteParser\Std as RouteParser;
 
 // Keep FastRoute's matching strategy and customize only its grouping hint.
 final class RouteDataGenerator extends GroupCountBased
@@ -22,6 +19,14 @@ final class RouteDataGenerator extends GroupCountBased
         return $this->chunkSize;
     }
 }
+
+namespace Std;
+
+use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased as RouteDispatcher;
+use TypePhp\Async\FastRoute\RouteParser\Std as RouteParser;
+use TypePhp\Async\HttpListener;
+use TypePhp\Async\RouteDataGenerator;
+use TypePhp\Async\RouteNext;
 
 final class Router
 {
@@ -200,6 +205,8 @@ final class Router
         }
     }
 }
+
+namespace TypePhp\Async;
 
 // Each invocation owns its continuation, including across coroutine suspension.
 final class RouteNext

@@ -35,7 +35,7 @@ foreach ($urls as $key => $url) {
 $results = $latch->wait();
 ```
 
-已处理的失败也要投递一次结果。捕获后直接返回会造成计数不足。初版按秒设置通道超时，超时抛出 `TypePhp\Async\TimeoutException`。倒计数同步器按投递顺序保存结果，重复键和超额投递抛出 `LogicException`。
+已处理的失败也要投递一次结果。捕获后直接返回会造成计数不足。初版按秒设置通道超时，超时抛出 `Std\TimeoutException`。倒计数同步器按投递顺序保存结果，重复键和超额投递抛出 `LogicException`。
 
 ### 已确认的 Promise 语义
 

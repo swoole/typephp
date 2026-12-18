@@ -4,12 +4,12 @@ namespace TypePhp\Tests;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Std\BadRouteException;
 use Std\Http\Request;
 use Std\Http\Response;
-use TypePhp\Async\FastRoute\BadRouteException;
+use Std\Router;
 use TypePhp\Async\HttpHandler;
 use TypePhp\Async\HttpListener;
-use TypePhp\Async\Router;
 
 // Exercise the exact runtime sources even on machines without Swoole.
 require_once __DIR__ . '/../../native/async/fast_route.inc';

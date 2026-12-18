@@ -45,6 +45,8 @@ waiting on the current task itself are rejected.
 `std::router()` creates a router with bundled FastRoute. Register routes first, then call
 `$app->listen($address, $options)` to bind the HTTP server and run the event loop. Handlers and
 middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for driver-specific features.
+Public async types and exceptions use the `Std\` namespace. On macOS, the single-process
+async runtime enables kqueue before starting the first coroutine.
 
 ## 0.11.0（中文）
 
@@ -77,6 +79,7 @@ OPcache 编译的文件仍须使用 PHP 语法。
 `std::router()` 创建使用内置 FastRoute 的路由器。先注册路由，再调用 `$app->listen($address, $options)` 绑定端口并运行 HTTP 服务。
 中间件与处理器共享 `Std\Http\Request` 和
 `Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。
+公开的异步类型和异常统一使用 `Std\` 命名空间。在 macOS 上，单进程异步运行时会在创建首个协程前启用 kqueue。
 
 ## 0.10.0
 

@@ -36,11 +36,13 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 */
 
-namespace TypePhp\Async\FastRoute;
+namespace Std;
 
 class BadRouteException extends \LogicException
 {
 }
+
+namespace TypePhp\Async\FastRoute;
 
 interface RouteParser
 {
@@ -168,7 +170,7 @@ class Route
 
 namespace TypePhp\Async\FastRoute\RouteParser;
 
-use TypePhp\Async\FastRoute\BadRouteException;
+use Std\BadRouteException;
 use TypePhp\Async\FastRoute\RouteParser;
 
 /**
@@ -254,7 +256,7 @@ REGEX;
 
 namespace TypePhp\Async\FastRoute\DataGenerator;
 
-use TypePhp\Async\FastRoute\BadRouteException;
+use Std\BadRouteException;
 use TypePhp\Async\FastRoute\DataGenerator;
 use TypePhp\Async\FastRoute\Route;
 

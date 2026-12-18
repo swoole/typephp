@@ -4,7 +4,7 @@ std::chan preserves false and null, supports nonblocking operations and drains o
 <?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
-use TypePhp\Async\TimeoutException;
+use Std\TimeoutException;
 
 function main(): void
 {

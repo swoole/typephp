@@ -4,7 +4,7 @@ Timed channel operations and a suspended latch preserve the next valid result
 <?php require __DIR__ . '/skipif.inc'; ?>
 --FILE--
 <?php
-use TypePhp\Async\TimeoutException;
+use Std\TimeoutException;
 
 function producer(object $channel, object $latch): void
 {

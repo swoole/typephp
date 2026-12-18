@@ -517,6 +517,11 @@ trait CallbackSignatureTrait
         return $this->emitCallbackSignature($expected) . '.check(' . $value . ')';
     }
 
+    private function checkedCallbackProperty(array $expected, string $value): string
+    {
+        return 'typephp_check_callback_property(' . $value . ', ' . $this->emitCallbackSignature($expected) . ')';
+    }
+
     protected function callbackPropertySignature(NodeAbstract $expr): ?array
     {
         if ((!$expr instanceof Expr\PropertyFetch && !$expr instanceof Expr\StaticPropertyFetch)
@@ -539,6 +544,9 @@ trait CallbackSignatureTrait
     private function checkCallbackPropertyAssignment(Expr $value, array $expected): void
     {
         foreach ($this->selectionValues($value) ?? [$value] as $branch) {
+            if ($this->isNull($branch)) {
+                continue;
+            }
             $actual = $this->callbackValueSignature($branch, $expected);
             if ($actual !== null) {
                 if ($actual !== $expected) {
@@ -548,7 +556,7 @@ trait CallbackSignatureTrait
             }
             $type = Type::getReferencedType($this->detectTypeOfExpr($branch));
             $class = $this->detectDeclaredClassOfExpr($branch);
-            if ($this->isNull($branch) || !in_array($type, [Type::VAR, Type::REF, Type::OBJECT], true)
+            if (!in_array($type, [Type::VAR, Type::REF, Type::OBJECT], true)
                 || ($class !== '' && strcasecmp(ltrim($class, '\\'), 'Closure') !== 0)
                 || ($branch instanceof Expr\CallLike && $branch->isFirstClassCallable())) {
                 $this->fatalError($branch, 'std::func property requires an anonymous Closure');
@@ -597,19 +605,26 @@ trait CallbackSignatureTrait
                 $this->fatalError($arg, 'std::func argument type does not match its signature');
             }
         }
-        if ($this->isNativeCallback($signature)) {
+        $native = $this->isNativeCallback($signature);
+        if ($native) {
             $target = $this->parseNativeCallbackValue($call->name, $signature);
-            if (!$call->name instanceof Expr\PropertyFetch && !$call->name instanceof Expr\StaticPropertyFetch) {
-                $tmp = $this->addTmpVar($this->nativeCallbackType($signature));
-                $this->addBeforeStmtLine($tmp . ' = ' . $target . ';');
-                $target = $tmp;
-            }
-            $name = $target;
+            $name = $this->addTmpVar($this->nativeCallbackType($signature));
+            $this->addBeforeStmtLine($name . ' = ' . $target . ';');
+            $this->addAfterStmtLine($name . ' = nullptr;');
         } elseif ($this->context->isNativeLocalClosure($name)) {
             return $this->parseNativeLocalClosureCall($call, $name);
         } elseif ($call->name instanceof Expr\Variable && $this->callArgumentsMayRebindTarget($call->args, $call->name)) {
             $name = $this->snapshotCallOperand($name);
         }
+        // Check the captured target, not a property that an argument may
+        // subsequently reset. Never invoke an empty std::function in C++.
+        $empty = $native ? "!$name" : "$name.isNull()";
+        $message = 'Cannot call empty std::func';
+        if (($call->name instanceof Expr\PropertyFetch || $call->name instanceof Expr\StaticPropertyFetch)
+            && $call->name->name instanceof Node\Identifier) {
+            $message .= ' property $' . $call->name->name->toString();
+        }
+        $this->addBeforeStmtLine('if (UNEXPECTED(' . $empty . ')) php::throwError(' . $this->genCharPtr($message, true) . ');');
         $result = $signature['result'];
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $result);
         if (!$hasReferences || $result === Type::VOID) {

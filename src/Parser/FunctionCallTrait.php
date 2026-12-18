@@ -335,7 +335,7 @@ trait FunctionCallTrait
                 return $this->parseSignedCallbackCall($expr, '', $signature);
             }
             $target = $this->addTmpVar(Type::VAR);
-            $this->addBeforeStmtLine($target . ' = ' . $this->parseExprAsValue($expr->name) . ';');
+            $this->materializeStatementTemporary($target, $this->parseExprAsValue($expr->name));
             return $this->parseSignedCallbackCall($expr, $target, $signature);
         }
         $callableClass = $this->detectClassOfExpr($expr->name);

@@ -5525,10 +5525,6 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->parseNativeArrayAccessPresence($node, $op, $getValue);
         }
         if (in_array($op, [self::OP_ISSET, self::OP_EMPTY, self::OP_NOT_EMPTY], true)) {
-            if (!$getValue && $this->isNativeCallback($this->callbackPropertySignature($node))) {
-                $slot = $this->nativeCallbackSlot($node);
-                return $op === self::OP_EMPTY ? "!($slot)" : "static_cast<bool>($slot)";
-            }
             if (!$getValue && $node instanceof Expr\ArrayDimFetch) {
                 $presence = $this->parseNativeStdContainerPresence($node, $op);
                 if ($presence !== null) {
@@ -5538,6 +5534,27 @@ abstract class CompilerBase implements PropertyAccessContext
             $nativePresence = $this->parseNativeObjectPresenceChain($node, $op);
             if ($nativePresence !== null) {
                 return $nativePresence;
+            }
+            if (!$getValue && $node instanceof Expr\Variable && is_string($node->name)
+                && $this->isNativeCallback($this->context->callbackSignatures[$this->escapeVarName($node->name)] ?? null)) {
+                return $this->nativeCallbackPresence($this->parseVariable($node), $op);
+            }
+            if (!$getValue && ($node instanceof Expr\PropertyFetch || $node instanceof Expr\StaticPropertyFetch)) {
+                if ($this->isNativeCallback($this->callbackPropertySignature($node))) {
+                    return $this->nativeCallbackPresence($this->nativeCallbackSlot($node), $op);
+                }
+                if (($key = $this->stdContainerOperand($node)) !== null) {
+                    $ref = $this->stdContainerRef($key);
+                    return match ($op) {
+                        self::OP_ISSET => "((void) $ref, true)",
+                        self::OP_EMPTY => "$ref.size() == 0",
+                        default => "$ref.size() != 0",
+                    };
+                }
+                if ($op !== self::OP_ISSET && ($access = $this->temporaryContainerAccess($node)) !== null) {
+                    return $this->withTemporaryContainer($access, fn(string $ref) =>
+                        $ref . ($op === self::OP_EMPTY ? '.size() == 0' : '.size() != 0'));
+                }
             }
         }
         if ($op === self::OP_ISSET
@@ -5843,6 +5860,8 @@ abstract class CompilerBase implements PropertyAccessContext
                     self::OP_EMPTY => $field . '.size() == 0',
                     default => $field . '.size() != 0',
                 };
+            } elseif ($this->isNativeCallback($definition->callbackSignature)) {
+                $condition = $this->nativeCallbackPresence($field, $op);
             } elseif ($isNativePointer) {
                 $condition = '(' . $field . ($op === self::OP_EMPTY ? ' == ' : ' != ') . 'nullptr)';
             } else {

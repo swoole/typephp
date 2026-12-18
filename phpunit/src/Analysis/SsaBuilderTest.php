@@ -42,6 +42,7 @@ class SsaBuilderTest extends TestCase
         foreach ($fn->getParams() as $param) {
             $params[] = (object)[
                 'name' => $param->var->name,
+                'phpName' => $param->var->name,
                 'byRef' => $param->byRef ? 1 : 0,
                 'variadic' => $param->variadic,
             ];

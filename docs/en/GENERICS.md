@@ -29,6 +29,10 @@ Properties include instance and static fields. Parameters and results refer to s
 | Func with PHP values and Zend classes | Keep the signature | Same signature | Closure | Closure | `toStdFunc` |
 | Func with a Native parameter or result | AOT only | Same signature | Forbidden | Native callable field | Forbidden |
 
+Zend and Native classes initialize container properties automatically. Each new object gets its own containers. Static properties are shared within the request. Vector, Map, OrderedMap, List and Dict start with zero elements. Array keeps its declared size. For example, `std::array<int, 3>` starts with three elements.
+
+An empty container is ready to use, so `isset()` returns `true`. Use `empty()` or `count()` to check whether it has any elements.
+
 A Native Container holds Native objects. A Native class can also own ordinary containers and Zend objects. A List or Dict always uses Zend Array storage. A Native Container cannot outlive its owner through a return. A callback naming a Native class can be returned through a matching signature. It may only capture ordinary PHP values by value.
 
 ## Construction and conversion

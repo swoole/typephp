@@ -278,6 +278,7 @@ trait CallArgumentGenerator
                         $tmp = $this->addTmpVar($type);
                         $value = $this->parseNativeCallbackValue($arg->value, $typedParameter->callbackSignature);
                         $this->addBeforeStmtLine($tmp . ' = ' . $value . ';');
+                        $this->addAfterStmtLine($tmp . ' = nullptr;');
                         $resolvedArgs[$sourceArgIndex] = $tmp;
                         continue;
                     }

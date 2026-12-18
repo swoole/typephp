@@ -2889,7 +2889,7 @@ abstract class Preprocessor extends CompilerBase
             }
         }
         $this->withFunctionContext($this->classDef->propertyContext, function () use ($v, $typedArray, $stdContainer, $nativeStatic, $nativeContainer, $callback): void {
-            $nullable = $v->type instanceof NullableType;
+            $nullable = $v->type instanceof NullableType || $callback !== null;
 
             foreach ($v->props as $prop) {
                 $propName = $this->parseIdentifier($prop->name);

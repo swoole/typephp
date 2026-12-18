@@ -1337,7 +1337,7 @@ class Translator extends Preprocessor
         // genExtension() is also a public code-generation entry used directly
         // by tooling and tests, outside SourcePipelineTrait::convert(). Keep the
         // whole-program property-default invariant local to the consumer too.
-        $this->finalizeRequestArrayDefaultMetadata();
+        $this->finalizeRuntimePropertyDefaults();
         $this->genClassCeList();
         // Clean incremental metadata is restored in source-path order, while a
         // full conversion discovers globals in dependency order. Definitions,
@@ -3896,18 +3896,24 @@ CODE;
     }
 
     /**
-     * Finalize whole-program metadata required to materialize non-empty array
+     * Finalize whole-program metadata required to materialize runtime
      * property defaults. This cannot be a side effect of per-file conversion:
      * an incrementally reused file does not run genClassWrapper(), while the
      * regenerated extension source still needs the custom object allocator.
      */
-    protected function finalizeRequestArrayDefaultMetadata(): void
+    protected function finalizeRuntimePropertyDefaults(): void
     {
         foreach ($this->symbols->classes() as $classDef) {
             if ($classDef->trait !== null || $classDef->nativeObject) {
                 continue;
             }
             foreach ($classDef->properties as $property) {
+                // A mutable box belongs to one instance (or one request for
+                // statics). It cannot live in Zend's shared default table.
+                if ($property->stdContainer !== null && $property->defaultExpr === null && !$property->virtual) {
+                    $property->default = $this->genStdBoxDefault($property->stdContainer);
+                    $property->requiresRuntimeDefaultInit = !$property->isStatic();
+                }
                 if ($property->isStatic() || !$property->requiresRuntimeDefaultInit) {
                     continue;
                 }

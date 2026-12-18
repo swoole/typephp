@@ -1137,7 +1137,7 @@ trait SourcePipelineTrait
         // assigned exclusively in the convert phase.
         $declarationFiles = $this->getDeclarationInputFiles($files);
         $this->finalizeDeclarationExpressions($declarationFiles);
-        $this->finalizeRequestArrayDefaultMetadata();
+        $this->finalizeRuntimePropertyDefaults();
         $this->initializeDeclarationHeaderFiles($files);
         $this->restoreCleanIncrementalMetadata($files);
 

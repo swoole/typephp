@@ -267,8 +267,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
             self::assertSame(2, substr_count($code, 'php::ClosureSignature '));
-            self::assertStringContainsString('.check(value)', $code);
-            self::assertStringContainsString('.check(erased)', $code);
+            self::assertStringContainsString('typephp_check_callback_property(value, ', $code);
+            self::assertStringContainsString('typephp_check_callback_property(erased, ', $code);
             self::assertStringContainsString('typephp_write_checked_callback(', $code);
         });
     }
@@ -437,7 +437,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
             yield "$model callback read" => [$source . '$fn = $h->fn; $fn("s"); }', 'argument type'];
             yield "$model callback call" => [$source . '($h->fn)(); }', 'argument count'];
             yield "$model static callback call" => [$source . '(H::$slot)("x"); }', 'argument type'];
-            yield "$model callback unset" => [$source . 'unset($h->fn); }', 'std::func'];
+            yield "$model callback compound" => [$source . '$h->fn += 1; }', 'std::func'];
             yield "$model callback alias" => [$source . '$alias =& $h->fn; }', 'std::func'];
             yield "$model invalid property" => [$source . '$h->fn = 123; }', 'anonymous Closure'];
         }

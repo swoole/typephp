@@ -992,8 +992,11 @@ trait PropertyAccessTrait
     {
         $signature = $this->callbackPropertySignature($left);
         if ($signature !== null) {
+            if ($this->isNull($right)) {
+                return 'php::Object{}';
+            }
             return $this->callbackValueSignature($right) === $signature
-                ? $rightExpr : $this->checkedCallbackValue($signature, $rightExpr);
+                ? $rightExpr : $this->checkedCallbackProperty($signature, $rightExpr);
         }
         $def = $this->getNativePropertyDef($left);
         if (!$def) {
@@ -1173,9 +1176,17 @@ trait PropertyAccessTrait
             if ($this->isFixedContainerBinding($var)) {
                 $this->fatalError($var, 'Std container bindings cannot be unset; use clear() instead');
             }
-            $this->assertImmutableMutationTarget($var);
+            $callback = $this->callbackPropertySignature($var);
+            $this->assertImmutableMutationTarget($var, $callback !== null);
             $this->assertNotNullsafeWriteContext($var);
             $this->assertNativePropertyHookDirectWriteTarget($var);
+            if ($callback !== null) {
+                // Reset through the ordinary assignment path. This preserves
+                // set visibility and never leaves an undefined Zend slot.
+                $this->preparePropertyWriteTarget($var);
+                $lines[] = $this->parseAssignFinally($var, new Expr\ConstFetch(new Node\Name('null')), false, true) . ';';
+                continue;
+            }
             if ($this->isArrayDimFetch($var)) {
                 if ($var->dim === null) {
                     $this->fatalError($var, 'Cannot use [] for array unset');
@@ -1405,14 +1416,14 @@ trait PropertyAccessTrait
         if ($this->isNativeCallback($signature)) {
             $this->fatalError($expr, 'Native callbacks cannot cross a Zend boundary');
         }
-        // Native slots cannot be rebound by the VM, but may still be uninitialized.
+        // Native slots cannot be rebound by the VM. An empty Object is null.
         if ($this->getNativePropertyClassDef($expr)?->nativeObject) {
-            return 'php::toObjectExact(' . $value . ', zend_ce_closure)';
+            return $value;
         }
         // Zend static properties have no write_property handler. Reflection
         // and external PHP may have replaced a previously checked closure.
         if ($static) {
-            return $this->checkedCallbackValue($signature, $value);
+            return $this->checkedCallbackProperty($signature, $value);
         }
         return 'typephp_read_callback_property(' . $value . ', ' . $this->emitCallbackSignature($signature) . ')';
     }

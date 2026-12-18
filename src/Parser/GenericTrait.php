@@ -19,11 +19,26 @@ trait GenericTrait
         }
     }
 
-    protected function genStdBoxLocal(string $var, array $info): string
+    private function genStdBoxAllocation(array $info): string
     {
         $box = 'php::StdContainerBox<' . $info['decl'] . '>';
         $args = $info['typeId'] . (isset($info['size']) ? ', ' . $info['size'] : '');
-        $code = "php::Var $var = php::Var(new $box($args));" . PHP_EOL
+        return "new $box($args)";
+    }
+
+    protected function genStdBoxDefault(array $info): string
+    {
+        $info = $this->addStdTypeId($info);
+        if ($info['kind'] === 'array' && $this->getStdContainerDefaultValueExpr($info['type']) !== null) {
+            return $this->genStdArrayValueInitializer('container', $info + ['inline' => true], []);
+        }
+        return $this->genStdBoxAllocation($info);
+    }
+
+    protected function genStdBoxLocal(string $var, array $info): string
+    {
+        $box = 'php::StdContainerBox<' . $info['decl'] . '>';
+        $code = "php::Var $var = php::Var(" . $this->genStdBoxAllocation($info) . ');' . PHP_EOL
             . $this->getIndent() . "auto &{$var}_ref = $var.toBox<$box>()->container;";
         if (($info['kind'] === 'array' || isset($info['size']))
             && ($default = $this->getStdContainerDefaultValueExpr($info['type'])) !== null) {

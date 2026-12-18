@@ -8,10 +8,12 @@
 | --- | --- | --- |
 | 局部原生回调 | 签名和初始化状态分别检查。循环体内的赋值无法证明循环后一定有值 | [编译诊断](../../phpunit/src/GenericSyntaxTest.php) |
 | 接口 | 接口注册到 ZendVM。参数和返回值中的回调都不能含 Native Class | [编译诊断](../../phpunit/src/GenericSyntaxTest.php) |
-| 原生回调属性 | `isset` 和 `empty` 检查是否已赋值，直接读取空属性抛出错误 | [存在性与条件选择](../../tests/compiler/generics/native-callback-selection.phpt) |
+| 回调属性 | 默认和重置后均为空。`isset` 和 `empty` 检查是否绑定，调用空回调抛出 PHP `Error` | [默认与重置](../../tests/compiler/generics/callback-property-reset.phpt) |
+| 回调生命周期 | 复制保留绑定状态。先确定调用目标，再求值参数。重置属性不会中断本次调用 | [复制与重入](../../tests/compiler/generics/callback-property-lifetime.phpt) |
 | 条件选择 | 三元表达式、`match` 和 `??` 保留同一原生签名，只执行选中分支 | [存在性与条件选择](../../tests/compiler/generics/native-callback-selection.phpt) |
 | Box 所有权 | Zend 属性和返回值上的下标操作保持原 Box 存活，接收者只求值一次 | [属性和返回值](../../tests/compiler/generics/boxed-dimensions.phpt) |
-| 属性默认值 | List、Dict 的数组字面量默认值按声明检查键和值 | [编译诊断](../../phpunit/src/GenericSyntaxTest.php) |
+| 容器属性 | 无显式初值时自动初始化。实例之间独立，静态属性在请求内共享。定长数组保留声明长度 | [容器默认值](../../tests/compiler/generics/property-defaults.phpt) |
+| 显式初值 | List、Dict 的数组字面量默认值按声明检查键和值 | [编译诊断](../../phpunit/src/GenericSyntaxTest.php) |
 | 类名 | 同一个类的不同大小写和导入别名可互换，父子类容器仍不可互换 | [类名解析](../../tests/compiler/generics/canonical-class-elements.phpt) |
 | 空值 | 明确的 `null` 不能传给非空回调参数或写入普通具名类元素 | [编译诊断](../../phpunit/src/GenericSyntaxTest.php) |
 | 键与元素 | 已知不匹配在编译期报错，动态错误抛出 `TypeError`，保留原值 | [严格读写](../../tests/compiler/generics/strict-writes.phpt) |

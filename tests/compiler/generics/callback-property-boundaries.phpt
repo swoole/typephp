@@ -1,5 +1,5 @@
 --TEST--
-Callback reads cannot forward uninitialized or externally overwritten properties
+Empty callback properties copy the empty state and external writes still require a matching signature
 --FILE--
 <?php
 class EdgeBox
@@ -25,16 +25,13 @@ function main(): void
     $empty = new EdgeBox();
     $native = new EdgeNative();
     $good->handler = fn(int $n): int => $n + 1;
-    try {
-        $good->handler = $empty->handler;
-    } catch (TypeError $e) {
-        echo "empty\n";
-    }
-    try {
-        $good->handler = $native->handler;
-    } catch (TypeError $e) {
-        echo "native\n";
-    }
+    $saved = $good->handler;
+    $good->handler = $empty->handler;
+    var_dump(isset($good->handler));
+    $good->handler = $saved;
+    $good->handler = $native->handler;
+    var_dump(isset($good->handler));
+    $good->handler = $saved;
 
     // Zend static writes bypass instance handlers.
     $reflect = new ReflectionProperty(EdgeBox::class, 'global');
@@ -48,7 +45,7 @@ function main(): void
 }
 ?>
 --EXPECT--
-empty
-native
+bool(false)
+bool(false)
 reflected
 int(4)

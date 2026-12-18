@@ -61,6 +61,9 @@ trait NativeCallbackTrait
             $this->preparePropertyWriteTarget($left);
             $name = $left instanceof Expr\StaticPropertyFetch
                 ? $this->parseStaticPropertyFetch($left) : $this->parsePropertyFetchUpdate($left);
+            if ($this->isNull($right)) {
+                return $name . ' = nullptr';
+            }
         }
         return $name . ' = ' . $this->parseNativeCallbackValue($right, $signature);
     }
@@ -85,6 +88,11 @@ trait NativeCallbackTrait
     {
         return $value instanceof Expr\StaticPropertyFetch
             ? $this->parseStaticPropertyFetch($value) : $this->parsePropertyFetch($value);
+    }
+
+    private function nativeCallbackPresence(string $slot, string $op): string
+    {
+        return $op === self::OP_EMPTY ? "!($slot)" : "static_cast<bool>($slot)";
     }
 
     protected function parseNativeCallbackValue(Expr $value, array $signature): string
@@ -125,12 +133,7 @@ trait NativeCallbackTrait
             return $name;
         }
         if ($value instanceof Expr\PropertyFetch || $value instanceof Expr\StaticPropertyFetch) {
-            $slot = $this->nativeCallbackSlot($value);
-            // Check initialization once, before evaluating any call arguments.
-            $tmp = $this->addTmpVar($this->nativeCallbackType($signature));
-            $this->addBeforeStmtLine($tmp . ' = ' . $slot . ';');
-            $this->addBeforeStmtLine('if (!' . $tmp . ') php::throwError("Uninitialized Native callback property");');
-            return $tmp;
+            return $this->nativeCallbackSlot($value);
         }
         if ($value instanceof Expr\ArrowFunction || $value instanceof Expr\Closure) {
             $this->assertNoNativeThisCapture($value);

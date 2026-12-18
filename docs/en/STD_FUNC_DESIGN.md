@@ -139,9 +139,13 @@ When several callbacks must have the same signature, declare it on a property. T
 
 Zend and Native classes support both instance and static `std::func` properties. Assign a callback before calling it. For a known signature the compiler either accepts the write directly or reports a mismatch. When the callback comes from a PHP array or a `mixed` variable, a failed check throws `TypeError` before the old value changes.
 
+Callback properties start empty. Use `isset($item->check)` to see whether a callback is bound. For an empty callback, `isset()` returns `false` and `empty()` returns `true`. Use `??` to select a fallback. Calling an empty callback throws a PHP `Error` that you can catch with `catch (Error $e)`.
+
+Both `unset($item->check)` and `$item->check = null` clear the binding. The property keeps its signature and accepts another matching callback. The copy in `$check` remains callable. Static properties follow the same rules.
+
 TypePHP does not support nested generics. You cannot write `std::map<int, std::func<(string, int): bool>>` or use a Std container as a parameter or result type inside `std::func`. For multidimensional arrays, specify the dimensions with `std::array<int, [3, 4]>`.
 
-Inherited property signatures must match exactly. Callback properties do not support reference binding, `unset`, hooks or default values.
+Inherited property signatures must match exactly. Callback properties do not support reference binding, hooks or default values.
 
 For a write through `$obj->$name`, the Zend instance write handler checks the signature of the actual property. External PHP code and reflection can replace a static closure without going through the instance handler, so TypePHP rechecks Zend static callbacks on read. Native classes require a statically named property.
 
@@ -184,7 +188,7 @@ If any parameter or result names a Native class, the callback stays in compiled 
 
 **The compiler** infers and checks signatures. Declaration caches and library stubs retain full parameter and result signatures. A local closure compiled to a direct C++ call needs no Zend object for type recovery. When emitting a Zend Closure, the compiler passes the verified signature to PHPX, including types inferred from the context and body.
 
-A signature naming a Native class uses `std::function` with pointers for Native arguments and results. Assigning or forwarding a matching signature needs no PHPX signature comparison. Checks for uninitialized fields, potentially null Native pointers and dynamic PHP arguments remain separate. The following `arg_info` and `type_id` rules apply only to Zend closures.
+A signature naming a Native class uses `std::function` with pointers for Native arguments and results. Assigning or forwarding a matching signature needs no PHPX signature comparison. The caller checks the captured callable before invoking it to prevent a C++ `std::bad_function_call`. Zend callback slots use `IS_NULL` for the empty state without allocating a Closure. The following `arg_info` and `type_id` rules apply only to Zend closures.
 
 **PHPX** stores parameters, reference markers and results in Zend's `arg_info`, including the result of a zero-argument closure. An omitted type differs from explicit `mixed`. All instances of a compiled closure expression share immutable metadata and keep their own captures. Closures without captures also support recovery.
 

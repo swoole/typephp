@@ -361,6 +361,12 @@ class PreprocessorTest extends TestCase
             $parseGcc->invoke($this->compiler, $gcc),
         );
 
+        $gccWindows = "C:\\build\\main.obj: C:\\src\\main.cpp C:\\src\\inc\\a.h\n";
+        self::assertSame(
+            ['C:\\src\\main.cpp', 'C:\\src\\inc\\a.h'],
+            $parseGcc->invoke($this->compiler, $gccWindows),
+        );
+
         self::assertNull($parseReport->invoke($this->compiler, $this->testDir . '/missing.d'));
         self::assertNull($parseMsvc->invoke($this->compiler, '{"Version":"1.2","Data":[]}'));
         self::assertNull($parseGcc->invoke($this->compiler, 'garbage without a target'));

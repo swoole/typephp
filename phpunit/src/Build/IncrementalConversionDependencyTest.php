@@ -207,7 +207,7 @@ PHP);
 <?php
 function closureLineNames(): array {
     $arrow = fn(): string => __METHOD__;
-    $closure = function (): string { return __FUNCTION__; };
+    $closure = function /* line-sensitive closure */ (): string { return __FUNCTION__; };
     return [$arrow(), $closure()];
 }
 PHP);

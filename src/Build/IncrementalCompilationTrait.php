@@ -107,7 +107,10 @@ trait IncrementalCompilationTrait
             // stable name, so only anonymous declarations are line-sensitive.
             for ($j = $i + 1; $j < $count; ++$j) {
                 $next = $tokens[$j];
-                if (is_array($next) && $next[0] === T_WHITESPACE) {
+                if (is_array($next)
+                    && ($next[0] === T_WHITESPACE
+                        || $next[0] === T_COMMENT
+                        || $next[0] === T_DOC_COMMENT)) {
                     continue;
                 }
                 if ($next === '&' || (is_array($next) && $next[1] === '&')) {
@@ -152,6 +155,7 @@ trait IncrementalCompilationTrait
         // A generator-fingerprint mismatch already invalidates everything in
         // dirtyFiles(), so enabling them here cannot mask a stale plan.
         $useSemanticHashes = !$this->climate->arguments->defined('force');
+        $stateMatchesGenerator = $state->matchesGeneratorFingerprint($this->incrementalGeneratorFingerprint);
         foreach ($phpFiles as $file) {
             $rawHash = hash_file('sha256', $file);
             if (!is_string($rawHash)) {
@@ -163,8 +167,7 @@ trait IncrementalCompilationTrait
                 $previous = $state->metadata($file);
                 $previousRawHash = $previous['rawHash'] ?? null;
                 $previousHash = $previous['hash'] ?? null;
-                $sameGenerator = $state->matchesGeneratorFingerprint($this->incrementalGeneratorFingerprint);
-                if ($sameGenerator
+                if ($stateMatchesGenerator
                     && $previousRawHash === $rawHash
                     && is_string($previousHash)) {
                     // Byte-identical under the same generator: reuse the last

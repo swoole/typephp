@@ -17,7 +17,7 @@ runs:
 
     - name: Build Swoole for the active PHP SDK
       id: swoole
-      uses: swoole/swoole-src/.github/actions/setup-swoole@c4c0d6398be2d146fd83beb318091c52fc34a662
+      uses: swoole/swoole-src/.github/actions/setup-swoole@6d7adb9c0601c4d2582e494a88502340ecac63de
       env:
         TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
       with:

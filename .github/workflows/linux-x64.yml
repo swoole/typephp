@@ -414,32 +414,6 @@ jobs:
           retention-days: 7
           path: build/integration-*
 
-  async-phpt:
-    name: Async PHPT - PHP ${{ matrix.php }} ZTS${{ matrix.sanitize && ' (ASan)' || '' }}
-    if: needs.test_options.outputs.run_tests == 'true'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    needs: [build, test_options]
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.test_options.outputs.phpt_matrix) }}
-    env:
-      PHPX_HOME: ${{ github.workspace }}/third_party/phpx
-
-    steps:
-      - uses: actions/checkout@v4
-      - name: Prepare Linux PHPT environment
-        uses: ./.github/actions/linux-phpt-environment
-        with:
-          php-version: ${{ matrix.php }}
-          sanitize: ${{ matrix.sanitize }}
-          async: 'true'
-      - name: Test async language features
-        uses: ./.github/actions/async-phpt
-        with:
-          php-version: ${{ matrix.php }}
-          sanitize: ${{ matrix.sanitize }}
-
   phpt:
     name: PHPT - PHP ${{ matrix.php }} ZTS${{ matrix.sanitize && ' (ASan)' || '' }}
     if: needs.test_options.outputs.run_tests == 'true'
@@ -453,7 +427,6 @@ jobs:
       PHPX_HOME: ${{ github.workspace }}/third_party/phpx
       NO_INTERACTION: 1
       REPORT_EXIT_STATUS: 1
-      TYPEPHP_PHPT_GENERATED_ARTIFACT_DIR: ${{ github.workspace }}/build/phpt-generated
 
     steps:
       - name: Checkout TypePHP
@@ -481,21 +454,14 @@ jobs:
           path: build/asan-canary
 
       - name: Run compiler PHPT suite with bootstrap compiler
-        shell: bash
+        uses: ./.github/actions/compiler-phpt
+        with:
+          php-version: ${{ matrix.php }}
+          sanitize: ${{ matrix.sanitize }}
+          full-suite: 'true'
         env:
           TYPEPHP_OBSERVED_BINARY: ./tpc
           TYPEPHP_TPC_METRICS_FILE: ${{ github.workspace }}/build/phpt-metrics/tpc-invocations.tsv
-          TYPEPHP_PHPT_SANITIZE: ${{ matrix.sanitize }}
-        run: |
-          mkdir -p build/phpt-metrics
-          sanitizer_args=()
-          if [[ -n "${TYPEPHP_PHPT_SANITIZE}" ]]; then
-            sanitizer_args=(--sanitize "${TYPEPHP_PHPT_SANITIZE}")
-          fi
-          .github/scripts/observe-command.sh build/phpt-metrics -- \
-            php run-tests.php -q -j"${BUILD_JOBS}" --compiler .github/scripts/observe-tpc.sh \
-            "${sanitizer_args[@]}" \
-            -w build/failed-tests.txt -W build/test-results.txt tests/compiler
 
       - name: Summarize PHPT compiler metrics
         if: always() && hashFiles('build/phpt-metrics/tpc-invocations.tsv') != ''

@@ -1873,11 +1873,6 @@ function skip_test(string $tested, string $tested_file, string $shortname, strin
  */
 function run_test(string $php, $file, array $env): string
 {
-    // Keep optional runtime extensions out of the compiler and PHPT workers.
-    if (isset($env['TYPEPHP_TEST_INI_SCAN_DIR'])) {
-        $env['PHP_INI_SCAN_DIR'] = $env['TYPEPHP_TEST_INI_SCAN_DIR'];
-    }
-
     global $log_format, $ini_overwrites, $PHP_FAILED_TESTS;
     global $pass_options, $DETAILED, $IN_REDIRECT, $test_cnt, $test_idx;
     global $valgrind, $temp_source, $temp_target, $cfg, $environment;
@@ -1900,6 +1895,18 @@ function run_test(string $php, $file, array $env): string
     if (!$skipCache) {
         $enableSkipCache = !($env['DISABLE_SKIP_CACHE'] ?? '0');
         $skipCache = new SkipCache($enableSkipCache, $cfg['keep']['skip']);
+    }
+
+    // Only the selected tests and their SKIPIF scripts load optional extensions.
+    // Workers, the bootstrap compiler and other tests retain their own ini.
+    if (isset($env['TYPEPHP_TEST_INI_MAP'])) {
+        static $testIni;
+        $testIni ??= json_decode($env['TYPEPHP_TEST_INI_MAP'], true, flags: JSON_THROW_ON_ERROR);
+        $path = realpath(is_array($file) ? $file[0] : $file);
+        if (isset($testIni[$path])) {
+            $env['PHP_INI_SCAN_DIR'] = $testIni[$path];
+        }
+        unset($env['TYPEPHP_TEST_INI_MAP']);
     }
 
     $orig_php = $php;

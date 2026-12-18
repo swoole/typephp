@@ -1,5 +1,5 @@
-name: Async language tests
-description: Verify the same TypePHP Embed programs with and without the Swoole driver
+name: Compiler PHPT
+description: Run the full compiler suite or its async subset with the bootstrap compiler
 inputs:
   php-version:
     description: PHP minor version for diagnostic artifacts
@@ -7,6 +7,9 @@ inputs:
   sanitize:
     description: Sanitizer passed to the TypePHP PHPT harness
     default: ''
+  full-suite:
+    description: Run the full Linux x64 suite with compiler metrics
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -31,7 +34,7 @@ runs:
         require-embed: 'true'
         enable: 'false'
 
-    - name: Run async PHPT with the bootstrap compiler
+    - name: Run PHPT with the bootstrap compiler
       shell: php {0}
       env:
         NO_INTERACTION: '1'
@@ -39,8 +42,9 @@ runs:
         SWOOLE_INI_DIR: ${{ steps.swoole.outputs.ini-dir }}
         SWOOLE_EXTENSION: ${{ steps.swoole.outputs.extension }}
         TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
-        TYPEPHP_PHPT_GENERATED_ARTIFACT_DIR: ${{ github.workspace }}/build/async/generated
-      run: <?php require '.github/actions/async-phpt/test.php';
+        TYPEPHP_PHPT_FULL_SUITE: ${{ inputs.full-suite }}
+        TYPEPHP_PHPT_GENERATED_ARTIFACT_DIR: ${{ github.workspace }}/build/phpt-generated
+      run: <?php require '.github/actions/compiler-phpt/test.php';
 
     - name: Record Swoole build and cache status
       if: always()
@@ -61,6 +65,7 @@ runs:
         include-hidden-files: true
         path: |
           build/async
+          ${{ inputs.full-suite != 'true' && 'build/phpt-generated' || '' }}
           ${{ runner.temp }}/setup-swoole/module/manifest.json
           ${{ runner.temp }}/setup-swoole/config.json
           .setup-swoole/source/config.log

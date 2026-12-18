@@ -196,7 +196,7 @@ runs:
         test "${output}" = '${{ inputs.smoke-output }}'
 
     - name: Test async language features
-      uses: ./.github/actions/async-phpt
+      uses: ./.github/actions/compiler-phpt
       with:
         php-version: ${{ inputs.php-version }}
 

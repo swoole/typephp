@@ -10,10 +10,14 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Select Homebrew OpenSSL
+    - name: Select Homebrew OpenSSL and PCRE2 for the PHP extension
       if: runner.os == 'macOS'
       shell: bash
-      run: echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+      run: |
+        {
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          echo "CPPFLAGS=-I$(brew --prefix pcre2)/include ${CPPFLAGS:-}"
+        } >> "$GITHUB_ENV"
 
     - name: Build Swoole for the active PHP SDK
       id: swoole
@@ -21,7 +25,7 @@ runs:
       env:
         TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
       with:
-        version: 5c40e876a076df40fa7f10cbc624c4c68e90b4ae # 6.3.2-dev
+        version: eb8323a8e2bd9cbcd12031d8ca35e05940b32b37 # 6.3.2-dev
         configure-options: --enable-swoole-thread ${{ runner.os == 'Windows' && '--enable-php-sockets' || '--enable-sockets' }}
         jobs: ${{ env.BUILD_JOBS }}
         require-embed: 'true'

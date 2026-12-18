@@ -82,7 +82,7 @@ runs:
     - name: Install macOS build dependencies
       if: inputs.os == 'macos'
       shell: bash
-      run: brew install cmake gmp mpfr pkg-config openssl@3 autoconf
+      run: brew install cmake gmp mpfr pkg-config openssl@3 pcre2 autoconf
 
     - name: Verify ZTS PHP and architecture
       shell: bash

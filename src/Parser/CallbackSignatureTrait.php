@@ -183,7 +183,7 @@ trait CallbackSignatureTrait
                 if ($expr instanceof Expr\Throw_ || $expr instanceof Expr\Exit_) {
                     continue;
                 }
-                $type = $expr === null ? Type::VOID : Type::getReferencedType($this->detectTypeOfExpr($expr));
+                $type = $expr === null ? Type::VOID : $this->inferCallbackValueType($expr);
                 if ($type === Type::VAR || !isset(self::CALLBACK_TYPES[$type]) || ($result !== null && $result !== $type)) {
                     return null;
                 }
@@ -191,6 +191,18 @@ trait CallbackSignatureTrait
             }
             return $result;
         });
+    }
+
+    private function inferCallbackValueType(Expr $expr): string
+    {
+        $type = Type::getReferencedType($this->detectTypeOfExpr($expr));
+        // A nullable class uses object storage, but cannot satisfy an inferred
+        // non-nullable object return contract when the closure escapes to Zend.
+        if ($type === Type::OBJECT && ($this->resolveCalledFunctionDef($expr)?->returnNullable
+            || $this->findReadablePropertyDefinition($expr)?->nullable)) {
+            return Type::VAR;
+        }
+        return $type;
     }
 
     /** A straight-line prefix dominates the final return. Never leak facts across branches or aliases. */
@@ -209,7 +221,7 @@ trait CallbackSignatureTrait
         foreach ($statements as $stmt) {
             $assign = $stmt->expr;
             $name = $this->parseVariable($assign->var);
-            $this->context->localVars[$name] = Type::getReferencedType($this->detectTypeOfExpr($assign->expr));
+            $this->context->localVars[$name] = $this->inferCallbackValueType($assign->expr);
         }
     }
 

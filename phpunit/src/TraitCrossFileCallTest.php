@@ -20,7 +20,7 @@ final class TraitCrossFileCallTest extends BaseTest
         $directory = TYPEPHP_ROOT_PATH . '/phpunit/code/trait-cross-file-call/';
         $caller = $directory . 'a-caller.php';
         $classes = $directory . 'z-classes.php';
-        $trait = $directory . 'zz-trait.php';
+        $trait = $directory . 'zz/trait.php';
 
         // The caller is deliberately prepared and converted before the class
         // file. Native method resolution must depend on the complete
@@ -62,5 +62,12 @@ final class TraitCrossFileCallTest extends BaseTest
         );
         self::assertStringNotContainsString('.call(', $code);
         self::assertNotSame('', $argument->default);
+
+        // The class and the trait live in different directories. Both magic
+        // constants must still name the trait when its method is emitted.
+        $compiler->convertFile($classes);
+        $strings = (new ReflectionProperty($compiler, 'literalStrings'))->getValue($compiler);
+        self::assertArrayHasKey(realpath($trait), $strings);
+        self::assertArrayHasKey(dirname(realpath($trait)), $strings);
     }
 }

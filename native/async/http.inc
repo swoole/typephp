@@ -68,8 +68,11 @@ final class HttpListener
 
     public function shutdown(): void
     {
-        if ($this->server !== null) {
-            $this->server->shutdown();
+        // Cancelling accept() can resume run() and clear the property before
+        // shutdown() finishes walking the server's active connections.
+        $server = $this->server;
+        if ($server !== null) {
+            $server->shutdown();
         }
     }
 }

@@ -256,13 +256,14 @@ trait TypedArrayTrait
         if ($this->isNativeObjectClass($this->detectClassOfExpr($expr))) {
             $this->fatalError($expr, 'Native objects cannot be stored in typed PHP arrays');
         }
-        if ($key && $actual === Type::VAR) {
-            // Dynamic keys need a strict check, not a coercing conversion.
-            // These are internal PHPX helpers, not user keyword methods.
-            return ($expected === Type::INT ? 'php::toIntExact(' : 'php::toStringExact(') . $code . ')';
+        if ($expected !== Type::VAR && $this->isNull($expr)) {
+            $this->fatalError($expr, 'Typed array ' . ($key ? 'key' : 'value') . ' must have type ' . $expected);
         }
-        if (!$key && $actual === Type::VAR && $expr->getAttribute('typedForeachSource')) {
-            return $this->convertTypedArrayPropertyValue($expected, $class, $code);
+        if (!$key && $expected === Type::FLOAT && $actual === Type::INT) {
+            return $this->convertFloatExpr($code);
+        }
+        if ($actual === Type::VAR) {
+            return $this->checkedGenericValue($expected, $class, $code);
         }
         if (!$key && $expected === Type::VAR) {
             return $code;
@@ -292,29 +293,6 @@ trait TypedArrayTrait
         return $this->convertExprFromType($def['type'], $code);
     }
 
-    /**
-     * Whole-property replacement and dynamic Zend writes can bypass the
-     * annotation. Check only the element being consumed; no array scan or
-     * trusted contract is attached to a copy of the property.
-     */
-    protected function convertTypedArrayPropertyValue(string $type, string $class, string $code): string
-    {
-        $helper = match ($type) {
-            Type::INT => 'php::toIntExact',
-            Type::FLOAT => 'php::toFloatExact',
-            Type::BOOL => 'php::toBoolExact',
-            Type::STR => 'php::toStringExact',
-            Type::ARRAY => 'php::toArrayExact',
-            Type::OBJECT => 'php::toObjectExact',
-            default => null,
-        };
-        if ($helper === null) {
-            return $code;
-        }
-        $expectedClass = $class !== '' ? ', ' . $this->getClassEntryPtr($class) : '';
-        return $helper . '(' . $code . $expectedClass . ')';
-    }
-
     protected function parseTypedArrayPropertyRead(Expr\ArrayDimFetch $expr, array $definition): string
     {
         $property = $expr->var;
@@ -331,7 +309,7 @@ trait TypedArrayTrait
         $array = $this->parseIdentifier($property);
         $value = $this->parenthesizeOpenOperand($array) . '.offsetGet(' . $key . ')';
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $definition['type']);
-        return $this->convertTypedArrayPropertyValue($definition['type'], $definition['class'] ?? '', $value);
+        return $this->checkedGenericValue($definition['type'], $definition['class'] ?? '', $value);
     }
 
     /**
@@ -457,7 +435,7 @@ trait TypedArrayTrait
             // declared key type here, without changing PHPX or array storage.
             $read = $iterator . '.' . $part . '()';
             $value = $property && ($part === 'value' || $type === Type::INT)
-                ? $this->convertTypedArrayPropertyValue($type, $class, $read)
+                ? $this->checkedGenericValue($type, $class, $read)
                 : $this->convertExprFromType($type, $read);
             if ($this->isTypedForeachTarget($target)) {
                 [$slot, $write] = $this->typedForeachBinding($target, $type, $class);

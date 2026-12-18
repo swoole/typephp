@@ -331,6 +331,9 @@ trait FunctionCallTrait
 
         if ($expr->name instanceof Expr && !$expr->name instanceof Expr\Variable && !$expr->isFirstClassCallable()
             && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
+            if ($this->isNativeCallback($signature)) {
+                return $this->parseSignedCallbackCall($expr, '', $signature);
+            }
             $target = $this->addTmpVar(Type::VAR);
             $this->addBeforeStmtLine($target . ' = ' . $this->parseExprAsValue($expr->name) . ';');
             return $this->parseSignedCallbackCall($expr, $target, $signature);

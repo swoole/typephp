@@ -1141,6 +1141,7 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($expr instanceof Variable) {
             $varName = $this->parseIdentifier($expr);
             $this->requireVar($expr, $varName);
+            $this->assertCallbackCanEnterZend($expr);
             if ($this->isStdContainer($varName)) {
                 $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $varName);
                 return $expr->getAttribute('owningStdBox') ? $varName : $varName . '_ref';
@@ -1150,6 +1151,10 @@ abstract class CompilerBase implements PropertyAccessContext
             return $varName === 'GLOBALS' ? 'php::globalsArray()' : $varName;
         }
 
+        if ($expr instanceof Expr\CallLike && $this->nativeClassDeclarations !== []
+            && $this->isNativeCallback($this->resolveCalledFunctionDef($expr)?->callbackReturn)) {
+            $this->fatalError($expr, 'Native callbacks cannot cross a Zend boundary');
+        }
         $code = match (true) {
             $expr instanceof Expr\Isset_ => $this->parseIsset($expr),
             $expr instanceof Expr\Empty_ => $this->parseEmpty($expr),
@@ -1658,6 +1663,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function assertExprCanBeUsedAsValue(NodeAbstract $expr, string $context = 'value'): void
     {
         if ($this->isVarExpr($expr)) {
+            $this->assertCallbackCanEnterZend($expr);
             $this->assertStdContainerDoesNotEscapeNativeObjects(
                 $expr,
                 $this->parseIdentifier($expr),
@@ -2753,6 +2759,13 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function detectClassOfExpr(NodeAbstract $expr): string
     {
+        if ($expr instanceof Expr\FuncCall && $expr->name instanceof Expr && !$expr->isFirstClassCallable()) {
+            $class = $this->callbackValueSignature($expr->name)['classes'][0] ?? '';
+            // A Zend result declaration does not prove the concrete dispatch class.
+            if ($class !== '' && ($this->isNativeObjectClass($class) || $this->isFinalClass($class) || $this->isInterface($class))) {
+                return $class;
+            }
+        }
         if ($expr instanceof Expr\ArrayDimFetch && ($element = $this->getLiteralArrayElement($expr)) !== null) {
             return $element['class'];
         }
@@ -3011,6 +3024,9 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($this->isVarExpr($expr)) {
             return $this->getDeclaredObjectType($this->parseVariable($expr));
         }
+        if ($expr instanceof Expr\FuncCall && $expr->name instanceof Expr && !$expr->isFirstClassCallable()) {
+            return $this->callbackValueSignature($expr->name)['classes'][0] ?? '';
+        }
         return '';
     }
 
@@ -3186,10 +3202,16 @@ abstract class CompilerBase implements PropertyAccessContext
                 $this->parseIdentifier($v->expr),
             );
         }
+        if ($this->context->nativeCallbackReturnClass !== '') {
+            return $this->parseNativeCallbackReturn($v, $this->context->nativeCallbackReturnClass);
+        }
         if (!$this->context->inClosure && $this->functionDef->callbackReturn !== null) {
             $expected = $this->functionDef->callbackReturn;
             if ($v->expr === null || $this->callbackValueSignature($v->expr, $expected) !== $expected) {
                 $this->fatalError($v, 'Return requires a matching callback signature');
+            }
+            if ($this->isNativeCallback($expected)) {
+                return 'return ' . $this->parseNativeCallbackValue($v->expr, $expected) . ';';
             }
         }
         if (!$this->context->inClosure && $this->functionDef->containerReturn !== null) {
@@ -5503,6 +5525,10 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->parseNativeArrayAccessPresence($node, $op, $getValue);
         }
         if (in_array($op, [self::OP_ISSET, self::OP_EMPTY, self::OP_NOT_EMPTY], true)) {
+            if (!$getValue && $this->isNativeCallback($this->callbackPropertySignature($node))) {
+                $slot = $this->nativeCallbackSlot($node);
+                return $op === self::OP_EMPTY ? "!($slot)" : "static_cast<bool>($slot)";
+            }
             if (!$getValue && $node instanceof Expr\ArrayDimFetch) {
                 $presence = $this->parseNativeStdContainerPresence($node, $op);
                 if ($presence !== null) {
@@ -6539,6 +6565,9 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->genClosureCheckedReturn(self::VALUE_NULL);
         }
         if ($this->functionDef->returnType === Type::VOID) {
+            return '';
+        }
+        if ($this->isNativeCallback($this->functionDef->callbackReturn)) {
             return '';
         }
         if ($this->getNativeObjectReturnType($this->functionDef) !== null) {

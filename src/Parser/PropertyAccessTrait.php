@@ -1402,6 +1402,9 @@ trait PropertyAccessTrait
         }
 
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+        if ($this->isNativeCallback($signature)) {
+            $this->fatalError($expr, 'Native callbacks cannot cross a Zend boundary');
+        }
         // Native slots cannot be rebound by the VM, but may still be uninitialized.
         if ($this->getNativePropertyClassDef($expr)?->nativeObject) {
             return 'php::toObjectExact(' . $value . ', zend_ce_closure)';

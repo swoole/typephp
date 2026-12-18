@@ -130,6 +130,14 @@ final class GenericLowering extends NodeVisitorAbstract
         $kind = strtolower($type->name->name);
         if ($type->result !== null) {
             foreach ([$type->result, ...$type->arguments] as $name) {
+                // Keep class names as AST nodes so the PHP library stub resolver
+                // can qualify imports before dropping the file's use statements.
+                $key = strtolower($name->toCodeString());
+                if (!$name->getAttribute('byRef') && !isset(self::TYPES[$key])
+                    && !in_array($key, ['mixed', 'void', 'never', 'null', 'callable', 'static', 'true', 'false', 'iterable', 'resource'], true)) {
+                    $args[] = new Arg(new Expr\ClassConstFetch($name, 'class', $name->getAttributes()));
+                    continue;
+                }
                 $signatureType = $name->toCodeString() . ($name->getAttribute('byRef') ? '&' : '');
                 $args[] = new Arg(new Node\Scalar\String_($signatureType, $name->getAttributes()));
             }

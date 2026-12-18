@@ -74,7 +74,6 @@ trait ForeachTrait
             $this->addObject($slot, $class);
         }
         $value = new Expr\Variable($slot, $target->getAttributes());
-        $value->setAttribute('typedForeachSource', true);
         [$write, $before, $after] = $this->captureStmtLines(fn() => $this->parseDestructuringWrite($target, $value));
         return [$slot, $this->formatCapturedStmtLines($before)
             . $this->getIndent() . $write . ';' . PHP_EOL . $this->formatCapturedStmtLines($after)];
@@ -265,7 +264,7 @@ trait ForeachTrait
                 $this->assertImmutableMutationTarget($target);
             }
         }
-        if ($node->expr instanceof Expr\CallLike && ($access = $this->temporaryContainerAccess($node->expr)) !== null) {
+        if (($access = $this->temporaryContainerAccess($node->expr)) !== null && !$access[2]) {
             return $this->withTemporaryContainer($access, fn(string $ref) => $this->parseForeachStdContainer($node, $ref), true);
         }
         if (($container = $this->stdContainerOperand($node->expr)) !== null) {

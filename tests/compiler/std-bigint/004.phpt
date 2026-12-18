@@ -5,9 +5,9 @@ std bigint: foreach
 
 function main() {
     $v = std::vector<bigint>();
-    $v[] = 10;
-    $v[] = 20;
-    $v[] = 30;
+    $v[] = std::bigInt(10);
+    $v[] = std::bigInt(20);
+    $v[] = std::bigInt(30);
 
     $sum = 0;
     foreach ($v as $k => $val) {

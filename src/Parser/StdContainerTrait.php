@@ -447,9 +447,13 @@ trait StdContainerTrait
 
     protected function parseNativeStdContainerPresence(Expr\ArrayDimFetch $node, string $op): ?string
     {
+        if (($access = $this->temporaryContainerAccess($node)) !== null) {
+            return $this->withTemporaryContainer($access, fn(string $ref) =>
+                $this->parseNativeStdContainerPresence($this->temporaryDimension($ref, $access[2]), $op));
+        }
         $info = $this->getStdArrayInfo($node) ?? $this->getStdContainerInfo($node);
         $native = $this->isNativeObjectClass($info['class'] ?? '');
-        if (!$native && !isset($info['receiver'])) {
+        if ($info === null) {
             return null;
         }
         if ($node->dim === null) {
@@ -465,18 +469,15 @@ trait StdContainerTrait
                 $this->fatalError($node, 'Nested std container access is not supported');
             }
             $ref = $this->stdContainerRef($container);
-            $index = $this->parseExpr($node->dim);
+            $index = $this->stdIndex($info, $node->dim);
             if ($info['kind'] === 'vector') {
                 $test = $this->stdElementPresence('v.offsetGet(i)', $native, $op);
                 $present = '[](const auto &v, php::Int i) { return i >= 0 && static_cast<size_t>(i) < v.size()'
-                    . " && $test; }($ref, " . $this->convertIntExpr($index) . ')';
+                    . " && $test; }($ref, $index)";
             } else {
-                // offsetGet throws on a missing key, and offsetGetForUpdate inserts one.
-                $equal = $info['keyType'] === Type::STR ? 'php::StdStringEqual{}(entry.first, key)' : 'entry.first == key';
-                $test = $this->stdElementPresence('entry.second', $native, $op);
-                $present = '[](const auto &m, const auto &key) { for (const auto &entry : m) { '
-                    . "if ($equal) return $test; } return false; }($ref, "
-                    . $this->convertStdContainerKey($info, $index) . ')';
+                $test = $this->stdElementPresence('(*entry)', $native, $op);
+                $present = '[](const auto &m, const auto &key) { auto *entry = m.findValue(key); '
+                    . "return entry != nullptr && $test; }($ref, $index)";
             }
         }
         return $op === self::OP_EMPTY ? '!(' . $present . ')' : $present;
@@ -675,7 +676,7 @@ trait StdContainerTrait
 
     protected function isStdContainerExpr(Expr\ArrayDimFetch $expr): bool
     {
-        return $this->stdDimensionBase($expr) !== null;
+        return $this->stdDimensionBase($expr) !== null || $this->temporaryContainerAccess($expr) !== null;
     }
 
     protected function getStdArrayInfo(Expr\ArrayDimFetch $expr): ?array
@@ -717,6 +718,10 @@ trait StdContainerTrait
 
     protected function parseStdContainerAssign(Expr\ArrayDimFetch $left, NodeAbstract $right): string
     {
+        if (($access = $this->temporaryContainerAccess($left)) !== null) {
+            return $this->withTemporaryContainer($access, fn(string $ref) =>
+                $this->parseStdContainerAssign($this->temporaryDimension($ref, $access[2]), $right));
+        }
         if ($this->isStdArrayExpr($left)) {
             return $this->parseStdArrayAssign($left, $right);
         }
@@ -764,11 +769,18 @@ trait StdContainerTrait
             return '([&](php::Var &' . $item . ') -> php::Var & { return ' . $item . ' = ' . $bigExpr . '; })('
                 . $arrayDimFetch . ')';
         }
-        return $arrayDimFetch . ' ' . $binaryOp . '= ' . $this->convertExprFromType($info['type'], $rightExpr);
+        return $arrayDimFetch . ' ' . $binaryOp . '= ' . $this->convertParsedStdValueExpr($info, $expr->expr, $rightExpr);
     }
 
     protected function parseStdContainerAssignOp(Expr\AssignOp $expr, string $op): string
     {
+        if (($access = $this->temporaryContainerAccess($expr->var)) !== null) {
+            return $this->withTemporaryContainer($access, function (string $ref) use ($access, $expr, $op): string {
+                $update = clone $expr;
+                $update->var = $this->temporaryDimension($ref, $access[2]);
+                return $this->parseStdContainerAssignOp($update, $op);
+            });
+        }
         if ($this->isStdArrayExpr($expr->var)) {
             return $this->parseStdArrayAssignOp($expr, $op);
         }
@@ -796,7 +808,7 @@ trait StdContainerTrait
             return '([&](php::Var &' . $item . ') -> php::Var & { return ' . $item . ' = ' . $bigExpr . '; })('
                 . $containerDimFetch . ')';
         }
-        return $containerDimFetch . ' ' . $binaryOp . '= ' . $this->convertExprFromType($info['type'], $rightExpr);
+        return $containerDimFetch . ' ' . $binaryOp . '= ' . $this->convertParsedStdValueExpr($info, $expr->expr, $rightExpr);
     }
 
     protected function parseStdArrayDimFetch(Expr\ArrayDimFetch $expr): string
@@ -834,8 +846,7 @@ trait StdContainerTrait
                     $this->fatalError($dim, "std::array index out of bounds: index {$dim->value}, size {$size}");
                 }
             }
-            $index = $this->parseExpr($dim);
-            $nesting[] = '[' . Symbol::safeIndex($this->convertIntExpr($index), $size) . ']';
+            $nesting[] = '[' . Symbol::safeIndex($this->stdIndex($info, $dim), $size) . ']';
         }
 
         return implode('', $nesting);
@@ -951,8 +962,7 @@ trait StdContainerTrait
             $this->fatalError($expr, 'std container expects an index');
         }
 
-        $index = $this->parseExpr($dim);
-        $key = $info['kind'] === 'vector' ? $this->convertIntExpr($index) : $this->convertStdContainerKey($info, $index);
+        $key = $this->stdIndex($info, $dim);
         $method = $forUpdate && ($info['kind'] === 'map' || $info['kind'] === 'ordered_map')
             ? 'offsetGetForUpdate'
             : 'offsetGet';
@@ -978,14 +988,27 @@ trait StdContainerTrait
         if (($container = $this->stdContainerOperand($expr->var)) === null) {
             $this->fatalError($expr, 'std container expects a variable');
         }
-        $indexExpr = $this->parseExpr($expr->dim);
-        $index = $info['kind'] === 'vector' ? $this->convertIntExpr($indexExpr) : $this->convertStdContainerKey($info, $indexExpr);
+        $index = $this->stdIndex($info, $expr->dim);
         return $this->stdContainerRef($container) . '.offsetSet(' . $index . ', ' . $value . ')';
+    }
+
+    private function stdIndex(array $info, Expr $expr): string
+    {
+        $expected = $info['keyType'] ?? Type::INT;
+        $actual = Type::getReferencedType($this->detectTypeOfExpr($expr));
+        if ($this->isNull($expr) || ($actual !== $expected && $actual !== Type::VAR)) {
+            $this->fatalError($expr, 'Std container key must have type ' . $expected);
+        }
+        $index = $this->parseExprAsValue($expr);
+        if ($actual === Type::VAR || ($expected === Type::INT && $this->varIntTypes && $this->exprCanOverflowInt($expr))) {
+            return $this->checkedGenericValue($expected, '', $index);
+        }
+        return $this->convertStdContainerKey($info, $index);
     }
 
     protected function convertStdContainerKey(array $info, string $index): string
     {
-        if ($info['keyType'] === Type::STR) {
+        if (($info['keyType'] ?? Type::INT) === Type::STR) {
             return $this->convertStringExpr($index);
         }
         return $this->convertIntExpr($index);
@@ -1082,11 +1105,23 @@ trait StdContainerTrait
                 }
             }
             $this->checkDeclaredStdValue($declared, $item->value, $owner);
+            // List/Dict store zvals. Normalize integer literals and expressions
+            // before emitting the array, including typed property defaults.
+            if (in_array($declared['kind'], ['list', 'dict'], true) && $declared['type'] === Type::FLOAT
+                && Type::getReferencedType($this->detectTypeOfExpr($item->value)) === Type::INT) {
+                $item->value = $item->value instanceof Node\Scalar\Int_
+                    ? new Node\Scalar\Float_((float) $item->value->value, $item->value->getAttributes())
+                    : new Expr\Cast\Double($item->value, $item->value->getAttributes());
+            }
         }
     }
 
     protected function parseStdContainerOffsetUnset(Expr\ArrayDimFetch $expr): string
     {
+        if (($access = $this->temporaryContainerAccess($expr)) !== null) {
+            return $this->withTemporaryContainer($access, fn(string $ref) =>
+                $this->parseStdContainerOffsetUnset($this->temporaryDimension($ref, $access[2])));
+        }
         if ($expr->dim === null) {
             $this->fatalError($expr, 'std container expects an index');
         }
@@ -1105,7 +1140,7 @@ trait StdContainerTrait
             } else {
                 $this->fatalError($expr, 'std::array expects a variable');
             }
-            $index = $this->convertIntExpr($this->parseExpr($expr->dim));
+            $index = $this->stdIndex($info, $expr->dim);
             return $parent . '.offsetUnset(' . $index . ')';
         }
 
@@ -1113,10 +1148,7 @@ trait StdContainerTrait
         if ($info === null || ($container = $this->stdContainerOperand($expr->var)) === null) {
             $this->fatalError($expr, 'std container expects a variable');
         }
-        $indexExpr = $this->parseExpr($expr->dim);
-        $index = $info['kind'] === 'vector'
-            ? $this->convertIntExpr($indexExpr)
-            : $this->convertStdContainerKey($info, $indexExpr);
+        $index = $this->stdIndex($info, $expr->dim);
         $defaultValue = $this->getStdContainerDefaultValueExpr($info['type']);
         if ($defaultValue !== null && $info['kind'] === 'vector') {
             return $this->stdContainerRef($container) . '.offsetSet(' . $index . ', ' . $defaultValue . ')';
@@ -1202,7 +1234,7 @@ trait StdContainerTrait
         } else {
             $class = $this->getNamespacedClassName($class);
         }
-        return $class;
+        return $this->getClassDef($class)?->getNamespacedName(false) ?? strtolower($class);
     }
 
     protected function convertStdValueExpr(array $info, NodeAbstract $expr): string
@@ -1213,10 +1245,21 @@ trait StdContainerTrait
     protected function convertParsedStdValueExpr(array $info, NodeAbstract $expr, string $valueExpr): string
     {
         $class = $info['class'] ?? null;
+        $targetType = $info['type'];
+        $sourceType = Type::getReferencedType($this->detectTypeOfExpr($expr));
+        if ($targetType !== Type::VAR && !$this->isNativeObjectClass($class ?? '')) {
+            if ($this->isNull($expr) || ($sourceType !== Type::VAR && $sourceType !== $targetType
+                && !($targetType === Type::FLOAT && $sourceType === Type::INT))) {
+                $this->fatalError($expr, 'Std container value must have type ' . ($class ?? $targetType));
+            }
+            if ($class === null && ($sourceType === Type::VAR
+                || ($targetType === Type::INT && $this->varIntTypes && $this->exprCanOverflowInt($expr)))) {
+                return $this->checkedGenericValue($targetType, '', $valueExpr);
+            }
+        }
         if ($class === null) {
-            $targetType = $info['type'];
-            if ($targetType === Type::BIGINT || $targetType === Type::BIGFLOAT || $targetType === Type::DECIMAL || $targetType === Type::STREAM || $targetType === Type::BOX) {
-                return $this->convertStdVarBackedExpr($targetType, $valueExpr, $expr);
+            if (in_array($targetType, [Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL, Type::STREAM, Type::BOX], true)) {
+                return $valueExpr;
             }
             return $this->convertExprFromType($targetType, $valueExpr);
         }
@@ -1311,27 +1354,6 @@ trait StdContainerTrait
         return $this->genStdValueInitializerExpression($var, $info, $statements);
     }
 
-    protected function convertStdVarBackedExpr(string $targetType, string $valueExpr, NodeAbstract $expr): string
-    {
-        $sourceType = $this->detectTypeOfExpr($expr);
-        if ($sourceType === $targetType) {
-            return $valueExpr;
-        }
-        if ($targetType === Type::STREAM || $targetType === Type::BOX) {
-            return $valueExpr;
-        }
-        if ($targetType === Type::BIGINT) {
-            return $this->convertBigIntExpr($valueExpr, $sourceType);
-        }
-        if ($targetType === Type::BIGFLOAT) {
-            return $this->convertBigFloatExpr($valueExpr, $sourceType);
-        }
-        if ($targetType === Type::DECIMAL) {
-            return $this->convertDecimalExpr($valueExpr, $sourceType, $expr);
-        }
-        return $valueExpr;
-    }
-
     protected function parseToStdAssign(string $var, Expr\MethodCall $expr): string
     {
         if ($this->isVarExpr($expr->var)) {
@@ -1393,7 +1415,13 @@ trait StdContainerTrait
             $indices[] = $base->dim;
             $base = $base->var;
         }
-        if (!$base instanceof Expr\CallLike || ($info = $this->boxedContract($base)) === null) {
+        $info = match (true) {
+            $base instanceof Expr\CallLike => $this->boxedContract($base),
+            $base instanceof Expr\PropertyFetch, $base instanceof Expr\StaticPropertyFetch =>
+                $this->findReadablePropertyDefinition($base)?->stdContainer,
+            default => null,
+        };
+        if ($info === null) {
             return null;
         }
         return [$base, $info, array_reverse($indices)];
@@ -1412,7 +1440,7 @@ trait StdContainerTrait
         $ref = $this->genTmpVarName();
         $this->context->registerStdAccessor($ref, $info, $ref);
         $code = ($loop ? '{' : '[&]() {') . PHP_EOL . $this->formatCapturedStmtLines($before)
-            . $this->getIndent() . "php::Var $owner = $value;" . PHP_EOL . $this->formatCapturedStmtLines($after)
+            . $this->getIndent() . "php::Var $owner = php::copyValue($value);" . PHP_EOL . $this->formatCapturedStmtLines($after)
             . $this->getIndent() . "if (UNEXPECTED(!$owner.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL
             . $this->getIndent() . "auto &$ref = php::toStdContainer<{$info['decl']}>($owner, {$info['typeId']});" . PHP_EOL;
         [$result, $pre, $post] = $this->captureStmtLines(fn() => $consume($ref));
@@ -1429,12 +1457,18 @@ trait StdContainerTrait
             . $this->formatCapturedStmtLines($post) . $this->getIndent() . "return $tmp; }()";
     }
 
-    private function temporaryElement(string $ref, array $indices): string
+    private function temporaryDimension(string $ref, array $indices): Expr
     {
         $expr = new Expr\Variable($ref);
         foreach ($indices as $index) {
             $expr = new Expr\ArrayDimFetch($expr, $index);
         }
+        return $expr;
+    }
+
+    private function temporaryElement(string $ref, array $indices): string
+    {
+        $expr = $this->temporaryDimension($ref, $indices);
         $value = $this->parseStdContainerDimFetch($expr);
         // A vector<bool> element is a proxy into the owner's bit storage.
         return $this->isStdVector($ref) && $this->getStdContainerVarInfo($ref)['type'] === Type::BOOL

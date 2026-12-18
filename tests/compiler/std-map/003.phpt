@@ -16,7 +16,7 @@ class StdMapComplexValue
 
 function main() {
     $strings = std::map<int, string>();
-    $strings[1] = 789;
+    $strings[1] = "789";
     var_dump($strings[1]);
 
     $arrays = std::map<string, array>();

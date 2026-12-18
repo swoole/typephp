@@ -26,6 +26,7 @@
 
 ## 架构与维护
 
+- [泛型边界审查](GENERIC_AUDIT.md) 记录已复现的例外、验证层级和待决规则。
 - [泛型容器契约与存储](TYPE_ANNOTATIONS.md)
 - [普通 Std 容器的运行时初始化](STD_CONTAINER_INITIALIZATION.md)
 - [强类型函数与闭包](STD_FUNC_DESIGN.md)

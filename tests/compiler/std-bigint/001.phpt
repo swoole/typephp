@@ -5,9 +5,9 @@ std bigint: vector push_back and read
 
 function main() {
     $v = std::vector<bigint>();
-    $v[] = 99;
-    $v[] = 88;
-    $v[] = 77;
+    $v[] = std::bigInt(99);
+    $v[] = std::bigInt(88);
+    $v[] = std::bigInt(77);
 
     var_dump($v[0]->toString());
     var_dump($v[1]->toString());

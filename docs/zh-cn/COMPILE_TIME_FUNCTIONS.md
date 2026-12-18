@@ -13,7 +13,7 @@ TypePHP 不再为编译器指令保留任何全局函数名。编译期 API 最�
 
 ## 关键词方法
 
-当前内置关键词方法共 13 个。
+下表列出不带泛型的关键词方法。另有六种容器转换方法和一种回调转换方法，见[泛型总览](GENERICS.md)。
 
 | 名称 | 等价行为 | 说明 |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ TypePHP AOT 文件使用显式类型实参。PHP 运行时无法解析此语法�
 | `toStdDict<K, V>()` | 转为强类型 PHP 字典。 | 键类型只能为 `int` 或 `string`；其他规则同 `toStdList<T>()`。 |
 
 前四种方法检查已有 Box 的种类、元素类型和维度，类型不符时抛出 `TypeError`。例如 `$items = $boxes['items']->toStdVector<int>();` 会保留原 Box，后续替换数组元素不影响该局部变量。后两种方法和泛型 list、dict 的已有值转换共用逻辑。
+
+回调使用第七个泛型转换方法 `$fn = $value->toStdFunc<(User): int>();`。它检查已有匿名闭包的签名，保留原闭包和捕获值。签名不匹配时抛出 `TypeError`。含 Native Class 的回调不能从动态值恢复。详见[回调设计](STD_FUNC_DESIGN.md)。
 
 ## 不计入本文清单的机制
 

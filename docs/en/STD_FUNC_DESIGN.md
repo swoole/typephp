@@ -39,7 +39,9 @@ $identity = fn($x) => $x;                  // Ordinary dynamic Closure
 2. **Results** use the explicit return declaration when present. The compiler checks the body against it. Without a declaration, infer `void` when all normal exits return no value, including an empty body or a bare `return;`. If all normal exits return the same known type, infer that type. Paths that throw do not contribute a result. If all paths throw, inference cannot determine a result type.
 3. **Ambiguous results** require an explicit return type in a strongly typed context. Declare `mixed` to permit different result types. If some paths omit a required result, add the missing returns. An unknown signature never defaults to `mixed` or `void`.
 
-When selecting a callback with `if`, a ternary or `match`, matching branches preserve the signature, including reference parameters. Conflicting known signatures are compile errors. Without an expected signature, an unknown branch leaves the result dynamic. When all assignments are closures with the same arity and reference positions, positional calls can still write back reference arguments. Use a check such as `$fn->toStdFunc<(int &): void>()` to recover a typed callback.
+For signatures without Native classes, when selecting a callback with `if`, a ternary or `match`, matching branches preserve the signature, including reference parameters. Conflicting known signatures are compile errors. Without an expected signature, an unknown branch leaves the result dynamic. When all assignments are closures with the same arity and reference positions, positional calls can still write back reference arguments. Use a check such as `$fn->toStdFunc<(int &): void>()` to recover a typed callback.
+
+A known signature does not guarantee that a callback has been assigned. A loop may execute zero times. Signatures naming Native classes cannot fall back to dynamic values. See the [boundary audit](../zh-cn/GENERIC_AUDIT.md) for conditional expressions and initialization.
 
 ## Assign and pass functions
 
@@ -143,9 +145,37 @@ Inherited property signatures must match exactly. Callback properties do not sup
 
 For a write through `$obj->$name`, the Zend instance write handler checks the signature of the actual property. External PHP code and reflection can replace a static closure without going through the instance handler, so TypePHP rechecks Zend static callbacks on read. Native classes require a statically named property.
 
+## Use class names in callbacks
+
+Both parameters and results can name a class. For example, `std::func<(User): User>` takes a user and returns a user. Assignments require the same declared classes after resolving namespaces and imports. Calls can pass subclass instances.
+
+This callback takes a Native object and an ordinary PHP object.
+
+```php
+class Options { public int $offset = 1; }
+
+#[Native]
+class Item { public int $id = 41; }
+
+#[Native]
+class Handler {
+    public std::func<(Item, Options): int> $read;
+}
+
+function main(): void {
+    $handler = new Handler();
+    $handler->read = fn(Item $item, Options $opts): int => $item->id + $opts->offset;
+    echo ($handler->read)(new Item(), new Options()); // 42
+}
+```
+
+Both Zend and Native classes can store callbacks whose signatures contain only Zend classes and ordinary PHP types. After storing one in a PHP array, use `toStdFunc` to recover the signature. Recovery checks each class name. A generic `object` declaration cannot stand in for a specific class.
+
+If any parameter or result names a Native class, the callback stays in compiled TypePHP code. Store it on a Native class or pass it through a matching function parameter or result. The compiler verifies the signature once. Zend properties and method signatures cannot contain these callbacks. PHP arrays, `mixed` and `toStdFunc` cannot carry them either. Pass Native objects as arguments. These callbacks can only capture ordinary PHP values by value.
+
 ## Syntax limits
 
-- Parameters support `int`, `float`, `bool`, `string`, `array`, `object` and `mixed`. Results also support `void`.
+- Parameters support `int`, `float`, `bool`, `string`, `array`, `object`, class names and `mixed`. Results also support `void`.
 - Std containers do not support `std::func` as an element type. A `std::map<int, Closure>` can hold closures with different signatures. Use `toStdFunc` to check the signature when reading a value.
 - Signatures have fixed arity. Defaults, variadics, reference returns, generators, nullable types and nested generic signatures are excluded. A callback parameter itself cannot be optional, promoted or passed by reference.
 - Generic syntax is limited to built-in Std containers, the `std::func` type and their seven conversion keyword methods. User-defined generics are not supported.
@@ -153,6 +183,8 @@ For a write through `$obj->$name`, the Zend instance write handler checks the si
 ## Compiler and PHPX responsibilities
 
 **The compiler** infers and checks signatures. Declaration caches and library stubs retain full parameter and result signatures. A local closure compiled to a direct C++ call needs no Zend object for type recovery. When emitting a Zend Closure, the compiler passes the verified signature to PHPX, including types inferred from the context and body.
+
+A signature naming a Native class uses `std::function` with pointers for Native arguments and results. Assigning or forwarding a matching signature needs no PHPX signature comparison. Checks for uninitialized fields, potentially null Native pointers and dynamic PHP arguments remain separate. The following `arg_info` and `type_id` rules apply only to Zend closures.
 
 **PHPX** stores parameters, reference markers and results in Zend's `arg_info`, including the result of a zero-argument closure. An omitted type differs from explicit `mixed`. All instances of a compiled closure expression share immutable metadata and keep their own captures. Closures without captures also support recovery.
 
@@ -162,8 +194,8 @@ PHPX encodes a fixed signature in a 64-bit `type_id`. The result and each parame
 
 | Source | Check at conversion |
 | --- | --- |
-| PHPX closure with up to 15 parameters | Check provenance, arity and fixed signature constraints, then compare IDs |
-| PHPX closure with more than 15 parameters | Compare the complete Zend types and reference flags in order |
+| PHPX closure with up to 15 parameters and no named classes | Check provenance, arity and fixed signature constraints, then compare IDs |
+| PHPX closure with named classes or more than 15 parameters | Compare the complete Zend types and reference flags in order |
 | Ordinary PHP anonymous closure | Require complete declarations and compare the Zend signature in order |
 
 PHPX stores the ID in a private prefix of its own signature allocation. It checks the origin of the internal anonymous closure before reading that prefix. Wrappers for named functions and methods cannot bypass initialization rules. Defaults, variadics, generators and reference returns preclude recovery. A successful conversion retains the original closure. Normal parameter and return checks still apply at each call.

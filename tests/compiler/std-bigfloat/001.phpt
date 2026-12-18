@@ -6,9 +6,9 @@ std bigfloat: vector push_back and read
 function main() {
     ini_set('precision', 17);
     $v = std::vector<bigfloat>();
-    $v[] = 3.14;
-    $v[] = 2.71;
-    $v[] = 100;
+    $v[] = std::bigFloat(3.14);
+    $v[] = std::bigFloat(2.71);
+    $v[] = std::bigFloat(100);
 
     var_dump($v[0]->toString());
     var_dump($v[1]->toString());

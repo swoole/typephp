@@ -5,9 +5,9 @@ std decimal: vector push_back and read
 
 function main() {
     $v = std::vector<decimal>();
-    $v[] = 3.14;
-    $v[] = 2.5;
-    $v[] = 100;
+    $v[] = std::decimal(3.14);
+    $v[] = std::decimal(2.5);
+    $v[] = std::decimal(100);
 
     var_dump($v[0]->toString());
     var_dump($v[1]->toString());

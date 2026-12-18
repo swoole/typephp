@@ -16,7 +16,7 @@ class StdArrayComplexValue
 
 function main() {
     $strings = std::array<string, 2>();
-    $strings[0] = 321;
+    $strings[0] = "321";
     var_dump($strings[0]);
 
     $arrays = std::array<array, 2>();

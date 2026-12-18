@@ -16,7 +16,7 @@ class StdMapComplexValue
 
 function main() {
     $strings = std::orderedMap<int, string>();
-    $strings[1] = 456;
+    $strings[1] = "456";
     var_dump($strings[1]);
 
     $arrays = std::orderedMap<int, array>();

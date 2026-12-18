@@ -46,6 +46,14 @@ Fixed arrays and vectors have no holes. Unsetting an element resets its value. W
 
 A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. Locals and static Native Class properties register roots. Instance containers are traced through their owners. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
 
+### Local assignments
+
+If `$v` is an ordinary Vector local, assigning `$a = $v;` to a new ordinary variable produces a PHP array. If `$a` already owns an independent container of the same type, assignment copies the contents into the existing Box. Receiving a typed return value shares its Box. See [built-in generics](GENERICS.md).
+
+### Property ownership
+
+A Zend property holding an ordinary Std Container stores a Box. Use `$items = $obj->items->toStdVector<int>();` to keep that vector alive across reads and writes. Native classes hold C++ containers directly. Modify their elements without replacing the field. Request shutdown clears static fields.
+
 ## Existing values and dynamic access
 
 [Typed PHP arrays](TYPED_ARRAYS.md) retain copy-on-write and allow reference parameters with identical contracts. Local assignment propagates the contract. An ordinary array or a copy of a dynamic property requires explicit validation. `std::list<int>($raw)` and `std::dict<string, int>($raw)` can also be passed by value or returned directly with matching types.

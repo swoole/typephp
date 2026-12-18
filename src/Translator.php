@@ -3445,7 +3445,7 @@ CODE;
             $functionAttribute = $this->getFunctionOptimizationAttribute($func);
             $returnType = $func->returnsByRef
                 ? Type::REF
-                : ($this->getNativeObjectReturnType($func) ?? $func->returnType);
+                : ($this->nativeCallbackType($func->callbackReturn) ?? $this->getNativeObjectReturnType($func) ?? $func->returnType);
             $code .= $functionDeclarationPrefix . $functionAttribute . $returnType . ' ' . self::PREFIX . $name . '(' . $params . ');' . PHP_EOL;
             if ($func->hasMultiReturn()) {
                 $code .= 'namespace ' . self::MULTI_RETURN_NAMESPACE . ' {' . PHP_EOL;
@@ -7252,7 +7252,7 @@ CODE;
             ? $this->functionDef->getMultiReturnCppType()
             : ($this->functionDef->returnsByRef
                 ? Type::REF
-                : ($this->getNativeObjectReturnType($this->functionDef) ?? $this->getReturnType()));
+                : ($this->nativeCallbackType($this->functionDef->callbackReturn) ?? $this->getNativeObjectReturnType($this->functionDef) ?? $this->getReturnType()));
         $nativeName = self::PREFIX . $name;
         $nativeClassMethod = $this->classDef?->nativeObject === true;
         $functionAttribute = $this->getFunctionOptimizationAttribute($this->functionDef);

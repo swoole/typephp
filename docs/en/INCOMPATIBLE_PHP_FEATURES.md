@@ -16,6 +16,7 @@ incompatible with or more restrictive than standard PHP.
 
 ## Declarations and types
 
+- [Built-in generics](GENERICS.md) are available only in TypePHP AOT sources. ZendVM and OPcache cannot parse this syntax directly. Only six built-in containers, `std::func` and the corresponding conversion methods support type arguments. Nested and user-defined generics are unsupported.
 - Variable variables `$$var` are not supported.
 - PHP 8.5 `#[NoDiscard]` is not supported yet.
 - The PHP 8.5 `(void)` cast is supported for explicitly discarding a value; the

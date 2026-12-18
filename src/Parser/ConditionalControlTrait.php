@@ -17,6 +17,7 @@ trait ConditionalControlTrait
 {
     protected function prepareObjectBindingFacts(NodeAbstract|array|null $body): void
     {
+        $this->context->callbackStatements = is_array($body) ? $body : [];
         $unsafe = [];
         foreach ((new ObjectBindingAnalyzer())->analyze($body) as $name => $_) {
             $unsafe[$name === '*' ? '*' : $this->escapeVarName($name)] = true;
@@ -103,6 +104,13 @@ trait ConditionalControlTrait
         foreach ($common as $name => $signature) {
             if ($signature !== $right[$name]) {
                 $this->fatalError($condition, 'Conditional assignment requires a matching callback signature');
+            }
+        }
+        // Native callbacks have no dynamic representation. Retain the storage
+        // type across partial assignments and check definite assignment on read.
+        foreach (array_diff_key($left + $right, $common) as $name => $signature) {
+            if ($this->isNativeCallback($signature)) {
+                $common[$name] = $signature;
             }
         }
         return $common;

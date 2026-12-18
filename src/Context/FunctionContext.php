@@ -139,6 +139,10 @@ class FunctionContext
     public array $arguments = [];
     /** @var array<string, array{params: list<string>, result: string}> */
     public array $callbackSignatures = [];
+    public array $callbackStatements = [];
+    /** @var array<string, \TypePhp\Analysis\NativeCallbackInitialization> */
+    public array $callbackInitialization = [];
+    public string $nativeCallbackReturnClass = '';
     /** Locals first declared in a sibling arm are still unbound in this arm. */
     public array $unboundBranchLocals = [];
     /** @var array<string, array{params: list<string>, writes: int}> Reference positions only, never a std::func type. */
@@ -205,6 +209,9 @@ class FunctionContext
         $this->staticVars = [];
         $this->arguments = [];
         $this->callbackSignatures = [];
+        $this->callbackStatements = [];
+        $this->callbackInitialization = [];
+        $this->nativeCallbackReturnClass = '';
         $this->unboundBranchLocals = [];
         $this->callbackReferenceLayouts = [];
         $this->immutableVars = [];

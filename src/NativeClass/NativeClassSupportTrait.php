@@ -1355,13 +1355,15 @@ trait NativeClassSupportTrait
 
     protected function functionUsesNativeObject(FunctionDef $function): bool
     {
-        if ($this->getNativeObjectReturnType($function) !== null
+        if ($this->isNativeCallback($function->callbackReturn)
+            || $this->getNativeObjectReturnType($function) !== null
             || $this->getNativeObjectMethodThisType($function) !== null
         ) {
             return true;
         }
         foreach ($function->argInfoList as $argument) {
-            if ($this->getNativeObjectArgumentType($argument) !== null
+            if ($this->isNativeCallback($argument->callbackSignature)
+                || $this->getNativeObjectArgumentType($argument) !== null
                 || $this->isStdContainerType($argument->type)
             ) {
                 return true;
@@ -1429,6 +1431,9 @@ trait NativeClassSupportTrait
         }
         if ($expr instanceof Node\Expr\Variable && is_string($expr->name)) {
             return $this->isNativeObjectKnownNonNull($this->parseIdentifier($expr));
+        }
+        if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Expr && !$expr->isFirstClassCallable()) {
+            return $this->isNativeObjectClass($this->callbackValueSignature($expr->name)['classes'][0] ?? '');
         }
         if ($expr instanceof Node\Expr\FuncCall
             && ($this->isNameExpr($expr->name) || $this->isFullNameExpr($expr->name))
@@ -1825,7 +1830,7 @@ trait NativeClassSupportTrait
     {
         return $function->returnsByRef
             ? Type::REF
-            : ($this->getNativeObjectReturnType($function) ?? $function->returnType);
+            : ($this->nativeCallbackType($function->callbackReturn) ?? $this->getNativeObjectReturnType($function) ?? $function->returnType);
     }
 
     protected function getNativeMethodParameterDeclarations(
@@ -1873,6 +1878,9 @@ trait NativeClassSupportTrait
 
     protected function getNativeObjectPropertyType(PropertyDef $property): string
     {
+        if (($callback = $this->nativeCallbackType($property->callbackSignature)) !== null) {
+            return $callback;
+        }
         if ($property->stdContainer !== null) {
             return $property->stdContainer['decl'];
         }

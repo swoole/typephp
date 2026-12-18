@@ -478,6 +478,10 @@ trait AssignOpTrait
     ): string {
         $this->assertImmutableMutationTarget($left, true);
         $this->bindCallbackAssignment($left, $right);
+        $nativeCallback = $this->parseNativeCallbackAssignment($left, $right);
+        if ($nativeCallback !== null) {
+            return $nativeCallback;
+        }
         // Dimension writes keep the nested assignments to preserve evaluation order.
         $source = $right;
         while ($source instanceof Expr\Assign) {
@@ -551,13 +555,8 @@ trait AssignOpTrait
         }
         $rightClass = $this->detectClassOfExpr($right);
 
-        // A borrowed container must never escape its owner through a PHP value.
-        if ($this->isVarExpr($right)) {
-            $this->assertStdContainerDoesNotEscapeNativeObjects(
-                $right,
-                $this->parseIdentifier($right),
-            );
-        }
+        // Native callback copies have already been handled above.
+        $this->assertExprCanBeUsedAsValue($right, 'assignment');
 
         if ($left instanceof Expr\List_) {
             if ($this->isNativeObjectClass($rightClass)) {

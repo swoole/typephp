@@ -16,7 +16,7 @@ names remain case-sensitive.
 
 ## Keyword methods
 
-There are currently 13 built-in keyword methods.
+The table lists keyword methods without type arguments. See [built-in generics](GENERICS.md) for six container conversions and one callback conversion.
 
 | Name | Equivalent behavior | Description |
 | --- | --- | --- |
@@ -110,6 +110,8 @@ All six methods put types in `<>` and take no runtime arguments. Use class names
 | `toStdDict<K, V>()` | Converts to a typed PHP dictionary. | Keys must be `int` or `string`; other rules match `toStdList<T>()`. |
 
 The first four methods check the existing Box against the requested kind, element types and dimensions. A mismatch throws `TypeError`. For example, `$items = $boxes['items']->toStdVector<int>();` retains the Box even if the array entry is replaced. The last two methods share the conversion rules of generic lists and dictionaries.
+
+The seventh generic conversion, `$fn = $value->toStdFunc<(User): int>();`, checks an anonymous closure and keeps its captures. A mismatched signature throws `TypeError`. Signatures containing Native classes cannot be recovered from dynamic values. See [callback design](STD_FUNC_DESIGN.md).
 
 ## Mechanisms not counted in this list
 

@@ -314,6 +314,9 @@ abstract class Preprocessor extends CompilerBase
 
     protected function genArgumentDeclaration(ArgInfo $argInfo): string
     {
+        if (($callback = $this->nativeCallbackType($argInfo->callbackSignature)) !== null) {
+            return $callback . ' ' . $argInfo->name;
+        }
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
             return $argInfo->stdContainer['decl'] . ' &' . $argInfo->name;
         }
@@ -2893,6 +2896,10 @@ abstract class Preprocessor extends CompilerBase
                 $propertyType = $v->type ?? ($typedArray !== null ? new Node\Identifier('array') : null);
                 if ($propertyType === null && $stdContainer !== null && !$nativeContainer) {
                     $propertyType = new Node\Name('box');
+                }
+                if ($typedArray !== null && $prop->default instanceof Node\Expr\Array_) {
+                    $this->checkStdFlatInitializer($prop->default, 'std::' . $typedArray['kind'],
+                        $typedArray['kind'] === 'list' ? 'integer' : 'map', $typedArray);
                 }
                 $propDef = $this->addClassProperty($propName, $v->flags, $propertyType, $prop->default, $nullable, $v);
                 $propDef->callbackSignature = $callback;

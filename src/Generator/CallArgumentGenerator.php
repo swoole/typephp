@@ -274,6 +274,13 @@ trait CallArgumentGenerator
                 $typedParameter = $this->getArgInfoByIndex($functionDef, $sourceArgIndex);
                 if ($typedParameter?->callbackSignature !== null) {
                     $this->checkCallbackArgument($arg, $typedParameter->callbackSignature);
+                    if (($type = $this->nativeCallbackType($typedParameter->callbackSignature)) !== null) {
+                        $tmp = $this->addTmpVar($type);
+                        $value = $this->parseNativeCallbackValue($arg->value, $typedParameter->callbackSignature);
+                        $this->addBeforeStmtLine($tmp . ' = ' . $value . ';');
+                        $resolvedArgs[$sourceArgIndex] = $tmp;
+                        continue;
+                    }
                 }
                 $this->assertTypedArrayArgument($arg, $typedParameter, $typedParameter?->byRef ?? false, !$functionDef->stub);
                 if ($sourceIndex < $lastHoistingSourceIndex
@@ -791,9 +798,7 @@ trait CallArgumentGenerator
                     );
                 }
                 $this->validateTypedArrayDynamicArgument($arg, $funcName, $className, $i);
-                if ($this->isVarExpr($arg->value)) {
-                    $this->assertStdContainerDoesNotEscapeNativeObjects($arg, $this->parseIdentifier($arg->value));
-                }
+                $this->assertExprCanBeUsedAsValue($arg->value, 'dynamic call argument');
                 if ($arg->unpack) {
                     if ($hasNamedArg) {
                         $this->fatalError($arg, 'Cannot use argument unpacking after named arguments');

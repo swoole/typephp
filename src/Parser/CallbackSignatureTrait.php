@@ -12,9 +12,11 @@ use TypePhp\Syntax\GenericLowering;
 use TypePhp\Transform\CompileTimeAttribute;
 use TypePhp\Type;
 
-/** A fixed, statically verified signature over the existing Zend callable ABI. */
+/** A fixed signature. Slot zero denotes the result and subsequent slots denote parameters. */
 trait CallbackSignatureTrait
 {
+    use NativeCallbackTrait;
+
     protected function parseCallbackSignature(Node\Param $param): ?array
     {
         $attribute = CompileTimeAttribute::find($param, GenericLowering::SIGNATURE_ATTRIBUTE);
@@ -53,8 +55,22 @@ trait CallbackSignatureTrait
             $this->fatalError($attribute, 'Invalid std::func signature');
         }
         $types = [];
+        $classes = [];
         foreach ($attribute->args as $index => $arg) {
-            if (!$arg->value instanceof Node\Scalar\String_ || $arg->name !== null || $arg->unpack) {
+            if ($arg->name !== null || $arg->unpack) {
+                $this->fatalError($arg, 'Invalid std::func signature');
+            }
+            if ($arg->value instanceof Expr\ClassConstFetch && $arg->value->class instanceof Node\Name
+                && $arg->value->name instanceof Node\Identifier && $arg->value->name->name === 'class') {
+                $class = $this->callbackClass($arg->value->class->toCodeString());
+                if ($class === '') {
+                    $this->fatalError($arg, 'Unsupported std::func type ' . $arg->value->class->toCodeString());
+                }
+                $classes[$index] = $class;
+                $types[] = Type::OBJECT;
+                continue;
+            }
+            if (!$arg->value instanceof Node\Scalar\String_) {
                 $this->fatalError($arg, 'Invalid std::func signature');
             }
             $name = $arg->value->value;
@@ -62,7 +78,44 @@ trait CallbackSignatureTrait
             $types[] = $this->callbackType($arg->value, $byRef ? substr($name, 0, -1) : $name, $index === 0, $byRef);
         }
         $result = array_shift($types);
-        return ['params' => $types, 'result' => $result];
+        $signature = ['params' => $types, 'result' => $result, 'classes' => $classes];
+        if ($this->isNativeCallback($signature) && ($this->interfaceDef || ($this->classDef && !$this->classDef->nativeObject))) {
+            $this->fatalError($attribute, 'A std::func with Native classes cannot cross a Zend class boundary');
+        }
+        return $signature;
+    }
+
+    private function callbackClass(string $name): string
+    {
+        $key = strtolower($name);
+        if (in_array($key, self::CALLBACK_TYPES, true) || isset($this->zendTypeMap[$key])
+            || in_array($key, ['static', 'never', 'null', 'resource', 'stream', 'box', 'any', 'bigint', 'bigfloat', 'decimal', 'true', 'false', 'iterable', 'callable'], true)) {
+            return '';
+        }
+        $class = match ($key) {
+            'self' => $this->classDef ? $this->getFullClassName() : '',
+            'parent' => $this->classDef?->extends ?? '',
+            default => str_starts_with($key, 'namespace\\')
+                ? $this->namespace . '\\' . substr($name, 10)
+                : $this->getNamespacedClassName($name),
+        };
+        return strtolower(ltrim($class, '\\'));
+    }
+
+    protected function isNativeCallback(?array $signature): bool
+    {
+        foreach ($signature['classes'] ?? [] as $class) {
+            if ($this->isNativeObjectClass($class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    protected function callbackClassLiteral(?array $signature, int $slot): string
+    {
+        return isset($signature['classes'][$slot])
+            ? ', ' . $this->genCharPtr($signature['classes'][$slot], true) : '';
     }
 
     private function callbackType(Node $node, string $name, bool $result, bool $byRef = false): string
@@ -126,13 +179,22 @@ trait CallbackSignatureTrait
             return null;
         }
         $params = [];
+        $classes = [];
         foreach ($closure->params as $i => $param) {
             if ($param->variadic || $param->default !== null) {
                 return null;
             }
             if ($param->type === null && isset($target['params'][$i])) {
                 $type = Type::getReferencedType($target['params'][$i]);
-                $param->type = new Node\Identifier(self::CALLBACK_TYPES[$type === Type::REF ? Type::VAR : $type]);
+                $param->type = isset($target['classes'][$i + 1])
+                    ? new Node\Name\FullyQualified($target['classes'][$i + 1])
+                    : new Node\Identifier(self::CALLBACK_TYPES[$type === Type::REF ? Type::VAR : $type]);
+            }
+            if ($param->type instanceof Node\Name && !$param->byRef
+                && ($class = $this->callbackClass($param->type->toCodeString())) !== '') {
+                $classes[$i + 1] = $class;
+                $params[] = Type::OBJECT;
+                continue;
             }
             if (!$param->type instanceof Node\Identifier
                 || !in_array(strtolower($param->type->name), self::CALLBACK_TYPES, true)) {
@@ -141,18 +203,30 @@ trait CallbackSignatureTrait
             $params[] = $this->callbackType($param, $param->type->name, false, $param->byRef);
         }
         if ($closure->returnType === null) {
-            $result = $this->inferCallbackResult($closure, $params);
-            if ($result === null) {
+            $inferred = $this->inferCallbackResult($closure, $params, $classes);
+            if ($inferred === null) {
+                return null;
+            }
+            [$result, $resultClass] = $inferred;
+            // An untyped Zend closure cannot silently switch to a Native return ABI.
+            if ($target === null && !$classes && $this->isNativeObjectClass($resultClass)) {
                 return null;
             }
             // Use the existing entry and result checks even when the value escapes to Zend.
-            $closure->returnType = new Node\Identifier(self::CALLBACK_TYPES[$result]);
+            $closure->returnType = $resultClass !== ''
+                ? new Node\Name\FullyQualified($resultClass)
+                : new Node\Identifier(self::CALLBACK_TYPES[$result]);
         }
-        if (!$closure->returnType instanceof Node\Identifier
-            || !in_array(strtolower($closure->returnType->name), self::CALLBACK_TYPES, true)) {
+        if ($closure->returnType instanceof Node\Name
+            && ($class = $this->callbackClass($closure->returnType->toCodeString())) !== '') {
+            $classes = [0 => $class] + $classes;
+            $result = Type::OBJECT;
+        } elseif ($closure->returnType instanceof Node\Identifier
+            && in_array(strtolower($closure->returnType->name), self::CALLBACK_TYPES, true)) {
+            $result = $this->callbackType($closure, $closure->returnType->name, true);
+        } else {
             return null;
         }
-        $result = $this->callbackType($closure, $closure->returnType->name, true);
         if ($closure instanceof Expr\Closure) {
             $returns = [];
             $this->collectCallbackReturns($closure->stmts, $returns);
@@ -168,10 +242,11 @@ trait CallbackSignatureTrait
                 $this->fatalError($closure, 'All normal paths must return a value from a typed closure');
             }
         }
-        return ['params' => $params, 'result' => $result];
+        return ['params' => $params, 'result' => $result, 'classes' => $classes];
     }
 
-    private function inferCallbackResult(Expr\ArrowFunction|Expr\Closure $closure, array $params): ?string
+    /** @return array{string, string}|null Inferred storage type and optional class name. */
+    private function inferCallbackResult(Expr\ArrowFunction|Expr\Closure $closure, array $params, array $classes): ?array
     {
         $scope = new FunctionContext();
         $scope->inClosure = true;
@@ -184,9 +259,16 @@ trait CallbackSignatureTrait
             }
         }
         foreach ($closure->params as $i => $param) {
-            $scope->localVars[$this->parseVariable($param->var)] = Type::getReferencedType($params[$i]);
+            $name = $this->parseVariable($param->var);
+            $scope->localVars[$name] = Type::getReferencedType($params[$i]);
+            if (isset($classes[$i + 1])) {
+                $scope->declareObjectClass($name, $classes[$i + 1]);
+                if ($this->isNativeObjectClass($classes[$i + 1])) {
+                    $scope->bindNativeObjectClass($name, $classes[$i + 1]);
+                }
+            }
         }
-        return $this->withFunctionContext($scope, function () use ($closure): ?string {
+        return $this->withFunctionContext($scope, function () use ($closure): ?array {
             $returns = [];
             if ($closure instanceof Expr\ArrowFunction) {
                 $returns[] = $closure->expr;
@@ -198,6 +280,7 @@ trait CallbackSignatureTrait
                 }
             }
             $result = null;
+            $resultClass = '';
             foreach ($returns as $expr) {
                 if ($expr instanceof Expr\Throw_ || $expr instanceof Expr\Exit_) {
                     continue;
@@ -206,9 +289,16 @@ trait CallbackSignatureTrait
                 if ($type === Type::VAR || !isset(self::CALLBACK_TYPES[$type]) || ($result !== null && $result !== $type)) {
                     return null;
                 }
+                if ($type === Type::OBJECT) {
+                    $class = strtolower(ltrim($this->detectDeclaredClassOfExpr($expr), '\\'));
+                    if ($result !== null && $class !== $resultClass) {
+                        return null;
+                    }
+                    $resultClass = $class;
+                }
                 $result = $type;
             }
-            return $result;
+            return $result === null ? null : [$result, $resultClass];
         });
     }
 
@@ -294,7 +384,7 @@ trait CallbackSignatureTrait
         if ($value instanceof Expr\CallLike && !$value->isPartialFunctionApplication()) {
             $conversion = $value->getAttribute(GenericLowering::CLOSURE_CONVERSION);
             if ($conversion !== null) {
-                return $this->readCallbackSignature($conversion);
+                return $this->callbackConversionSignature($value);
             }
             return $this->resolveCalledFunctionDef($value)?->callbackReturn;
         }
@@ -374,9 +464,18 @@ trait CallbackSignatureTrait
         }
     }
 
-    protected function parseClosureConversion(Expr\MethodCall $call): string
+    private function callbackConversionSignature(Expr $call): array
     {
         $expected = $this->readCallbackSignature($call->getAttribute(GenericLowering::CLOSURE_CONVERSION));
+        if ($this->isNativeCallback($expected)) {
+            $this->fatalError($call, 'toStdFunc cannot recover a signature containing Native classes from Zend');
+        }
+        return $expected;
+    }
+
+    protected function parseClosureConversion(Expr\MethodCall $call): string
+    {
+        $expected = $this->callbackConversionSignature($call);
         $known = $this->callbackValueSignature($call->var);
         if ($known !== null && $known !== $expected) {
             $this->fatalError($call, 'toStdFunc requires a matching callback signature');
@@ -397,10 +496,12 @@ trait CallbackSignatureTrait
     protected function callbackSignatureInitializer(array $expected): string
     {
         $types = [];
-        foreach ($expected['params'] as $type) {
-            $types[] = '{' . self::callbackTypeMask($type) . ', ' . $this->escapeBool(Type::isAnyRefType($type)) . '}';
+        foreach ($expected['params'] as $index => $type) {
+            $types[] = '{' . self::callbackTypeMask($type) . ', ' . $this->escapeBool(Type::isAnyRefType($type))
+                . $this->callbackClassLiteral($expected, $index + 1) . '}';
         }
-        return '{' . self::callbackTypeMask($expected['result']) . ', {' . implode(', ', $types) . '}}';
+        return '{' . self::callbackTypeMask($expected['result']) . ', {' . implode(', ', $types) . '}'
+            . $this->callbackClassLiteral($expected, 0) . '}';
     }
 
     private function emitCallbackSignature(array $expected): string
@@ -479,18 +580,37 @@ trait CallbackSignatureTrait
             }
             // A dynamic argument is checked at the closure entry. Statically
             // known types must match before the call is emitted.
-            if (($expected !== Type::VAR && $actual !== $expected && !in_array($actual, [Type::VAR, Type::REF], true))
-                || $this->isNativeObjectClass($this->detectClassOfExpr($arg->value))) {
+            $class = $signature['classes'][$index + 1] ?? '';
+            $given = $this->detectDeclaredClassOfExpr($arg->value);
+            if ($this->isNativeObjectClass($given)) {
+                $actual = Type::OBJECT;
+            }
+            if ($expected === Type::FLOAT && $actual === Type::INT && !Type::isAnyRefType($parameter)) {
+                continue;
+            }
+            if (($expected !== Type::VAR && $this->isNull($arg->value))
+                || ($expected !== Type::VAR && $actual !== $expected && !in_array($actual, [Type::VAR, Type::REF], true))
+                || $this->isNativeObjectClass($given) !== $this->isNativeObjectClass($class)
+                || ($class !== '' && ($this->isNativeObjectClass($class)
+                    || ($given !== '' && $this->hasClass($given) && $this->hasClass($class)))
+                    && !$this->isObjectClassStaticallyAssignableTo($given, $class))) {
                 $this->fatalError($arg, 'std::func argument type does not match its signature');
             }
         }
-        if ($this->context->isNativeLocalClosure($name)) {
+        if ($this->isNativeCallback($signature)) {
+            $target = $this->parseNativeCallbackValue($call->name, $signature);
+            if (!$call->name instanceof Expr\PropertyFetch && !$call->name instanceof Expr\StaticPropertyFetch) {
+                $tmp = $this->addTmpVar($this->nativeCallbackType($signature));
+                $this->addBeforeStmtLine($tmp . ' = ' . $target . ';');
+                $target = $tmp;
+            }
+            $name = $target;
+        } elseif ($this->context->isNativeLocalClosure($name)) {
             return $this->parseNativeLocalClosureCall($call, $name);
-        }
-        $result = $signature['result'];
-        if ($call->name instanceof Expr\Variable && $this->callArgumentsMayRebindTarget($call->args, $call->name)) {
+        } elseif ($call->name instanceof Expr\Variable && $this->callArgumentsMayRebindTarget($call->args, $call->name)) {
             $name = $this->snapshotCallOperand($name);
         }
+        $result = $signature['result'];
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $result);
         if (!$hasReferences || $result === Type::VOID) {
             return $this->emitCallbackCall($call, $name, $signature);
@@ -502,13 +622,17 @@ trait CallbackSignatureTrait
         if (!$after) {
             return $code;
         }
-        $temporary = $this->addTmpVar($result);
+        $class = $signature['classes'][0] ?? '';
+        $temporary = $this->isNativeObjectClass($class) ? $this->addObjectTmpVar($class) : $this->addTmpVar($result);
         $this->materializeStatementTemporary($temporary, $code, $after);
         return $temporary;
     }
 
     private function emitCallbackCall(Expr\FuncCall $call, string $name, array $signature): string
     {
+        if ($this->isNativeCallback($signature)) {
+            return $this->context->withTypedRefBridgeScope(fn() => $this->emitNativeCallbackCall($call, $name, $signature));
+        }
         $args = $call->args ? ', ' . $this->parseCallArgs($call->args, callbackParams: $signature['params']) : '';
         $code = 'typephp_call_cached(' . $name . ', ' . $this->getFunctionCallCache() . $args . ')';
         return $signature['result'] === Type::VOID ? '(void) ' . $code

@@ -35,7 +35,7 @@ function main(): void
 - `std::list<int>()` creates an empty list. The compiler checks the entries of `std::list<int>([7, 9])` and `std::dict<string, int>(['a' => 1])` against the explicit type arguments.
 - `std::list<int>($raw)` is equivalent to `$raw->toStdList<int>()`. Likewise, `std::dict<string, int>($raw)` and `$raw->toStdDict<string, int>()` share the same conversion. The source is evaluated once. You can chain a method directly after an array access, as in `$input['ids']->toStdList<int>()`.
 - Matching contracts use ordinary copy-on-write assignment. Other arrays require an O(n) scan of the actual keys and values. Other supported sources first convert to an array. Convert once when data enters typed code.
-- A mismatch throws `TypeError` without coercing elements or rewriting the source. `std::list<User>($raw)` requires each value to be a `User` instance. The equivalent method is `$raw->toStdList<User>()`. Zend Arrays cannot hold Native Objects.
+- Integer values widen to `float` for floating-point elements. Other mismatches throw `TypeError`. Conversion preserves the source array. `std::list<User>($raw)` requires each value to be a `User` instance. The equivalent method is `$raw->toStdList<User>()`. Zend Arrays cannot hold Native Objects.
 - PHP normalizes a key such as `'123'` to an integer in an ordinary array. Such an array fails the string-key check. Iterating an already typed string-key dictionary restores numeric keys to strings.
 
 ## Writes and passing

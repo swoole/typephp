@@ -274,6 +274,27 @@ trait GenericTrait
         }
     }
 
+    /** Check an untrusted zval at the point where it enters typed storage. */
+    protected function checkedGenericValue(string $type, string $class, string $code): string
+    {
+        $helper = match ($type) {
+            Type::INT => 'php::toIntExact',
+            Type::FLOAT => 'php::toFloatExact',
+            Type::BOOL => 'php::toBoolExact',
+            Type::STR => 'php::toStringExact',
+            Type::ARRAY => 'php::toArrayExact',
+            Type::OBJECT => 'php::toObjectExact',
+            Type::STREAM => 'php::toStreamExact',
+            Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL, Type::BOX => 'php::toBoxExact<' . $type . '>',
+            default => null,
+        };
+        if ($helper === null) {
+            return $code;
+        }
+        $expectedClass = $class !== '' ? ', ' . $this->getClassEntryPtr($class) : '';
+        return $helper . '(' . $code . $expectedClass . ')';
+    }
+
     protected function checkDeclaredStdValue(array $info, Expr $expr, string $owner): void
     {
         if ($info['type'] === Type::VAR) {
@@ -286,6 +307,9 @@ trait GenericTrait
         $actual = $this->inferStdInitializerValueType($expr, $owner);
         $class = $info['class'] ?? '';
         $source = $actual['class'] ?? '';
+        if ($actual['type'] === Type::INT && $info['type'] === Type::FLOAT) {
+            return;
+        }
         if ($actual['type'] !== $info['type']
             || $this->isNativeObjectClass($class) !== $this->isNativeObjectClass($source)
             || ($class !== '' && ($source === '' || !$this->isObjectClassStaticallyAssignableTo($source, $class)))) {

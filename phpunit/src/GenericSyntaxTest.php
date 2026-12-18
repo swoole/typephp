@@ -229,7 +229,7 @@ namespace Example;
 use Example\User as Item;
 class User { public std::func<(int &): void> $action; }
 function copyMap(std::map<int, Item> $items): std::map<int, Item> { return $items; }
-function callIt(std::func<(string): int> $fn): int { return $fn('hi'); }
+function callIt(std::func<(Item): int> $fn, Item $item): int { return $fn($item); }
 function makeLength(): std::func<(string): int> { return fn($text) => \strlen($text); }
 function mutate(std::func<(int &): void> $fn): void { $v = 1; $fn($v); }
 PHP, function (CompilerTest $compiler, string $file): void {
@@ -242,7 +242,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertSame(4, substr_count($stub, 'StdSignature('));
             self::assertStringContainsString('\Closure $action', $stub);
             self::assertStringContainsString("'int&'", $stub);
-            self::assertSame(2, substr_count($stub, '\Example\User::class'));
+            self::assertSame(3, substr_count($stub, '\Example\User::class'));
             self::assertNotEmpty((new PhpParser\ParserFactory())->createForHostVersion()->parse($stub));
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
@@ -270,6 +270,24 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertStringContainsString('.check(value)', $code);
             self::assertStringContainsString('.check(erased)', $code);
             self::assertStringContainsString('typephp_write_checked_callback(', $code);
+        });
+    }
+
+    public function testNativeSignatureNeverBuildsAZendClosure(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class N { public std::func<(N): N> $fn; }
+function apply(N $v): N {
+    $v->fn = fn($n) => $n;
+    return ($v->fn)($v);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('std::function<php_n *(php_n *)>', $code);
+            self::assertStringNotContainsString('ClosureSignature', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
         });
     }
 
@@ -306,6 +324,26 @@ PHP, function (CompilerTest $compiler, string $file): void {
 
     public static function invalidPrograms(): iterable
     {
+        $native = '#[Native] class N { public std::func<(N): N> $cb; } ';
+        foreach (['while ($b) { $cb = $n->cb; break; }', 'if ($b) { $cb = $n->cb; }',
+            'try { $cb = $n->cb; } catch (Error $e) {}',
+            'switch ($b) { case true: $cb = $n->cb; break; }'] as $branch) {
+            yield "possibly uninitialized $branch" => [
+                $native . 'function f(N $n, bool $b) { ' . $branch . ' $cb($n); }', 'may be uninitialized',
+            ];
+        }
+        yield 'native interface parameter' => [$native . 'interface I { public function f(std::func<(N): N> $cb): void; }', 'Zend class boundary'];
+        yield 'native interface result' => [$native . 'interface I { public function f(): std::func<(): N>; }', 'Zend class boundary'];
+        yield 'null callback argument' => ['class A {} function f(std::func<(A): A> $fn) { $fn(null); }', 'argument type'];
+        yield 'list default' => ['class P { public std::list<int> $v = ["bad"]; }', 'declared element type'];
+        yield 'dict default' => ['class P { public static std::dict<string,int> $v = [1 => 1]; }', 'declared key type'];
+        foreach (['vector<int>()' => '[] = "23"', 'array<int,2>()' => '[0] = 1.5', 'map<int,A>()' => '[1] = null',
+            'orderedMap<string,bool>()' => '["a"] = 1', 'vector<float>()' => '[] = "1.5"'] as $type => $write) {
+            yield "strict $type" => ['class A {} function f() { $v = std::' . $type . '; $v' . $write . '; }', 'value must have type'];
+        }
+        foreach (['$v[1] = 1', '$v[1] += 1', 'unset($v[1])', 'isset($v[1])', 'echo $v[1]'] as $write) {
+            yield "strict key $write" => ['function f() { $v = std::map<string,int>(); ' . $write . '; }', 'key must have type'];
+        }
         foreach (['vector<int>', 'map<int,int>', 'orderedMap<int,int>', 'array<int,2>', 'list<int>', 'dict<int,int>'] as $kind) {
             yield "unset $kind" => ['function f() { $v = std::' . $kind . '(); unset($v); }', 'bindings cannot be unset'];
         }
@@ -365,6 +403,30 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'missing return' => ['function f(bool $v): std::vector<int> { if ($v) { return std::vector<int>(); } }', 'All normal paths'];
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];
         yield 'native escape' => ['#[Native] class Item {} function f(): std::vector<Item> { return std::vector<Item>(); }', 'GC root'];
+        $native = '#[Native] class N {} ';
+        $slot = $native . '#[Native] class H { public std::func<(N): N> $fn; } ';
+        yield 'Zend property Native input' => ['class H { public std::func<(N): int> $fn; } ' . $native, 'Zend class boundary'];
+        yield 'Zend static Native result' => [$native . 'class H { public static std::func<(): N> $fn; }', 'Zend class boundary'];
+        yield 'Zend method Native input' => [$native . 'class H { function f(std::func<(N): int> $cb) {} }', 'Zend class boundary'];
+        yield 'Zend method Native result' => [$native . 'class H { function f(): std::func<(): N> { return fn(): N => new N(); } }', 'Zend class boundary'];
+        yield 'native erased recovery' => [$native . 'function f(mixed $v) { $cb = $v->toStdFunc<(N): int>(); }', 'cannot recover'];
+        yield 'native erased assignment' => [$slot . 'function f(H $h, mixed $v) { $h->fn = $v; }', 'matching callback'];
+        yield 'native class mismatch' => [$slot . 'class Z {} function f(H $h) { $h->fn = fn(Z $v): Z => $v; }', 'matching callback'];
+        yield 'native return mismatch' => [$slot . 'class Z {} function f(H $h) { $h->fn = fn(N $v): N => new Z(); }', 'return type'];
+        yield 'native callback mixed argument' => [$slot . 'function f(H $h, mixed $v) { ($h->fn)($v); }', 'argument type'];
+        yield 'native callback property in array' => [$slot . 'function f(H $h) { $a = [$h->fn]; }', 'Zend boundary'];
+        yield 'native callback local in array' => [$slot . 'function f(H $h) { $fn = $h->fn; $a = [$fn]; }', 'Zend boundary'];
+        yield 'native callback passed to Zend' => [$slot . 'function f(H $h) { $fn = $h->fn; var_dump($fn); }', 'Zend boundary'];
+        yield 'native callback stored in mixed' => [$slot . 'function f(H $h, mixed $v) { $fn = $h->fn; $v = $fn; }', 'Zend boundary'];
+        yield 'native callback appended to array' => [$slot . 'function f(H $h) { $fn = $h->fn; $v = []; $v[] = $fn; }', 'Zend boundary'];
+        yield 'native callback to Zend dynamic property' => [$slot . 'function f(H $h, object $z, string $key) { $z->$key = $h->fn; }', 'Zend boundary'];
+        yield 'native callback via mixed' => [$slot . 'function g(mixed $v) {} function f(H $h) { $fn = $h->fn; g($fn); }', 'Zend boundary'];
+        yield 'native callback factory via mixed' => [$native . 'function g(): std::func<(): N> { return fn(): N => new N(); } function f(): mixed { return g(); }', 'Zend boundary'];
+        yield 'native callback captures native object' => [$slot . 'function f(H $h, N $x) { $h->fn = fn(N $v): N => $x; }', 'by-value captures'];
+        $classes = 'class A {} class B {} class H { public std::func<(A): A> $fn; } ';
+        yield 'class parameter mismatch' => [$classes . 'function f(H $h) { $h->fn = fn(B $b): A => new A(); }', 'matching callback'];
+        yield 'class result mismatch' => [$classes . 'function f(H $h) { $h->fn = fn(A $a): B => new B(); }', 'matching callback'];
+        yield 'class argument mismatch' => [$classes . 'function f(H $h) { ($h->fn)(new B()); }', 'argument type'];
         yield 'callback argument' => ['function f(std::func<(int): int> $cb) { $cb("x"); }', 'argument type'];
         $holder = 'class H { public std::func<(int): int> $fn; public static std::func<(int): int> $slot; } ';
         foreach (['zend' => '', 'native' => '#[Native] '] as $model => $prefix) {

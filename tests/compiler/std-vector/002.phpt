@@ -16,7 +16,7 @@ class StdVectorComplexValue
 
 function main() {
     $strings = std::vector<string>();
-    $strings[] = 123;
+    $strings[] = "123";
     var_dump($strings[0]);
 
     $arrays = std::vector<array>();

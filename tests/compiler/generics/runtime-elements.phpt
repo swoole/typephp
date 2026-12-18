@@ -43,7 +43,8 @@ function main(): void
     $points = std::vector<float>($floats);
     var_dump($points[0]);
     try {
-        std::vector<float>($data);
+        $textsForFloat = ["1.5"];
+        std::vector<float>($textsForFloat);
     } catch (TypeError $e) { echo "wrong float\n"; }
     $texts = ['hello', 'world'];
     $names = std::vector<string>($texts);

@@ -85,6 +85,12 @@ PHP);
         self::assertStringNotContainsString('toIntExact(', $code);
     }
 
+    public function testDynamicValuesUseInternalStrictChecks(): void
+    {
+        [$code] = $this->translate('function main($value): void { $a = std::list<int>(); $a[] = $value; }');
+        self::assertStringContainsString('php::toIntExact(value)', $code);
+    }
+
     public function testDynamicKeysUseInternalStrictChecks(): void
     {
         [$code] = $this->translate(<<<'PHP'
@@ -118,7 +124,7 @@ PHP);
     public static function invalidDeclarations(): iterable
     {
         yield 'wrong value' => ['function main(): void { $a = std::list<int>(); $a[] = "x"; }', 'must have type'];
-        yield 'dynamic value' => ['function main($value): void { $a = std::list<int>(); $a[] = $value; }', 'must have type'];
+        yield 'literal null' => ['function main(): void { $a = std::list<int>(); $a[] = null; }', 'must have type'];
         yield 'wrong key' => ['function main(): void { $a = std::dict<int, string>(); $a["x"] = "v"; }', 'must have type'];
         yield 'list string key' => ['function main(): void { $a = std::list<int>(); $a["x"] = 1; }', 'must have type'];
         yield 'string dict append' => ['function main(): void { $a = std::dict<string, int>(); $a[] = 1; }', 'Only typed lists'];

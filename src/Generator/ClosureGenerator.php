@@ -31,7 +31,10 @@ trait ClosureGenerator
     protected function genNewClosure(string $callback, string $uses, bool $hasThis, array $params = [], bool $compiled = false): string
     {
         $thisArg = $hasThis ? 'this_' : '{}';
-        if ($this->classDef?->trait !== null) {
+        if ($this->classDef?->nativeObject) {
+            $thisArg = '{}';
+            $scope = 'nullptr';
+        } elseif ($this->classDef?->trait !== null) {
             // PHP flattens a trait method into the consuming class. A closure
             // declared in that method therefore uses the consuming class as
             // its lexical scope, never the trait's own class entry.
@@ -60,7 +63,8 @@ trait ClosureGenerator
                 . $this->escapeBool($param->byRef) . ', '
                 . $this->escapeBool($param->variadic) . ', '
                 . $this->escapeBool(!$param->variadic && $param->default === null)
-                . ($signature ? ', ' . self::callbackTypeMask($signature['params'][$index]) : '') . '}';
+                . ($signature ? ', ' . self::callbackTypeMask($signature['params'][$index]) : '')
+                . $this->callbackClassLiteral($signature, $index + 1) . '}';
         }
         return implode(', ', $descriptors);
     }
@@ -243,6 +247,9 @@ trait ClosureGenerator
 
         $expr = $candidate['closure'];
         $this->bindCallbackAssignment($assign->var, $expr);
+        if ($this->isNativeCallback($this->context->callbackSignatures[$name] ?? null)) {
+            return null;
+        }
         $uses = $this->collectClosureUses($expr);
         $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
         if ($capturePlan === null) {
@@ -258,6 +265,22 @@ trait ClosureGenerator
             }
         }
 
+        $lambda = $this->genLocalLambda($expr, $capturePlan);
+        $this->context->registerNativeLocalClosure($name, $assign, $this->getClosureDeclaredStorage($expr->returnType));
+        return 'auto ' . $name . ' = ' . $lambda;
+    }
+
+    private function assertNoNativeThisCapture(Expr\Closure|Expr\ArrowFunction $expr): void
+    {
+        foreach ((new NodeFinder())->findInstanceOf($expr, Variable::class) as $var) {
+            if ($var->name === 'this') {
+                $this->fatalError($var, 'Native objects cannot be bound as $this to closures');
+            }
+        }
+    }
+
+    private function genLocalLambda(Expr\Closure|Expr\ArrowFunction $expr, array $capturePlan, ?array $signature = null): string
+    {
         // The local lambda no longer crosses a Zend boundary, but its declared
         // PHP signature remains observable at each direct call.
         foreach ($expr->params as $param) {
@@ -271,7 +294,7 @@ trait ClosureGenerator
 
         $closureMagicName = $this->getClosureMagicName($expr);
         $parameters = [];
-        $body = $this->withFunctionContext(new FunctionContext(), function () use ($expr, $closureMagicName, $capturePlan, &$parameters): string {
+        $body = $this->withFunctionContext(new FunctionContext(), function () use ($expr, $closureMagicName, $capturePlan, $signature, &$parameters): string {
             $this->context->inClosure = true;
             $this->context->closureMagicName = $closureMagicName;
             $this->inGeneratorBody = false;
@@ -286,7 +309,9 @@ trait ClosureGenerator
             $returnTypeName = $returnType instanceof Node\Identifier
                 ? strtolower($returnType->name)
                 : '';
-            if ($returnType !== null && $returnTypeName !== 'void') {
+            if ($this->isNativeObjectClass($signature['classes'][0] ?? '')) {
+                $this->context->nativeCallbackReturnClass = $signature['classes'][0];
+            } elseif ($returnType !== null && $returnTypeName !== 'void') {
                 $returnTypeInfo = $this->buildTypeCheckFromNode($returnType, true);
                 if (!empty($returnTypeInfo['check'])) {
                     $this->context->closureReturnTypeCheck = $returnTypeInfo['check'];
@@ -297,6 +322,20 @@ trait ClosureGenerator
             $parameterChecks = '';
             foreach ($expr->params as $index => $param) {
                 $paramName = $this->parseIdentifier($param->var);
+                $class = $signature['classes'][$index + 1] ?? '';
+                if ($this->isNativeObjectClass($class)) {
+                    $parameters[] = $this->getNativeObjectPointerType($class) . $paramName;
+                    $this->addArgument($paramName, $this->getNativeObjectPointerType($class));
+                    $this->addNativeObject($paramName, $class);
+                    $this->markNativeObjectNonNull($paramName);
+                    continue;
+                }
+                if ($signature !== null && $param->byRef) {
+                    $parameters[] = Type::REF . ' &' . $paramName;
+                    $this->addArgument($paramName, Type::REF);
+                    $parameterChecks .= $this->genNativeLocalClosureParamTypeCheck($param, $paramName, $index);
+                    continue;
+                }
                 [$input, $initialization] = $this->prepareClosureParameterStorage($param, $index);
                 $parameters[] = Type::VAR . ' ' . $input;
                 if (CompileTimeAttribute::consume($param, 'Immutable')) {
@@ -334,7 +373,16 @@ trait ClosureGenerator
                 }
             }
 
-            $body = $this->genClosureBody($expr);
+            if ($expr instanceof Expr\ArrowFunction && $this->context->nativeCallbackReturnClass === ''
+                && $this->isNativeObjectClass($this->detectClassOfExpr($expr->expr))) {
+                $this->fatalError($expr, 'Native object return values require a matching callback signature');
+            }
+            if ($this->context->nativeCallbackReturnClass !== '') {
+                $body = $this->parseStmts($expr instanceof Expr\ArrowFunction
+                    ? [new Node\Stmt\Return_($expr->expr)] : $expr->stmts);
+            } else {
+                $body = $this->genClosureBody($expr);
+            }
             if ($this->context->needsUserCodeCallableScope()) {
                 $body = $this->genUserCodeCallableScopeGuard() . $body;
             }
@@ -345,9 +393,9 @@ trait ClosureGenerator
             return $code;
         });
 
-        $this->context->registerNativeLocalClosure($name, $assign, $this->getClosureDeclaredStorage($expr->returnType));
-        return 'auto ' . $name . ' = [' . implode(', ', $capturePlan['cpp']) . ']('
-            . implode(', ', $parameters) . ') mutable -> ' . Type::VAR . ' {' . PHP_EOL
+        $result = $signature === null ? Type::VAR : $this->callbackSlotType($signature, 0);
+        return '[' . implode(', ', $capturePlan['cpp']) . ']('
+            . implode(', ', $parameters) . ') mutable -> ' . $result . ' {' . PHP_EOL
             . $body . $this->getIndent() . '}';
     }
 
@@ -658,7 +706,7 @@ trait ClosureGenerator
             $this->resolveTypeDecl($expr->returnType, self::DECL_TYPE_OF_RETURN);
         }
         if ($this->classDef?->nativeObject && !$expr->static) {
-            $this->fatalError($expr, 'Native objects cannot be bound as $this to Zend closures');
+            $this->assertNoNativeThisCapture($expr);
         }
         foreach ($params as $param) {
             if ($this->getNativeObjectClassesFromTypeNode($param->type, self::DECL_TYPE_OF_PARAM) !== []) {
@@ -673,6 +721,9 @@ trait ClosureGenerator
                 continue;
             }
             $name = $this->parseIdentifier($useItem->var);
+            if ($this->isNativeCallback($this->context->callbackSignatures[$name] ?? null)) {
+                $this->fatalError($useItem, 'Native callbacks cannot be captured by Zend closures');
+            }
             if ($this->isNativeObjectVar($name)) {
                 $this->fatalError($useItem, 'Native objects cannot be captured by Zend closures');
             }
@@ -845,7 +896,7 @@ trait ClosureGenerator
                 $this->context->importImmutableBinding($oriContext, $var);
             }
 
-            if ($this->methodDef && !$expr->static && !($this->methodDef->flags & Modifiers::STATIC)
+            if ($this->methodDef && !$this->classDef?->nativeObject && !$expr->static && !($this->methodDef->flags & Modifiers::STATIC)
                 && (!$oriContext->inClosure || isset($oriContext->arguments['this_']))) {
                 $this->addArgument('this_', Type::OBJECT);
                 $this->context->importImmutableBinding($oriContext, 'this_', true);
@@ -892,7 +943,8 @@ trait ClosureGenerator
                 . '}' . PHP_EOL
                 . '}, { ' . $this->genClosureParameterDescriptors($params, $signature)
                 . ' }, php::ClosureStrictTypes::Enabled, ' . $this->escapeBool($contextRequired)
-                . ($signature ? ', ' . self::callbackTypeMask($signature['result']) : '') . ' };' . PHP_EOL;
+                . ($signature ? ', ' . self::callbackTypeMask($signature['result']) : '')
+                . $this->callbackClassLiteral($signature, 0) . ' };' . PHP_EOL;
         } else {
             $code = $this->getIndent() . 'php::ClosureFn ' . $tmpVar . ' = []('
                 . 'INTERNAL_FUNCTION_PARAMETERS, ' . Type::OBJECT . ' &this_, '

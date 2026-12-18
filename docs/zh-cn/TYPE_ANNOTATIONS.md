@@ -46,6 +46,14 @@ function main(): void
 
 包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，局部变量和 Native Class 静态属性登记 GC 根，实例容器由所属对象追踪。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
 
+### 普通局部赋值与已有目标
+
+`$a = $v;` 中，如果 `$v` 是普通 Vector 局部变量，`$a` 是首次赋值的普通变量，结果是 PHP 数组。如果 `$a` 已经独立持有相同类型的容器，则复制内容，保留目标的 Box。这两种操作都不同于接收带泛型返回类型的调用结果。对照表见[泛型总览](GENERICS.md)。
+
+### 属性的持有方式
+
+Zend Class 的普通 Std 容器属性持有 Box。要在多次读写期间保留同一个向量，可先写 `$items = $obj->items->toStdVector<int>();`。Native Class 直接持有 C++ 容器字段，允许操作元素，禁止替换整个容器。Native Class 的静态字段在请求结束时清理。
+
 ## 已有值与动态边界
 
 [强类型 PHP 数组](TYPED_ARRAYS.md)保留写时复制。相同契约可按引用传递。局部变量赋值传递契约，普通 PHP 数组或整个动态属性的值需要显式校验。`std::list<int>($raw)` 与 `std::dict<string, int>($raw)` 可直接用作匹配的按值实参或返回值。

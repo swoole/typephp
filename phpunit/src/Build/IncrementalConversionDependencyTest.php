@@ -42,7 +42,7 @@ PHP);
         $first = $this->convertProject();
         $consumer = $this->directory . '/consumer.php';
         $before = $this->metadata($consumer);
-        self::assertContains($this->directory . '/base.php', $before['dependencies']);
+        self::assertContains(realpath($this->directory . '/base.php'), $before['dependencies']);
         self::assertNotEmpty($before['conversionSymbolsUsed']);
         $cpp = $this->invoke($first, 'getCppFile', $consumer);
         $code = file_get_contents($cpp);
@@ -64,7 +64,6 @@ PHP);
         file_put_contents(
             $base,
             '<?php // documentation only' . PHP_EOL
-                . '/** explanatory docblock */' . PHP_EOL
                 . 'class RootAnswer { public function value(): int { return 11; } }',
         );
         $changed = $this->convertProject();
@@ -127,7 +126,7 @@ PHP);
     {
         $this->convertProject();
         $consumer = $this->directory . '/consumer.php';
-        $base = $this->directory . '/base.php';
+        $base = realpath($this->directory . '/base.php');
         self::assertContains($base, $this->metadata($consumer)['dependencies']);
         // The unchanged caller now resolves value() to ChildAnswer rather
         // than RootAnswer. Its old body edge is useful for invalidation, but
@@ -148,12 +147,13 @@ PHP);
     public function testMovedDeclarationInvalidatesAnUnchangedBody(): void
     {
         $this->convertProject();
+        $oldBase = realpath($this->directory . '/base.php');
         rename($this->directory . '/base.php', $this->directory . '/moved-base.php');
         $moved = $this->convertProject();
         $consumer = $this->directory . '/consumer.php';
         self::assertTrue($this->invoke($moved, 'shouldRegeneratePhpFile', $consumer));
-        self::assertContains($this->directory . '/moved-base.php', $this->metadata($consumer)['dependencies']);
-        self::assertNotContains($this->directory . '/base.php', $this->metadata($consumer)['dependencies']);
+        self::assertContains(realpath($this->directory . '/moved-base.php'), $this->metadata($consumer)['dependencies']);
+        self::assertNotContains($oldBase, $this->metadata($consumer)['dependencies']);
         $warm = $this->convertProject();
         self::assertFalse($this->invoke($warm, 'shouldRegeneratePhpFile', $consumer));
     }
@@ -169,7 +169,7 @@ PHP);
         $changed = $this->convertProject();
         $consumer = $this->directory . '/consumer.php';
         self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $consumer));
-        self::assertNotContains($this->directory . '/base.php', $this->metadata($consumer)['dependencies']);
+        self::assertNotContains(realpath($this->directory . '/base.php'), $this->metadata($consumer)['dependencies']);
         file_put_contents($this->directory . '/base.php', '<?php class RootAnswer { public function value(): int { return 33; } }');
         $unrelated = $this->convertProject();
         self::assertFalse($this->invoke($unrelated, 'shouldRegeneratePhpFile', $consumer));
@@ -198,6 +198,76 @@ PHP);
         $this->invoke($compiler, 'initializeIncrementalCompilation', $compiler->getSortedFiles($remaining));
 
         self::assertArrayNotHasKey($deletedKey, $this->effectiveHashes($compiler));
+    }
+
+    public function testClosureAndArrowFunctionLineShiftInvalidateReleaseBuild(): void
+    {
+        $file = $this->directory . '/closure.php';
+        file_put_contents($file, <<<'PHP'
+<?php
+function closureLineNames(): array {
+    $arrow = fn(): string => __METHOD__;
+    $closure = function (): string { return __FUNCTION__; };
+    return [$arrow(), $closure()];
+}
+PHP);
+        $this->convertProject();
+        $contents = (string) file_get_contents($file);
+        $shifted = preg_replace('/    \$arrow = /', "\n    \$arrow = ", $contents, 1);
+        self::assertIsString($shifted);
+        file_put_contents($file, $shifted);
+        $changed = $this->convertProject();
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
+    }
+
+    public function testCarriageReturnOnlyLineShiftInvalidatesLineMagicConstant(): void
+    {
+        $file = $this->directory . '/carriage-return.php';
+        file_put_contents($file, "<?php\rfunction carriageLine(): int { return __LINE__; }\r");
+        $this->convertProject();
+        file_put_contents($file, "<?php\r\rfunction carriageLine(): int { return __LINE__; }\r");
+        $changed = $this->convertProject();
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
+    }
+
+    public function testDocCommentBodyChangeInvalidatesSourceAndArginfo(): void
+    {
+        $file = $this->directory . '/doc-comment.php';
+        file_put_contents($file, <<<'PHP'
+<?php
+/** @genstubs-expose-comment-block
+ * Widget description
+ */
+class DocSubject { public function value(): int { return 1; } }
+PHP);
+        $first = $this->convertProject();
+        $arginfo = $first->getArgInfoHeaderFile($file);
+        self::assertStringContainsString('Widget description', (string) file_get_contents($arginfo));
+
+        file_put_contents(
+            $file,
+            str_replace('Widget description', 'Changed description', (string) file_get_contents($file)),
+        );
+        $second = $this->convertProject();
+        self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $file));
+        self::assertStringContainsString('Changed description', (string) file_get_contents($arginfo));
+    }
+
+    public function testSemanticHashIsRecomputedAfterGeneratorFingerprintChange(): void
+    {
+        $file = $this->directory . '/fingerprint.php';
+        file_put_contents($file, "<?php function fingerprint_answer(): int {\n    return 1;\n}");
+        $this->convertProject();
+        $releaseHash = $this->metadata($file)['hash'];
+
+        $this->convertProject(true);
+        $debugHash = $this->metadata($file)['hash'];
+        self::assertNotSame($releaseHash, $debugHash);
+
+        // Replace the line breaks inside the function body with spaces.
+        file_put_contents($file, "<?php function fingerprint_answer(): int { return 1; }");
+        $third = $this->convertProject(true);
+        self::assertTrue($this->invoke($third, 'shouldRegeneratePhpFile', $file));
     }
 
     /** @return array<string, string> */
@@ -243,8 +313,9 @@ PHP);
 
     private function metadata(string $file): array
     {
+        $path = realpath($file) ?: $file;
         $state = json_decode(file_get_contents($this->directory . '/build/cache/incremental/conversion_deps/build-state.json'), true);
-        return $state['files'][$file];
+        return $state['files'][$path];
     }
 
     private function invoke(CompilerTest $compiler, string $method, mixed ...$arguments): mixed

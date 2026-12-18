@@ -46,23 +46,17 @@ trait IncrementalCompilationTrait
 
     /**
      * Hash the tokens that can affect generated code. Comments and whitespace
-     * are ignored only when they cannot affect line numbers or a compiler
-     * directive. Sources that use __LINE__, and debug builds, preserve the
-     * newline count; @import-library comments are always kept. Keep token
-     * boundaries explicit to avoid collisions between differing token sequences
-     * with the same concatenation.
+     * are ignored only when they cannot affect line numbers, reflection, or a
+     * compiler directive. Keep token boundaries explicit to avoid collisions
+     * between differing token sequences with the same concatenation.
      */
     private function hashPhpSourceSemantically(string $contents): string
     {
         $tokens = token_get_all($contents);
-        $lineSensitive = $this->debug;
-        if (!$lineSensitive) {
-            foreach ($tokens as $token) {
-                if (is_array($token) && $token[0] === T_LINE) {
-                    $lineSensitive = true;
-                    break;
-                }
-            }
+        if ($this->isLineSensitivePhpSource($tokens)) {
+            // Closure names, __LINE__, and debug output embed exact line
+            // numbers; the raw hash is the only safe fallback.
+            return hash('sha256', $contents);
         }
 
         $parts = [];
@@ -72,22 +66,60 @@ trait IncrementalCompilationTrait
                 continue;
             }
             [$id, $text] = $token;
-            if ($id === T_COMMENT || $id === T_DOC_COMMENT || $id === T_WHITESPACE) {
-                if ($id !== T_WHITESPACE && preg_match('/@import-library\b/', $text) === 1) {
+            if ($id === T_DOC_COMMENT) {
+                // Reflection exposes docblock text through generated arginfo.
+                $parts[] = $id . ':' . $text;
+                continue;
+            }
+            if ($id === T_COMMENT) {
+                if (preg_match('/@import-library\b/', $text) === 1) {
                     $parts[] = 'directive:' . $text;
-                    continue;
                 }
-                if ($lineSensitive) {
-                    $newlines = substr_count($text, "\n");
-                    if ($newlines > 0) {
-                        $parts[] = 'newlines:' . $newlines;
-                    }
-                }
+                continue;
+            }
+            if ($id === T_WHITESPACE) {
                 continue;
             }
             $parts[] = $id . ':' . $text;
         }
         return hash('sha256', implode("\0", $parts));
+    }
+
+    /** @param list<int|string|array{int, string, int}> $tokens */
+    private function isLineSensitivePhpSource(array $tokens): bool
+    {
+        if ($this->debug) {
+            return true;
+        }
+        $count = count($tokens);
+        for ($i = 0; $i < $count; ++$i) {
+            $token = $tokens[$i];
+            if (!is_array($token)) {
+                continue;
+            }
+            if ($token[0] === T_LINE || $token[0] === T_FN) {
+                return true;
+            }
+            if ($token[0] !== T_FUNCTION) {
+                continue;
+            }
+            // Closure names embed their start line; named functions keep a
+            // stable name, so only anonymous declarations are line-sensitive.
+            for ($j = $i + 1; $j < $count; ++$j) {
+                $next = $tokens[$j];
+                if (is_array($next) && $next[0] === T_WHITESPACE) {
+                    continue;
+                }
+                if ($next === '&' || (is_array($next) && $next[1] === '&')) {
+                    continue;
+                }
+                if ($next === '(') {
+                    return true;
+                }
+                break;
+            }
+        }
+        return false;
     }
 
     /** @param list<string> $files */
@@ -131,16 +163,22 @@ trait IncrementalCompilationTrait
                 $previous = $state->metadata($file);
                 $previousRawHash = $previous['rawHash'] ?? null;
                 $previousHash = $previous['hash'] ?? null;
-                if ($previousRawHash === $rawHash && $previousHash !== null) {
-                    // Byte-identical: reuse the last decision without tokenizing.
-                    $effectiveHash = (string) $previousHash;
-                } elseif ($previousRawHash !== $rawHash) {
+                $sameGenerator = $state->matchesGeneratorFingerprint($this->incrementalGeneratorFingerprint);
+                if ($sameGenerator
+                    && $previousRawHash === $rawHash
+                    && is_string($previousHash)) {
+                    // Byte-identical under the same generator: reuse the last
+                    // decision without tokenizing.
+                    $effectiveHash = $previousHash;
+                } else {
+                    // A changed generator (for example Release to Debug) alters
+                    // what line numbers mean, so the previous decision is not
+                    // valid even for byte-identical sources.
                     $contents = file_get_contents($file);
                     if (!is_string($contents)) {
                         throw new \RuntimeException('Cannot hash PHP source: ' . $file);
                     }
-                    $semanticHash = $this->hashPhpSourceSemantically($contents);
-                    $effectiveHash = $semanticHash;
+                    $effectiveHash = $this->hashPhpSourceSemantically($contents);
                 }
             }
             $this->incrementalEffectiveHashes[$file] = $effectiveHash;

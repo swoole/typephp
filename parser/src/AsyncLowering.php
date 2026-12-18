@@ -9,10 +9,13 @@ use PhpParser\Node\Expr;
 use PhpParser\Node\Name\FullyQualified;
 use PhpParser\NodeVisitorAbstract;
 use TypePhp\Syntax\Node\Async_;
+use TypePhp\Syntax\Node\AsyncBlock;
 use TypePhp\Syntax\Node\Await_;
 
 final class AsyncLowering extends NodeVisitorAbstract
 {
+    public const BLOCK = 'typephpAsyncBlock';
+
     private const PROMISE = 'TypePhp\\Async\\Promise';
 
     private const FACTORIES = [
@@ -48,6 +51,11 @@ final class AsyncLowering extends NodeVisitorAbstract
         }
         if ($node instanceof Async_) {
             return $this->lowerCall($node);
+        }
+        if ($node instanceof AsyncBlock) {
+            $task = new Expr\Closure(['stmts' => $node->stmts], $node->getAttributes());
+            $task->setAttribute(self::BLOCK, true);
+            return $this->start($task, [], $node->getAttributes());
         }
         if ($node instanceof Await_) {
             $statements = [];
@@ -97,6 +105,12 @@ final class AsyncLowering extends NodeVisitorAbstract
 
         $attributes = $node->getAttributes();
         $task = new Expr\ArrowFunction(['static' => true, 'params' => $params, 'expr' => $call], $attributes);
+        return $this->start($task, $operands, $attributes);
+    }
+
+    /** @param list<Node\ArrayItem> $operands */
+    private function start(Expr\ArrowFunction|Expr\Closure $task, array $operands, array $attributes): Expr\StaticCall
+    {
         $start = new Expr\StaticCall(new FullyQualified(self::PROMISE), 'start', [
             new Arg($task), new Arg(new Expr\Array_($operands, $attributes)),
         ], $attributes);

@@ -7,7 +7,9 @@ use PhpParser\Node\Expr;
 use PhpParser\PhpVersion;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Syntax\Node\Async_;
+use TypePhp\Syntax\Node\AsyncBlock;
 use TypePhp\Syntax\Node\Await_;
 use TypePhp\Syntax\ParserFactory;
 
@@ -45,6 +47,44 @@ TEXT;
 CODE;
             $upstream = (new \PhpParser\ParserFactory())->createForVersion($php);
             self::assertEquals($upstream->parse($ordinary), $parser->parse($ordinary));
+        }
+    }
+
+    public function testBlocksHaveTheirOwnBodyAndLowerToAParameterlessTask(): void
+    {
+        $code = <<<'CODE'
+<?php
+async /* detached */ { logEvent(); }
+$p = async {
+    $child = async { return $value; };
+    await $child;
+    return $child;
+};
+await $p;
+CODE;
+        foreach (['8.4', '8.5'] as $version) {
+            $php = PhpVersion::fromString($version);
+            $raw = (new ParserFactory())->createForVersion($php)->parse($code);
+            self::assertInstanceOf(AsyncBlock::class, $raw[0]->expr);
+            $block = $raw[1]->expr->expr;
+            self::assertInstanceOf(AsyncBlock::class, $block);
+            self::assertSame(3, $block->getStartLine());
+            self::assertSame(7, $block->getEndLine());
+            self::assertInstanceOf(AsyncBlock::class, $block->stmts[0]->expr->expr);
+            self::assertInstanceOf(Await_::class, $block->stmts[1]);
+
+            $ast = (new ParserFactory(true))->createForVersion($php)->parse($code);
+            self::assertSame(['runtime'], $ast[0]->getAttribute('typephpAsyncRuntime'));
+            foreach ([$ast[0]->expr, $ast[1]->expr->expr] as $start) {
+                self::assertSame('async', $start->getAttribute('typephpAsync'));
+                self::assertSame('TypePhp\Async\Promise', $start->class->toString());
+                self::assertSame('start', $start->name->name);
+                $task = $start->args[0]->value;
+                self::assertInstanceOf(Expr\Closure::class, $task);
+                self::assertTrue($task->getAttribute(AsyncLowering::BLOCK));
+                self::assertSame([], $task->params);
+                self::assertSame([], $start->args[1]->value->items);
+            }
         }
     }
 
@@ -112,6 +152,8 @@ PHP);
     public static function invalidSyntax(): iterable
     {
         yield ['async $x = f();'];
+        yield ['async { return 1;'];
+        yield ['$p = async { return 1; } await $p;'];
         yield ['$x = await $p;'];
         yield ['await $p->value;'];
         yield ['await $data[0];'];

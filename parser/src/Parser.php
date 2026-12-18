@@ -19,6 +19,7 @@ final class Parser extends GeneratedParser
             Lexer::STD_CONVERSION => $this->tokenToSymbol[self::X_STD_CONVERSION],
             Lexer::STD_GENERIC => $this->tokenToSymbol[self::X_STD_GENERIC],
             Lexer::ASYNC => $this->tokenToSymbol[self::X_ASYNC],
+            Lexer::ASYNC_STATEMENT => $this->tokenToSymbol[self::X_ASYNC_STATEMENT],
             Lexer::AWAIT => $this->tokenToSymbol[self::X_AWAIT],
         ];
     }

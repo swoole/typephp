@@ -8,6 +8,7 @@
 
 namespace TypePhp\Generator;
 
+use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
 use TypePhp\Entity\ArgInfo;
@@ -64,21 +65,17 @@ trait ClosureGenerator
 
     protected function parseArrowFunction(Expr\ArrowFunction $expr): string
     {
-        return $this->genClosure($expr, $expr->params, $this->collectArrowFunctionUses($expr));
+        return $this->genClosure($expr, $expr->params, $this->collectClosureUses($expr));
     }
 
     /** @return list<Node\ClosureUse> */
-    private function collectArrowFunctionUses(Expr\ArrowFunction $expr): array
+    private function collectClosureUses(Expr\ArrowFunction|Expr\Closure $expr): array
     {
-        $shadowed = [];
-        foreach ($expr->params as $param) {
-            if ($param->var instanceof Variable && is_string($param->var->name)) {
-                $shadowed[$param->var->name] = true;
-            }
+        if ($expr instanceof Expr\Closure && !$expr->getAttribute(AsyncLowering::BLOCK)) {
+            return $expr->uses;
         }
-
         $uses = [];
-        $this->collectArrowReferencedVars($expr->expr, $shadowed, $uses);
+        $this->collectImplicitVariables($expr, [], $uses);
         return array_values($uses);
     }
 
@@ -86,14 +83,18 @@ trait ClosureGenerator
      * @param array<string, true> $shadowed
      * @param array<string, Node\ClosureUse> $uses
      */
-    private function collectArrowReferencedVars(mixed $value, array $shadowed, array &$uses): void
+    private function collectImplicitVariables(mixed $value, array $shadowed, array &$uses): void
     {
         foreach (is_array($value) ? $value : [$value] as $node) {
             if (!$node instanceof Node) {
                 continue;
             }
             if ($node instanceof Expr\Closure) {
-                $this->collectArrowReferencedVars($node->uses, $shadowed, $uses);
+                if ($node->getAttribute(AsyncLowering::BLOCK)) {
+                    $this->collectBlockVariables($node->stmts, $shadowed, $uses);
+                } else {
+                    $this->collectImplicitVariables($node->uses, $shadowed, $uses);
+                }
                 continue;
             }
             if ($node instanceof Expr\ArrowFunction) {
@@ -103,15 +104,33 @@ trait ClosureGenerator
                         $innerShadowed[$param->var->name] = true;
                     }
                 }
-                $this->collectArrowReferencedVars($node->expr, $innerShadowed, $uses);
+                $this->collectImplicitVariables($node->expr, $innerShadowed, $uses);
                 continue;
             }
-            if ($node instanceof Node\Stmt\ClassLike) {
+            if ($node instanceof Node\Stmt\ClassLike || $node instanceof Node\Stmt\Function_) {
+                continue;
+            }
+            if ($node instanceof Node\Stmt\Foreach_ || $node instanceof Node\Stmt\Catch_) {
+                $local = $shadowed;
+                if ($node instanceof Node\Stmt\Foreach_) {
+                    $this->collectImplicitVariables($node->expr, $shadowed, $uses);
+                    $targets = [$node->keyVar, $node->valueVar];
+                } else {
+                    $targets = [$node->var];
+                }
+                foreach ($targets as $target) {
+                    if ($target instanceof Variable && is_string($target->name)) {
+                        $local[$target->name] = true;
+                    } else {
+                        $this->collectImplicitVariables($target, $shadowed, $uses);
+                    }
+                }
+                $this->collectBlockVariables($node->stmts, $local, $uses);
                 continue;
             }
             if ($node instanceof Variable) {
                 if (!is_string($node->name)) {
-                    $this->collectArrowReferencedVars($node->name, $shadowed, $uses);
+                    $this->collectImplicitVariables($node->name, $shadowed, $uses);
                     continue;
                 }
                 if ($node->name === 'this'
@@ -131,14 +150,41 @@ trait ClosureGenerator
                 continue;
             }
             foreach ($node->getSubNodeNames() as $field) {
-                $this->collectArrowReferencedVars($node->{$field}, $shadowed, $uses);
+                if ($field === 'stmts' && is_array($node->{$field})) {
+                    $this->collectBlockVariables($node->{$field}, $shadowed, $uses);
+                } else {
+                    $this->collectImplicitVariables($node->{$field}, $shadowed, $uses);
+                }
             }
+        }
+    }
+
+    /** A direct local definition hides the outer name only after its RHS has been read. */
+    private function collectBlockVariables(array $stmts, array $shadowed, array &$uses): void
+    {
+        foreach ($stmts as $stmt) {
+            if ($stmt instanceof Node\Stmt\Expression && $stmt->expr instanceof Expr\Assign
+                && $stmt->expr->var instanceof Variable && is_string($stmt->expr->var->name)) {
+                $this->collectImplicitVariables($stmt->expr->expr, $shadowed, $uses);
+                $shadowed[$stmt->expr->var->name] = true;
+                continue;
+            }
+            if ($stmt instanceof Node\Stmt\Global_ || $stmt instanceof Node\Stmt\Static_) {
+                foreach ($stmt->vars as $item) {
+                    $var = $item instanceof Node\StaticVar ? $item->var : $item;
+                    if ($var instanceof Variable && is_string($var->name)) {
+                        $shadowed[$var->name] = true;
+                    }
+                }
+                continue;
+            }
+            $this->collectImplicitVariables($stmt, $shadowed, $uses);
         }
     }
 
     protected function parseClosure(Expr\Closure $expr): string
     {
-        return $this->genClosure($expr, $expr->params, $expr->uses);
+        return $this->genClosure($expr, $expr->params, $this->collectClosureUses($expr));
     }
 
     /**
@@ -158,9 +204,7 @@ trait ClosureGenerator
 
         $expr = $candidate['closure'];
         $this->bindCallbackAssignment($assign->var, $expr);
-        $uses = $expr instanceof Expr\ArrowFunction
-            ? $this->collectArrowFunctionUses($expr)
-            : $expr->uses;
+        $uses = $this->collectClosureUses($expr);
         $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
         if ($capturePlan === null) {
             return null;
@@ -557,7 +601,9 @@ trait ClosureGenerator
 
     private function doGenClosure(Expr\ArrowFunction|Expr\Closure $expr, array $params, array $uses = []): string
     {
-        $signature = $this->closureSignature($expr);
+        // A block is an internal, parameterless task with a dynamic result.
+        // It never needs a user-visible std::func signature.
+        $signature = $expr->getAttribute(AsyncLowering::BLOCK) ? null : $this->closureSignature($expr);
         // Closure signatures flow through the same declaration validation in
         // parseTypeDecl() as named functions (e.g. callable inside an
         // intersection or DNF member). Bare class names are skipped here: the
@@ -736,7 +782,15 @@ trait ClosureGenerator
 
             foreach ($uses as $i => $useItem) {
                 $var = $this->parseIdentifier($useItem->var);
-                if ($oriContext->getTypedArrayContract($var) !== null) {
+                if ($expr->getAttribute(AsyncLowering::BLOCK) && ($info = $oriContext->getStdStorageInfo($var)) !== null) {
+                    if (isset($this->context->varTypeDegradations[$var])) {
+                        $this->fatalError($useItem, 'Std containers cannot be captured by reference');
+                    }
+                    $this->addArgument($var, Type::VAR);
+                    $this->context->registerStdStorage($var, $info);
+                    $code .= $this->getIndent() . "php::Var $var = vars_.get($i);" . PHP_EOL;
+                    $code .= $this->getIndent() . "auto &{$var}_ref = php::toStdContainer<{$info['decl']}>($var, {$info['typeId']});" . PHP_EOL;
+                } elseif ($oriContext->getTypedArrayContract($var) !== null) {
                     if ($useItem->byRef || isset($this->context->varTypeDegradations[$var])) {
                         $this->fatalError($useItem, 'Typed arrays cannot be captured by reference');
                     }
@@ -823,7 +877,15 @@ trait ClosureGenerator
                     $useVars[] = $this->convertToRef($useItem->var);
                 } else {
                     $this->checkVarMustExist($useItem->var, $var);
-                    $useVars[] = $var;
+                    // A task owns its snapshot even when the source is a PHP
+                    // reference or a borrowed C++ container parameter.
+                    if (!$expr->getAttribute(AsyncLowering::BLOCK)) {
+                        $useVars[] = $var;
+                    } elseif ($this->isStdContainer($var)) {
+                        $useVars[] = $this->stdContainerConstructionExpr($this->getStdContainerVarInfo($var), $useItem->var);
+                    } else {
+                        $useVars[] = 'php::copyValue(' . $var . ')';
+                    }
                 }
             }
         }

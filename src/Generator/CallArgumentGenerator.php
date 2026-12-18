@@ -15,6 +15,7 @@ use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Exception\PlaceHolder;
 use TypePhp\Resolver\Reflection;
+use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
 trait CallArgumentGenerator
@@ -379,6 +380,10 @@ trait CallArgumentGenerator
     protected function validateAsyncArguments(Expr\StaticCall $start): void
     {
         $task = $start->args[0]->value;
+        if ($task instanceof Expr\Closure && $task->getAttribute(AsyncLowering::BLOCK)) {
+            // Blocks have no formal parameters. Their body is compiled in its own scope.
+            return;
+        }
         $operands = $start->args[1]->value;
         if (!$task instanceof Expr\ArrowFunction || !$operands instanceof Expr\Array_
             || !$task->expr instanceof Expr\CallLike) {

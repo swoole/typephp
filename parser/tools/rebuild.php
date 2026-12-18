@@ -15,14 +15,14 @@ function spliceGrammar(string $source, string $marker, string $replacement): str
 $grammar = preg_replace_callback('/\n#if (\w+)\n(.*?)\n#endif/s', static fn ($m) => match ($m[1]) {
     'PHP8' => $m[2], 'PHP7' => '',
 }, file_get_contents('upstream/grammar/php.y'));
-$grammar = spliceGrammar($grammar, "%%\n\nstart:", "%token X_ASYNC X_AWAIT X_STD_GENERIC X_STD_CONVERSION\n%%\n\nstart:");
+$grammar = spliceGrammar($grammar, "%%\n\nstart:", "%token X_ASYNC X_AWAIT X_STD_GENERIC X_STD_CONVERSION X_ASYNC_STATEMENT\n%%\n\nstart:");
 foreach ([
     'type_expr' => 'tp_generic',
     'type_expr_without_static' => 'tp_generic',
     'callable_variable' => 'tp_conversion',
     'function_call' => 'tp_generic argument_list { $$ = GenericCall[$1, $2]; }',
     'non_empty_statement' => 'tp_statement',
-    'expr' => 'X_ASYNC callable_variable { $$ = Async_[$2]; }',
+    'expr' => 'tp_async',
 ] as $rule => $production) {
     $start = "\n$rule:\n";
     $grammar = spliceGrammar($grammar, $start, $start . "      $production\n    | ");
@@ -34,7 +34,7 @@ $grammar = substr(trim($grammar), 0, -2) . file_get_contents('grammar/typephp.y'
 $template = spliceGrammar(file_get_contents('upstream/grammar/parser.template'), 'namespace PhpParser\Parser;', <<<'CODE'
 namespace TypePhp\Syntax;
 
-use TypePhp\Syntax\Node\{Async_, Await_, GenericCall, GenericConversion, GenericType};
+use TypePhp\Syntax\Node\{Async_, AsyncBlock, Await_, GenericCall, GenericConversion, GenericType};
 CODE);
 $yacc = getenv('PHPYACC') ?: 'tools/vendor/bin/phpyacc';
 if (!is_file($yacc)) {

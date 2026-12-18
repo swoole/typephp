@@ -764,6 +764,8 @@ YAML);
     public static function asyncExtensionDependencies(): array
     {
         return [
+            'detached block' => ['async { echo $value; }', '', ['swoole']],
+            'block result' => ['$p = async { return $value; }; await $p;', '', ['swoole']],
             'automatic' => ['async strlen("abc");', '', ['swoole']],
             'channel only' => ['std::chan(1);', '', ['swoole']],
             'latch only' => ['std::latch(0);', '', ['swoole']],
@@ -812,6 +814,10 @@ YAML);
         yield 'stream' => ['$n = fopen("php://memory", "r"); await $n;', $fixed];
         yield 'property' => ['$p->result = async strlen("a");', $simple];
         yield 'index' => ['$data = []; $data[0] = async strlen("a");', $simple];
+        yield 'block local' => ['async { $inside = 42; } echo $inside;', 'is not defined'];
+        yield 'block cannot break outer loop' => ['while ($p) { async { break; } }', 'Cannot break outside loop'];
+        yield 'block property' => ['$p->result = async { return 1; };', $simple];
+        yield 'block typed' => ['$n = 1; $n = async {};', $storage];
         yield 'inner property' => ['$q = $p->result = async strlen("a");', $simple];
         yield 'outer index' => ['$data = []; $data[0] = $p = async strlen("a");', $simple];
         yield 'inner typed' => ['$n = 1; $p = $n = async strlen("a");', $storage];
@@ -839,6 +845,7 @@ YAML);
     public static function nonExecutableAsyncTargets(): array
     {
         return [
+            'block' => [CompilerBase::BUILD_MODE_EXT, 'async {}'],
             'ext' => [CompilerBase::BUILD_MODE_EXT, 'async strlen("test");'],
             'lib' => [CompilerBase::BUILD_MODE_LIB, 'await $p;'],
             'channel' => [CompilerBase::BUILD_MODE_EXT, 'std::chan(1);'],

@@ -1,5 +1,12 @@
+tp_async:
+      X_ASYNC callable_variable                { $$ = Async_[$2]; }
+    | X_ASYNC '{' inner_statement_list '}'     { $$ = AsyncBlock[$3]; }
+;
+
 tp_statement:
       X_AWAIT tp_results semi                  { $$ = Await_[$2]; }
+    | X_ASYNC_STATEMENT '{' inner_statement_list '}'
+                                               { $$ = Stmt\Expression[AsyncBlock[$3]]; }
 ;
 
 tp_results:

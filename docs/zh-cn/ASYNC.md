@@ -36,6 +36,29 @@ await $first;             // 5，数组中仍是 Promise
 
 不需要返回值时可直接写 `async process($data);`。**任务必须自行捕获可以恢复的异常。** 未捕获的任务异常会终止整个进程，外层的 `try/catch` 和 `await` 无法接管该异常。
 
+## 异步代码块
+
+```php
+function main(): void
+{
+    $n = 10;
+    $task = async {
+        usleep(1000);
+        $n++;
+        return $n;
+    };
+    $n = 20;
+    await $task;
+    var_dump($task, $n);  // int(11), int(20)
+}
+```
+
+代码块相当于独立的匿名函数。任务启动时自动按值捕获用到的外部变量，块内定义的局部变量不会进入外层作用域。即使外部变量本身是引用，任务也只取得它当时的值。捕获 PHP 对象时复制的是对象句柄，因此对象的属性修改仍然可见。
+
+直接捕获 `std::vector`、`std::array`、`std::map` 或 `std::orderedMap` 时，任务会复制容器，修改副本不会改变原容器。复制大型容器会产生额外开销。与普通 Zend 闭包一样，代码块不能捕获 Native Object 或包含 Native Object 的容器。
+
+`return` 只结束当前任务。没有返回值时，`await` 得到 `null`。不需要等待结果时可以单独写 `async { logEvent(); }`。赋值形式的右花括号后需要分号。
+
 ## 通道
 
 ```php

@@ -47,11 +47,14 @@ $direct = fetch(1);
 $a = async fetch(2);
 $b = async $service->fetch(3);
 $copy = $a;
-await $a, $b;
+$c = async { return fetch(4); };
+async { logEvent(); }
+await $a, $b, $c;
 await $copy;
 ```
 
 - `bin/dump-ast.php` 可以查看 `Expr_Async` 和 `Stmt_Await`。编译时，`AsyncLowering` 将调用改写为任务闭包和启动时求值的参数列表，将等待改写为逐个赋值。调用方按顺序求值一次接收者、动态名称和参数。
+- `Expr_AsyncBlock` 表示异步代码块。独立语句在右花括号结束，赋值表达式仍需分号。编译器将块放进无参闭包，按值捕获外层变量，沿用普通闭包的作用域和返回规则。
 - 直接调用按函数签名推断类型。异步接收变量始终为 `var`，任务完成后仍持有 Promise，执行 `await` 才替换为实际值。普通赋值共享同一个 Promise。
 - 编译器检测到任意异步接口后，加入 `native/async_runtime.inc` 和 `native/async/` 下实际使用的组件。每个组件只编译一份。目标程序自动声明一次 `swoole` 依赖。
 - [异步程序](../docs/zh-cn/ASYNC.md)仅支持 Embed SAPI 的 `bin` 模式。程序在协程中运行 `main()`，由入口统一调用一次 `Swoole\Event::wait()`。

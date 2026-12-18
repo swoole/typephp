@@ -156,7 +156,7 @@ trait CallbackSignatureTrait
     {
         $scope = new FunctionContext();
         $scope->inClosure = true;
-        $uses = $closure instanceof Expr\ArrowFunction ? $this->collectArrowFunctionUses($closure) : $closure->uses;
+        $uses = $this->collectClosureUses($closure);
         foreach ($uses as $use) {
             $name = $this->parseVariable($use->var);
             $scope->localVars[$name] = $use->byRef ? Type::VAR : $this->getVarType($name);

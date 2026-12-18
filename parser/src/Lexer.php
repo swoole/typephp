@@ -13,6 +13,7 @@ final class Lexer extends Emulative
     public const AWAIT = -1002;
     public const STD_GENERIC = -1003;
     public const STD_CONVERSION = -1004;
+    public const ASYNC_STATEMENT = -1005;
 
     private const TYPE_TOKENS = [T_STRING, T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED, T_NAME_RELATIVE, T_ARRAY];
 
@@ -46,6 +47,10 @@ final class Lexer extends Emulative
                     $next = self::nextToken($tokens, $i);
                     if ($word === 'await' && $tokens[$next]->id === T_VARIABLE) {
                         $token->id = self::AWAIT;
+                        $this->usesAsync = true;
+                    } elseif ($word === 'async' && $tokens[$next]->is('{')) {
+                        // A standalone block ends at '}', an assigned expression needs a semicolon.
+                        $token->id = $previous?->is('=') ? self::ASYNC : self::ASYNC_STATEMENT;
                         $this->usesAsync = true;
                     } elseif ($word === 'async' && self::startsCall($tokens, $next)) {
                         $token->id = self::ASYNC;

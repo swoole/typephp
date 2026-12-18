@@ -6,6 +6,7 @@ use PhpParser\ParserFactory;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use TypePhp\Analysis\LiteralArrayAnalyzer;
+use TypePhp\Syntax\ParserFactory as TypePhpParserFactory;
 
 final class LiteralArrayAnalyzerTest extends TestCase
 {
@@ -15,6 +16,13 @@ final class LiteralArrayAnalyzerTest extends TestCase
         $statements = (new ParserFactory())->createForNewestSupportedVersion()->parse('<?php ' . $source);
         $candidates = (new LiteralArrayAnalyzer())->analyze($statements);
         self::assertSame($eligible, isset($candidates['array']));
+    }
+
+    public function testAsyncBlocksCaptureLiteralArraysByValue(): void
+    {
+        $parser = (new TypePhpParserFactory(true))->createForHostVersion();
+        $statements = $parser->parse('<?php $array = [1]; $p = async { return $array[0]; };');
+        self::assertArrayNotHasKey('array', (new LiteralArrayAnalyzer())->analyze($statements));
     }
 
     public static function arrayUses(): array

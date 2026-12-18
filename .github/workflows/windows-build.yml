@@ -45,7 +45,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
-          extensions: zip, mbstring
+          extensions: zip, mbstring, sockets
           tools: composer:v2
         env:
           fail-fast: true
@@ -570,6 +570,11 @@ jobs:
           if ($guiHeaders -notmatch '(?im)^\s*2\s+subsystem\b') {
               throw "Windows Nano GUI executable is not linked with the Windows GUI subsystem:`n$guiHeaders"
           }
+
+      - name: Test async language features
+        uses: ./.github/actions/async-phpt
+        with:
+          php-version: ${{ matrix.php }}
 
       - name: Package tested Windows compiler
         if: startsWith(github.ref, 'refs/tags/')

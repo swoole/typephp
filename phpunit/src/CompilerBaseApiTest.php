@@ -770,7 +770,7 @@ YAML);
             'channel only' => ['std::chan(1);', '', ['swoole']],
             'latch only' => ['std::latch(0);', '', ['swoole']],
             'socket only' => ['std::socket(AF_INET, SOCK_STREAM);', '', ['swoole']],
-            'router only' => ['std::router(":9501");', '', ['swoole']],
+            'router only' => ['std::router();', '', ['swoole']],
             'exclusive waits' => ['if (is_object($value)) { await $value; } else { await $value; }', '', ['swoole']],
             'replacement' => ['await $value; $value = async strlen("a"); await $value;', '', ['swoole']],
             'runtime value check' => ['$value = 0; await $value;', '', ['swoole']],
@@ -861,7 +861,7 @@ YAML);
             'channel' => [CompilerBase::BUILD_MODE_EXT, 'std::chan(1);'],
             'latch' => [CompilerBase::BUILD_MODE_LIB, 'std::latch(1);'],
             'socket' => [CompilerBase::BUILD_MODE_EXT, 'std::socket(AF_INET, SOCK_STREAM);'],
-            'router' => [CompilerBase::BUILD_MODE_EXT, 'std::router(":9501");'],
+            'router' => [CompilerBase::BUILD_MODE_EXT, 'std::router();'],
         ];
     }
 

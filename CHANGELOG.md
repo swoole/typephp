@@ -42,7 +42,8 @@ Use `async { ... }` for a task with its own scope and by-value captures. Launch 
 or assign them directly to simple variables. Calls snapshot operands in source order and reject
 reference arguments. Multiple coroutines may await one Promise. Cloning, serialization and
 waiting on the current task itself are rejected.
-`std::router()` serves HTTP with Swoole coroutine servers and bundled FastRoute. Handlers and
+`std::router()` creates a router with bundled FastRoute. Register routes first, then call
+`$app->listen($address, $options)` to bind the HTTP server and run the event loop. Handlers and
 middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for driver-specific features.
 
 ## 0.11.0（中文）
@@ -73,7 +74,8 @@ OPcache 编译的文件仍须使用 PHP 语法。
 编译器自动声明 Swoole 扩展依赖并管理事件循环，运行时要求 Swoole 6.3.0 或更高版本。异步任务中未捕获的异常会终止进程。
 `async { ... }` 代码块拥有独立作用域，按值捕获外部变量。可以单独启动任务，也可以直接赋给简单变量。
 异步调用按书写顺序保存各操作数，不支持引用参数。多个协程可以等待同一个 Promise。禁止克隆和序列化 Promise，任务不能等待自身。
-`std::router()` 使用 Swoole 协程 HTTP 服务器和内置 FastRoute。中间件与处理器共享 `Std\Http\Request` 和
+`std::router()` 创建使用内置 FastRoute 的路由器。先注册路由，再调用 `$app->listen($address, $options)` 绑定端口并运行 HTTP 服务。
+中间件与处理器共享 `Std\Http\Request` 和
 `Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。
 
 ## 0.10.0

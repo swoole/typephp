@@ -223,7 +223,7 @@ PHP;
         global $translator;
         $other = $this->directory . '/other.php';
         file_put_contents($this->sourceFile, '<?php function one() { return std::chan(1); }');
-        file_put_contents($other, '<?php function two() { std::chan(2); std::router(":9501"); return std::latch(0); }');
+        file_put_contents($other, '<?php function two() { std::chan(2); std::router(); return std::latch(0); }');
         $compiler = CompilerTest::create($this->directory);
         $translator = $compiler;
         (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);

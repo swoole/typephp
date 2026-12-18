@@ -125,8 +125,8 @@ $c = std::chan(1);
 $d = \std::CHAN(2);
 $l = std::latch(count($urls));
 $s = std::socket(AF_INET, SOCK_STREAM);
-$router = std::router(':9501');
-$other = \std::ROUTER('127.0.0.1:0', []);
+$router = std::router();
+$other = \std::ROUTER(['chunk_size' => 2]);
 PHP);
         self::assertSame(['runtime', 'chan', 'latch', 'socket', 'router'], $ast[0]->getAttribute('typephpAsyncRuntime'));
         foreach (['Channel', 'Channel', 'Latch', 'Socket', 'Router', 'Router'] as $i => $class) {

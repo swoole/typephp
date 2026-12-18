@@ -136,9 +136,9 @@ function main(): void
 
 套接字超时使用秒，默认值 `0` 沿用 Swoole 的套接字超时设置。收发时应检查返回值，按协议需要处理分段接收和短写。
 
-## HTTP 服务 `std::router($address, $options = [])`
+## HTTP 服务
 
-先注册路由，再调用 `start()`。下面的程序在本机监听 9501 端口。请求 `GET /api/user/42?id=7` 时，响应正文为 `user 42`。
+用 `std::router()` 创建路由器，注册路由后调用 `listen()` 才会监听端口。下面的程序在本机监听 9501 端口。请求 `GET /api/user/42?id=7` 时，响应正文为 `user 42`。
 
 ```php
 <?php
@@ -147,7 +147,7 @@ use Std\Http\Response;
 
 function main(): void
 {
-    $app = std::router('127.0.0.1:9501');
+    $app = std::router();
     $app->get('/path', function ($req, $resp) {
         $resp->end('hello world');
     });
@@ -156,7 +156,7 @@ function main(): void
             $resp->end('user ' . $req->param('id'));
         });
     });
-    $app->start();
+    $app->listen('127.0.0.1:9501');
 }
 ```
 
@@ -187,16 +187,17 @@ $app->post('/items', function (Request $req, Response $resp) {
 });
 ```
 
-在 `start()` 前添加以上路由。`status()`、`header()`、`cookie()` 成功时返回当前响应，失败时抛出 `RuntimeException`。`write($data)` 可分段写入，`end($body = '')` 结束响应。`json($data, $flags = 0)` 编码成功后设置 `Content-Type: application/json` 并结束响应。默认情况下，JSON 编解码错误抛出 `JsonException`。
+在 `listen()` 前添加以上路由。`status()`、`header()`、`cookie()` 成功时返回当前响应，失败时抛出 `RuntimeException`。`write($data)` 可分段写入，`end($body = '')` 结束响应。`json($data, $flags = 0)` 编码成功后设置 `Content-Type: application/json` 并结束响应。默认情况下，JSON 编解码错误抛出 `JsonException`。
 
 `redirect($location, $code = 302)` 用于重定向，`sendFile($filename, $offset = 0, $length = 0)` 发送文件。写入和发送方法返回布尔值。用 `isWritable()` 检查响应是否仍可写。需要驱动专有功能时，可通过 `$req->raw()` 和 `$resp->raw()` 取得原始 Swoole 对象。
 
 ### 监听与路由
 
-- `:9501` 监听 `0.0.0.0` 的 9501 端口。IPv6 地址写作 `[::1]:9501`。端口为 `0` 时由系统分配，服务启动后可通过 `$app->port()` 读取。
-- `$options` 传给 `Swoole\Coroutine\Http\Server::set()`，其中 `ssl` 和 `reuse_port` 也用于构造服务器。
+- `std::router(array $options = [])` 只配置路由。可选的 `chunk_size` 是正整数，表示 FastRoute 每组正则合并的动态路由目标条数，默认 10。静态路由不受影响。
+- `$app->listen(int|string $address, array $options = []): bool` 创建 HTTP 服务并在当前协程中运行。整数 `9501` 或字符串 `:9501` 监听 `0.0.0.0` 的 9501 端口。IPv6 地址写作 `[::1]:9501`。端口为 `0` 时由系统分配，服务启动后可通过 `$app->port()` 读取。
+- `listen()` 的第二个参数传给 `Swoole\Coroutine\Http\Server::set()`，其中 `ssl` 和 `reuse_port` 也用于构造服务器。
 - 使用 `get`、`post`、`put`、`patch`、`delete`、`head`、`options` 注册单个方法。多个方法可用 `match(['GET', 'POST'], $path, $handler)`，任意方法可用 `all($path, $handler)`。未注册 `HEAD` 时会尝试 `GET`。
 - 路径使用 FastRoute 语法，支持 `/{id:\d+}` 等约束和 `/items[/{id}]` 等可选后缀。`group()` 为组内路由添加路径前缀。
 - `use(function ($req, $resp, $next) { $next(); })` 为之后注册的路由添加中间件，按注册顺序执行。调用一次 `$next()` 继续处理，也可以直接结束响应。组内添加的中间件仅在该组生效。
-- `start()` 在当前协程中运行，路由表在启动时生成一次，启动后不能再注册。其他协程或回调可以调用 `$app->shutdown()` 停止服务。
+- 路由表在绑定端口前校验并生成。成功绑定后不能再注册路由或重复监听。其他协程或回调可以调用 `$app->shutdown()` 停止服务。
 - 路径不存在返回 404，方法不匹配返回 405 并附带 `Allow` 响应头。处理器或中间件抛出的异常会记入日志，响应仍可写时返回 500。

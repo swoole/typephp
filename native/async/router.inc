@@ -2,55 +2,62 @@
 
 namespace TypePhp\Async;
 
-use Std\Http\Request;
-use Std\Http\Response;
-use Swoole\Coroutine\Http\Server;
+use TypePhp\Async\FastRoute\BadRouteException;
 use TypePhp\Async\FastRoute\DataGenerator\GroupCountBased;
+use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased as RouteDispatcher;
 use TypePhp\Async\FastRoute\RouteParser\Std as RouteParser;
+
+// Keep FastRoute's matching strategy and customize only its grouping hint.
+final class RouteDataGenerator extends GroupCountBased
+{
+    private int $chunkSize;
+
+    public function __construct(int $chunkSize)
+    {
+        $this->chunkSize = $chunkSize;
+    }
+
+    protected function getApproxChunkSize()
+    {
+        return $this->chunkSize;
+    }
+}
 
 final class Router
 {
-    private string $host;
-    private int $port;
-    private array $options;
-    private ?object $server = null;
-    private bool $started = false;
+    private int $chunkSize = 10;
+    private ?HttpListener $listener = null;
     private array $routes = [];
     private string $prefix = '';
     private array $middleware = [];
 
-    private function __construct(string $address, array $options)
+    private function __construct(array $options)
     {
-        if (!preg_match('/\A(\[[^\]]+\]|[^:\s\[\]\/\x00]*):([0-9]{1,5})\z/', $address, $parts)
-            || (int) $parts[2] > 65535) {
-            throw new \ValueError('Expected a router address such as :9501 or 127.0.0.1:9501');
-        }
-        $host = (string) $parts[1];
-        if (str_starts_with($host, '[')) {
-            $host = substr($host, 1, -1);
-            if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-                throw new \ValueError('Invalid router IPv6 address');
+        foreach ($options as $name => $value) {
+            if ($name !== 'chunk_size') {
+                throw new \ValueError('Unknown router option: ' . $name);
             }
+            if (!is_int($value) || $value < 1) {
+                throw new \ValueError('Router chunk_size must be a positive integer');
+            }
+            $this->chunkSize = $value;
         }
-        $this->host = $host === '' ? '0.0.0.0' : $host;
-        $this->port = (int) $parts[2];
-        $this->options = $options;
     }
 
-    public static function create(string $address, array $options = []): self
+    public static function create(array $options = []): self
     {
-        return new self($address, $options);
+        return new self($options);
     }
 
     public function port(): int
     {
-        return $this->port;
+        return $this->listener === null ? 0 : $this->listener->port();
     }
 
     private function checkRegistration(): void
     {
-        if ($this->started) {
-            throw new \LogicException('Router has already started');
+        if ($this->listener !== null) {
+            throw new \LogicException('Router has already been bound');
         }
     }
 
@@ -81,8 +88,8 @@ final class Router
 
     private static function wrap(callable $middleware, callable $next): \Closure
     {
-        return static function (Request $request, Response $response) use ($middleware, $next): void {
-            $middleware($request, $response, new HttpNext($next, $request, $response));
+        return static function (object $request, object $response) use ($middleware, $next): void {
+            $middleware($request, $response, new RouteNext($next, $request, $response));
         };
     }
 
@@ -93,12 +100,12 @@ final class Router
             throw new \ValueError('A route path must start with /');
         }
         if (!$methods) {
-            throw new \ValueError('Expected at least one HTTP method');
+            throw new \ValueError('Expected at least one route method');
         }
         $verbs = [];
         foreach ($methods as $method) {
             if (!is_string($method) || !preg_match('/\A(?:[A-Za-z][A-Za-z0-9-]*|\*)\z/', $method)) {
-                throw new \ValueError('Invalid HTTP method');
+                throw new \ValueError('Invalid route method');
             }
             $verbs[] = strtoupper($method);
         }
@@ -150,10 +157,10 @@ final class Router
         return $this->match(['*'], $path, $handler);
     }
 
-    private function buildHandler(): HttpHandler
+    private function buildDispatcher(): RouteDispatcher
     {
         $parser = new RouteParser();
-        $generator = new GroupCountBased();
+        $generator = new RouteDataGenerator($this->chunkSize);
         foreach ($this->routes as $route) {
             $patterns = $parser->parse($route[1]);
             foreach ($route[0] as $method) {
@@ -162,39 +169,59 @@ final class Router
                 }
             }
         }
-        return new HttpHandler($generator->getData());
+        $data = $generator->getData();
+        // FastRoute normally lets PCRE compile these on the first request.
+        foreach ($data[1] as $chunks) {
+            foreach ($chunks as $chunk) {
+                if (@preg_match($chunk['regex'], '') === false) {
+                    throw new BadRouteException('Invalid route pattern: ' . $chunk['regex']);
+                }
+            }
+        }
+        return new RouteDispatcher($data);
     }
 
-    public function start(): bool
+    public function listen(int|string $address, array $options = []): bool
     {
         $this->checkRegistration();
-        // Validate all routes before binding. Server construction already listens.
-        $handler = $this->buildHandler();
-        $server = new Server($this->host, $this->port,
-            (bool) ($this->options['ssl'] ?? false), (bool) ($this->options['reuse_port'] ?? false));
-        // Some Swoole versions return false for set([]). Keep their defaults.
-        if ($this->options !== [] && !$server->set($this->options)) {
-            throw new \RuntimeException('Cannot configure HTTP server');
-        }
-        if (!$server->handle('/', $handler)) {
-            throw new \RuntimeException('Cannot register HTTP handler');
-        }
-        $this->port = (int) $server->port;
-        $this->server = $server;
-        $this->started = true;
+        // Finish route validation before the driver binds any socket.
+        $dispatcher = $this->buildDispatcher();
+        $listener = new HttpListener($address, $options, $dispatcher);
+        $this->listener = $listener;
         $this->routes = [];
         $this->middleware = [];
-        try {
-            return $server->start();
-        } finally {
-            $this->server = null;
-        }
+        return $listener->run();
     }
 
     public function shutdown(): void
     {
-        if ($this->server !== null) {
-            $this->server->shutdown();
+        if ($this->listener !== null) {
+            $this->listener->shutdown();
         }
+    }
+}
+
+// Each invocation owns its continuation, including across coroutine suspension.
+final class RouteNext
+{
+    private mixed $handler;
+    private object $request;
+    private object $response;
+
+    public function __construct(callable $handler, object $request, object $response)
+    {
+        $this->handler = $handler;
+        $this->request = $request;
+        $this->response = $response;
+    }
+
+    public function __invoke(): void
+    {
+        if ($this->handler === null) {
+            throw new \LogicException('Middleware called next() more than once');
+        }
+        $handler = $this->handler;
+        $this->handler = null;
+        $handler($this->request, $this->response);
     }
 }

@@ -28,7 +28,8 @@ function request(int $port, string $path, string $body = ''): string
 
 function main(): void
 {
-    $app = std::router('127.0.0.1:0');
+    $app = std::router(['chunk_size' => 1]);
+    var_dump($app->port());
     $app->group('/api', function ($api) {
         $api->use(function (Request $req, Response $resp, $next) {
             $resp->status(201);
@@ -51,8 +52,9 @@ function main(): void
             $resp->status(400)->end('invalid json');
         }
     });
-    $running = async $app->start();
+    $running = async $app->listen('127.0.0.1:0', ['reuse_port' => false]);
     try {
+        var_dump($app->port() > 0);
         echo request($app->port(), '/api/user/42?id=query'), "\n";
         echo request($app->port(), '/api/user/abc'), "\n";
         echo request($app->port(), '/health'), "\n";
@@ -67,6 +69,8 @@ function main(): void
 }
 ?>
 --EXPECT--
+int(0)
+bool(true)
 bool(true)
 bool(true)
 bool(false)

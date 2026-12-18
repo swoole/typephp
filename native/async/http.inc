@@ -4,26 +4,84 @@ namespace TypePhp\Async;
 
 use Std\Http\Request;
 use Std\Http\Response;
-use TypePhp\Async\FastRoute\BadRouteException;
+use Swoole\Coroutine\Http\Server;
 use TypePhp\Async\FastRoute\Dispatcher;
-use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased;
+
+// Server construction binds the socket. Keep the driver and its settings
+// out of route registration and publish the bound port before entering run().
+final class HttpListener
+{
+    private ?object $server = null;
+    private int $port;
+
+    private static function parseAddress(int|string $address): array
+    {
+        if (is_int($address)) {
+            if ($address < 0 || $address > 65535) {
+                throw new \ValueError('Listening port must be between 0 and 65535');
+            }
+            return ['0.0.0.0', $address];
+        }
+        if (!preg_match('/\A(\[[^\]]+\]|[^:\s\[\]\/\x00]*):([0-9]{1,5})\z/', $address, $parts)
+            || (int) $parts[2] > 65535) {
+            throw new \ValueError('Expected a listening address such as :9501 or 127.0.0.1:9501');
+        }
+        $host = (string) $parts[1];
+        if (str_starts_with($host, '[')) {
+            $host = substr($host, 1, -1);
+            if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                throw new \ValueError('Invalid IPv6 listening address');
+            }
+        }
+        return [$host === '' ? '0.0.0.0' : $host, (int) $parts[2]];
+    }
+
+    public function __construct(int|string $address, array $options, Dispatcher $dispatcher)
+    {
+        [$host, $port] = self::parseAddress($address);
+        $server = new Server($host, $port,
+            (bool) ($options['ssl'] ?? false), (bool) ($options['reuse_port'] ?? false));
+        // Some Swoole versions return false for set([]). Keep their defaults.
+        if ($options !== [] && !$server->set($options)) {
+            throw new \RuntimeException('Cannot configure HTTP server');
+        }
+        if (!$server->handle('/', new HttpHandler($dispatcher))) {
+            throw new \RuntimeException('Cannot register HTTP handler');
+        }
+        $this->port = (int) $server->port;
+        $this->server = $server;
+    }
+
+    public function port(): int
+    {
+        return $this->port;
+    }
+
+    public function run(): bool
+    {
+        try {
+            return $this->server->start();
+        } finally {
+            $this->server = null;
+        }
+    }
+
+    public function shutdown(): void
+    {
+        if ($this->server !== null) {
+            $this->server->shutdown();
+        }
+    }
+}
 
 // The dispatch table is shared. Only the request owns its path parameters.
 final class HttpHandler
 {
-    private GroupCountBased $dispatcher;
+    private Dispatcher $dispatcher;
 
-    public function __construct(array $data)
+    public function __construct(Dispatcher $dispatcher)
     {
-        // FastRoute normally lets PCRE compile these on the first request.
-        foreach ($data[1] as $chunks) {
-            foreach ($chunks as $chunk) {
-                if (@preg_match($chunk['regex'], '') === false) {
-                    throw new BadRouteException('Invalid route pattern: ' . $chunk['regex']);
-                }
-            }
-        }
-        $this->dispatcher = new GroupCountBased($data);
+        $this->dispatcher = $dispatcher;
     }
 
     public function __invoke(object $request, object $response): void
@@ -57,30 +115,5 @@ final class HttpHandler
                 $response->end('Internal Server Error');
             }
         }
-    }
-}
-
-// Each invocation owns its continuation, including across coroutine suspension.
-final class HttpNext
-{
-    private mixed $handler;
-    private Request $request;
-    private Response $response;
-
-    public function __construct(callable $handler, Request $request, Response $response)
-    {
-        $this->handler = $handler;
-        $this->request = $request;
-        $this->response = $response;
-    }
-
-    public function __invoke(): void
-    {
-        if ($this->handler === null) {
-            throw new \LogicException('Middleware called next() more than once');
-        }
-        $handler = $this->handler;
-        $this->handler = null;
-        $handler($this->request, $this->response);
     }
 }

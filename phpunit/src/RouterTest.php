@@ -8,6 +8,7 @@ use Std\Http\Request;
 use Std\Http\Response;
 use TypePhp\Async\FastRoute\BadRouteException;
 use TypePhp\Async\HttpHandler;
+use TypePhp\Async\HttpListener;
 use TypePhp\Async\Router;
 
 // Exercise the exact runtime sources even on machines without Swoole.
@@ -20,7 +21,7 @@ final class RouterTest extends TestCase
 {
     private function build(Router $app): HttpHandler
     {
-        return (new \ReflectionMethod($app, 'buildHandler'))->invoke($app);
+        return new HttpHandler((new \ReflectionMethod($app, 'buildDispatcher'))->invoke($app));
     }
 
     private function dispatch(HttpHandler $handler, string $method, string $path): RouterTestResponse
@@ -36,24 +37,66 @@ final class RouterTest extends TestCase
 
     public static function invalidAddresses(): iterable
     {
-        foreach (['', '9501', ':', 'x:-1', ':65536', ':12foo', '::1:80', '[bad]:80', 'a/b:80'] as $address) {
+        foreach ([-1, 65536, '', '9501', ':', 'x:-1', ':65536', ':12foo', '::1:80', '[bad]:80', 'a/b:80'] as $address) {
             yield [$address];
         }
     }
 
     #[DataProvider('invalidAddresses')]
-    public function testInvalidListenAddress(string $address): void
+    public function testInvalidListenAddress(int|string $address): void
     {
         $this->expectException(\ValueError::class);
-        Router::create($address);
+        Router::create()->listen($address);
     }
 
-    public function testAddressAndPathParameters(): void
+    public function testAddressesBelongToTheListener(): void
     {
-        $app = Router::create(':9501');
-        self::assertSame(9501, $app->port());
-        self::assertSame('0.0.0.0', (new \ReflectionProperty($app, 'host'))->getValue($app));
-        self::assertSame(0, Router::create('[::1]:0')->port());
+        $parse = new \ReflectionMethod(HttpListener::class, 'parseAddress');
+        self::assertSame(['0.0.0.0', 9501], $parse->invoke(null, 9501));
+        self::assertSame(['0.0.0.0', 9501], $parse->invoke(null, ':9501'));
+        self::assertSame(['127.0.0.1', 0], $parse->invoke(null, '127.0.0.1:0'));
+        self::assertSame(['::1', 0], $parse->invoke(null, '[::1]:0'));
+        self::assertSame(['localhost', 65535], $parse->invoke(null, 'localhost:65535'));
+    }
+
+    public static function invalidOptions(): iterable
+    {
+        foreach ([0, -1, '1', true, null, 1.5] as $value) {
+            yield [['chunk_size' => $value]];
+        }
+        yield [['ssl' => true]];
+        yield [['reuse_port' => false]];
+        yield [['port' => 9501]];
+    }
+
+    #[DataProvider('invalidOptions')]
+    public function testInvalidRouterOptions(array $options): void
+    {
+        $this->expectException(\ValueError::class);
+        Router::create($options);
+    }
+
+    public function testChunkSizeChangesOnlyDynamicRouteGrouping(): void
+    {
+        foreach ([[[], 1], [['chunk_size' => 1], 3]] as [$options, $count]) {
+            $app = Router::create($options);
+            $app->get('/info', fn($req, $resp) => $resp->end('info'));
+            foreach (['a', 'b', 'c'] as $prefix) {
+                $app->get('/' . $prefix . '/{id}', fn($req, $resp) => $resp->end($prefix . $req->param('id')));
+            }
+            $dispatcher = (new \ReflectionMethod($app, 'buildDispatcher'))->invoke($app);
+            $data = (new \ReflectionProperty($dispatcher, 'variableRouteData'))->getValue($dispatcher);
+            self::assertCount($count, $data['GET']);
+            $handler = new HttpHandler($dispatcher);
+            self::assertSame('c42', $this->dispatch($handler, 'GET', '/c/42')->body);
+            self::assertSame('info', $this->dispatch($handler, 'GET', '/info')->body);
+            self::assertSame(0, $app->port());
+        }
+    }
+
+    public function testPathParameters(): void
+    {
+        $app = Router::create();
         $app->get('/users/{id:\d+}[/{page}]', function ($req, $resp) {
             $resp->end($req->param('id') . ':' . $req->param('page', '-') . ':' . $req->query('id'));
         });
@@ -70,7 +113,7 @@ final class RouterTest extends TestCase
 
     public function testVerbFallbacksAndExactMatches(): void
     {
-        $app = Router::create(':0');
+        $app = Router::create();
         foreach (['get', 'post', 'put', 'patch', 'delete', 'options', 'head'] as $verb) {
             $app->$verb('/p', fn($req, $resp) => $resp->end($verb));
         }
@@ -88,7 +131,7 @@ final class RouterTest extends TestCase
 
     public function testNestedGroupsAndOrderedMiddlewareAreRequestLocal(): void
     {
-        $app = Router::create(':0');
+        $app = Router::create();
         $app->use(function ($req, $resp, $next) {
             $resp->raw()->body .= 'a';
             $next();
@@ -115,7 +158,7 @@ final class RouterTest extends TestCase
 
     public function testEachRequestSharesOnePairWithMiddleware(): void
     {
-        $app = Router::create(':0');
+        $app = Router::create();
         $seen = [];
         $capture = function (Request $req, Response $resp) use (&$seen) {
             $seen[] = [$req, $resp];
@@ -216,20 +259,20 @@ final class RouterTest extends TestCase
 
     public function testDuplicateRouteFailsBeforeListening(): void
     {
-        $app = Router::create(':0');
+        $app = Router::create();
         $app->get('/item/{id}', static function () {});
         $app->get('/item/{other}', static function () {});
         $this->expectException(BadRouteException::class);
-        $app->start();
+        $app->listen(':0');
     }
 
     public function testInvalidRegexFailsBeforeListening(): void
     {
-        $app = Router::create(':0');
+        $app = Router::create();
         $app->get('/item/{id:[}', static function () {});
         $this->expectException(BadRouteException::class);
         $this->expectExceptionMessage('Invalid route pattern');
-        $app->start();
+        $app->listen(':0');
     }
 }
 

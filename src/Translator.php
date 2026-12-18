@@ -1453,13 +1453,13 @@ class Translator extends Preprocessor
         // entry. Request storage owns ordinary PHPX values and scalar defaults.
         foreach ($nativeStatics as $symbol => $property) {
             if (!isset($staticContainers[$symbol])) {
-                $code .= $this->getIndent() . $this->nativeStaticPropertyType($property) . ' ' . $symbol . '{};' . PHP_EOL;
+                $code .= $this->getIndent() . $this->getNativeObjectPropertyType($property) . ' ' . $symbol . '{};' . PHP_EOL;
             }
         }
         $code .= '};' . PHP_EOL;
         $code .= 'static THREAD_LOCAL php_request_cache_storage *php_request_cache = nullptr;' . PHP_EOL;
         foreach ($nativeStatics as $symbol => $property) {
-            $type = $this->nativeStaticPropertyType($property);
+            $type = $this->getNativeObjectPropertyType($property);
             $slot = 'php_request_cache->' . $symbol;
             if (isset($staticContainers[$symbol])) {
                 $code .= 'static THREAD_LOCAL php::NativeStaticContainer<' . $type . '> ' . $symbol . ';' . PHP_EOL;
@@ -1736,7 +1736,8 @@ CODE;
         // SUCCESS. So from the first class registration to the end of MINIT
         // no step may return FAILURE; every fallible step stays above. This
         // is enforced at generation time.
-        $registrationCode = $this->genClassPropertyInit() . PHP_EOL;
+        $hasCallbackProperties = false;
+        $registrationCode = $this->genClassPropertyInit($hasCallbackProperties) . PHP_EOL;
         $registrationCode .= '// register symbols' . PHP_EOL;
         foreach ($this->registerSymbols as $registerSymbolFn) {
             $registrationCode .= $registerSymbolFn . '(module_number);' . PHP_EOL;
@@ -1785,6 +1786,9 @@ CODE;
         }
         if ($traitMetadata['registration'] !== '') {
             $code .= 'typephp_unregister_trait_metadata(module_number);' . PHP_EOL;
+        }
+        if ($hasCallbackProperties) {
+            $code .= 'typephp_unregister_callback_properties(module_number);' . PHP_EOL;
         }
         $code .= 'typephp_uninstall_reflection_attribute_handlers();' . PHP_EOL;
         if ($this->isSapiBuild()) {
@@ -4022,7 +4026,7 @@ CODE;
         return $code === '' ? '' : "// request array property defaults\n{$code}";
     }
 
-    public function genClassPropertyInit(): string
+    public function genClassPropertyInit(bool &$hasCallbackProperties = false): string
     {
         $code = '';
         foreach ($this->classCeList as $ce) {
@@ -4105,6 +4109,13 @@ CODE;
                 $needsHookReadHandler = false;
                 $needsHookWriteHandler = false;
                 foreach ($classDef->properties as $property) {
+                    if ($property->callbackSignature !== null) {
+                        $hasCallbackProperties = true;
+                        $needsHookWriteHandler = $needsHookWriteHandler || !$property->isStatic();
+                        $code .= "typephp_register_callback_property(module_number, {$ce}, "
+                            . $this->genCharPtr($property->name, true) . ', '
+                            . $this->callbackSignatureInitializer($property->callbackSignature) . ');' . PHP_EOL;
+                    }
                     if ($property->getter !== null) {
                         $needsHookReadHandler = true;
                         $needsHookWriteHandler = true;
@@ -8628,6 +8639,7 @@ CODE;
                         || $childProp->nativeStorageType !== $parentProp->nativeStorageType
                         || $childProp->stdContainer !== $parentProp->stdContainer
                         || $childProp->typedArray !== $parentProp->typedArray
+                        || $childProp->callbackSignature !== $parentProp->callbackSignature
                     ) {
                         $this->fatalError($classStmt,
                             "Declaration of `{$className}::\${$name}` must be compatible " .
@@ -9431,6 +9443,7 @@ CODE;
             || $existing->class !== $incoming->class
             || $existing->nullable !== $incoming->nullable
             || $existing->typedArray != $incoming->typedArray
+            || $existing->callbackSignature !== $incoming->callbackSignature
             || $existing->stdContainer != $incoming->stdContainer
         ) {
             return false;

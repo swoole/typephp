@@ -25,6 +25,7 @@ class PropertyDef
     public ?NodeAbstract $defaultExpr = null;
     public ?array $typedArray = null;
     public ?array $stdContainer = null;
+    public ?array $callbackSignature = null;
     public bool $nullable = false;
     /** The declared type is TypePHP's unconstrained, reference-capable `any` type. */
     public bool $explicitAny = false;

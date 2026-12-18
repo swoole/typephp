@@ -44,7 +44,7 @@ Ordinary Std Container parameters exclude `&`, defaults, variadics and property 
 
 Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
 
-A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. A local or a request-scoped Native Class static property owns its GC root. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
+A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. Locals and static Native Class properties register roots. Instance containers are traced through their owners. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
 
 ## Existing values and dynamic access
 

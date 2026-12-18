@@ -44,7 +44,7 @@ function main(): void
 
 定长数组与向量不能留空洞，清除元素会重置其值。向量的 `$v[count($v)] = $x` 会越界，追加请用 `$v[] = $x`。
 
-包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，由函数局部变量或 Native Class 的请求级静态属性持有 GC 根。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
+包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，局部变量和 Native Class 静态属性登记 GC 根，实例容器由所属对象追踪。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
 
 ## 已有值与动态边界
 

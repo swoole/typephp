@@ -77,10 +77,15 @@ final class GenericLowering extends NodeVisitorAbstract
         if (($node instanceof Node\Param || $node instanceof Node\Stmt\Property) && $node->type instanceof GenericType) {
             $type = $node->type;
             if ($type->result !== null) {
-                if (!$node instanceof Node\Param || $node->byRef || $node->variadic || $node->default !== null || $node->isPromoted()) {
-                    throw new Error('std::func requires a simple callback parameter', $type->getAttributes());
+                if ($node instanceof Node\Stmt\Property) {
+                    // Zend can enforce the Closure class but not the function signature.
+                    $node->type = new FullyQualified('Closure', $type->getAttributes());
+                } else {
+                    if ($node->byRef || $node->variadic || $node->default !== null || $node->isPromoted()) {
+                        throw new Error('std::func requires a simple callback parameter', $type->getAttributes());
+                    }
+                    $node->type = new Node\Identifier('callable', $type->getAttributes());
                 }
-                $node->type = new Node\Identifier('callable', $type->getAttributes());
             } else {
                 $node->type = null;
             }

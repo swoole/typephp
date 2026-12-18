@@ -3,7 +3,7 @@
 This guide covers four C++ containers and their [generic declarations](TYPE_ANNOTATIONS.md). For lists and dictionaries backed by Zend Arrays, see [Typed PHP arrays](TYPED_ARRAYS.md).
 
 > The [glossary](GLOSSARY.md) reserves Native Container for Std Containers of [Native Objects](NATIVE_CLASS_OBJECT.md).
-> They use direct C++ storage and support typed reference parameters and Native Class static properties.
+> They use direct C++ storage and support typed reference parameters and both instance and static properties of Native Classes.
 > Ordinary local Std Containers typically use PHPX Box. See [object storage and passing](OBJECT_STORAGE_AND_PASSING_MODELS.md).
 
 The Swoole AOT compiler provides PHP with a set of `std` strongly-typed containers for replacing PHP Arrays in some performance-sensitive paths under AOT compile scenarios. They keep access syntax close to PHP while letting the compiler obtain a definite element type, key type, and container structure, thereby generating more direct, lower-overhead C++ code.

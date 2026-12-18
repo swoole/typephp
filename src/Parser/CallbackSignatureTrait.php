@@ -4,6 +4,7 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use PhpParser\NodeAbstract;
 use TypePhp\Analysis\ReturnFlow;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Entity\FunctionDef;
@@ -23,6 +24,24 @@ trait CallbackSignatureTrait
         if (!$param->type instanceof Node\Identifier || $param->type->name !== 'callable'
             || $param->byRef || $param->variadic || $param->default !== null || $param->isPromoted()) {
             $this->fatalError($param, 'std::func requires a simple callable parameter');
+        }
+        return $this->readCallbackSignature($attribute);
+    }
+
+    protected function parseCallbackProperty(Node\Stmt\Property $property): ?array
+    {
+        $attribute = CompileTimeAttribute::find($property, GenericLowering::SIGNATURE_ATTRIBUTE);
+        if ($attribute === null) {
+            return null;
+        }
+        if (!$property->type instanceof Node\Name\FullyQualified
+            || strcasecmp($property->type->toString(), 'Closure') !== 0 || $property->hooks) {
+            $this->fatalError($property, 'std::func requires a Closure property without hooks');
+        }
+        foreach ($property->props as $item) {
+            if ($item->default !== null) {
+                $this->fatalError($item, 'Initialize std::func properties by assignment');
+            }
         }
         return $this->readCallbackSignature($attribute);
     }
@@ -253,6 +272,9 @@ trait CallbackSignatureTrait
         if ($value instanceof Expr\Variable && is_string($value->name)) {
             return $this->context->callbackSignatures[$this->parseVariable($value)] ?? null;
         }
+        if ($value instanceof Expr\PropertyFetch || $value instanceof Expr\StaticPropertyFetch) {
+            return $this->callbackPropertySignature($value);
+        }
         if (($values = $this->selectionValues($value)) !== null) {
             $common = null;
             $unknown = false;
@@ -368,15 +390,69 @@ trait CallbackSignatureTrait
             || ($call->var instanceof Expr\CallLike && $call->var->isFirstClassCallable())) {
             $this->fatalError($call, 'toStdFunc requires an anonymous Closure');
         }
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+        return $this->checkedCallbackValue($expected, $this->parseExprAsValue($call->var));
+    }
+
+    protected function callbackSignatureInitializer(array $expected): string
+    {
         $types = [];
         foreach ($expected['params'] as $type) {
             $types[] = '{' . self::callbackTypeMask($type) . ', ' . $this->escapeBool(Type::isAnyRefType($type)) . '}';
         }
+        return '{' . self::callbackTypeMask($expected['result']) . ', {' . implode(', ', $types) . '}}';
+    }
+
+    private function emitCallbackSignature(array $expected): string
+    {
         $signature = $this->genTmpVarName();
-        $this->addBeforeStmtLine('static const php::ClosureSignature ' . $signature . '{'
-            . self::callbackTypeMask($expected['result']) . ', {' . implode(', ', $types) . '}};');
-        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
-        return $signature . '.check(' . $this->parseExprAsValue($call->var) . ')';
+        $this->addBeforeStmtLine('static const php::ClosureSignature ' . $signature
+            . $this->callbackSignatureInitializer($expected) . ';');
+        return $signature;
+    }
+
+    private function checkedCallbackValue(array $expected, string $value): string
+    {
+        return $this->emitCallbackSignature($expected) . '.check(' . $value . ')';
+    }
+
+    protected function callbackPropertySignature(NodeAbstract $expr): ?array
+    {
+        if ((!$expr instanceof Expr\PropertyFetch && !$expr instanceof Expr\StaticPropertyFetch)
+            || !$expr->name instanceof Node\Identifier || $this->containsNullsafeChain($expr)) {
+            return null;
+        }
+        if ($expr instanceof Expr\StaticPropertyFetch && $expr->class instanceof Node\Name
+            && strtolower($expr->class->toString()) === 'static'
+            && $this->classDef && !$this->classDef->trait) {
+            $class = $this->getFullClassName();
+            return $this->createPropertyAccessResolver()->findReadableProperty(
+                $class, $expr->name->toString(), $class, true,
+            )?->callbackSignature;
+        }
+        $def = $this->getNativePropertyDef($expr) ?? $this->findReadablePropertyDefinition($expr, true);
+        return $def?->callbackSignature;
+    }
+
+    /** Supply contextual parameter types before the closure handler is generated. */
+    private function checkCallbackPropertyAssignment(Expr $value, array $expected): void
+    {
+        foreach ($this->selectionValues($value) ?? [$value] as $branch) {
+            $actual = $this->callbackValueSignature($branch, $expected);
+            if ($actual !== null) {
+                if ($actual !== $expected) {
+                    $this->fatalError($branch, 'std::func property requires a matching callback signature');
+                }
+                continue;
+            }
+            $type = Type::getReferencedType($this->detectTypeOfExpr($branch));
+            $class = $this->detectDeclaredClassOfExpr($branch);
+            if ($this->isNull($branch) || !in_array($type, [Type::VAR, Type::REF, Type::OBJECT], true)
+                || ($class !== '' && strcasecmp(ltrim($class, '\\'), 'Closure') !== 0)
+                || ($branch instanceof Expr\CallLike && $branch->isFirstClassCallable())) {
+                $this->fatalError($branch, 'std::func property requires an anonymous Closure');
+            }
+        }
     }
 
     protected function parseSignedCallbackCall(Expr\FuncCall $call, string $name, array $signature): string

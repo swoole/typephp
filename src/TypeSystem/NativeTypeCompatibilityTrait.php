@@ -183,7 +183,7 @@ trait NativeTypeCompatibilityTrait
             $this->argInfoAcceptsCallable($argInfo),
         );
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
-            // The owning local or request slot keeps the contents rooted
+            // The owning local, Native instance or request slot keeps the contents rooted
             // through forwarding. Mutable containers require an exact match.
             $var = $this->stdContainerOperand($arg->value);
             if ($var === null

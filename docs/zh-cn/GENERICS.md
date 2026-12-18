@@ -19,6 +19,8 @@ $scores = std::dict<string, int>();
 
 显式指定类型后，变长容器允许空初始化。非空列表逐项检查声明的类型。`std::vector<float>(1024)` 的初始长度为 1024。映射和字典的键限 `int` 和 `string`。类名按所在命名空间及 `use` 别名解析。
 
+泛型不能嵌套。多维数组使用维度列表，例如 `std::array<int, [3, 4]>`。六种标准容器都不支持将 `std::func` 作为元素类型。例如，`std::map<int, std::func<(string): int>>` 无法编译。可以用 `std::map<int, Closure>` 保存闭包，取出后用 `toStdFunc` 检查并恢复签名。
+
 ## 从已有值转换
 
 ```php
@@ -93,7 +95,7 @@ function main(): void
 - 具名函数和方法的各条正常路径必须显式返回匹配类型。可直接返回泛型构造表达式、同类型参数、已定型的局部变量或另一匹配的调用结果。复杂控制流若无法证明所有分支均已返回，需要在末尾显式返回。
 - 普通 Std 容器在传参和返回时按值传递 Box，共享底层 C++ 容器。函数内修改元素对调用者可见。返回传入的容器后，通过返回值修改元素也会影响原容器，详见[双向修改示例](TYPE_ANNOTATIONS.md#传参和返回)。接收返回值时，在函数顶层用一条独立赋值声明新局部变量。
 - `std::list` 和 `std::dict` 在按值传参和返回时保留 PHP 数组的写时复制。上例中 `append_id()` 显式使用 `&`，因此追加操作会修改调用者的数组。
-- 含 Native Object 的 [Native Container](GLOSSARY.md) 仍须由局部变量或 Native Class 的请求级静态属性持有。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
+- 含 Native Object 的 [Native Container](GLOSSARY.md) 可由局部变量、Native Class 的实例属性或静态属性持有。实例属性由所属对象追踪。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
 - 声明泛型返回值或下述回调参数的函数与方法仅供 TypePHP 静态解析的调用使用。首版不支持生成器、匿名函数的泛型声明或自定义泛型。
 
 ## 强类型回调
@@ -141,6 +143,8 @@ function main(): void
 ```
 
 从 PHP 数组取出的值已失去静态签名。用 `toStdFunc` 恢复时，类型不符会抛出 `TypeError`。类型推断、引用、赋值和运行时匹配详见[强类型函数与闭包](STD_FUNC_DESIGN.md)。
+
+也可以在 Zend Class 或 Native Class 中声明 `public std::func<(string): int> $callback;`，再把对象存入 Map。读出属性后仍保留签名。回调参数和返回类型不能再写泛型。
 
 ## 区分泛型与比较运算
 

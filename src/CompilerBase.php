@@ -1196,7 +1196,8 @@ abstract class CompilerBase implements PropertyAccessContext
             $expr instanceof Expr\BinaryOp\Minus => $this->parseBinaryOpMinus($expr),
             $expr instanceof Expr\Array_ => $this->parseArray($expr),
             $expr instanceof Expr\ArrayDimFetch => $this->parseArrayDimFetch($expr),
-            $expr instanceof Expr\PropertyFetch => $this->parsePropertyFetch($expr),
+            $expr instanceof Expr\PropertyFetch,
+            $expr instanceof Expr\StaticPropertyFetch => $this->parsePropertyValue($expr),
             $expr instanceof Expr\NullsafePropertyFetch => $this->parseNullsafePropertyFetch($expr),
             $expr instanceof Expr\NullsafeMethodCall => $this->parseNullsafeMethodCall($expr),
             $expr instanceof Expr\BinaryOp\ShiftLeft => $this->parseBinaryOpShiftLeft($expr),
@@ -1213,7 +1214,6 @@ abstract class CompilerBase implements PropertyAccessContext
             $expr instanceof Expr\FuncCall => $this->parseFuncCall($expr),
             $expr instanceof Expr\MethodCall => $this->parseMethodCall($expr),
             $expr instanceof Expr\StaticCall => $this->parseStaticCall($expr),
-            $expr instanceof Expr\StaticPropertyFetch => $this->parseStaticPropertyFetch($expr),
             $expr instanceof Expr\ClassConstFetch => $this->parseClassConstFetch($expr),
             $expr instanceof Expr\Include_ => $this->parseInclude($expr),
             $expr instanceof Expr\Eval_ => $this->parseEval($expr),
@@ -2854,6 +2854,11 @@ abstract class CompilerBase implements PropertyAccessContext
             if ($object === 'this_') {
                 return $this->getFullClassName();
             }
+            // Foreach and control-flow joins can invalidate a dispatch proof.
+            // The declared Native pointer type still constrains every value.
+            if ($this->isNativeObjectVar($object)) {
+                return $this->getNativeObjectVarClass($object);
+            }
             if ($this->isTypedObject($object)) {
                 return $this->getObjectType($object);
             }
@@ -2895,22 +2900,8 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($expr instanceof Expr\ArrayDimFetch && ($access = $this->temporaryContainerAccess($expr)) !== null) {
             return count($access[2]) === count($access[1]['dimensions'] ?? [1]) ? ($access[1]['class'] ?? '') : '';
         }
-        if ($this->isArrayDimFetch($expr) and $this->isStdContainerExpr($expr)) {
-            if ($this->isStdArrayExpr($expr)) {
-                if (!$expr->hasAttribute('stdArrayDimFetch')) {
-                    $this->parseStdArrayDimFetch($expr);
-                }
-                $attr = $expr->getAttribute('stdArrayDimFetch');
-                if ($attr['accessLevel'] === $attr['totalLevel']) {
-                    return $this->getStdContainerVarInfo($attr['var'])['class'] ?? '';
-                }
-                return '';
-            }
-            if (!$expr->hasAttribute('stdContainerDimFetch')) {
-                $this->parseStdContainerDimFetch($expr);
-            }
-            $attr = $expr->getAttribute('stdContainerDimFetch');
-            return $this->getStdContainerVarInfo($attr['var'])['class'] ?? '';
+        if ($expr instanceof Expr\ArrayDimFetch && ($element = $this->stdElementInfo($expr)) !== null) {
+            return $element['class'] ?? '';
         }
         if ($this->isFuncCallExpr($expr) and $this->isNameExpr($expr->name)) {
             $fn = $this->parseIdentifier($expr->name);
@@ -4319,23 +4310,8 @@ abstract class CompilerBase implements PropertyAccessContext
                 if (($typedArray = $this->getTypedArrayReadDefinition($expr)) !== null) {
                     return $typedArray['type'];
                 }
-                if ($this->isStdArrayExpr($expr)) {
-                    if (!$expr->hasAttribute('stdArrayDimFetch')) {
-                        $this->parseStdArrayDimFetch($expr);
-                    }
-                    $attr = $expr->getAttribute('stdArrayDimFetch');
-                    if ($attr['accessLevel'] === $attr['totalLevel']) {
-                        return $this->getStdContainerVarInfo($attr['var'])['type'];
-                    } else {
-                        return Type::ARRAY;
-                    }
-                }
-                if ($this->isStdContainerExpr($expr)) {
-                    if (!$expr->hasAttribute('stdContainerDimFetch')) {
-                        $this->parseStdContainerDimFetch($expr);
-                    }
-                    $attr = $expr->getAttribute('stdContainerDimFetch');
-                    return $this->getStdContainerVarInfo($attr['var'])['type'];
+                if (($element = $this->stdElementInfo($expr)) !== null) {
+                    return $element['type'];
                 }
                 break;
             case 'Expr_New':
@@ -5795,7 +5771,8 @@ abstract class CompilerBase implements PropertyAccessContext
         $current = $this->genTmpVarName();
         $class = $this->getNativeObjectVarClass($baseName);
         $code = '[&]() -> bool {' . PHP_EOL;
-        $code .= $this->getIndent() . 'auto *' . $current . ' = ' . $baseName . ';' . PHP_EOL;
+        $pointer = $this->normalizeNativeObjectValueExpr($base, $baseName);
+        $code .= $this->getIndent() . 'auto *' . $current . ' = ' . $pointer . ';' . PHP_EOL;
         $code .= $this->getIndent() . 'if (' . $current . ' == nullptr) { return ' . $nullResult . '; }' . PHP_EOL;
 
         $last = array_key_last($properties);
@@ -5834,7 +5811,13 @@ abstract class CompilerBase implements PropertyAccessContext
                 continue;
             }
 
-            if ($isNativePointer) {
+            if ($definition->stdContainer !== null) {
+                $condition = match ($op) {
+                    self::OP_ISSET => 'true',
+                    self::OP_EMPTY => $field . '.size() == 0',
+                    default => $field . '.size() != 0',
+                };
+            } elseif ($isNativePointer) {
                 $condition = '(' . $field . ($op === self::OP_EMPTY ? ' == ' : ' != ') . 'nullptr)';
             } else {
                 $condition = $this->getChainedFunc($op) . '(' . $field . ')';

@@ -23,7 +23,7 @@ the long-term coexistence of the three models and does not target a "unified obj
 
 ## 2. Overview
 
-The [glossary](GLOSSARY.md) defines a Native Container as a Std Container that holds Native Object pointers. Native GC traces these objects through a container root. A Zend Array, including a `std::list<T>` or `std::dict<K, V>`, cannot hold Native Objects.
+The [glossary](GLOSSARY.md) defines a Native Container as a Std Container that holds Native Object pointers. Native GC traces these objects through a container root or a reachable owner. A Zend Array, including a `std::list<T>` or `std::dict<K, V>`, cannot hold Native Objects.
 
 | Dimension | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
@@ -160,7 +160,7 @@ Native Objects use an independent Wren-style precise, non-moving, stop-the-world
 
 - Native local variables, parameters, return temporaries, and global/static slots enter a precise root frame;
 - The Native object descriptor is responsible for tracing Native pointer fields;
-- The owner of a Native Container registers a root to trace its Native Objects.
+- Local and static Native Containers register roots. Instance fields are traced through the owning object.
 - Cyclic references are collected by the tracing GC, without relying on reference counts dropping to zero;
 - The 16-byte GC header saves the minimal state required by the collector;
 - `__destruct()` is executed by Native finalization, not by the Zend object destructor.

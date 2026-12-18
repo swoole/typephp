@@ -102,7 +102,34 @@ final class StdContainerParameterTest extends BaseTest
         $consume = $native . 'function consume(std::vector<User> $vec): void {} ';
         yield 'native property' => [$native . 'class State { public std::array<User, 2> $items; }', 'cannot hold Native objects'];
         $state = $native . '#[Native] class State { public static std::map<string, User> $map; } ';
-        yield 'native instance container' => [$native . '#[Native] class State { public std::vector<User> $items; }', 'cannot hold Native objects'];
+        $holder = $native . '#[Native] class State { public std::vector<User> $items; } ';
+        yield 'zend static native container' => [$native . 'class State { public static std::map<int, User> $items; }', 'cannot hold Native objects'];
+        yield 'native instance default' => [$native . '#[Native] class State { public std::vector<User> $items = []; }', 'cannot declare defaults'];
+        yield 'native instance replace' => [$holder . 'function f(State $s) { $s->items = []; }', 'cannot be replaced'];
+        yield 'native instance escape' => [$holder . 'function f(State $s) { var_dump($s->items); }', 'cannot be used as PHP values'];
+        yield 'native instance element escape' => [$holder . 'function f(State $s) { $a = []; $a[] = $s->items[0]; }', 'Native objects cannot'];
+        yield 'native instance element dynamic argument' => [$holder . 'function f(State $s, $fn) { $fn($s->items[0]); }', 'Native objects cannot'];
+        yield 'native foreach dynamic argument' => [
+            $holder . 'function f(State $s, $fn) { foreach ($s->items as $item) { $fn($item); } }', 'Native objects cannot',
+        ];
+        yield 'native after foreach dynamic argument' => [
+            $holder . 'function f(State $s, $fn) { foreach ($s->items as $item) {} $fn($item); }', 'Native objects cannot',
+        ];
+        $grid = $native . '#[Native] class Grid { public std::array<User, [2, 2]> $rows; } ';
+        yield 'native row dynamic argument' => [$grid . 'function f(Grid $s, $fn) { $fn($s->rows[0]); }', 'Native array row'];
+        yield 'native row return' => [$grid . 'function f(Grid $s): array { return $s->rows[0]; }', 'Native array row'];
+        yield 'native row foreach' => [$grid . 'function f(Grid $s) { foreach ($s->rows as $row) {} }', 'Native array row'];
+        yield 'native instance element mismatch' => [$holder . 'function f(State $s) { $s->items[] = new stdClass(); }', 'Cannot assign'];
+        yield 'native instance parameter mismatch' => [
+            $holder . 'function g(std::vector<State> $items) {} function f(State $s) { g($s->items); }', 'matching Native std container',
+        ];
+        yield 'native instance private' => [
+            $native . '#[Native] class State { private std::vector<User> $items; }
+                function f(State $s) { $s->items[] = new User(); }', 'Cannot access private property',
+        ];
+        yield 'native instance dynamic name' => [
+            $holder . 'function f(State $s, string $name) { var_dump($s->$name[0]); }', 'Dynamic native object property',
+        ];
         yield 'native static default' => [$native . '#[Native] class State { public static std::vector<User> $items = null; }', 'cannot declare defaults'];
         yield 'native static private' => [
             $native . '#[Native] class State { private static std::vector<User> $items; }

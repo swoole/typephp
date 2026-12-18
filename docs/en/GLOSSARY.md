@@ -22,7 +22,7 @@ Given `#[Native] class Point {}`, `Point` is a Native Class and `new Point()` cr
 | Term | Meaning in TypePHP |
 | --- | --- |
 | **Std Container** | One of TypePHP's four C++ containers, corresponding to `std::array<T, N>`, `std::vector<T>`, `std::map<K, V>` and `std::orderedMap<K, V>`. Supported elements include scalars, Zend Objects and Native Objects. |
-| **Native Container** | The subset of Std Containers that store Native Object pointers directly. The owner registers a container GC root. AOT functions and methods with matching parameter types access the same container by C++ reference. |
+| **Native Container** | The subset of Std Containers that store Native Object pointers directly. Locals and static properties register roots. Instance fields are traced through their owner. AOT functions and methods with matching parameter types access the same container by C++ reference. |
 | **Zend Array** or **PHP array** | PHP's `array`, backed by a `zend_array` and wrapped by PHPX as `php::Array`. It stores elements as `zval` values and follows PHP copy-on-write semantics. |
 | **Typed PHP Array** | A Zend Array with a `std::list<T>` or `std::dict<K, V>` key and value contract. |
 | **PHPX Box** | A mechanism for carrying a C++ value in a Zend resource. Ordinary local Std Containers and high-precision numbers can use a Box. A Native Container cannot be boxed. |
@@ -75,7 +75,7 @@ class Registry
 | **RC / Zend GC** | Zend uses reference counting for values such as strings, arrays and objects. Its cycle collector handles unreachable reference cycles. |
 | **COW** (Copy-on-Write) | PHP arrays assigned by value can share storage until a write requires separation. |
 | **Native Heap / Native GC** | The Native Heap holds heap-allocated Native Objects. Native GC traces pointers from roots and reclaims unreachable objects. |
-| **GC Root** | A starting point for tracing. A Native Object pointer slot can be a root. A Native Container registers a root that traces its current elements. The request owns the static property slot itself. |
+| **GC Root** | A starting point for tracing. A Native Object pointer slot can be a root. A local or static Native Container registers a root that traces its current elements. The request owns the static property slot itself. |
 | **RINIT / RSHUTDOWN** | PHP extension request initialization and shutdown. Static Native Containers register fresh roots for each request. The module clears keys and values after `php::request_shutdown()` returns. A PHP-FPM worker can reuse the containers and retain some capacity. |
 
 ## Further reading

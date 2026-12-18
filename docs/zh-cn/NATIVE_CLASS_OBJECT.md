@@ -264,16 +264,9 @@ final class InvalidContext
 
 PHP 本身不允许将 `resource` 写成属性类型；TypePHP 中的 stream resource 应使用已有的 `Stream` 伪类型声明。`void`、`never`、`callable` 等 PHP 本身禁止用于属性声明的类型，在 Native Class 中同样禁止。
 
-以下类型不能用于 Native Class 实例属性：
+Native Class 的实例可直接持有 `std::array`、`std::vector`、`std::map` 和 `std::orderedMap`。每个实例独立初始化这些 C++ 字段。定长数组使用元素类型的初始值，其他容器初始为空。容器属性不能声明默认值、挂接属性钩子、整体替换、绑定引用或 `unset`。可以读写下标、调用 `clear()`、使用 `count()` 和按值遍历。克隆会复制容器，里面的对象仍指向原对象。
 
-- `Box`
-- `std\array`
-- `std\vector`
-- `std\map`
-- `std\orderedMap`
-- 后续增加的其他 Std Container 类型
-
-这些类型具有独立的泛型布局、引用或所有权语义，将它们嵌入 Native Class 会显著扩大首版类型组合和生命周期分析范围。开发者可以使用普通 PHP `array` 字段；PHP array 中仍然不能保存 Native Object，因为 Native Object 没有 `zval` 表示。
+属性和容器元素都能保存 Zend Object。实例属性仍禁止声明为 `Box`。PHP 数组、Box 和动态调用不能接收 Native Object。
 
 例如：
 
@@ -492,7 +485,7 @@ static void trace_a(void *ptr, NativeMarkVisitor &visitor) {
 
 `php::Str`、`php::Array`、`php::Object`、`php::Var` 和 Stream 字段由 Zend 引用计数管理，但它们不能反向保存 Native Object，因此无需由 Native GC 深入扫描。
 
-禁止 Native Object 进入 PHP Array、Box 和 Zend Object，是保证 Native 对象图封闭且可精确遍历的重要条件。局部和 Native Class 静态属性中的 Std Container 是例外。当元素类型明确写成 Native Class 时，容器直接保存 typed Native pointer，并由独立的容器 Root Frame 在 GC 标记阶段遍历其当前元素。该 Root Frame 跟踪容器而不是元素地址，因此 vector/map 扩容搬迁不会产生悬空 root。
+Native GC 从局部容器和静态容器各自登记的根开始追踪。实例容器随其所属对象一起扫描，不单独登记根。标记阶段遍历容器的当前元素，包括多维数组中的指针。容器扩容不会使根失效，失去外部引用的循环也能被回收。
 
 ### 8.3 Root 管理
 
@@ -870,9 +863,9 @@ Native Class 的字段可以保存 `php::Var`、`php::Array` 或 `php::Object`�
 - 作为 `call_user_func()` 等动态 callback 的 receiver。
 - 保存到 ZendVM 全局变量或对象属性中。
 
-Box 不能保存 Native Object。局部容器和 Native Class 的静态容器属性均可使用
+Box 不能保存 Native Object。局部容器、Native Class 的实例和静态容器属性均可使用
 `std::array`、`std::vector`、`std::map` 和 `std::orderedMap`。它们可以使用具体
-`NativeClass::class` 作为 value type，并保存该类或其 Native 子类。普通 PHP array
+Native Class 作为元素类型，并保存该类或其 Native 子类。普通 PHP array
 仍然不能保存 Native Object。
 
 含 Native 元素的局部容器由创建它的函数顶层局部变量持有。编译器为它生成 C++ 存储和
@@ -931,7 +924,7 @@ function main(): void
 
 编译器拒绝 `$map->toAny()`、`std::any($map)` 和 Box 转换。`std::list<T>`、`std::dict<K, V>`
 底层使用 PHP 数组，即使值类型为 `any` 也不能存入 `$map`。容器不能存入
-global、函数内 static 变量、实例属性或 Zend 类属性，不能返回、捕获、取 PHP 引用或传入 ZendVM 动态调用。
+global、函数内 static 变量或 Zend 类属性，不能返回、捕获、取 PHP 引用或传入 ZendVM 动态调用。
 
 任何跨越 ZendVM 边界的行为都应在编译期抛出 FatalError。编译器不得静默装箱或降级，因为这会使性能模型不可预测。
 
@@ -1410,7 +1403,7 @@ $json = json_encode($nativeObject->toArray());
 | Native Object 作为 PHP array key | 不支持；编译期 FatalError |
 | Native Object 作为 `[]` receiver | 实现 `ArrayAccess` 时支持直接读写、追加、`isset`、`empty`、`??` 和 `unset`；直接生成 Native `offset*()` 调用 |
 | Native `ArrayAccess` 元素间接修改 | 不支持 `++/--`、复合赋值、`??=`、嵌套写入、属性写入和取引用；编译期 FatalError |
-| Box/Std Container 实例属性 | 不支持 |
+| Std Container 实例属性 | 由所属对象持有，支持 Zend Object 及强类型 Native Object 元素。禁止 Box 属性 |
 | Native Class 静态属性 | 仅在 AOT 代码中访问，按请求初始化和清理 |
 | Box 保存 Native Object | 不支持 |
 | 局部 Std Container 保存 Native Object | 仅支持函数顶层局部变量和具体 Native class value type；容器 Root Frame 参与 GC tracing |

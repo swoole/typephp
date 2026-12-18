@@ -215,6 +215,10 @@ PHP;
         yield 'closure parameter' => ['$fn = fn(std::list<int> $x) => 1;'];
         yield 'reference return' => ['function &f(): std::list<int> {}'];
         yield 'callback reference return' => ['function f(std::func<(int): int &> $fn) {}'];
+        yield 'nested callback parameter' => ['function f(std::func<(std::list<int>): int> $cb) {}'];
+        yield 'nested callback result' => ['class C { public std::func<(): std::map<int, string>> $fn; }'];
+        yield 'nested callback' => ['class C { public std::func<(std::func<(): int>): int> $fn; }'];
+        yield 'container of callbacks' => ['$v = std::map<int, std::func<(string): int>>();'];
         yield 'container references' => ['function f(std::vector<int &> $items) {}'];
     }
 
@@ -223,7 +227,7 @@ PHP;
         $this->withSource(<<<'PHP'
 namespace Example;
 use Example\User as Item;
-class User {}
+class User { public std::func<(int &): void> $action; }
 function copyMap(std::map<int, Item> $items): std::map<int, Item> { return $items; }
 function callIt(std::func<(string): int> $fn): int { return $fn('hi'); }
 function makeLength(): std::func<(string): int> { return fn($text) => \strlen($text); }
@@ -235,13 +239,37 @@ PHP, function (CompilerTest $compiler, string $file): void {
             );
             $stub = $generator->generate([$file], []);
             self::assertStringContainsString('StdReturn(', $stub);
-            self::assertSame(3, substr_count($stub, 'StdSignature('));
+            self::assertSame(4, substr_count($stub, 'StdSignature('));
+            self::assertStringContainsString('\Closure $action', $stub);
             self::assertStringContainsString("'int&'", $stub);
             self::assertSame(2, substr_count($stub, '\Example\User::class'));
             self::assertNotEmpty((new PhpParser\ParserFactory())->createForHostVersion()->parse($stub));
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $compiler->convertFile($file);
+        });
+    }
+
+    public function testOnlyUnprovenCallbackWritesNeedSignatureChecks(): void
+    {
+        $this->withSource(<<<'PHP'
+class Holder { public std::func<(int): int> $fn; }
+#[Native]
+class NativeHolder { public static std::func<(int): int> $fn; }
+function assign(Holder $h, std::func<(int): int> $cb, mixed $value, Closure $erased): void {
+    $h->fn = fn($n) => $n + 1;
+    NativeHolder::$fn = $cb;
+    $h->fn = $value;
+    NativeHolder::$fn = $erased;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::ClosureSignature '));
+            self::assertStringContainsString('.check(value)', $code);
+            self::assertStringContainsString('.check(erased)', $code);
+            self::assertStringContainsString('typephp_write_checked_callback(', $code);
         });
     }
 
@@ -338,6 +366,25 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];
         yield 'native escape' => ['#[Native] class Item {} function f(): std::vector<Item> { return std::vector<Item>(); }', 'GC root'];
         yield 'callback argument' => ['function f(std::func<(int): int> $cb) { $cb("x"); }', 'argument type'];
+        $holder = 'class H { public std::func<(int): int> $fn; public static std::func<(int): int> $slot; } ';
+        foreach (['zend' => '', 'native' => '#[Native] '] as $model => $prefix) {
+            $source = $prefix . $holder . 'function f(H $h) { ';
+            yield "$model callback assignment" => [$source . '$h->fn = fn(string $x): int => 1; }', 'matching callback'];
+            yield "$model static callback result" => [$source . 'H::$slot = fn(int $n): string => "hi"; }', 'matching callback'];
+            yield "$model callback reference mismatch" => [$source . '$h->fn = fn(int &$x): int => $x; }', 'matching callback'];
+            yield "$model callback read" => [$source . '$fn = $h->fn; $fn("s"); }', 'argument type'];
+            yield "$model callback call" => [$source . '($h->fn)(); }', 'argument count'];
+            yield "$model static callback call" => [$source . '(H::$slot)("x"); }', 'argument type'];
+            yield "$model callback unset" => [$source . 'unset($h->fn); }', 'std::func'];
+            yield "$model callback alias" => [$source . '$alias =& $h->fn; }', 'std::func'];
+            yield "$model invalid property" => [$source . '$h->fn = 123; }', 'anonymous Closure'];
+        }
+        yield 'native computed callback property' => ['#[Native] ' . $holder
+            . 'function f(H $h, string $name) { $h->$name = fn(int $n): int => $n; }', 'Dynamic native object property'];
+        yield 'callback property inheritance' => [$holder . 'class Child extends H { public std::func<(int): bool> $fn; }', 'compatible'];
+        yield 'callback property erasure' => [$holder . 'class Child extends H { public Closure $fn; }', 'compatible'];
+        yield 'callback property default' => ['class H { public std::func<(): int> $fn = null; }', 'by assignment'];
+        yield 'map callback read' => [$holder . 'function f(std::map<int, H> $map) { ($map[1]->fn)("x"); }', 'argument type'];
         yield 'callback count' => ['function f(std::func<(): void> $cb) { $cb(1); }', 'argument count'];
         yield 'callback mismatch' => ['function f(std::func<(int): int> $cb) {} function g() { f(fn(int $n): string => "x"); }', 'matching callback'];
         yield 'missing reference' => ['function f(std::func<(int &): int> $cb) {} function g() { f(fn(int $n): int => $n); }', 'matching callback'];

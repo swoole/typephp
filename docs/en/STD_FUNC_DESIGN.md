@@ -112,11 +112,43 @@ Storing a function in a PHP array or passing it through `var`, `mixed`, `object`
 
 For example, replacing the array element at runtime with `fn(int $id, string $name) => $id` before conversion changes the result type to `int`. Conversion fails before the first call.
 
+## Store a callback in an object
+
+```php
+<?php
+class FnObject
+{
+    public std::func<(string, int): bool> $check;
+}
+
+function main(): void
+{
+    $handlers = std::map<int, FnObject>();
+    $item = new FnObject();
+    $item->check = fn(string $s, int $n): bool => strlen($s) === $n;
+    $handlers[1] = $item;
+
+    $check = $handlers[1]->check;
+    var_dump($check('ok', 2)); // bool(true)
+}
+```
+
+When several callbacks must have the same signature, declare it on a property. The map stores `FnObject` instances. After you read `$check`, the compiler still knows it takes a string and an integer and returns a boolean. You can also call `($handlers[1]->check)('ok', 2)` directly.
+
+Zend and Native classes support both instance and static `std::func` properties. Assign a callback before calling it. For a known signature the compiler either accepts the write directly or reports a mismatch. When the callback comes from a PHP array or a `mixed` variable, a failed check throws `TypeError` before the old value changes.
+
+TypePHP does not support nested generics. You cannot write `std::map<int, std::func<(string, int): bool>>` or use a Std container as a parameter or result type inside `std::func`. For multidimensional arrays, specify the dimensions with `std::array<int, [3, 4]>`.
+
+Inherited property signatures must match exactly. Callback properties do not support reference binding, `unset`, hooks or default values.
+
+For a write through `$obj->$name`, the Zend instance write handler checks the signature of the actual property. External PHP code and reflection can replace a static closure without going through the instance handler, so TypePHP rechecks Zend static callbacks on read. Native classes require a statically named property.
+
 ## Syntax limits
 
 - Parameters support `int`, `float`, `bool`, `string`, `array`, `object` and `mixed`. Results also support `void`.
+- Std containers do not support `std::func` as an element type. A `std::map<int, Closure>` can hold closures with different signatures. Use `toStdFunc` to check the signature when reading a value.
 - Signatures have fixed arity. Defaults, variadics, reference returns, generators, nullable types and nested generic signatures are excluded. A callback parameter itself cannot be optional, promoted or passed by reference.
-- Generic syntax is limited to built-in Std containers, the `std::func` type and their seven conversion keyword methods. User-defined generics and `std::func` properties are outside this design.
+- Generic syntax is limited to built-in Std containers, the `std::func` type and their seven conversion keyword methods. User-defined generics are not supported.
 
 ## Compiler and PHPX responsibilities
 

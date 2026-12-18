@@ -23,7 +23,7 @@ TypePHP 当前存在三套对象存储与传递机制：
 
 ## 2. 总览
 
-按[术语表](GLOSSARY.md)的定义，Native Container 是保存 Native Object 指针的 Std 容器。Native GC 通过容器根追踪这些对象。Zend Array（包括 `std::list<T>` 和 `std::dict<K, V>`）无法保存 Native Object。
+按[术语表](GLOSSARY.md)的定义，Native Container 是保存 Native Object 指针的 Std 容器。Native GC 通过容器根或所属实例追踪这些对象。Zend Array（包括 `std::list<T>` 和 `std::dict<K, V>`）无法保存 Native Object。
 
 | 维度 | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
@@ -161,7 +161,7 @@ Native Object 使用 PHPX 中独立的 Wren 风格精确、非移动、stop-the-
 
 - Native 局部变量、参数、返回临时值和 global/static slot 进入精确 root frame；
 - Native 对象 descriptor 负责 trace Native pointer 字段；
-- Native Container 的所有者注册容器根，跟踪容器中的 Native Object。
+- 局部和静态 Native Container 登记容器根，实例容器由所属对象追踪。
 - 循环引用由 tracing GC 回收，不依赖引用计数降为零；
 - 16-byte GC header 保存收集器所需的最小状态；
 - `__destruct()` 由 Native finalization 执行，而不是由 Zend object destructor 执行。

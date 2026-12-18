@@ -634,6 +634,9 @@ trait ArrayExpressionTrait
             return $this->parsePropertyFetchUpdate($expr);
         }
 
+        if ($expr instanceof Expr\StaticPropertyFetch) {
+            return $this->parseStaticPropertyFetch($expr);
+        }
         if ($expr instanceof Expr\NullsafePropertyFetch) {
             return $this->parseNullsafePropertyFetchUpdate($expr);
         }

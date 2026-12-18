@@ -65,6 +65,10 @@ trait NativeClassSupportTrait
                 return false;
             }
             foreach ($classDef->properties as $property) {
+                if (!$property->isStatic() && ($property->stdContainer['kind'] ?? '') === 'array') {
+                    // An inline fixed array can be arbitrarily large.
+                    return false;
+                }
                 if ($property->getter !== null || $property->setter !== null) {
                     // A property access invokes its hook implicitly. Private
                     // and overridden hooks have lexical dispatch subtleties;
@@ -1869,6 +1873,9 @@ trait NativeClassSupportTrait
 
     protected function getNativeObjectPropertyType(PropertyDef $property): string
     {
+        if ($property->stdContainer !== null) {
+            return $property->stdContainer['decl'];
+        }
         if ($property->nativeStorageType !== '') {
             return $property->nativeStorageType;
         }
@@ -2153,11 +2160,6 @@ trait NativeClassSupportTrait
         return $slots;
     }
 
-    protected function nativeStaticPropertyType(PropertyDef $property): string
-    {
-        return $property->stdContainer['decl'] ?? $this->getNativeObjectPropertyType($property);
-    }
-
     protected function genNativeObjectForwardDeclarations(): string
     {
         $classes = $this->getNativeObjectClassesInDeclarationOrder();
@@ -2172,7 +2174,7 @@ trait NativeClassSupportTrait
         if ($statics !== []) {
             $code .= 'namespace ' . $this->getProjectNamespace() . ' {' . PHP_EOL;
             foreach ($statics as $symbol => $property) {
-                $code .= $this->nativeStaticPropertyType($property) . ' &get_' . $symbol . '();' . PHP_EOL;
+                $code .= $this->getNativeObjectPropertyType($property) . ' &get_' . $symbol . '();' . PHP_EOL;
             }
             $code .= '}' . PHP_EOL;
         }
@@ -2195,7 +2197,16 @@ trait NativeClassSupportTrait
                 . '(this_);' . PHP_EOL;
         }
         foreach ($class->properties as $property) {
-            if ($property->isStatic() || $property->default === null) {
+            if ($property->isStatic()) {
+                continue;
+            }
+            if (($property->stdContainer['kind'] ?? '') === 'array'
+                && ($initial = $this->getStdContainerDefaultValueExpr($property->stdContainer['type'])) !== null
+            ) {
+                $field = $this->getNativeObjectPropertyCppName($property, $class);
+                $code .= "    php::initializeStdContainer(this_.{$field}, {$initial});" . PHP_EOL;
+            }
+            if ($property->default === null) {
                 continue;
             }
             if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
@@ -2296,8 +2307,8 @@ trait NativeClassSupportTrait
             $class->properties,
             fn (PropertyDef $property): bool => !$property->isStatic()
                 && !$this->isNativeObjectInheritedPropertyRedeclaration($class, $property)
-                && $property->type === Type::OBJECT
-                && $this->isNativeObjectClass($property->class),
+                && ($this->isNativeObjectClass($property->stdContainer['class'] ?? '')
+                    || ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class))),
         );
         if ($hasParentTrace || $nativeProperties !== []) {
             $code .= '    auto &this_ = *static_cast<' . $cpp . ' *>(object);' . PHP_EOL;
@@ -2311,7 +2322,13 @@ trait NativeClassSupportTrait
                 . PHP_EOL;
         }
         foreach ($nativeProperties as $property) {
-            $code .= '    marker.mark(this_.' . $this->getNativeObjectPropertyCppName($property, $class) . ');' . PHP_EOL;
+            $field = 'this_.' . $this->getNativeObjectPropertyCppName($property, $class);
+            if ($property->stdContainer !== null) {
+                // Follow the owner's edges, never register a field as a separate root.
+                $code .= "    for (const auto &entry : {$field}) { php::markNativeContainerEntry(entry, marker); }" . PHP_EOL;
+            } else {
+                $code .= "    marker.mark({$field});" . PHP_EOL;
+            }
         }
         $code .= '}' . PHP_EOL;
 

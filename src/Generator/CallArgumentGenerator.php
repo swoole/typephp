@@ -1336,20 +1336,8 @@ trait CallArgumentGenerator
 
     protected function parseArg(Node\Arg $arg): string
     {
-        if ($this->isArrayDimFetch($arg->value) and $this->isStdContainerExpr($arg->value)) {
-            if ($this->isStdArrayExpr($arg->value)) {
-                $valueExpr = $this->parseStdArrayDimFetch($arg->value);
-                $attr = $arg->value->getAttribute('stdArrayDimFetch');
-                if ($attr['accessLevel'] === $attr['totalLevel']) {
-                    return $this->convertExprFromType($this->getStdContainerVarInfo($attr['var'])['type'], $valueExpr);
-                } else {
-                    return $this->convertArrayExpr($valueExpr);
-                }
-            } else {
-                $valueExpr = $this->parseStdContainerDimFetch($arg->value);
-                $attr = $arg->value->getAttribute('stdContainerDimFetch');
-                return $this->convertExprFromType($this->getStdContainerVarInfo($attr['var'])['type'], $valueExpr);
-            }
+        if ($arg->value instanceof Expr\ArrayDimFetch && ($element = $this->stdElementInfo($arg->value)) !== null) {
+            return $this->convertExprFromType($element['type'], $this->parseStdContainerDimFetch($arg->value));
         }
         $expr = $this->parseIdentifier($arg->value);
         if ($this->isVarExpr($arg->value) and $arg->value->name === 'GLOBALS') {

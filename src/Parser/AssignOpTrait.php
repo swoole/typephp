@@ -551,8 +551,7 @@ trait AssignOpTrait
         }
         $rightClass = $this->detectClassOfExpr($right);
 
-        // Native container storage is owned by the declaring function. A
-        // borrowed reference must never escape its container root frame.
+        // A borrowed container must never escape its owner through a PHP value.
         if ($this->isVarExpr($right)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects(
                 $right,
@@ -663,6 +662,10 @@ trait AssignOpTrait
             $this->fatalError($left, 'Cannot write to read-only hooked property');
         }
 
+        if ($left instanceof Expr\StaticPropertyFetch
+            && (!$left->name instanceof Node\Identifier || !$left->class instanceof Node\Name)) {
+            return $this->parseDynamicStaticPropertyFetch($left, write: $right);
+        }
         if ($left instanceof Expr\StaticPropertyFetch && ($static = $this->nativeClassStaticProperty($left)) !== null) {
             return $this->assignNativeClassProperty($propertyWriteTarget, $static->requestedClass, $right);
         }

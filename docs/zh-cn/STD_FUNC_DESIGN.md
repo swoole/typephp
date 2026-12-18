@@ -112,11 +112,43 @@ $read('1', 'Alice'); // 编译错误，首个参数必须是 int
 
 例如，若上面的数组元素在运行时换成了 `fn(int $id, string $name) => $id`，转换便会因为返回类型为 `int` 而失败。无需等到第一次调用才发现问题。
 
+## 把回调保存在对象里
+
+```php
+<?php
+class FnObject
+{
+    public std::func<(string, int): bool> $check;
+}
+
+function main(): void
+{
+    $handlers = std::map<int, FnObject>();
+    $item = new FnObject();
+    $item->check = fn(string $s, int $n): bool => strlen($s) === $n;
+    $handlers[1] = $item;
+
+    $check = $handlers[1]->check;
+    var_dump($check('ok', 2)); // bool(true)
+}
+```
+
+如果一组回调都要接收相同的参数、返回相同的类型，可以把签名写在类属性上。上面的 Map 只存放 `FnObject` 对象。取出 `$check` 后，编译器仍然知道它接收字符串和整数，返回布尔值。也可以直接写 `($handlers[1]->check)('ok', 2)`。
+
+Zend Class 和 Native Class 都支持 `std::func` 实例属性和静态属性。先给属性赋值，再调用回调。编译器能确定签名时，匹配就直接写入，不匹配就报编译错误。从 PHP 数组或 `mixed` 变量取出的回调会在写入时检查。检查失败会抛出 `TypeError`，原值不变。
+
+TypePHP 不支持泛型嵌套。不能直接写 `std::map<int, std::func<(string, int): bool>>`，也不能在 `std::func` 的参数或返回值中写标准容器类型。多维数组用 `std::array<int, [3, 4]>` 指定各维长度。
+
+属性签名在继承时必须保持一致。不能对回调属性绑定引用、执行 `unset`、定义属性钩子或声明默认值。
+
+Zend Class 支持用 `$obj->$name` 写入回调。写入处理器会按实际属性检查签名。Zend 静态属性没有实例写入处理器，外部 PHP 代码或反射可以直接替换其中的闭包，因此 TypePHP 读取静态回调时会再次校验签名。Native Class 只支持具名属性。
+
 ## 语法边界
 
 - 参数类型支持 `int`、`float`、`bool`、`string`、`array`、`object` 和 `mixed`。返回值另支持 `void`。
+- 标准容器不支持将 `std::func` 作为元素类型。`std::map<int, Closure>` 只约束值为闭包，允许不同签名的闭包共存。取出后可用 `toStdFunc` 校验签名。
 - 只支持固定参数。排除默认值、可变参数、引用返回、生成器、可空类型和嵌套泛型签名。回调参数本身不能按引用传递、设为可选参数或提升为属性。
-- 泛型语法限于内置 Std 容器、`std::func` 类型及其对应的七个转换关键词方法。此设计不开放用户自定义泛型或 `std::func` 属性声明。
+- 泛型语法限于内置 Std 容器、`std::func` 类型及其对应的七个转换关键词方法。不支持用户自定义泛型。
 
 ## 编译器与 PHPX 的职责
 

@@ -47,6 +47,7 @@ trait StdContainerTrait
     /** The same normalized payload is used for factories, declarations and library imports. */
     protected function parseStdContract(Node\Attribute $attribute): array
     {
+        $this->assertGenericOrigin($attribute);
         $name = $attribute->args[0]->value ?? null;
         if (!$name instanceof Node\Scalar\String_ || !in_array($name->value, GenericLowering::CONTAINERS, true)) {
             $this->fatalError($attribute, 'Unknown generic container type');
@@ -175,9 +176,52 @@ trait StdContainerTrait
         return $code;
     }
 
-    protected function isStdContainerParameter(string $name): bool
+    protected function isFixedContainerBinding(Expr $expr): bool
     {
-        return !empty($this->context->getStdStorageInfo($name)['parameter']);
+        if ($this->isVarExpr($expr)) {
+            $name = $this->parseVariable($expr);
+            return $this->isStdContainer($name) || $this->context->getTypedArrayContract($name) !== null;
+        }
+        $property = $this->findReadablePropertyDefinition($expr, true);
+        return $property?->stdContainer !== null || $property?->typedArray !== null;
+    }
+
+    protected function parseContainerClear(Expr\MethodCall $call): string
+    {
+        if ($call->args) {
+            $this->fatalError($call, 'Container clear() takes no arguments');
+        }
+        $this->assertImmutableMutationTarget($call->var);
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::VOID);
+        $name = $this->stdContainerOperand($call->var);
+        if ($name === null) {
+            if ($this->isVarExpr($call->var)) {
+                return '(void) (' . $this->parseWritableIdentifier($call->var) . ' = php::Array::emptyValue())';
+            }
+            if ($this->getTypedArrayPropertyDefinition($call->var) !== null) {
+                return '(void) (' . $this->parseAssignFinally($call->var, new Expr\Array_(), false, true) . ')';
+            }
+            $info = $this->boxedContract($call->var);
+            if ($info === null) {
+                $this->fatalError($call, 'clear() requires a writable container');
+            }
+            return $this->withTemporaryContainer([$call->var, $info, []], $this->clearStdStorage(...));
+        }
+        $this->assertStdContainerStructureMutable($call, $name);
+        return $this->clearStdStorage($name);
+    }
+
+    private function clearStdStorage(string $name): string
+    {
+        $ref = $this->stdContainerRef($name);
+        if (!$this->isStdArray($name)) {
+            return $ref . '.clear()';
+        }
+        $info = $this->getStdContainerVarInfo($name);
+        $default = $this->getStdContainerDefaultValueExpr($info['type'])
+            ?? ($this->isNativeObjectClass($info['class'] ?? '') ? 'nullptr'
+                : $this->getStdContainerElementType($info['type']) . '{}');
+        return "php::initializeStdContainer($ref, $default)";
     }
 
     /**
@@ -222,7 +266,7 @@ trait StdContainerTrait
     protected function assertStdContainerStructureMutable(NodeAbstract $node, string $var): void
     {
         if ($this->isStdContainerIterating($var)) {
-            $label = isset($this->getStdContainerVarInfo($var)['staticAccessor']) ? $var : '$' . $var;
+            $label = isset($this->getStdContainerVarInfo($var)['accessor']) ? $var : '$' . $var;
             $this->fatalError($node, "Cannot structurally modify std container `{$label}` during foreach");
         }
     }
@@ -245,13 +289,13 @@ trait StdContainerTrait
             return null;
         }
         $key = $result->classDef->getNamespacedName(false) . '::$' . $result->property;
-        $this->context->registerStaticStdStorage($key, $result->propertyDef->stdContainer, $this->getNativePropertyAccess($expr)->offset);
+        $this->context->registerStdAccessor($key, $result->propertyDef->stdContainer, $this->getNativePropertyAccess($expr)->offset);
         return $key;
     }
 
     private function stdContainerRef(string $key): string
     {
-        return $this->getStdContainerVarInfo($key)['staticAccessor'] ?? $key . '_ref';
+        return $this->getStdContainerVarInfo($key)['accessor'] ?? $key . '_ref';
     }
 
     private function stdStorageType(string $key): string
@@ -772,33 +816,39 @@ trait StdContainerTrait
         $ref = $this->stdContainerRef($container);
         $code = "for (auto $iterator = $ref.begin(); $iterator != $ref.end(); ++$iterator) {" . PHP_EOL;
         [$assignments, $body, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator, $ref): array {
-            $code = '';
-            if ($node->keyVar) {
-                $keyVar = $this->parseIdentifier($node->keyVar);
-                $this->checkVar($node, $keyVar, $this->getStdContainerKeyType($container));
-                if ($this->isStdVector($container) or $this->isStdArray($container)) {
-                    $code .= $this->getIndent() . "$keyVar = $iterator - $ref.begin();" . PHP_EOL;
-                } else {
-                    $code .= $this->getIndent() . "$keyVar = {$iterator}->first;" . PHP_EOL;
-                }
-            }
-
             if ($node->byRef) {
                 $this->fatalError($node, 'Cannot use & with std container foreach');
             }
+            $sequence = $this->isStdVector($container) || $this->isStdArray($container);
+            $code = '';
+            if ($node->keyVar) {
+                $type = $this->getStdContainerKeyType($container);
+                $write = '';
+                if ($this->isTypedForeachTarget($node->keyVar)) {
+                    [$keyVar, $write] = $this->typedForeachBinding($node->keyVar, $type);
+                } else {
+                    $keyVar = $this->parseIdentifier($node->keyVar);
+                    $this->checkVar($node, $keyVar, $type);
+                }
+                $key = $sequence ? "$iterator - $ref.begin()" : "{$iterator}->first";
+                $code .= $this->getIndent() . "$keyVar = $key;" . PHP_EOL . $write;
+            }
 
-            if (!$this->isVarExpr($node->valueVar)) {
+            $write = '';
+            if ($this->isTypedForeachTarget($node->valueVar)) {
+                $info = $this->getStdContainerVarInfo($container);
+                if (count($info['dimensions'] ?? []) > 1 || $this->isNativeObjectClass($info['class'] ?? '')) {
+                    $this->fatalError($node, 'Cannot store a fixed array row or Native object in a typed PHP array');
+                }
+                [$valueVar, $write] = $this->typedForeachBinding($node->valueVar, $info['type'], $info['class'] ?? '');
+            } elseif ($this->isVarExpr($node->valueVar)) {
+                $valueVar = $this->parseIdentifier($node->valueVar);
+                $this->checkVar($node, $valueVar, $this->getStdContainerValueType($container, $valueVar));
+            } else {
                 $this->fatalError($node, 'Cannot assign value to std container foreach');
             }
-
-            $valueVar = $this->parseIdentifier($node->valueVar);
-            $this->checkVar($node, $valueVar, $this->getStdContainerValueType($container, $valueVar));
-
-            if ($this->isStdVector($container) or $this->isStdArray($container)) {
-                $code .= $this->getIndent() . "$valueVar = *$iterator;" . PHP_EOL;
-            } else {
-                $code .= $this->getIndent() . "$valueVar = {$iterator}->second;" . PHP_EOL;
-            }
+            $value = $sequence ? "*$iterator" : "{$iterator}->second";
+            $code .= $this->getIndent() . "$valueVar = $value;" . PHP_EOL . $write;
 
             return [$code, $this->parseForeachBody($node), $valueVar];
         });
@@ -1232,9 +1282,12 @@ trait StdContainerTrait
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($expr, 'Std containers holding Native objects cannot be recovered from a Box');
         }
+        $this->selectedBoxContract($expr->var, $info);
         // Evaluate the receiver at the call site and retain the Box even if
         // an element or property used to obtain it is subsequently replaced.
-        $result = 'php::copyValue(' . $this->parseExprAsValue($expr->var) . ')';
+        $source = $this->isVarExpr($expr->var) && $this->isStdContainer($this->parseVariable($expr->var))
+            ? $this->parseVariable($expr->var) : $this->parseExprAsValue($expr->var);
+        $result = 'php::copyValue(' . $source . ')';
         return $this->bindBoxedContainer($var, $info, $result);
     }
 
@@ -1269,6 +1322,60 @@ trait StdContainerTrait
      * Generate compile-time count for std containers.
      * Returns the C++ integer literal for the size, or false if not a std container.
      */
+    /** Type queries must not emit a call or evaluate any index. */
+    protected function temporaryContainerAccess(Expr $expr): ?array
+    {
+        $indices = [];
+        $base = $expr;
+        while ($base instanceof Expr\ArrayDimFetch) {
+            $indices[] = $base->dim;
+            $base = $base->var;
+        }
+        if (!$base instanceof Expr\CallLike || ($info = $this->boxedContract($base)) === null) {
+            return null;
+        }
+        return [$base, $info, array_reverse($indices)];
+    }
+
+    /** Scope the Box and its borrowed reference to the consuming expression or loop. */
+    protected function withTemporaryContainer(array $access, callable $consume, bool $loop = false): string
+    {
+        [$base, $info, $indices] = $access;
+        [$value, $before, $after] = $this->parseExprWithCapturedStmts($base);
+        $info = $this->addStdTypeId($info);
+        $owner = $this->genTmpVarName();
+        $ref = $this->genTmpVarName();
+        $this->context->registerStdAccessor($ref, $info, $ref);
+        $code = ($loop ? '{' : '[&]() {') . PHP_EOL . $this->formatCapturedStmtLines($before)
+            . $this->getIndent() . "php::Var $owner = $value;" . PHP_EOL . $this->formatCapturedStmtLines($after)
+            . $this->getIndent() . "if (UNEXPECTED(!$owner.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL
+            . $this->getIndent() . "auto &$ref = php::toStdContainer<{$info['decl']}>($owner, {$info['typeId']});" . PHP_EOL;
+        [$result, $pre, $post] = $this->captureStmtLines(fn() => $consume($ref, $indices));
+        $code .= $this->formatCapturedStmtLines($pre);
+        if ($loop) {
+            return $code . $result . PHP_EOL . $this->formatCapturedStmtLines($post) . $this->getIndent() . '}';
+        }
+        // Lambda return type deduction copies elements before destroying the owner.
+        if (!$post) {
+            return $code . $this->getIndent() . "return $result; }()";
+        }
+        $tmp = $this->genTmpVarName();
+        return $code . $this->getIndent() . "auto $tmp = $result;" . PHP_EOL
+            . $this->formatCapturedStmtLines($post) . $this->getIndent() . "return $tmp; }()";
+    }
+
+    private function temporaryElement(string $ref, array $indices): string
+    {
+        $expr = new Expr\Variable($ref);
+        foreach ($indices as $index) {
+            $expr = new Expr\ArrayDimFetch($expr, $index);
+        }
+        $value = $this->parseStdContainerDimFetch($expr);
+        // A vector<bool> element is a proxy into the owner's bit storage.
+        return $this->isStdVector($ref) && $this->getStdContainerVarInfo($ref)['type'] === Type::BOOL
+            ? "static_cast<php::Bool>($value)" : $value;
+    }
+
     protected function genStdContainerCount(NodeAbstract $expr): string|false
     {
         $var = $this->stdContainerOperand($expr);
@@ -1278,6 +1385,14 @@ trait StdContainerTrait
                 return $sizes[0] . $this->getPlatform()->getIntegerLiteralSuffix();
             }
             return $this->stdContainerRef($var) . '.size()';
+        }
+
+        if ($expr instanceof Expr && ($access = $this->temporaryContainerAccess($expr)) !== null
+            && count($access[2]) < count($access[1]['dimensions'] ?? [1])) {
+            return $this->withTemporaryContainer($access, function (string $ref, array $indices): string {
+                $item = $indices ? $this->temporaryElement($ref, $indices) : $ref;
+                return "static_cast<php::Int>($item.size())";
+            });
         }
 
         // ArrayDimFetch: $array[idx1][idx2]...

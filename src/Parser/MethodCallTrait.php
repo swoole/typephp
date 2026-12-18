@@ -614,6 +614,10 @@ trait MethodCallTrait
         if ($this->containsNullsafeChain($expr->var)) {
             return $this->parseNullsafeExpr($expr);
         }
+        if ($expr->name instanceof Node\Identifier && strcasecmp($expr->name->name, 'clear') === 0
+            && $this->isFixedContainerBinding($expr->var)) {
+            return $this->parseContainerClear($expr);
+        }
         $normalized = $this->parseNormalizedBuiltinSyntax($expr);
         if ($normalized !== false) {
             return $normalized;

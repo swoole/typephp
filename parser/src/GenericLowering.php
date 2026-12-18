@@ -16,6 +16,7 @@ use TypePhp\Syntax\Node\GenericType;
 /** Keep declarations printable as PHP, including exported library stubs. */
 final class GenericLowering extends NodeVisitorAbstract
 {
+    public const GENERATED = 'typephpGenericDeclaration';
     public const CONTAINER_ATTRIBUTE = 'TypePhp\Internal\StdContainer';
     public const CLOSURE_CONVERSION = 'typephpClosureConversion';
     public const BOX_CONVERSION = 'typephpBoxConversion';
@@ -143,6 +144,6 @@ final class GenericLowering extends NodeVisitorAbstract
                 $args[] = new Arg($arg, false, false, $arg->getAttributes());
             }
         }
-        return new Node\Attribute(new FullyQualified($attribute), $args, $type->getAttributes());
+        return new Node\Attribute(new FullyQualified($attribute), $args, [self::GENERATED => true] + $type->getAttributes());
     }
 }

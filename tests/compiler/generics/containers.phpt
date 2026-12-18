@@ -17,6 +17,8 @@ function append_id(std::list<int> &$ids): void
     $ids[] = 99;
 }
 
+function dynamic_input($value) { return $value; }
+
 function main(): void
 {
     $a = std::array<int, [3, 4]>();
@@ -26,7 +28,7 @@ function main(): void
     var_dump(read_cell($a), read_cell($b));
     $wrong = std::array<int, [4, 3]>();
     try {
-        fill($wrong);
+        fill(dynamic_input($wrong));
     } catch (TypeError $e) {
         echo "wrong shape\n";
     }

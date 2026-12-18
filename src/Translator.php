@@ -8614,7 +8614,8 @@ CODE;
                     if ($childProp->type !== $parentProp->type
                         || $childProp->class !== $parentProp->class
                         || $childProp->nativeStorageType !== $parentProp->nativeStorageType
-                        || ($classDef->nativeObject && $childProp->stdContainer !== $parentProp->stdContainer)
+                        || $childProp->stdContainer !== $parentProp->stdContainer
+                        || $childProp->typedArray !== $parentProp->typedArray
                     ) {
                         $this->fatalError($classStmt,
                             "Declaration of `{$className}::\${$name}` must be compatible " .

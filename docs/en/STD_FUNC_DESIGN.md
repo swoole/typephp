@@ -39,6 +39,8 @@ $identity = fn($x) => $x;                  // Ordinary dynamic Closure
 2. **Results** use the explicit return declaration when present. The compiler checks the body against it. Without a declaration, infer `void` when all normal exits return no value, including an empty body or a bare `return;`. If all normal exits return the same known type, infer that type. Paths that throw do not contribute a result. If all paths throw, inference cannot determine a result type.
 3. **Ambiguous results** require an explicit return type in a strongly typed context. Declare `mixed` to permit different result types. If some paths omit a required result, add the missing returns. An unknown signature never defaults to `mixed` or `void`.
 
+When selecting a callback with `if`, a ternary or `match`, matching branches preserve the signature, including reference parameters. Conflicting known signatures are compile errors. Without an expected signature, an unknown branch leaves the result dynamic. When all assignments are closures with the same arity and reference positions, positional calls can still write back reference arguments. Use a check such as `$fn->toStdFunc<(int &): void>()` to recover a typed callback.
+
 ## Assign and pass functions
 
 ```php

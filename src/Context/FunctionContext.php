@@ -139,6 +139,10 @@ class FunctionContext
     public array $arguments = [];
     /** @var array<string, array{params: list<string>, result: string}> */
     public array $callbackSignatures = [];
+    /** Locals first declared in a sibling arm are still unbound in this arm. */
+    public array $unboundBranchLocals = [];
+    /** @var array<string, array{params: list<string>, writes: int}> Reference positions only, never a std::func type. */
+    public array $callbackReferenceLayouts = [];
     /** @var array<string, true> Bindings protected by #[Immutable]. */
     public array $immutableVars = [];
     /** @var array<string, true> Immutable bindings which may contain object identity. */
@@ -201,6 +205,8 @@ class FunctionContext
         $this->staticVars = [];
         $this->arguments = [];
         $this->callbackSignatures = [];
+        $this->unboundBranchLocals = [];
+        $this->callbackReferenceLayouts = [];
         $this->immutableVars = [];
         $this->immutableObjectVars = [];
         $this->objects = [];
@@ -585,9 +591,9 @@ class FunctionContext
     }
 
     /** Track aliases for foreach without allocating a local or duplicating the request root. */
-    public function registerStaticStdStorage(string $key, array $info, string $accessor): void
+    public function registerStdAccessor(string $key, array $info, string $accessor): void
     {
-        $info['staticAccessor'] = $accessor;
+        $info['accessor'] = $accessor;
         $this->stdStorage[$key] = $info;
     }
 

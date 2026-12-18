@@ -24,6 +24,8 @@ function read_user(std::array<ArrayAnnotationUser, 2> $users): void
     echo $users[1]->id, "\n";
 }
 
+function dynamic_input($value) { return $value; }
+
 function main(): void
 {
     $matrix = std::array<int, [2, 3]>();
@@ -40,13 +42,13 @@ function main(): void
 
     $wrongShape = std::array<int, [3, 2]>();
     try {
-        update_matrix($wrongShape);
+        update_matrix(dynamic_input($wrongShape));
     } catch (TypeError $error) {
         echo "wrong shape\n";
     }
 
     try {
-        update_matrix([[], []]);
+        update_matrix(dynamic_input([[], []]));
     } catch (TypeError $error) {
         echo "not a container\n";
     }

@@ -1143,7 +1143,7 @@ abstract class CompilerBase implements PropertyAccessContext
             $this->requireVar($expr, $varName);
             if ($this->isStdContainer($varName)) {
                 $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $varName);
-                return $varName . '_ref';
+                return $expr->getAttribute('owningStdBox') ? $varName : $varName . '_ref';
             }
             // $GLOBALS is an INDIRECT to &EG(symbol_table), whose refcount
             // MUST NOT be directly manipulated. Create a separated copy.
@@ -2892,6 +2892,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 }
             }
         }
+        if ($expr instanceof Expr\ArrayDimFetch && ($access = $this->temporaryContainerAccess($expr)) !== null) {
+            return count($access[2]) === count($access[1]['dimensions'] ?? [1]) ? ($access[1]['class'] ?? '') : '';
+        }
         if ($this->isArrayDimFetch($expr) and $this->isStdContainerExpr($expr)) {
             if ($this->isStdArrayExpr($expr)) {
                 if (!$expr->hasAttribute('stdArrayDimFetch')) {
@@ -3904,6 +3907,9 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function detectTypeOfExpr($expr): string
     {
+        if ($expr instanceof Variable && $expr->getAttribute('owningStdBox')) {
+            return Type::VAR;
+        }
         if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
             return Type::OBJECT;
         }
@@ -4122,7 +4128,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 if ($expr->isFirstClassCallable()) {
                     return Type::OBJECT;
                 }
-                if ($expr->name instanceof Expr\CallLike
+                if ($expr->name instanceof Expr && !$expr->name instanceof Expr\Variable
                     && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
                     return $signature['result'];
                 }
@@ -4301,6 +4307,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 }
                 return $this->detectStaticClassConstantStorageType($expr);
             case 'Expr_ArrayDimFetch':
+                if (($access = $this->temporaryContainerAccess($expr)) !== null) {
+                    return count($access[2]) === count($access[1]['dimensions'] ?? [1]) ? $access[1]['type'] : Type::ARRAY;
+                }
                 if (($element = $this->getLiteralArrayElement($expr)) !== null) {
                     return $element['type'];
                 }

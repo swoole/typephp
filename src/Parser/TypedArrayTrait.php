@@ -71,6 +71,17 @@ trait TypedArrayTrait
 
     protected function getTypedArrayDefinition(NodeAbstract $expr): ?array
     {
+        if ($expr instanceof Expr && ($values = $this->selectionValues($expr)) !== null) {
+            $common = null;
+            foreach ($values as $value) {
+                $def = $this->getTypedArrayDefinition($value);
+                if ($def === null || ($common !== null && $def !== $common)) {
+                    return null;
+                }
+                $common = $def;
+            }
+            return $common;
+        }
         if ($expr instanceof Expr\ErrorSuppress) {
             return $this->getTypedArrayDefinition($expr->expr);
         }
@@ -175,6 +186,9 @@ trait TypedArrayTrait
         while ($expr instanceof Expr\ArrayDimFetch) {
             $expr = $expr->var;
         }
+        if ($expr instanceof Expr && $this->boxedContract($expr) !== null) {
+            $this->fatalError($expr, 'Std containers cannot be passed by reference');
+        }
         if ($this->getTypedArrayDefinition($expr) !== null || $this->getTypedArrayPropertyDefinition($expr) !== null) {
             $this->fatalError($expr, 'Typed arrays cannot escape through std::ref(), toRef(), or element references');
         }
@@ -246,6 +260,9 @@ trait TypedArrayTrait
             // Dynamic keys need a strict check, not a coercing conversion.
             // These are internal PHPX helpers, not user keyword methods.
             return ($expected === Type::INT ? 'php::toIntExact(' : 'php::toStringExact(') . $code . ')';
+        }
+        if (!$key && $actual === Type::VAR && $expr->getAttribute('typedForeachSource')) {
+            return $this->convertTypedArrayPropertyValue($expected, $class, $code);
         }
         if (!$key && $expected === Type::VAR) {
             return $code;
@@ -436,6 +453,17 @@ trait TypedArrayTrait
             if ($target === null) {
                 continue;
             }
+            // PHP normalizes numeric string keys to integers. Recover the
+            // declared key type here, without changing PHPX or array storage.
+            $read = $iterator . '.' . $part . '()';
+            $value = $property && ($part === 'value' || $type === Type::INT)
+                ? $this->convertTypedArrayPropertyValue($type, $class, $read)
+                : $this->convertExprFromType($type, $read);
+            if ($this->isTypedForeachTarget($target)) {
+                [$slot, $write] = $this->typedForeachBinding($target, $type, $class);
+                $assignments .= $this->getIndent() . '    ' . $slot . ' = ' . $value . ';' . PHP_EOL . $write;
+                continue;
+            }
             if (!$this->isVarExpr($target)) {
                 $this->fatalError($target, 'Typed array foreach requires simple typed key/value variables');
             }
@@ -454,12 +482,6 @@ trait TypedArrayTrait
                     $this->addObject($name, $class);
                 }
             }
-            // PHP normalizes numeric string keys to integers. Recover the
-            // declared key type here, without changing PHPX or array storage.
-            $read = $iterator . '.' . $part . '()';
-            $value = $property && ($part === 'value' || $type === Type::INT)
-                ? $this->convertTypedArrayPropertyValue($type, $class, $read)
-                : $this->convertExprFromType($type, $read);
             $assignments .= $this->getIndent() . '    ' . $name . ' = ' . $value . ';' . PHP_EOL;
         }
         $scope = $this->class ? $this->getLocalClassEntryPtr($this->getFullClassName()) : 'nullptr';
@@ -514,6 +536,9 @@ trait TypedArrayTrait
             $this->assertTypedArrayReferenceForbidden($expr);
         }
         $def = $this->getTypedArrayDefinition($expr);
+        if ($parameter?->stdContainer !== null && !$this->isStdContainerType($parameter->type)) {
+            $this->selectedBoxContract($expr, $parameter->stdContainer);
+        }
         $expected = $parameter?->typedArray;
         if ($expected !== null && $def !== $expected) {
             $this->fatalError($arg, 'Typed array parameter requires an identical list/dict contract');

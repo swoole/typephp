@@ -320,13 +320,16 @@ trait FunctionCallTrait
             if (isset($this->context->callbackSignatures[$localName])) {
                 return $this->parseSignedCallbackCall($expr, $localName, $this->context->callbackSignatures[$localName]);
             }
+            if (($layout = $this->dynamicCallbackReferences($expr, $localName)) !== null) {
+                return $this->parseSignedCallbackCall($expr, $localName, $layout);
+            }
             $nativeClosureCall = $this->parseNativeLocalClosureCall($expr, $localName);
             if ($nativeClosureCall !== null) {
                 return $nativeClosureCall;
             }
         }
 
-        if ($expr->name instanceof Expr\CallLike && !$expr->isFirstClassCallable()
+        if ($expr->name instanceof Expr && !$expr->name instanceof Expr\Variable && !$expr->isFirstClassCallable()
             && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
             $target = $this->addTmpVar(Type::VAR);
             $this->addBeforeStmtLine($target . ' = ' . $this->parseExprAsValue($expr->name) . ';');

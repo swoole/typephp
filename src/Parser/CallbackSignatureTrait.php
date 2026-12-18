@@ -4,6 +4,7 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\ReturnFlow;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Syntax\GenericLowering;
@@ -28,6 +29,7 @@ trait CallbackSignatureTrait
 
     private function readCallbackSignature(Node\Attribute $attribute): array
     {
+        $this->assertGenericOrigin($attribute);
         if (!$attribute->args) {
             $this->fatalError($attribute, 'Invalid std::func signature');
         }
@@ -94,7 +96,7 @@ trait CallbackSignatureTrait
             $this->fatalError($node, 'Invalid std::func return declaration');
         }
         $function->callbackReturn = $this->readCallbackSignature($attribute);
-        if (!$function->stub && $node->getStmts() !== null && !$this->endsWithReturn($node->getStmts())) {
+        if (!$function->stub && $node->getStmts() !== null && ReturnFlow::canFallThrough($node->getStmts())) {
             $this->fatalError($node, 'All normal paths must return a matching callback');
         }
     }
@@ -143,7 +145,7 @@ trait CallbackSignatureTrait
                     $this->fatalError($closure, 'A typed closure must return a value');
                 }
             }
-            if ($result !== Type::VOID && !$this->endsWithReturn($closure->stmts)) {
+            if ($result !== Type::VOID && ReturnFlow::canFallThrough($closure->stmts)) {
                 $this->fatalError($closure, 'All normal paths must return a value from a typed closure');
             }
         }
@@ -170,8 +172,9 @@ trait CallbackSignatureTrait
             if ($closure instanceof Expr\ArrowFunction) {
                 $returns[] = $closure->expr;
             } else {
+                $this->inferStraightLineLocals($closure->stmts);
                 $this->collectCallbackReturns($closure->stmts, $returns);
-                if (!$this->endsWithReturn($closure->stmts)) {
+                if (ReturnFlow::canFallThrough($closure->stmts)) {
                     $returns[] = null;
                 }
             }
@@ -188,6 +191,26 @@ trait CallbackSignatureTrait
             }
             return $result;
         });
+    }
+
+    /** A straight-line prefix dominates the final return. Never leak facts across branches or aliases. */
+    private function inferStraightLineLocals(array $statements): void
+    {
+        $last = array_pop($statements);
+        if (!$last instanceof Node\Stmt\Return_) {
+            return;
+        }
+        foreach ($statements as $stmt) {
+            if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign
+                || !$this->isVarExpr($stmt->expr->var)) {
+                return;
+            }
+        }
+        foreach ($statements as $stmt) {
+            $assign = $stmt->expr;
+            $name = $this->parseVariable($assign->var);
+            $this->context->localVars[$name] = Type::getReferencedType($this->detectTypeOfExpr($assign->expr));
+        }
     }
 
     private function collectCallbackReturns(array $statements, array &$returns): void
@@ -218,13 +241,21 @@ trait CallbackSignatureTrait
         if ($value instanceof Expr\Variable && is_string($value->name)) {
             return $this->context->callbackSignatures[$this->parseVariable($value)] ?? null;
         }
-        if ($value instanceof Expr\Ternary) {
-            $left = $this->callbackValueSignature($value->if ?? $value->cond, $target);
-            $right = $this->callbackValueSignature($value->else, $target);
-            if ($left !== $right && $left && $right) {
-                $this->fatalError($value, 'Conditional expression requires a matching callback signature');
+        if (($values = $this->selectionValues($value)) !== null) {
+            $common = null;
+            $unknown = false;
+            foreach ($values as $branch) {
+                $signature = $this->callbackValueSignature($branch, $target);
+                if ($signature === null) {
+                    $unknown = true;
+                    continue;
+                }
+                if ($common !== null && $common !== $signature) {
+                    $this->fatalError($branch, 'Conditional expression requires a matching callback signature');
+                }
+                $common = $signature;
             }
-            return $left === $right ? $left : null;
+            return $unknown ? null : $common;
         }
         if ($value instanceof Expr\CallLike && !$value->isPartialFunctionApplication()) {
             $conversion = $value->getAttribute(GenericLowering::CLOSURE_CONVERSION);
@@ -236,16 +267,63 @@ trait CallbackSignatureTrait
         return null;
     }
 
+    /** Untyped closures can still agree on which arguments must be passed by reference. */
+    private function recordCallbackReferences(string $name, Expr $value): void
+    {
+        $prior = $this->context->callbackReferenceLayouts[$name] ?? null;
+        if (($prior === null && $this->hasVar($name)) || !$this->context->canRefineObjectBinding($name)) {
+            return;
+        }
+        $common = $prior['params'] ?? null;
+        foreach ($this->selectionValues($value) ?? [$value] as $branch) {
+            if (!$branch instanceof Expr\Closure && !$branch instanceof Expr\ArrowFunction) {
+                return;
+            }
+            $layout = [];
+            foreach ($branch->params as $param) {
+                if ($param->variadic || $param->default !== null) {
+                    return;
+                }
+                $layout[] = $param->byRef ? Type::REF : Type::VAR;
+            }
+            if (!in_array(Type::REF, $layout, true) || ($common !== null && $common !== $layout)) {
+                return;
+            }
+            $common = $layout;
+        }
+        if ($common !== null) {
+            $this->context->callbackReferenceLayouts[$name] = ['params' => $common, 'writes' => ($prior['writes'] ?? 0) + 1];
+        }
+    }
+
+    protected function dynamicCallbackReferences(Expr\FuncCall $call, string $name): ?array
+    {
+        $layout = $this->context->callbackReferenceLayouts[$name] ?? null;
+        // All writes in the function must be accounted for, including aliases and loop targets.
+        if ($layout === null || $layout['writes'] !== $this->context->getObjectBindingWriteCount($name)
+            || count($call->args) !== count($layout['params'])) {
+            return null;
+        }
+        foreach ($call->args as $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name || $arg->unpack || $this->isReferenceWrapperCall($arg->value)) {
+                return null;
+            }
+        }
+        return ['params' => $layout['params'], 'result' => Type::VAR];
+    }
+
     protected function bindCallbackAssignment(Expr $left, Expr $value): void
     {
         if (!$left instanceof Expr\Variable || !is_string($left->name)) {
             return;
         }
         $name = $this->parseVariable($left);
+        $this->recordCallbackReferences($name, $value);
         $expected = $this->context->callbackSignatures[$name] ?? null;
-        if (!$expected && $this->hasVar($name)) {
+        if (!$expected && $this->hasVar($name) && !isset($this->context->unboundBranchLocals[$name])) {
             return;
         }
+        unset($this->context->unboundBranchLocals[$name]);
         $signature = $this->callbackValueSignature($value, $expected);
         if ($expected && $signature !== $expected) {
             $this->fatalError($value, 'Assignment requires a matching callback signature');
@@ -356,17 +434,12 @@ trait CallbackSignatureTrait
         $this->assertReadonlyPropertyReferenceForbidden($value, $arg, false);
         $this->assertTypedArrayArgument($arg, null, true, false);
         $this->assertNativeObjectReferenceForbidden($value, $arg);
-        if ($value instanceof Expr\Variable && is_string($value->name)) {
-            $name = $this->parseVariable($value);
-            if ($this->isStdContainer($name)) {
-                $this->fatalError($arg, 'Std containers cannot be passed by reference');
-            }
-        } elseif ($value instanceof Expr\ArrayDimFetch && $value->dim !== null && $value->var instanceof Expr\Variable) {
+        if ($value instanceof Expr\ArrayDimFetch && $value->dim !== null && $value->var instanceof Expr\Variable) {
             $base = Type::getReferencedType($this->detectTypeOfExpr($value->var));
             if ($this->isStdContainerExpr($value) || !in_array($base, [Type::ARRAY, Type::VAR, Type::REF], true)) {
                 $this->fatalError($arg, 'std::func element references require a PHP array');
             }
-        } elseif (!$value instanceof Expr\PropertyFetch) {
+        } elseif (!$value instanceof Expr\PropertyFetch && !($value instanceof Expr\Variable && is_string($value->name))) {
             $this->fatalError($arg, 'std::func reference arguments must be writable variables, array elements or properties');
         }
         if ($type !== Type::VAR && $type !== Type::REF && Type::getReferenceType($type) === null) {

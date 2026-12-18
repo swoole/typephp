@@ -1141,6 +1141,9 @@ trait PropertyAccessTrait
                 && isset($this->context->callbackSignatures[$this->parseVariable($var)])) {
                 $this->fatalError($var, 'Cannot unset a std::func variable');
             }
+            if ($this->isFixedContainerBinding($var)) {
+                $this->fatalError($var, 'Std container bindings cannot be unset; use clear() instead');
+            }
             $this->assertImmutableMutationTarget($var);
             $this->assertNotNullsafeWriteContext($var);
             $this->assertNativePropertyHookDirectWriteTarget($var);
@@ -1216,9 +1219,6 @@ trait PropertyAccessTrait
                 $this->fatalError($var, 'Attempt to unset static property ' . $this->parseIdentifier($var->class) . '::$' . $this->parseIdentifier($var->name));
             } elseif ($this->isVarExpr($var)) {
                 $name = $this->parseIdentifier($var);
-                if ($this->isStdContainerParameter($name)) {
-                    $this->fatalError($var, 'Std container parameter bindings cannot be unset');
-                }
                 $this->assertStdContainerDoesNotEscapeNativeObjects($var, $name);
                 if (!$this->hasVar($name)) {
                     $this->errorUndefinedVariable($var);

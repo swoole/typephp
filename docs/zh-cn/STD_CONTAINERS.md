@@ -101,6 +101,23 @@ Swoole AOT 提供 `std` 容器，用来表达“这个容器的结构和元素�
 
 它们的目标不是完全替代 PHP Array，而是用于性能敏感、结构稳定、类型明确的代码路径。
 
+### 如何清空容器
+
+```php
+$scores = std::vector<int>([80, 95]);
+$scores->clear();
+$scores[] = 100;
+echo $scores[0];  // 100
+```
+
+Vector、Map 和 OrderedMap 清空后长度为 0。共享容器的其他变量也会看到这个变化。定长 Array 保留各维长度，元素重置为初始值。遍历可变长容器时不能清空它。
+
+编译器禁止 `unset($scores)` 和用动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。
+
+### 可以直接读取函数返回的容器吗？
+
+如果 `items()` 返回 `std::vector<int>`，可以直接写 `items()[0]`、`count(items())` 或 `foreach (items() as $item)`。每处调用只执行一次。需要多次读写同一份数据时，先写 `$items = items();`。
+
 ## std::array
 
 `std::array` 是固定长度数组，长度和元素类型在编译期确定。
@@ -343,6 +360,8 @@ $a = $b; // 编译失败
 
 使用完整的泛型类型声明参数和返回值。普通 Std 容器**按值传递 Box，共享底层 C++ 容器**。函数修改元素时，调用者可以看到修改。函数返回传入的容器时，原变量和接收返回值的变量仍共享内容，详见[双向修改示例](TYPE_ANNOTATIONS.md#传参和返回)。
 
+继承的可读写属性必须保留完整泛型类型。例如，父类的 `std::list<int>` 属性不能在子类中改成 `std::list<string>`。TypePHP 还禁止子类声明与父类私有属性同名的属性。
+
 下面的 `values()` 创建一个新容器。调用方持有返回的 Box，随后调用 `update()` 修改同一个容器。
 
 ```php
@@ -364,7 +383,7 @@ function main(): void
 }
 ```
 
-从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector<int>();`。容器的种类和类型必须匹配，否则抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
+从已有 Box 恢复变量时可写 `$vector = $boxes['items']->toStdVector<int>();`。已知的容器类型不匹配会在编译期报错。动态 Box 的实际类型不匹配时抛出 `TypeError`。保存 Native Object 的容器通过 C++ 引用传递，不能通过 Box 恢复或按值返回。详见[存储与传递规则](TYPE_ANNOTATIONS.md)。
 
 从 PHP 数组或已有 Box 创建独立容器时使用泛型构造表达式。`std::vector<int>($data)` 要求 PHP 数组满足 `array_is_list()`。`std::vector<int>($box)` 校验类型后复制向量。四种容器的规则见[运行时初始化](STD_CONTAINER_INITIALIZATION.md)。
 

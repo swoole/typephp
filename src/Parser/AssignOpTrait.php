@@ -488,6 +488,9 @@ trait AssignOpTrait
             }
         }
         $this->recordImmutableAlias($left, $right);
+        if ($left instanceof Expr\PropertyFetch || $left instanceof Expr\StaticPropertyFetch) {
+            $this->checkGenericPropertyAssignment($left, $right);
+        }
         $typedArrayAssignment = $this->parseTypedArrayAssignment($left, $right);
         if ($typedArrayAssignment !== null) {
             return $typedArrayAssignment;
@@ -678,8 +681,9 @@ trait AssignOpTrait
             if ($var === 'this_') {
                 $this->fatalError($left, 'Cannot re-assign $this');
             }
-            if ($right instanceof Expr\CallLike && ($return = $this->calledContainerReturn($right)) !== null
-                && isset($return['decl'])) {
+            $return = $right instanceof Expr\CallLike ? $this->calledContainerReturn($right)
+                : ($this->selectionValues($right) !== null ? $this->selectedBoxContract($right) : null);
+            if (isset($return['decl'])) {
                 return $this->bindReturnedContainer($var, $right, $return, $resultUnused);
             }
             $assigningNullToTypedObject = $this->hasVar($var)
@@ -690,9 +694,7 @@ trait AssignOpTrait
                 if ($copyAssign !== null) {
                     return $copyAssign;
                 }
-                if ($this->isStdContainerParameter($var)) {
-                    $this->fatalError($left, 'Std container parameter bindings cannot be replaced; modify the container contents instead');
-                }
+                $this->fatalError($left, 'Std container bindings cannot be replaced; modify the container contents instead');
             }
             // Infer the type and obtain the object's class name; return an empty string for non-objects
             $rightClass = $this->detectClassOfExpr($right);

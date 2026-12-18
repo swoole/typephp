@@ -4,7 +4,7 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
-use PhpParser\NodeFinder;
+use TypePhp\Analysis\ReturnFlow;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Syntax\GenericLowering;
 use TypePhp\Transform\CompileTimeAttribute;
@@ -12,6 +12,13 @@ use TypePhp\Type;
 
 trait GenericTrait
 {
+    private function assertGenericOrigin(Node\Attribute $attribute): void
+    {
+        if (!$this->stubFile && !$attribute->getAttribute(GenericLowering::GENERATED)) {
+            $this->fatalError($attribute, 'Use generic syntax instead of an internal TypePHP attribute');
+        }
+    }
+
     protected function genStdBoxLocal(string $var, array $info): string
     {
         $box = 'php::StdContainerBox<' . $info['decl'] . '>';
@@ -90,6 +97,118 @@ trait GenericTrait
         return $contract !== null ? $this->parseStdContract($contract) : $this->calledContainerReturn($call);
     }
 
+    /** Value-producing alternatives only. A throwing arm never supplies a value. */
+    private function selectionValues(Expr $expr): ?array
+    {
+        $branches = match (true) {
+            $expr instanceof Expr\Ternary => [$expr->if ?? $expr->cond, $expr->else],
+            $expr instanceof Expr\Match_ => array_column($expr->arms, 'body'),
+            $expr instanceof Expr\BinaryOp\Coalesce => $this->isNull($expr->left)
+                ? [$expr->right] : [$expr->left, $expr->right],
+            default => null,
+        };
+        if ($branches === null) {
+            return null;
+        }
+        $values = [];
+        foreach ($branches as $branch) {
+            if (!$branch instanceof Expr\Throw_ && !$branch instanceof Expr\Exit_) {
+                array_push($values, ...($this->selectionValues($branch) ?? [$branch]));
+            }
+        }
+        return $values;
+    }
+
+    /** Only whole, owning containers can cross the boxed ABI. */
+    private function boxedContract(Expr $expr): ?array
+    {
+        if ($expr instanceof Expr\CallLike) {
+            $info = $this->containerCallContract($expr);
+            return isset($info['decl']) ? $info : null;
+        }
+        if ($this->isVarExpr($expr)) {
+            return $this->getStdContainerExprInfo($expr);
+        }
+        if ($expr instanceof Expr\PropertyFetch || $expr instanceof Expr\StaticPropertyFetch) {
+            return $this->findReadablePropertyDefinition($expr, true)?->stdContainer;
+        }
+        return null;
+    }
+
+    private function containerTypeName(array $info): string
+    {
+        $element = $info['class'] ?? match ($info['type']) {
+            Type::STR => 'string',
+            Type::VAR => 'any',
+            default => strtolower(substr($info['type'], strlen('php::'))),
+        };
+        $kind = $info['kind'] === 'ordered_map' ? 'orderedMap' : $info['kind'];
+        $args = isset($info['keyType']) ? $this->strictScalarTypeName($info['keyType']) . ', ' . $element : $element;
+        if (isset($info['dimensions'])) {
+            $sizes = implode(', ', $info['dimensions']);
+            $args .= count($info['dimensions']) === 1 ? ", $sizes" : ", [$sizes]";
+        }
+        return "std::$kind<$args>";
+    }
+
+    private function selectedBoxContract(Expr $expr, ?array $expected = null): ?array
+    {
+        $values = $this->selectionValues($expr) ?? [$expr];
+        $common = null;
+        $unknown = false;
+        foreach ($values as $value) {
+            $info = $this->boxedContract($value);
+            if ($info === null) {
+                $unknown = true;
+                if ($expected !== null && ($this->isNull($value)
+                    || !in_array(Type::getReferencedType($this->detectTypeOfExpr($value)), [Type::VAR, Type::BOX, Type::REF], true))) {
+                    $this->fatalError($value, 'Expected a matching std container of type ' . $this->containerTypeName($expected));
+                }
+                continue;
+            }
+            if ($expected !== null && !$this->isSameStdContainerInfo($expected, $info)) {
+                $this->fatalError($value, 'Expected a matching std container of type ' . $this->containerTypeName($expected)
+                    . ', got ' . $this->containerTypeName($info));
+            }
+            if ($common !== null && !$this->isSameStdContainerInfo($common, $info)) {
+                $this->fatalError($value, 'Conditional expression requires matching std container types');
+            }
+            $common = $info;
+        }
+        if ((!$unknown || $expected !== null) && $common !== null && $values !== [$expr]) {
+            // Selection must retain the owning Box, never a C++ reference or an array conversion.
+            foreach ($values as $value) {
+                if ($this->isVarExpr($value) && $this->isStdContainer($this->parseVariable($value))) {
+                    $value->setAttribute('owningStdBox', true);
+                }
+            }
+        }
+        return $unknown ? null : $common;
+    }
+
+    private function checkGenericPropertyAssignment(Expr $left, Expr $right): void
+    {
+        $property = $this->findReadablePropertyDefinition($left, true);
+        if ($property?->stdContainer !== null && !$this->isStdContainerType($property->type)) {
+            $this->selectedBoxContract($right, $property->stdContainer);
+        }
+        if ($property?->typedArray === null) {
+            return;
+        }
+        $expected = $property->typedArray;
+        foreach ($this->selectionValues($right) ?? [$right] as $value) {
+            if ($value instanceof Expr\Array_) {
+                $this->checkStdFlatInitializer($value, 'std::' . $expected['kind'],
+                    $expected['kind'] === 'list' ? 'integer' : 'map', $expected);
+                continue;
+            }
+            $actual = $this->getTypedArrayDefinition($value) ?? $this->getTypedArrayPropertyDefinition($value);
+            if ($actual !== null && $actual !== $expected) {
+                $this->fatalError($value, 'Typed array property requires an identical list/dict contract');
+            }
+        }
+    }
+
     private function stdContainerConstructionExpr(array $info, Expr $source): string
     {
         $decl = $info['decl'];
@@ -97,8 +216,8 @@ trait GenericTrait
         $operand = $this->stdContainerOperand($source);
         $known = match (true) {
             $operand !== null => $this->getStdContainerVarInfo($operand),
-            $source instanceof Expr\CallLike => $this->containerCallContract($source),
-            default => $this->getStdContainerExprInfo($source),
+            $source instanceof Expr\ArrayDimFetch => $this->getStdContainerExprInfo($source),
+            default => $this->selectedBoxContract($source),
         };
         if (isset($known['decl'])) {
             if (!$this->isSameStdContainerInfo($info, $known)) {
@@ -106,7 +225,7 @@ trait GenericTrait
             }
             // A call returns an owning Box. Locals and fixed array rows already
             // have a C++ reference and can use the copy constructor directly.
-            if ($source instanceof Expr\CallLike) {
+            if ($operand === null && !$source instanceof Expr\ArrayDimFetch) {
                 return "php::copyStdBox<{$decl}>({$id}, " . $this->parseExprAsValue($source) . ')';
             }
             $ref = $operand !== null ? $this->stdContainerRef($operand) : $this->parseStdContainerCopyExpr($source);
@@ -187,59 +306,9 @@ trait GenericTrait
             $this->fatalError($node, 'Incompatible storage for a container return');
         }
         $function->containerReturn = $info;
-        if (!$function->stub && $node->getStmts() !== null && !$this->endsWithReturn($node->getStmts())) {
+        if (!$function->stub && $node->getStmts() !== null && ReturnFlow::canFallThrough($node->getStmts())) {
             $this->fatalError($node, 'All normal paths must return a matching container');
         }
-    }
-
-    /** Prove that control cannot reach the end of the statement list. */
-    private function endsWithReturn(array $statements): bool
-    {
-        do {
-            $last = array_pop($statements);
-        } while ($last instanceof Node\Stmt\Nop);
-        if ($last === null) {
-            return false;
-        }
-        if ($last instanceof Node\Stmt\While_ || $last instanceof Node\Stmt\Do_ || $last instanceof Node\Stmt\For_) {
-            $condition = $last instanceof Node\Stmt\For_ ? ($last->cond[array_key_last($last->cond)] ?? null) : $last->cond;
-            $unconditional = $condition === null
-                || ($condition instanceof Expr\ConstFetch && strtolower($condition->name->toString()) === 'true')
-                || ($condition instanceof Node\Scalar\Int_ && $condition->value !== 0);
-            return $unconditional && !(new NodeFinder())->findFirstInstanceOf($last->stmts, Node\Stmt\Break_::class);
-        }
-        if ($last instanceof Node\Stmt\Switch_) {
-            // Cases can fall through to the final arm. A break or continue
-            // could bypass it, even if the case itself ends in a return.
-            $default = false;
-            foreach ($last->cases as $case) {
-                $default = $default || $case->cond === null;
-            }
-            return $default && $this->endsWithReturn($last->cases[array_key_last($last->cases)]->stmts)
-                && !(new NodeFinder())->findFirst($last->cases, static fn(Node $node): bool =>
-                    $node instanceof Node\Stmt\Break_ || $node instanceof Node\Stmt\Continue_);
-        }
-        if ($last instanceof Node\Stmt\If_ && $last->else !== null) {
-            foreach ([$last, ...$last->elseifs, $last->else] as $branch) {
-                if (!$this->endsWithReturn($branch->stmts)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        if ($last instanceof Node\Stmt\TryCatch) {
-            if ($last->finally && $this->endsWithReturn($last->finally->stmts)) {
-                return true;
-            }
-            foreach ([$last, ...$last->catches] as $branch) {
-                if (!$this->endsWithReturn($branch->stmts)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-        return $last instanceof Node\Stmt\Return_ || ($last instanceof Node\Stmt\Expression
-            && ($last->expr instanceof Expr\Throw_ || $last->expr instanceof Expr\Exit_));
     }
 
     protected function calledContainerReturn(Expr\CallLike $expr): ?array
@@ -261,14 +330,9 @@ trait GenericTrait
                 $this->fatalError($value, 'Return requires an identical list/dict contract');
             }
         } else {
-            $actual = null;
-            if ($value instanceof Expr\Variable) {
-                $actual = $this->getStdContainerExprInfo($value);
-            } elseif ($value instanceof Expr\CallLike) {
-                $actual = $this->containerCallContract($value);
-            }
+            $actual = $this->selectedBoxContract($value);
             if (!isset($actual['decl']) || !$this->isSameStdContainerInfo($expected, $actual)) {
-                $this->fatalError($value, 'Return requires a matching ' . $expected['decl']);
+                $this->fatalError($value, 'Return requires a matching ' . $this->containerTypeName($expected));
             }
             if ($value instanceof Expr\Variable) {
                 // Return the owning Var, never its borrowed C++ container reference.
@@ -278,7 +342,7 @@ trait GenericTrait
         return 'return ' . $this->parseExprAsValue($value) . ';';
     }
 
-    protected function bindReturnedContainer(string $var, Expr\CallLike $call, array $info, bool $statement): string
+    protected function bindReturnedContainer(string $var, Expr $call, array $info, bool $statement): string
     {
         if (!$statement || $this->hasVar($var) || $this->context->scopeLevel > 1
             || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)

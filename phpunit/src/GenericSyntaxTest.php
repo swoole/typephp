@@ -278,6 +278,44 @@ PHP, function (CompilerTest $compiler, string $file): void {
 
     public static function invalidPrograms(): iterable
     {
+        foreach (['vector<int>', 'map<int,int>', 'orderedMap<int,int>', 'array<int,2>', 'list<int>', 'dict<int,int>'] as $kind) {
+            yield "unset $kind" => ['function f() { $v = std::' . $kind . '(); unset($v); }', 'bindings cannot be unset'];
+        }
+        $local = 'function f($raw) { $v = std::vector<int>(); ';
+        foreach (['$v = $raw;', '[$v] = $raw;', 'foreach ($raw as $v) {}', 'foreach ($raw as $v => $x) {}'] as $write) {
+            yield "replace $write" => [$local . $write . ' }', 'binding'];
+        }
+        yield 'recovered binding' => ['function f($x) { $v = $x->toStdVector<int>(); $v = 1; }', 'bindings cannot be replaced'];
+        yield 'clear argument' => [$local . '$v->clear(1); }', 'takes no arguments'];
+        yield 'clear during iteration' => [$local . 'foreach ($v as $x) { $v->clear(); } }', 'structurally modify'];
+        yield 'foreach dict index' => ['function f(array $raw) { $d = std::dict<string,int>(); foreach ($raw as $d[0]) {} }', 'key must have type'];
+        yield 'foreach dict key target' => ['function f(array $raw) { $d = std::dict<int,int>(); foreach ($raw as $d["x"] => $v) {} }', 'key must have type'];
+        yield 'foreach typed source' => ['function f(std::list<int> $src) { $d = std::list<string>(); foreach ($src as $d[]) {} }', 'value must have type'];
+        yield 'property literal' => ['class A { public std::list<int> $v = []; } function f(A $a) { $a->v = ["a"]; }', 'declared element type'];
+        yield 'property unset' => ['class A { public std::list<int> $v = []; } function f(A $a) { unset($a->v); }', 'bindings cannot be unset'];
+        foreach (['list<int>' => 'list<string>', 'dict<string,int>' => 'dict<int,int>',
+            'vector<int>' => 'vector<float>', 'array<int,2>' => 'array<int,3>'] as $parent => $child) {
+            yield "property $parent" => ['class A { public std::' . $parent . ' $v; } class B extends A { public std::' . $child . ' $v; }', 'must be compatible'];
+        }
+        $takes = 'function take(std::vector<int> $v) {} ';
+        foreach (['std::vector<string>()', 'std::array<int,2>()', 'v: std::vector<float>()', '123', 'null', '[]',
+            '$s', '$ok ? $s : $raw', 'match ($ok) { true => $raw, false => $s }'] as $expr) {
+            yield "argument $expr" => [$takes . 'function f(bool $ok, $raw) { $s = std::vector<string>(); take(' . $expr . '); }', 'matching std container'];
+        }
+        yield 'wrong return as argument' => [$takes . 'function g(): std::vector<float> { return std::vector<float>(); } function f() { take(g()); }', 'matching std container'];
+        yield 'wrong method argument' => ['final class C { public function run(std::vector<int> $v) {} } function f(C $c) { $c->run(std::vector<string>()); }', 'matching std container'];
+        yield 'wrong constructor argument' => ['class C { public function __construct(std::vector<int> $v) {} } function f() { new C(std::vector<string>()); }', 'matching std container'];
+        yield 'wrong shape' => ['function take(std::array<int,[2,3]> $m) {} function f() { take(std::array<int,[3,2]>()); }', 'matching std container'];
+        yield 'wrong class' => ['class A {} class B extends A {} function take(std::map<int,A> $m) {} function f() { take(std::map<int,B>()); }', 'matching std container'];
+        yield 'wrong recovery' => [$local . '$r = $v->toStdVector<string>(); }', 'matching std container'];
+        yield 'wrong local result' => ['function f() { $fn = function(int $x) { $n = 1; return $n; }; $fn = fn(string $s) => $s; }', 'matching callback'];
+        yield 'match type' => ['function f(int $n) { $cb = match ($n) { 0 => fn(int $i) => $i, default => fn(int $j) => $j }; $cb("s"); }', 'argument type'];
+        yield 'if type' => ['function f(bool $ok) { if ($ok) $cb = fn(int $i) => $i; else $cb = fn(string $s) => $s; }', 'matching callback'];
+        yield 'immediate call' => ['function f() { (fn(int $x) => $x)("str"); }', 'argument type'];
+        yield 'manual signature' => ['function f(#[\TypePhp\Internal\StdSignature("int","int")] callable $cb) {}', 'generic syntax'];
+        yield 'manual container' => ['function f(#[\TypePhp\Internal\StdContainer("vector", Type::Int)] $v) {}', 'generic syntax'];
+        yield 'nested exit' => ['function f(int $v): std::list<int> { switch ($v) { default: while (true) { break 2; } return std::list<int>(); } }', 'All normal paths'];
+        yield 'do break' => ['function f(bool $ok): std::list<int> { do { if ($ok) break; return std::list<int>(); } while ($ok); }', 'All normal paths'];
         yield 'shape' => ['function f() { $a = std::array<int,[2,3]>([[1,2],[3,4]]); }', 'declared dimensions'];
         yield 'overflow' => ['function f() { $a = std::array<int,[9223372036854775807,2]>(); }', 'too large'];
         yield 'key type' => ['function f() { $a = std::map<string,int>([3 => 4]); }', 'initializer keys'];
@@ -316,7 +354,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'object to mixed reference' => ['function f(std::func<(mixed &): void> $cb, object $v) { $cb($v); }', 'cannot take a reference'];
         yield 'stream to mixed reference' => ['function f(std::func<(mixed &): void> $cb) { $v = fopen(__FILE__, "r"); $cb($v); }', 'cannot take a reference'];
         yield 'object property to mixed reference' => ['class C { public object $item; } function f(std::func<(mixed &): void> $cb, C $v) { $cb($v->item); }', 'cannot take a reference'];
-        yield 'box property to mixed reference' => ['class C { public std::vector<int> $items; } function f(std::func<(mixed &): void> $cb, C $v) { $cb($v->items); }', 'cannot take a reference'];
+        yield 'box property to mixed reference' => ['class C { public std::vector<int> $items; } function f(std::func<(mixed &): void> $cb, C $v) { $cb($v->items); }', 'Std containers cannot be passed by reference'];
         yield 'async reference callback' => ['function f(std::func<(int &): void> $cb, int $v) { async $cb($v); }', 'async does not support reference arguments'];
         yield 'container to mixed reference' => ['function f(std::func<(mixed &): void> $cb) { $v = std::vector<int>(); $cb($v); }', 'cannot be passed by reference'];
         yield 'typed array reference' => ['function f(std::func<(array &): void> $cb) { $v = std::list<int>(); $cb($v); }', 'Typed arrays'];

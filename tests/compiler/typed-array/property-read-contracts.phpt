@@ -108,6 +108,9 @@ function typedArrayPropertyDynamicKey(TypedArrayReadBox $box, any $key): int
     return $box->numbers[$key];
 }
 
+// Simulate unchecked values arriving from Zend rather than a statically invalid literal.
+function untypedValues(array $values): array { return $values; }
+
 function main(): void
 {
     $box = new TypedArrayReadBox();
@@ -133,19 +136,19 @@ function main(): void
     } catch (TypeError $error) {
         echo "key type checked\n";
     }
-    $box->numbers = ['invalid'];
+    $box->numbers = untypedValues(['invalid']);
     try {
         typedArrayPropertyFallback($box, 0);
     } catch (TypeError $error) {
         echo "selected value checked\n";
     }
-    $box->numbers = [0 => 1, 1 => 'invalid'];
+    $box->numbers = untypedValues([0 => 1, 1 => 'invalid']);
     try {
         typedArrayPropertySum($box);
     } catch (TypeError $error) {
         echo "foreach value checked\n";
     }
-    $box->items = [new stdClass()];
+    $box->items = untypedValues([new stdClass()]);
     try {
         typedArrayPropertyObjects($box);
     } catch (TypeError $error) {

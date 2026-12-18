@@ -101,6 +101,23 @@ Currently supported:
 
 Their goal is not to fully replace PHP Array, but to be used in performance-sensitive, structurally stable, and clearly-typed code paths.
 
+### How do I clear a container?
+
+```php
+$scores = std::vector<int>([80, 95]);
+$scores->clear();
+$scores[] = 100;
+echo $scores[0];  // 100
+```
+
+Clearing a Vector, Map or OrderedMap removes every entry. Other variables sharing the container see the change. A fixed Array keeps its dimensions and resets its elements to their initial values. Finish iterating a resizable container before clearing it.
+
+The compiler rejects `unset($scores)` and replacing a container binding with a dynamic value. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged.
+
+### Can I read a container directly from a function call?
+
+If `items()` returns a `std::vector<int>`, you can use `items()[0]`, `count(items())` or `foreach (items() as $item)`. Each expression calls the function once. Use `$items = items();` to reuse the result.
+
 ## std::array
 
 `std::array` is a fixed-length array whose length and element type are determined at compile time.
@@ -343,6 +360,8 @@ $a = $b; // compile failure
 
 Use the full generic type for parameters and returns. Ordinary Std Containers **pass and return the Box by value and share the underlying C++ container**. The caller sees changes made by the callee. When a function returns its parameter, the original variable and the result still share the contents. See [how updates work in both directions](TYPE_ANNOTATIONS.md#parameters-and-returns).
 
+Inherited read-write properties must keep their full generic type. A child cannot change a parent’s `std::list<int>` property to `std::list<string>`. TypePHP also rejects a child property with the same name as a private property in the parent.
+
 Here, `values()` creates a new container. The caller retains the returned Box and calls `update()` to modify that same container.
 
 ```php
@@ -364,7 +383,7 @@ function main(): void
 }
 ```
 
-For an existing Box use `$vector = $boxes['items']->toStdVector<int>();`. Mismatched container kinds or types throw `TypeError`. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
+For an existing Box use `$vector = $boxes['items']->toStdVector<int>();`. The compiler rejects known type mismatches. A mismatch in a dynamic Box throws `TypeError` at runtime. Containers holding Native Objects pass by C++ reference and cannot be recovered from a Box or returned by value. See [storage and passing rules](TYPE_ANNOTATIONS.md).
 
 Use a generic constructor to create an independent container from a PHP array or Box. `std::vector<int>($data)` requires a PHP array satisfying `array_is_list()`. `std::vector<int>($box)` checks and copies a vector. See [runtime initialization](STD_CONTAINER_INITIALIZATION.md) for all four container kinds.
 

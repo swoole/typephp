@@ -50,9 +50,9 @@ function main(): void
     $receiver->accept($users);
 
     $wrong = std::vector<float>();
-    try { append_values($wrong); } catch (TypeError $e) { echo "wrong value type\n"; }
-    try { append_values($map); } catch (TypeError $e) { echo "wrong container kind\n"; }
-    try { append_values([1, 2]); } catch (TypeError $e) { echo "not a container\n"; }
+    try { append_values(box_value($wrong)); } catch (TypeError $e) { echo "wrong value type\n"; }
+    try { append_values(box_value($map)); } catch (TypeError $e) { echo "wrong container kind\n"; }
+    try { append_values(box_value([1, 2])); } catch (TypeError $e) { echo "not a container\n"; }
 }
 ?>
 --EXPECT--

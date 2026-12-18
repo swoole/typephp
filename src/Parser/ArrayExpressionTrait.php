@@ -768,6 +768,12 @@ trait ArrayExpressionTrait
 
     private function parseArrayDimFetchValue(Expr\ArrayDimFetch $node): string
     {
+        if (($access = $this->temporaryContainerAccess($node)) !== null) {
+            if ($this->isArrayDimFetchUpdate($node) || count($access[2]) !== count($access[1]['dimensions'] ?? [1])) {
+                $this->fatalError($node, 'Bind the returned container to a local before modifying it or taking a row');
+            }
+            return $this->withTemporaryContainer($access, $this->temporaryElement(...));
+        }
         if ($this->getTypedArrayAccessDefinition($node) !== null) {
             if ($this->isArrayDimFetchUpdate($node)) {
                 $this->fatalError($node, 'Typed array writes must use checked element assignment');

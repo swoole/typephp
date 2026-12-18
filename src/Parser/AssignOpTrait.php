@@ -255,6 +255,10 @@ trait AssignOpTrait
         }
         $list[] = $tmpVar . ' = ' . $this->parseExpr($next);
         $rightVar  = new Variable($tmpVar);
+        // Every destination must accept the Promise, even after flattening.
+        if ($next->getAttribute('typephpAsync') === 'async') {
+            $rightVar->setAttribute('typephpAsync', 'async');
+        }
         foreach ($chain as $var) {
             $list[] = $this->parseAssignFinally($var, $rightVar);
             // The synthetic temporary has no PHP-level binding metadata. Use
@@ -474,13 +478,20 @@ trait AssignOpTrait
     ): string {
         $this->assertImmutableMutationTarget($left, true);
         $this->bindCallbackAssignment($left, $right);
-        $async = $right->getAttribute('typephpAsync');
+        // Dimension writes keep the nested assignments to preserve evaluation order.
+        $source = $right;
+        while ($source instanceof Expr\Assign) {
+            $source = $source->expr;
+        }
+        $async = $source->getAttribute('typephpAsync');
         if ($async !== null) {
             if (!$left instanceof Variable || !is_string($left->name)) {
                 $this->fatalError($left, 'async results require a simple var variable');
             }
             $destination = $this->parseWritableIdentifier($left);
             if ($async === 'await') {
+                // A mixed value can carry a Promise across calls. Only the
+                // runtime can check the current value before replacing it.
                 $this->requireVar($left, $destination);
             }
             if ($this->hasVar($destination) && $this->getRawVarType($destination) !== Type::VAR) {

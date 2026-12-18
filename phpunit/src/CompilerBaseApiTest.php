@@ -769,6 +769,10 @@ YAML);
             'latch only' => ['std::latch(0);', '', ['swoole']],
             'socket only' => ['std::socket(AF_INET, SOCK_STREAM);', '', ['swoole']],
             'router only' => ['std::router(":9501");', '', ['swoole']],
+            'exclusive waits' => ['if (is_object($value)) { await $value; } else { await $value; }', '', ['swoole']],
+            'replacement' => ['await $value; $value = async strlen("a"); await $value;', '', ['swoole']],
+            'runtime value check' => ['$value = 0; await $value;', '', ['swoole']],
+            'runtime second wait' => ['await $value; await $value;', '', ['swoole']],
             'await only' => ['await $value;', 'ext-deps: [curl]', ['curl', 'swoole']],
             'already declared' => ['async strlen("abc");', 'ext-deps: [SWOOLE, curl]', ['SWOOLE', 'curl']],
         ];
@@ -796,6 +800,40 @@ YAML);
         self::assertSame($expected, $matches[1]);
         $extensions = array_map('strtolower', $this->invokeMethod('resolvePhpBuilderExtensions'));
         self::assertSame(1, array_count_values($extensions)['swoole'] ?? 0);
+    }
+
+    public static function invalidAsyncBindings(): iterable
+    {
+        $fixed = 'await requires var storage for $n';
+        $simple = 'async results require a simple var variable';
+        $storage = 'async requires var storage for $n';
+        yield 'int' => ['$n = 1; await $n;', $fixed];
+        yield 'float' => ['$n = 1.5; await $n;', $fixed];
+        yield 'stream' => ['$n = fopen("php://memory", "r"); await $n;', $fixed];
+        yield 'property' => ['$p->result = async strlen("a");', $simple];
+        yield 'index' => ['$data = []; $data[0] = async strlen("a");', $simple];
+        yield 'inner property' => ['$q = $p->result = async strlen("a");', $simple];
+        yield 'outer index' => ['$data = []; $data[0] = $p = async strlen("a");', $simple];
+        yield 'inner typed' => ['$n = 1; $p = $n = async strlen("a");', $storage];
+        yield 'outer typed' => ['$n = 1; $n = $p = async strlen("a");', $storage];
+    }
+
+    #[DataProvider('invalidAsyncBindings')]
+    public function testInvalidAsyncBindings(string $body, string $diagnostic): void
+    {
+        global $translator;
+        $translator = $this->compiler;
+        $this->compiler->setBuildMode(CompilerBase::BUILD_MODE_BIN);
+        $project = $this->createProjectFile("sources:\n  - main.php\n");
+        file_put_contents(dirname($project) . '/main.php',
+            '<?php function worker(mixed $p): void { ' . $body . ' } function main(): void {}');
+        $files = $this->invokeMethod('parseProjectYaml', $project);
+        $this->compiler->addFiles($files);
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage($diagnostic);
+        foreach ($this->invokeMethod('preprocessProjectFiles', $files, 'async-bindings') as $file) {
+            $this->compiler->convertFile($file);
+        }
     }
 
     public static function nonExecutableAsyncTargets(): array

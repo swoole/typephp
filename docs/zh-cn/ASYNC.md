@@ -21,6 +21,19 @@ function main(): void
 
 接收者、动态方法名和参数在启动任务前依次求值一次。不要依赖引用参数写回。接收变量使用 `var` 存储，即使任务立即完成，变量仍持有 Promise。执行 `await` 时才用结果替换指定变量。普通赋值共享 Promise，每个副本可独立取得结果。
 
+可以复用变量名。给变量赋一个新的 Promise 后，就能再次等待。提前覆盖变量不会取消原来的任务。要保留原任务的结果，请在覆盖前把 Promise 复制给另一个变量。
+
+```php
+$p = async strlen('hello');
+$data['task'] = $p;
+$p = async strlen('typephp');
+await $p;                 // 7
+$first = $data['task'];
+await $first;             // 5，数组中仍是 Promise
+```
+
+`async` 的赋值目标和 `await` 的操作数都必须是简单变量。要把结果存入对象属性或数组元素，先用变量等待，再把结果写回。编译器检查变量的静态类型。固定为 `int`、`float`、`stream` 等类型的变量不能用于 `await`。普通函数返回的 `mixed` 值也可以持有 Promise。运行时会在每次等待前检查当前的值，如果它不是 Promise，就抛出 `TypeError`。按值把 Promise 传给其他函数后，函数内的 `await` 不会改变调用方的变量。
+
 不需要返回值时可直接写 `async process($data);`。**任务必须自行捕获可以恢复的异常。** 未捕获的任务异常会终止整个进程，外层的 `try/catch` 和 `await` 无法接管该异常。
 
 ## 通道

@@ -114,6 +114,8 @@ PHP);
         yield ['async $x = f();'];
         yield ['$x = await $p;'];
         yield ['await $p->value;'];
+        yield ['await $data[0];'];
+        yield ['await $$name;'];
         yield ['async $notACall;'];
         yield ['async f(...);'];
         yield ['async f(&$x);'];

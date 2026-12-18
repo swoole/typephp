@@ -13,9 +13,10 @@ function main(): void
     $mixed = \STD::AnY($native);
     var_dump($mixed / 4);
 
-    $replace = static function (mixed &$value): void {
+    // Explicit std::ref() is for dynamic calls. A typed closure infers references.
+    $replace = std::any(static function (mixed &$value): void {
         $value = 'changed';
-    };
+    });
 
     $value = std::any('variable');
     $replace(StD::ReF($value));

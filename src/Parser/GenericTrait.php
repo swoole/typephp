@@ -178,12 +178,17 @@ trait GenericTrait
         if ((!$unknown || $expected !== null) && $common !== null && $values !== [$expr]) {
             // Selection must retain the owning Box, never a C++ reference or an array conversion.
             foreach ($values as $value) {
-                if ($this->isVarExpr($value) && $this->isStdContainer($this->parseVariable($value))) {
-                    $value->setAttribute('owningStdBox', true);
-                }
+                $this->retainStdBoxValue($value);
             }
         }
         return $unknown ? null : $common;
+    }
+
+    protected function retainStdBoxValue(Expr $value): void
+    {
+        if ($this->isVarExpr($value) && $this->isStdContainer($this->parseVariable($value))) {
+            $value->setAttribute('owningStdBox', true);
+        }
     }
 
     private function checkGenericPropertyAssignment(Expr $left, Expr $right): void

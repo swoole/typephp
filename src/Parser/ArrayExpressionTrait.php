@@ -446,6 +446,11 @@ trait ArrayExpressionTrait
         $hasReference = false;
         $lastEffect = 0;
         foreach ($items as $index => $item) {
+            // A later operand can force an ordered snapshot. Preserve the
+            // same owning Box that an inline array element would receive.
+            if (!$item->unpack && !$item->byRef) {
+                $this->retainStdBoxValue($item->value);
+            }
             if ($this->shouldMaterializeOrderedOperand($item->value)) {
                 $lastEffect = $index;
             }
@@ -781,7 +786,7 @@ trait ArrayExpressionTrait
             if ($this->isArrayDimFetchUpdate($node) || count($access[2]) !== count($access[1]['dimensions'] ?? [1])) {
                 $this->fatalError($node, 'Bind the returned container to a local before modifying it or taking a row');
             }
-            return $this->withTemporaryContainer($access, $this->temporaryElement(...));
+            return $this->withTemporaryContainer($access, fn(string $ref) => $this->temporaryElement($ref, $access[2]));
         }
         if ($this->getTypedArrayAccessDefinition($node) !== null) {
             if ($this->isArrayDimFetchUpdate($node)) {

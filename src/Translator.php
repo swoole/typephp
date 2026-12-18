@@ -2324,18 +2324,18 @@ CODE;
     /**
      * Project-provided native sources (project.yml `sources:` C/C++ files) are
      * immutable build inputs like the PHP sources, so they can share the object
-     * cache. Unlike generated units they use relative includes and SDK headers,
-     * so the key must hash the whole local include graph.
+     * cache. Their dependency list comes from the compiler's own dependency
+     * report, which resolves macros and unusual include directives the source
+     * text alone cannot.
      */
     private function isExternalNativeSource(string $sourceFile): bool
     {
         if (!$this->isNativeSourceFile($sourceFile)) {
             return false;
         }
-        // Only C/C++ translation units are safe to scan with the preprocessor
-        // include regex below. Objective-C (.m/.mm) uses #import/modules and
-        // assembly (.s/.S) uses assembler include directives; leave those
-        // uncached rather than risk a stale object.
+        // Objective-C and assembly use module imports and assembler include
+        // directives the compiler dependency report does not cover the same
+        // way; leave those uncached rather than risk a stale object.
         if (!in_array(strtolower(pathinfo($sourceFile, PATHINFO_EXTENSION)), ['c', 'cc', 'cpp', 'cxx'], true)) {
             return false;
         }
@@ -2343,6 +2343,43 @@ CODE;
             && !isset($this->nanoRuntimeSources[$sourceFile])
             && !$this->isGeneratedProjectSource($sourceFile)
             && !$this->isProjectRuntimeEntryFile($sourceFile);
+    }
+
+    private function getExternalDependencyFile(string $objectFile): string
+    {
+        return $objectFile . '.typephp-deps';
+    }
+
+    /** @return array{key: string, deps: list<string>}|null */
+    private function readExternalObjectCacheMetadata(string $objectFile): ?array
+    {
+        $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+        if (!is_file($metadataFile)) {
+            return null;
+        }
+        $contents = @file_get_contents($metadataFile);
+        if (!is_string($contents)) {
+            return null;
+        }
+        try {
+            $metadata = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($metadata)
+            || ($metadata['version'] ?? null) !== 2
+            || !is_string($metadata['key'] ?? null)
+            || !is_array($metadata['deps'] ?? null)) {
+            return null;
+        }
+        $deps = [];
+        foreach ($metadata['deps'] as $dep) {
+            if (!is_string($dep) || $dep === '') {
+                return null;
+            }
+            $deps[] = $dep;
+        }
+        return ['key' => $metadata['key'], 'deps' => $deps];
     }
 
     private function hasExternalObjectFileCache(string $sourceFile, string $objectFile): bool
@@ -2353,111 +2390,246 @@ CODE;
             || !is_file($objectFile)) {
             return false;
         }
-        $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
-        $cachedKey = is_file($metadataFile) ? file_get_contents($metadataFile) : false;
-        if (!is_string($cachedKey)) {
+        $metadata = $this->readExternalObjectCacheMetadata($objectFile);
+        if ($metadata === null) {
             return false;
         }
-        $key = $this->getExternalObjectCacheKey($sourceFile, $objectFile);
-        return $key !== null && trim($cachedKey) === $key;
+        $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $metadata['deps']);
+        return $key !== null && $metadata['key'] === $key;
     }
 
-    private function getExternalObjectCacheKey(string $sourceFile, string $objectFile): ?string
-    {
+    /** @param list<string> $dependencies */
+    private function computeExternalObjectCacheKey(
+        string $sourceFile,
+        string $objectFile,
+        array $dependencies,
+    ): ?string {
+        $inputs = $this->normalizeExternalDependencies($sourceFile, $dependencies);
+        if ($inputs === null) {
+            return null;
+        }
         $context = hash_init('sha256');
         hash_update($context, $this->getMiscObjectCacheKey($sourceFile, $objectFile));
-        $visited = [];
-        if (!$this->hashExternalCompileInput($context, $sourceFile, $visited)) {
-            return null;
+        hash_update($context, "\0external-deps-v2\0");
+        foreach ($inputs as $input) {
+            $digest = @hash_file('sha256', $input);
+            if (!is_string($digest)) {
+                return null;
+            }
+            hash_update($context, str_replace('\\', '/', $input) . "\0" . $digest . "\0");
         }
         return hash_final($context);
     }
 
-    /** @return list<string> */
-    private function getExternalIncludePaths(string $sourceFile): array
+    /** @param list<string> $dependencies @return list<string>|null */
+    private function normalizeExternalDependencies(string $sourceFile, array $dependencies): ?array
     {
-        $paths = [$this->getIncludePaths(), $this->userIncludePaths];
-        $paths[] = [$this->getBuildDir() . '/include'];
-        $paths[] = [dirname($sourceFile)];
-        // The compiler also searches environment-provided include directories.
-        // On Windows this is where the MSVC/Windows SDK headers come from; GCC
-        // exposes the same idea through CPATH and the language-specific vars.
-        foreach (['INCLUDE', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH'] as $name) {
-            $value = getenv($name);
-            if (!is_string($value) || $value === '') {
-                continue;
-            }
-            $entries = preg_split('/' . preg_quote(PATH_SEPARATOR, '/') . '/', $value);
-            if (is_array($entries)) {
-                $paths[] = $entries;
-            }
+        $realSource = realpath($sourceFile);
+        if ($realSource === false || !is_file($realSource)) {
+            return null;
         }
-        $result = [];
-        foreach ($paths as $group) {
-            foreach ($group as $path) {
-                if (!is_string($path) || $path === '') {
-                    continue;
-                }
-                $real = realpath($path);
-                if ($real !== false && is_dir($real)) {
-                    $result[$real] = true;
-                }
+        $inputs = [$realSource => true];
+        foreach ($dependencies as $dependency) {
+            if (!is_string($dependency) || $dependency === '') {
+                return null;
             }
+            $real = realpath($dependency);
+            if ($real === false || !is_file($real)) {
+                return null;
+            }
+            $inputs[$real] = true;
         }
-        return array_keys($result);
+        $list = array_keys($inputs);
+        sort($list, SORT_STRING);
+        return $list;
     }
 
-    /** @param array<string, true> $visited */
-    private function hashExternalCompileInput(\HashContext $context, string $file, array &$visited): bool
+    /** @param list<string> $dependencies */
+    private function computeExternalInputFingerprint(string $sourceFile, array $dependencies): string
     {
-        $real = realpath($file);
-        if ($real === false || !is_file($real)) {
-            return true;
+        $realSource = realpath($sourceFile);
+        if ($realSource === false || !is_file($realSource)) {
+            return '';
         }
-        if (isset($visited[$real])) {
-            return true;
+        $inputs = [$realSource => true];
+        foreach ($dependencies as $dependency) {
+            if (is_string($dependency) && $dependency !== '') {
+                $real = realpath($dependency);
+                if ($real !== false && is_file($real)) {
+                    $inputs[$real] = true;
+                }
+            }
         }
-        $visited[$real] = true;
-        $contents = @file_get_contents($real);
-        if (!is_string($contents)) {
-            return false;
+        $paths = array_keys($inputs);
+        sort($paths, SORT_STRING);
+        $context = hash_init('sha256');
+        foreach ($paths as $path) {
+            $digest = @hash_file('sha256', $path);
+            hash_update($context, str_replace('\\', '/', $path) . "\0" . ($digest === false ? 'missing' : $digest) . "\0");
         }
-        hash_update($context, 'external-v1' . "\0" . str_replace('\\', '/', $real)
-            . "\0" . hash('sha256', $contents) . "\0");
+        return hash_final($context);
+    }
 
-        // A macro include's target is not visible in the source. Disable the
-        // cache for this unit instead of hashing an incomplete dependency graph.
-        if (preg_match('/^\s*#\s*(?:include|import)\s+[^<"\s]/m', $contents) === 1) {
-            return false;
+    private function removeExternalDependencyFile(string $objectFile): void
+    {
+        $file = $this->getExternalDependencyFile($objectFile);
+        if (is_file($file)) {
+            @unlink($file);
         }
+    }
 
-        preg_match_all('/^\s*#\s*(?:include|import)\s*([<"])([^>"]+)[>"]/m', $contents, $matches, PREG_SET_ORDER);
-        if ($matches === []) {
-            return true;
+    /** @return list<string>|null */
+    private function parseExternalDependencyReport(string $reportFile): ?array
+    {
+        if (!is_file($reportFile)) {
+            return null;
         }
-        $includePaths = $this->getExternalIncludePaths($real);
-        foreach ($matches as $match) {
-            $header = str_replace('/', DIRECTORY_SEPARATOR, $match[2]);
-            if ($match[1] === '"') {
-                $candidate = dirname($real) . DIRECTORY_SEPARATOR . $header;
-                if (is_file($candidate)) {
-                    if (!$this->hashExternalCompileInput($context, $candidate, $visited)) {
-                        return false;
-                    }
+        $contents = @file_get_contents($reportFile);
+        if (!is_string($contents) || trim($contents) === '') {
+            return null;
+        }
+        if (str_starts_with(ltrim($contents, "\xEF\xBB\xBF \t\r\n"), '{')) {
+            return $this->parseMsvcSourceDependencies($contents);
+        }
+        return $this->parseGccDependencyFile($contents);
+    }
+
+    /** @return list<string>|null */
+    private function parseMsvcSourceDependencies(string $contents): ?array
+    {
+        if (str_starts_with($contents, "\xEF\xBB\xBF")) {
+            $contents = substr($contents, 3);
+        }
+        try {
+            $payload = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($payload) || !is_array($payload['Data'] ?? null)) {
+            return null;
+        }
+        $data = $payload['Data'];
+        $entries = [];
+        if (is_array($data['Includes'] ?? null)) {
+            $entries[] = $data;
+        }
+        if (is_array($data['SourceLevel'] ?? null)) {
+            foreach ($data['SourceLevel'] as $level) {
+                if (!is_array($level)) {
+                    return null;
+                }
+                $entries[] = $level;
+            }
+        }
+        if ($entries === []) {
+            return null;
+        }
+        $deps = [];
+        foreach ($entries as $entry) {
+            // Module and header-unit imports need separate artifact tracking;
+            // skip caching rather than guess which artifacts contributed.
+            if (!empty($entry['ImportedModules']) || !empty($entry['ImportedHeaderUnits'])) {
+                return null;
+            }
+            $includes = $entry['Includes'] ?? null;
+            if (!is_array($includes)) {
+                return null;
+            }
+            foreach ($includes as $include) {
+                if (!is_string($include) || $include === '') {
+                    return null;
+                }
+                $deps[] = $include;
+            }
+            if (is_string($entry['PCH'] ?? null) && $entry['PCH'] !== '') {
+                $deps[] = $entry['PCH'];
+            }
+        }
+        return $deps;
+    }
+
+    /** @return list<string>|null */
+    private function parseGccDependencyFile(string $contents): ?array
+    {
+        // Join make-style continuation lines, then split the target from its
+        // prerequisites at the first colon followed by whitespace.
+        $normalized = str_replace(["\\\r\n", "\\\n"], ' ', $contents);
+        if (preg_match('/^\s*(.+?):(?:\s+|$)(.*)$/s', $normalized, $match) !== 1) {
+            return null;
+        }
+        $deps = [];
+        $current = '';
+        $length = strlen($match[2]);
+        for ($i = 0; $i < $length; ++$i) {
+            $char = $match[2][$i];
+            if ($char === '\\' && $i + 1 < $length) {
+                $next = $match[2][$i + 1];
+                if ($next === ' ' || $next === "\t" || $next === '#' || $next === '\\') {
+                    $current .= $next;
+                    ++$i;
                     continue;
                 }
             }
-            foreach ($includePaths as $path) {
-                $candidate = $path . DIRECTORY_SEPARATOR . $header;
-                if (is_file($candidate)) {
-                    if (!$this->hashExternalCompileInput($context, $candidate, $visited)) {
-                        return false;
-                    }
-                    break;
-                }
+            if ($char === '$' && $i + 1 < $length && $match[2][$i + 1] === '$') {
+                $current .= '$';
+                ++$i;
+                continue;
             }
+            if (ctype_space($char)) {
+                if ($current !== '') {
+                    $deps[] = $current;
+                    $current = '';
+                }
+                continue;
+            }
+            $current .= $char;
         }
-        return true;
+        if ($current !== '') {
+            $deps[] = $current;
+        }
+        return $deps === [] ? null : $deps;
+    }
+
+    /** @param list<string> $previousDependencies */
+    private function finalizeExternalObjectCache(
+        string $sourceFile,
+        string $objectFile,
+        ?string $inputFingerprint,
+        array $previousDependencies,
+    ): void {
+        $this->invalidateMiscObjectCache($objectFile);
+        try {
+            // The object was compiled from the inputs present when the task was
+            // prepared. If any changed while the compiler ran, its metadata
+            // must not describe a newer version than the object itself.
+            if ($inputFingerprint === null
+                || $this->computeExternalInputFingerprint($sourceFile, $previousDependencies) !== $inputFingerprint) {
+                return;
+            }
+            $report = $this->parseExternalDependencyReport($this->getExternalDependencyFile($objectFile));
+            if ($report === null) {
+                return;
+            }
+            $dependencies = $this->normalizeExternalDependencies($sourceFile, $report);
+            if ($dependencies === null) {
+                return;
+            }
+            $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $dependencies);
+            if ($key === null) {
+                return;
+            }
+            $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+            $payload = json_encode([
+                'version' => 2,
+                'key' => $key,
+                'deps' => $dependencies,
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            if (file_put_contents($metadataFile, $payload . PHP_EOL) === false) {
+                throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
+            }
+        } finally {
+            $this->removeExternalDependencyFile($objectFile);
+        }
     }
 
     protected function getGeneratedObjectCacheKey(string $sourceFile, string $objectFile): string
@@ -2711,7 +2883,9 @@ CODE;
      *     cacheable_misc: bool,
      *     nano_runtime: bool,
      *     generated_project: bool,
-     *     external_source: bool
+     *     external_source: bool,
+     *     input_fingerprint: ?string,
+     *     previous_dependencies: list<string>
      * }|null
      */
     private function prepareCompileFileTask(
@@ -2744,8 +2918,24 @@ CODE;
             return null;
         }
 
+        $externalInputFingerprint = null;
+        $externalPreviousDependencies = [];
+        if ($isExternalSource) {
+            $previousMetadata = $this->readExternalObjectCacheMetadata($objectFile);
+            if ($previousMetadata !== null) {
+                $externalPreviousDependencies = $previousMetadata['deps'];
+            }
+            $externalInputFingerprint = $this->computeExternalInputFingerprint(
+                $cppFile,
+                $externalPreviousDependencies,
+            );
+        }
+
         if ($isCacheableMiscFile || $isGeneratedProjectSource || $isExternalSource) {
             $this->invalidateMiscObjectCache($objectFile);
+        }
+        if ($isExternalSource) {
+            $this->removeExternalDependencyFile($objectFile);
         }
 
         $language = $this->getLanguageFromExtension($cppFile);
@@ -2756,23 +2946,24 @@ CODE;
             'nano_runtime' => $isNanoRuntimeSource,
             'generated_project' => $isGeneratedProjectSource,
             'external_source' => $isExternalSource,
+            'input_fingerprint' => $externalInputFingerprint,
+            'previous_dependencies' => $externalPreviousDependencies,
         ];
     }
 
-    /** @param array{cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool} $task */
+    /** @param array{language: ?string, options: CompileOptions, cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool, input_fingerprint: ?string, previous_dependencies: list<string>} $task */
     private function finalizeCompileFileTask(string $cppFile, string $objectFile, array $task): void
     {
         if ($task['cacheable_misc'] || $task['nano_runtime']) {
             $this->writeMiscObjectCacheMetadata($cppFile, $objectFile);
         }
         if ($task['external_source']) {
-            $key = $this->getExternalObjectCacheKey($cppFile, $objectFile);
-            if ($key !== null) {
-                $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
-                if (file_put_contents($metadataFile, $key . PHP_EOL) === false) {
-                    throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
-                }
-            }
+            $this->finalizeExternalObjectCache(
+                $cppFile,
+                $objectFile,
+                $task['input_fingerprint'],
+                $task['previous_dependencies'],
+            );
         }
         if ($task['generated_project']) {
             $this->writeGeneratedObjectCacheMetadata($cppFile, $objectFile);
@@ -2814,7 +3005,14 @@ CODE;
             && isset($options['forced_include'])) {
             $values = $options->toArray();
             unset($values['forced_include']);
-            return new CompileOptions($values);
+            $options = new CompileOptions($values);
+        }
+        if ($this->isExternalNativeSource($sourceFile)
+            && $this->getCompilerBackend()->supportsSourceDependencies()) {
+            $options = $options->with(
+                'dependency_file',
+                $this->getExternalDependencyFile($this->getObjectFile($sourceFile)),
+            );
         }
         return $options;
     }

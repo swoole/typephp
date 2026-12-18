@@ -32,6 +32,19 @@ abstract class GccLikeBackend extends CompilerBackend
         return true;
     }
 
+    public function supportsSourceDependencies(): bool
+    {
+        return true;
+    }
+
+    protected function appendDependencyFlags(string $cmd, array $options): string
+    {
+        if (!empty($options['dependency_file'])) {
+            $cmd .= ' -MD -MF ' . escapeshellarg($options['dependency_file']);
+        }
+        return $cmd;
+    }
+
     public function getPrecompiledHeaderArtifact(string $headerFile): string
     {
         return $headerFile . '.gch';
@@ -228,6 +241,7 @@ abstract class GccLikeBackend extends CompilerBackend
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);
         }
 
+        $cmd = $this->appendDependencyFlags($cmd, $options);
         $cmd .= $this->buildCompileOptions($options);
 
         return $cmd;
@@ -249,6 +263,7 @@ abstract class GccLikeBackend extends CompilerBackend
         if (!empty($options['include_paths'])) {
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);
         }
+        $cmd = $this->appendDependencyFlags($cmd, $options);
         $cmd .= $this->buildSharedCompileFlags($options, false);
 
         return $cmd;
@@ -269,6 +284,7 @@ abstract class GccLikeBackend extends CompilerBackend
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);
         }
 
+        $cmd = $this->appendDependencyFlags($cmd, $options);
         $cmd .= $this->buildCompileOptions($options);
         if (!empty($options['nativeflags'])) {
             $cmd .= ' ' . $options['nativeflags'];

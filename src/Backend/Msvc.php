@@ -24,6 +24,19 @@ class Msvc extends CompilerBackend
         return 'MSVC';
     }
 
+    public function supportsSourceDependencies(): bool
+    {
+        return true;
+    }
+
+    private function appendDependencyFlags(string $cmd, array $options): string
+    {
+        if (!empty($options['dependency_file'])) {
+            $cmd .= ' /sourceDependencies ' . escapeshellarg($options['dependency_file']);
+        }
+        return $cmd;
+    }
+
     public function getCompilerCommand(): string
     {
         return $this->compilerCommand;
@@ -141,6 +154,7 @@ class Msvc extends CompilerBackend
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);
         }
 
+        $cmd = $this->appendDependencyFlags($cmd, $options);
         $options['is_zts'] ??= $this->platform instanceof Windows && $this->platform->isZts();
         $cmd .= $this->buildCompileOptions($options);
 
@@ -163,6 +177,7 @@ class Msvc extends CompilerBackend
         }
 
         // Platform macro definitions.
+        $cmd = $this->appendDependencyFlags($cmd, $options);
         $cmd .= $this->buildCommonCompileFlags($options, false);
 
         // Note: C files do not use C++-specific options such as /EHsc or /std:c++17.

@@ -3531,6 +3531,9 @@ abstract class CompilerBase implements PropertyAccessContext
         $type = $this->detectTypeOfExpr($expr);
         return $this->context->inClosure
             && in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true)
+            // Argument unpacking can route a statically typed call through
+            // php::call(), whose result is a Variant even for scalar functions.
+            && !($expr instanceof Expr\CallLike && $this->hasUnpackCallArg($expr->getRawArgs()))
             // Boxed numeric modes may widen or use non-native arithmetic.
             && $this->getNativeType($type) === $type
             && (!$this->context->closureReturnTypeCheck

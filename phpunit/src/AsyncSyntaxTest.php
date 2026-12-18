@@ -161,6 +161,11 @@ PHP);
         yield ['async $notACall;'];
         yield ['async f(...);'];
         yield ['async f(&$x);'];
+        yield ['$x = async f() . "!";'];
+        yield ['$x = async f() ? 1 : 0;'];
+        yield ['$obj->p = async f() ?? null;'];
+        yield ['$data["p"] = async { return 1; } ?? null;'];
+        yield ['if ($p = async f()) {}'];
         yield ['std::chan(...);'];
         yield ['std::router(...);'];
     }

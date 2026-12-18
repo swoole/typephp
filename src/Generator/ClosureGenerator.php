@@ -8,6 +8,7 @@
 
 namespace TypePhp\Generator;
 
+use TypePhp\Analysis\CompactVariableNames;
 use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
@@ -15,6 +16,7 @@ use TypePhp\Entity\ArgInfo;
 use TypePhp\Context\ClosureBodies;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Transform\CompileTimeAttribute;
+use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\IntersectionType;
@@ -110,6 +112,15 @@ trait ClosureGenerator
             if ($node instanceof Node\Stmt\ClassLike || $node instanceof Node\Stmt\Function_) {
                 continue;
             }
+            if ($node instanceof Expr\FuncCall && $node->name instanceof Node\Name
+                && strcasecmp($node->name->toString(), 'compact') === 0 && !$node->isFirstClassCallable()
+                && $this->resolveStaticFunctionCallTarget($node->name)['lower'] === 'compact') {
+                foreach ($node->getArgs() as $arg) {
+                    foreach (CompactVariableNames::resolve($arg->value) ?? [] as $name) {
+                        $this->collectImplicitVariables(new Variable($name->value, $name->getAttributes()), $shadowed, $uses);
+                    }
+                }
+            }
             if ($node instanceof Node\Stmt\Foreach_ || $node instanceof Node\Stmt\Catch_) {
                 $local = $shadowed;
                 if ($node instanceof Node\Stmt\Foreach_) {
@@ -150,23 +161,35 @@ trait ClosureGenerator
                 continue;
             }
             foreach ($node->getSubNodeNames() as $field) {
-                if ($field === 'stmts' && is_array($node->{$field})) {
-                    $this->collectBlockVariables($node->{$field}, $shadowed, $uses);
+                $child = $node->{$field};
+                if ($field === 'stmts' && is_array($child)) {
+                    $this->collectBlockVariables($child, $shadowed, $uses);
                 } else {
-                    $this->collectImplicitVariables($node->{$field}, $shadowed, $uses);
+                    $this->collectImplicitVariables($child, $shadowed, $uses);
                 }
             }
         }
     }
 
-    /** A direct local definition hides the outer name only after its RHS has been read. */
+    /**
+     * A direct local definition hides the outer name only after its RHS has been read.
+     * @param array<string, true> $shadowed
+     * @param array<string, Node\ClosureUse> $uses
+     */
     private function collectBlockVariables(array $stmts, array $shadowed, array &$uses): void
     {
         foreach ($stmts as $stmt) {
-            if ($stmt instanceof Node\Stmt\Expression && $stmt->expr instanceof Expr\Assign
-                && $stmt->expr->var instanceof Variable && is_string($stmt->expr->var->name)) {
-                $this->collectImplicitVariables($stmt->expr->expr, $shadowed, $uses);
-                $shadowed[$stmt->expr->var->name] = true;
+            // for initializers run unconditionally, and their bindings stay
+            // visible after the loop in the same function scope.
+            if ($stmt instanceof Node\Stmt\For_) {
+                $this->collectBlockExpressions($stmt->init, $shadowed, $uses);
+                $this->collectImplicitVariables($stmt->cond, $shadowed, $uses);
+                $this->collectBlockVariables($stmt->stmts, $shadowed, $uses);
+                $this->collectImplicitVariables($stmt->loop, $shadowed, $uses);
+                continue;
+            }
+            if ($stmt instanceof Node\Stmt\Expression) {
+                $this->collectBlockExpressions([$stmt->expr], $shadowed, $uses);
                 continue;
             }
             if ($stmt instanceof Node\Stmt\Global_ || $stmt instanceof Node\Stmt\Static_) {
@@ -179,6 +202,22 @@ trait ClosureGenerator
                 continue;
             }
             $this->collectImplicitVariables($stmt, $shadowed, $uses);
+        }
+    }
+
+    /**
+     * @param array<string, true> $shadowed
+     * @param array<string, Node\ClosureUse> $uses
+     */
+    private function collectBlockExpressions(array $expressions, array &$shadowed, array &$uses): void
+    {
+        foreach ($expressions as $expr) {
+            if ($expr instanceof Expr\Assign && $expr->var instanceof Variable && is_string($expr->var->name)) {
+                $this->collectImplicitVariables($expr->expr, $shadowed, $uses);
+                $shadowed[$expr->var->name] = true;
+            } else {
+                $this->collectImplicitVariables($expr, $shadowed, $uses);
+            }
         }
     }
 
@@ -652,6 +691,9 @@ trait ClosureGenerator
 
         $isGenerator = $this->closureContainsYield($expr);
         if ($isGenerator) {
+            if ($expr->getAttribute(AsyncLowering::BLOCK)) {
+                $this->fatalError($expr, 'An async block cannot use yield or yield from');
+            }
             $this->validateGeneratorClosure($expr, $params);
         } elseif ($expr->byRef) {
             $this->fatalError($expr, 'Closure and arrow functions cannot return by reference');
@@ -803,7 +845,8 @@ trait ClosureGenerator
                 $this->context->importImmutableBinding($oriContext, $var);
             }
 
-            if ($this->methodDef && !$expr->static) {
+            if ($this->methodDef && !$expr->static && !($this->methodDef->flags & Modifiers::STATIC)
+                && (!$oriContext->inClosure || isset($oriContext->arguments['this_']))) {
                 $this->addArgument('this_', Type::OBJECT);
                 $this->context->importImmutableBinding($oriContext, 'this_', true);
             }

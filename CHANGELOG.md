@@ -38,6 +38,10 @@ Embed SAPI binaries support `$result = async call();` and `await $result;`. Wait
 the Promise in that variable with the result. Use `std::chan()` for messages, `std::latch()`
 for keyed results and `std::socket()` for coroutine I/O. The compiler adds a runtime dependency on
 Swoole 6.3.0 or later and manages the event loop. An uncaught exception in a task terminates the process.
+Use `async { ... }` for a task with its own scope and by-value captures. Launch tasks as statements
+or assign them directly to simple variables. Calls snapshot operands in source order and reject
+reference arguments. Multiple coroutines may await one Promise. Cloning, serialization and
+waiting on the current task itself are rejected.
 `std::router()` serves HTTP with Swoole coroutine servers and bundled FastRoute. Handlers and
 middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for driver-specific features.
 
@@ -67,6 +71,8 @@ OPcache 编译的文件仍须使用 PHP 语法。
 使用 Embed SAPI 的 bin 程序支持 `$result = async call();` 和 `await $result;`。等待完成后，结果替换变量中的 Promise。
 `std::chan()` 用于收发消息，`std::latch()` 按键收集结果，`std::socket()` 提供协程 I/O。
 编译器自动声明 Swoole 扩展依赖并管理事件循环，运行时要求 Swoole 6.3.0 或更高版本。异步任务中未捕获的异常会终止进程。
+`async { ... }` 代码块拥有独立作用域，按值捕获外部变量。可以单独启动任务，也可以直接赋给简单变量。
+异步调用按书写顺序保存各操作数，不支持引用参数。多个协程可以等待同一个 Promise。禁止克隆和序列化 Promise，任务不能等待自身。
 `std::router()` 使用 Swoole 协程 HTTP 服务器和内置 FastRoute。中间件与处理器共享 `Std\Http\Request` 和
 `Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。
 

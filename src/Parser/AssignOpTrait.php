@@ -833,6 +833,16 @@ trait AssignOpTrait
                 }
                 // On first assignment the variable's type is determined. PHP variable scope is function-level, so variables declared in for/while blocks remain usable outside the block
                 if (!$this->hasVar($var)) {
+                    // Only bindings that exist before launch can supply operands
+                    // or implicit captures. Do not expose the new Promise slot.
+                    if ($async === 'async') {
+                        $value = $this->parseAssignRightExpr($right);
+                        if ($this->getRawVarType($var) !== Type::VAR) {
+                            $this->fatalError($left, 'async requires var storage for $' . $var);
+                        }
+                        $this->addLocalVar($var, Type::VAR);
+                        return $var . ' = ' . $value;
+                    }
                     $finalVarType = $this->getNormalAssignType($type);
                     if ($finalVarType === Type::OBJECT && $this->context->getObjectBindingWriteCount($var) > 1) {
                         // Generic object unions may later be rebound to a

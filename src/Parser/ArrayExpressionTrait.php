@@ -444,7 +444,11 @@ trait ArrayExpressionTrait
         $hasVarKey = false;
         $hasNextInsert = false;
         $hasReference = false;
-        foreach ($items as $item) {
+        $lastEffect = 0;
+        foreach ($items as $index => $item) {
+            if ($this->shouldMaterializeOrderedOperand($item->value)) {
+                $lastEffect = $index;
+            }
             $valueClass = $this->detectClassOfExpr($item->value);
             if ($this->isNativeObjectClass($valueClass)) {
                 $this->fatalError($item->value, 'Native objects cannot be stored in PHP arrays');
@@ -497,7 +501,7 @@ trait ArrayExpressionTrait
             }
         }
         $keyBindings = [];
-        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, &$keyBindings): array {
+        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, $lastEffect, &$keyBindings): array {
             $list = [];
             foreach ($items as $index => $item) {
                 $this->assertExprCanBeUsedAsValue($item->value, 'array value');
@@ -507,8 +511,13 @@ trait ArrayExpressionTrait
                 // `[mutate($value), $value]`. C++ initializer ordering alone is
                 // insufficient when the commit is otherwise queued for the end
                 // of the containing PHP statement.
-                $value = $dimensions[$index]
-                    ?? $this->materializeRefReturnAsValue($item->value, $this->parseOrderedOperand($item->value, false));
+                // A later item may emit a pre-statement that changes an earlier
+                // read (including an async receiver, method name or argument).
+                $snapshot = $index < $lastEffect && !$this->isHoistSafeDeclarationInitializer($item->value);
+                $value = $dimensions[$index] ?? $this->materializeRefReturnAsValue(
+                    $item->value,
+                    $this->parseOrderedOperand($item->value, false, $snapshot),
+                );
                 if ($item->key) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');
                     $key = $this->parseArrayKey($item->key, $captureStringValues);

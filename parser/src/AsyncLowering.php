@@ -34,6 +34,25 @@ final class AsyncLowering extends NodeVisitorAbstract
         return array_keys($this->factories);
     }
 
+    public function enterNode(Node $node): ?Node
+    {
+        // Only a statement or its direct assignment chain can launch a task.
+        // Check before lowering erases the distinction from ordinary calls.
+        if ($node instanceof Node\Stmt\Expression) {
+            $source = $node->expr;
+            while ($source instanceof Expr\Assign) {
+                $source = $source->expr;
+            }
+            if ($source instanceof Async_ || $source instanceof AsyncBlock) {
+                $source->setAttribute('typephpAsyncStatement', true);
+            }
+        } elseif (($node instanceof Async_ || $node instanceof AsyncBlock)
+            && !$node->getAttribute('typephpAsyncStatement')) {
+            throw new Error('async must stand alone or be assigned directly to a variable', $node->getAttributes());
+        }
+        return null;
+    }
+
     public function leaveNode(Node $node): Expr\StaticCall|array|null
     {
         if ($node instanceof Expr\StaticCall && $node->class instanceof Node\Name

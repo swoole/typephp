@@ -377,12 +377,12 @@ trait CallArgumentGenerator
 
     // AsyncLowering captures values before launching a task. Passing a copy to
     // a known reference parameter would silently discard a caller-visible write.
-    protected function validateAsyncArguments(Expr\StaticCall $start): void
+    protected function prepareAsyncCall(Expr\StaticCall $start): Expr\StaticCall
     {
         $task = $start->args[0]->value;
         if ($task instanceof Expr\Closure && $task->getAttribute(AsyncLowering::BLOCK)) {
             // Blocks have no formal parameters. Their body is compiled in its own scope.
-            return;
+            return $start;
         }
         $operands = $start->args[1]->value;
         if (!$task instanceof Expr\ArrowFunction || !$operands instanceof Expr\Array_
@@ -393,12 +393,23 @@ trait CallArgumentGenerator
         if ($call instanceof Expr\FuncCall && $call->name instanceof Expr\Variable) {
             // The first operand is the callable before AsyncLowering replaced it.
             $target = $operands->items[0]->value;
+            if ($target instanceof Expr\Closure || $target instanceof Expr\ArrowFunction) {
+                foreach ($target->params as $param) {
+                    if ($param->byRef) {
+                        $this->fatalError($param, 'async does not support reference arguments');
+                    }
+                }
+                return $start;
+            }
             if ($target instanceof Expr\Variable && is_string($target->name)) {
                 $signature = $this->context->callbackSignatures[$this->parseVariable($target)] ?? null;
                 foreach ($signature['params'] ?? [] as $type) {
                     if (Type::isAnyRefType($type)) {
                         $this->fatalError($target, 'async does not support reference arguments');
                     }
+                }
+                if ($signature !== null) {
+                    return $start;
                 }
             }
         }
@@ -410,13 +421,32 @@ trait CallArgumentGenerator
         $function = $this->resolveCalledFunctionDef($call);
         $builtin = $call instanceof Expr\FuncCall && $call->name instanceof Node\Name
             ? $this->resolveStaticFunctionCallTarget($call->name)['target'] : null;
+        if ($function === null && $builtin === null && $call->getArgs() !== []) {
+            return $this->prepareDynamicAsyncCall($start, $call);
+        }
         foreach ($call->getArgs() as $index => $arg) {
             if ($function !== null) {
+                if ($arg->unpack) {
+                    // A spread can supply several parameters, including named
+                    // ones. Checking only the first slot misses later writes.
+                    foreach (array_slice($function->argInfoList, $index) as $parameter) {
+                        if ($parameter->byRef) {
+                            $this->fatalError($arg, 'async does not support reference arguments');
+                        }
+                    }
+                }
                 $parameter = $arg->name === null
                     ? $this->getArgInfoByIndex($function, $index)
                     : $this->findParameterByName($function, $arg->name->name);
                 $byRef = $parameter?->byRef;
             } elseif ($builtin !== null) {
+                if ($arg->unpack) {
+                    foreach (array_slice(Reflection::getFunction($builtin)?->getParameters() ?? [], $index) as $parameter) {
+                        if ($parameter->isPassedByReference()) {
+                            $this->fatalError($arg, 'async does not support reference arguments');
+                        }
+                    }
+                }
                 $byRef = $arg->name === null
                     ? $this->isReferenceArgument($builtin, '', $index)
                     : $this->isReferenceNamedArgument($builtin, '', $arg->name->name);
@@ -427,6 +457,34 @@ trait CallArgumentGenerator
                 $this->fatalError($arg, 'async does not support reference arguments');
             }
         }
+        return $start;
+    }
+
+    // Only unresolved targets need runtime inspection. Refer to captured
+    // operands by index so neither the receiver nor the name is evaluated twice.
+    private function prepareDynamicAsyncCall(Expr\StaticCall $start, Expr\CallLike $call): Expr\StaticCall
+    {
+        $target = [];
+        if ($call instanceof Expr\MethodCall || $call instanceof Expr\StaticCall) {
+            $fixedClass = $call instanceof Expr\StaticCall && $call->class instanceof Node\Name;
+            $target[] = new Node\ArrayItem($fixedClass
+                ? new Expr\ClassConstFetch($call->class, 'class')
+                : new Node\Scalar\Int_(0));
+            $target[] = new Node\ArrayItem($call->name instanceof Node\Identifier
+                ? new Node\Scalar\String_($call->name->name)
+                : new Node\Scalar\Int_($fixedClass ? 0 : 1));
+        }
+        $keys = [];
+        foreach ($call->getArgs() as $index => $arg) {
+            $keys[] = new Node\ArrayItem($arg->name !== null
+                ? new Node\Scalar\String_($arg->name->name)
+                : new Node\Scalar\Int_($arg->unpack ? -1 : $index));
+        }
+        $checked = clone $start;
+        $checked->name = new Node\Identifier('startDynamic');
+        $checked->args[] = new Node\Arg(new Expr\Array_($target));
+        $checked->args[] = new Node\Arg(new Expr\Array_($keys));
+        return $checked;
     }
 
     protected function isReferenceArgument($funcName, $className, $argIndex): bool

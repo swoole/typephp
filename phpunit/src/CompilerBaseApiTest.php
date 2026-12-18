@@ -818,6 +818,13 @@ YAML);
         yield 'block cannot break outer loop' => ['while ($p) { async { break; } }', 'Cannot break outside loop'];
         yield 'block property' => ['$p->result = async { return 1; };', $simple];
         yield 'block typed' => ['$n = 1; $n = async {};', $storage];
+        yield 'new target' => ['$task = async { return $task; };', 'is not defined'];
+        yield 'static method' => ['$task = async { return $this; };', 'is not defined', true];
+        yield 'later reference in spread' => ['async preg_match(...$p);', 'async does not support reference arguments'];
+        yield 'block yield' => ['$task = async { yield 1; };', 'cannot use yield'];
+        yield 'block yield from' => ['async { yield from [1]; }', 'cannot use yield'];
+        yield 'inline closure reference' => ['async (function (int &$n) { $n++; })($p);', 'async does not support reference arguments'];
+        yield 'inline arrow reference' => ['async (fn(int &$n): int => ++$n)($p);', 'async does not support reference arguments'];
         yield 'inner property' => ['$q = $p->result = async strlen("a");', $simple];
         yield 'outer index' => ['$data = []; $data[0] = $p = async strlen("a");', $simple];
         yield 'inner typed' => ['$n = 1; $p = $n = async strlen("a");', $storage];
@@ -825,14 +832,17 @@ YAML);
     }
 
     #[DataProvider('invalidAsyncBindings')]
-    public function testInvalidAsyncBindings(string $body, string $diagnostic): void
+    public function testInvalidAsyncBindings(string $body, string $diagnostic, bool $static = false): void
     {
         global $translator;
         $translator = $this->compiler;
         $this->compiler->setBuildMode(CompilerBase::BUILD_MODE_BIN);
         $project = $this->createProjectFile("sources:\n  - main.php\n");
-        file_put_contents(dirname($project) . '/main.php',
-            '<?php function worker(mixed $p): void { ' . $body . ' } function main(): void {}');
+        $worker = 'function worker(mixed $p): void { ' . $body . ' }';
+        if ($static) {
+            $worker = 'class Worker { public static ' . $worker . ' }';
+        }
+        file_put_contents(dirname($project) . '/main.php', '<?php ' . $worker . ' function main(): void {}');
         $files = $this->invokeMethod('parseProjectYaml', $project);
         $this->compiler->addFiles($files);
         $this->expectException(TestError::class);

@@ -72,6 +72,19 @@ class CompilerBaseApiTest extends TestCase
         rmdir($dir);
     }
 
+    public function testGeneratedHeaderNamesDoNotRepeatTheWorkerBuildDirectory(): void
+    {
+        $build = 'C:\Users\runneradmin\AppData\Local\Temp\typephp-run-tests-4692-fbbbcc67ddc4\worker-1\build';
+        $this->setPropertyValue('buildDir', $build);
+        $this->compiler->setTargetName('dynamic_reference');
+        $file = $build . '/cache/runtime/async_runtime.php';
+        foreach ([$this->compiler->getDeclarationHeaderFile($file), $this->compiler->getArgInfoHeaderFile($file)] as $header) {
+            self::assertStringContainsString('cache_runtime_async_runtime', $header);
+            self::assertStringNotContainsString('runneradmin', basename($header));
+            self::assertLessThan(260, strlen($header));
+        }
+    }
+
     private function getPropertyValue(string $name): mixed
     {
         $class = $this->ref;
@@ -86,7 +99,6 @@ class CompilerBaseApiTest extends TestCase
     private function setPropertyValue(string $name, mixed $value): void
     {
         $prop = $this->ref->getProperty($name);
-        $prop->setAccessible(true);
         $prop->setValue($this->compiler, $value);
     }
 

@@ -59,6 +59,16 @@ if (!is_dir('build/async/ini')) {
 }
 file_put_contents('build/async/ini/test.ini', "display_errors=1\ndisplay_startup_errors=1\nlog_errors=0\n");
 $scan = getenv('PHP_INI_SCAN_DIR') . PATH_SEPARATOR . realpath('build/async/ini');
+if (PHP_OS_FAMILY === 'Windows') {
+    // The harness sets opcache.cache_id for PHP CLI tests. The embedded
+    // compiler does not consume CLI -d flags, so isolate it through its ini.
+    $compilerIni = 'build/async/compiler-ini';
+    if (!is_dir($compilerIni)) {
+        mkdir($compilerIni);
+    }
+    file_put_contents("$compilerIni/worker.ini", 'opcache.cache_id=tpc${TEST_PHP_WORKER}' . PHP_EOL);
+    putenv('PHP_INI_SCAN_DIR=' . getenv('PHP_INI_SCAN_DIR') . PATH_SEPARATOR . realpath($compilerIni));
+}
 $missing = 'tests/compiler/async/missing-engine.phpt';
 runSuite([$missing], 'missing-engine', $scan);
 $tests = array_diff(glob('tests/compiler/async/*.phpt'), [$missing]);

@@ -3453,11 +3453,25 @@ CODE;
         return $code;
     }
 
+    private function sourceHeaderStem(string $file): string
+    {
+        // Materialized sources live inside the build tree. Repeating the
+        // absolute worker directory in the filename can exceed MSVC's MAX_PATH.
+        $normalized = str_replace('\\', '/', $file);
+        $build = str_replace('\\', '/', $this->getBuildDir()) . '/';
+        if (str_starts_with($normalized, $build)) {
+            $path = 'build_' . substr(hash('sha256', $build), 0, 10) . '/' . substr($normalized, strlen($build));
+        } else {
+            $path = $this->getRelativePath($file);
+        }
+        $path = str_replace(['.stub.php', '.php'], '', $path);
+        return $this->escapeFileName(str_replace(['/', '\\'], '_', $path));
+    }
+
     public function getDeclarationHeaderFile(string $file, bool $relative = false): string
     {
         $realFile = realpath($file) ?: $file;
-        $path = $this->getRelativePath(str_replace(['.stub.php', '.php'], '', $realFile));
-        $name = $this->escapeFileName(str_replace(['/', '\\'], '_', $path));
+        $name = $this->sourceHeaderStem($realFile);
         $name .= '_' . substr(hash('sha256', str_replace('\\', '/', $realFile)), 0, 10);
         $absolute = $this->getIncludeDir() . '/php_' . $this->targetName . '_' . $name . '_decl.h';
         return $relative ? basename($absolute) : $absolute;
@@ -3717,9 +3731,7 @@ CODE;
 
     public function getArgInfoHeaderFile(string $file, bool $relative = false): string
     {
-        $filePath = $this->getRelativePath(str_replace(['.stub.php', '.php'], '', $file));
-        $filename = self::PREFIX . str_replace(['/', '\\'], '_', $filePath);
-        $filename = $this->escapeFileName($filename);
+        $filename = self::PREFIX . $this->sourceHeaderStem($file);
         $absPath = $this->getIncludeDir() . "/{$filename}_arginfo.h";
         if ($relative) {
             return ltrim($this->removeCommonPrefix($this->getIncludeDir(), $absPath), '/');

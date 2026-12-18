@@ -93,8 +93,8 @@ This two-phase design keeps multi-file and self-hosted builds deterministic.
 - **Compile-time functions & keywords** — `std::any()`, `std::object()`,
   `std::ref()`, `std::expected()`, `std::unexpected()`, plus `toObject()`,
   `toInt()`, `toString()`, `toArray()` and friends.
-- **Compile-time safety** — `#[Immutable]` read-only contracts and `StdList` / `StdDict`
-  array-shape metadata, checked at compile time with zero runtime cost.
+- **Compile-time safety** — `#[Immutable]` read-only contracts and key and value checks for
+  `std::list<T>` and `std::dict<K, V>`.
 - **Compile-time code generation** — `#[Getter]`, `#[Setter]`, `#[With]`,
   `#[Constructor]`, `#[Printer]`, and `#[Arrayable]` generate type-safe methods
   from property declarations.
@@ -599,7 +599,7 @@ See [High-precision types](docs/en/HIGH_PRECISION_TYPES.md) and
 
 function main(): void
 {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
 
     $vector[] = 1;
     $vector[] = 2;
@@ -614,7 +614,7 @@ function main(): void
     echo $vector[1] . "\n"; // 2
 
     // key-value map with fixed key/value types
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     $map["a"] = 1;
     $map["b"] = 2;
 }
@@ -882,7 +882,7 @@ rules and a PHPT whenever runtime output or diagnostics are observable.
 - [Compile-time functions](docs/en/COMPILE_TIME_FUNCTIONS.md) — `std::any()`, `std::ref()`, `std::expected()`, …
 - [Mixed C++/PHP](docs/en/MIXED_CPP_PHP.md) — C++/PHP interop
 - [`#[Immutable]`](docs/en/IMMUTABLE.md) — compile-time read-only contracts
-- [Typed PHP arrays and type annotations](docs/en/TYPED_ARRAYS.md) — typed array-property contracts
+- [Typed PHP arrays](docs/en/TYPED_ARRAYS.md) — typed array-property contracts
 - [Property hooks](docs/en/PROPERTY_HOOKS.md) — PHP 8.4 hook lowering and runtime metadata
 - [Object storage models](docs/en/OBJECT_STORAGE_AND_PASSING_MODELS.md) — Zend object, Box, and Native class boundaries
 - [Generators](docs/en/YIELD_GENERATOR.md) — generator lowering and lifecycle

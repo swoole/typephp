@@ -2,6 +2,7 @@
 
 use PHPUnit\Framework\TestCase;
 use TypePhp\Transform\CompileTimeAttributeRegistry;
+use TypePhp\Syntax\GenericLowering;
 
 final class CompileTimeAttributeRegistryTest extends TestCase
 {
@@ -10,7 +11,7 @@ final class CompileTimeAttributeRegistryTest extends TestCase
         $expected = [
             'Native', 'MethodsFor', 'NoExport', 'WasmExport', 'Getter', 'Setter', 'With', 'Printer', 'Arrayable',
             'NotNull', 'NotEmpty', 'Validate', 'Override', 'MustUse', 'Immutable', 'Hot', 'Cold', 'Constructor',
-            'StdArray', 'StdVector', 'StdMap', 'StdOrderedMap', 'StdList', 'StdDict',
+            GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE,
         ];
         $this->assertSame($expected, CompileTimeAttributeRegistry::names());
 
@@ -27,7 +28,7 @@ final class CompileTimeAttributeRegistryTest extends TestCase
         $this->assertContains('Getter', CompileTimeAttributeRegistry::names(true));
         $this->assertContains('Override', CompileTimeAttributeRegistry::names(true));
         $this->assertSame(
-            ['Native', 'MethodsFor', 'NoExport', 'WasmExport', 'StdArray', 'StdVector', 'StdMap', 'StdOrderedMap', 'StdList', 'StdDict'],
+            ['Native', 'MethodsFor', 'NoExport', 'WasmExport', GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE],
             CompileTimeAttributeRegistry::namesForPhase(CompileTimeAttributeRegistry::PHASE_PREPROCESS),
         );
         $this->assertSame(
@@ -47,7 +48,9 @@ final class CompileTimeAttributeRegistryTest extends TestCase
         );
         $declaredByTypePhp = array_values(array_filter(
             CompileTimeAttributeRegistry::names(),
-            static fn (string $name): bool => $name !== 'Override',
+            static fn (string $name): bool => !in_array($name, [
+                'Override', GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE,
+            ], true),
         ));
         $this->assertSame($declaredByTypePhp, $matches[1]);
     }

@@ -19,6 +19,7 @@ use TypePhp\Exception\PlaceHolder;
 use TypePhp\Generator\Symbol;
 use TypePhp\Resolver\Reflection;
 use TypePhp\Transform\PropertyHookLowering;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait MethodCallTrait
@@ -431,6 +432,9 @@ trait MethodCallTrait
 
     protected function parseStdCall(Expr\StaticCall $expr): string
     {
+        if ($expr->hasAttribute(GenericLowering::FACTORY)) {
+            return $this->parseGenericFactory($expr);
+        }
         $func = strtolower($this->parseIdentifier($expr->name));
         if ($func === 'any') {
             return $this->parseAnyCompileTimeCall($expr);
@@ -592,6 +596,12 @@ trait MethodCallTrait
 
     protected function parseMethodCall(Expr\MethodCall $expr): string
     {
+        if ($expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
+            return $this->parseClosureConversion($expr);
+        }
+        if ($expr->hasAttribute(GenericLowering::BOX_CONVERSION)) {
+            $this->fatalError($expr, $expr->name->toString() . ' requires assignment to a new top-level local variable');
+        }
         if ($this->isInstanceofKeywordCall($expr)) {
             if ($this->containsNullsafeChain($expr->var)) {
                 return $this->parseNullsafeExpr($expr);
@@ -604,12 +614,15 @@ trait MethodCallTrait
         if ($this->containsNullsafeChain($expr->var)) {
             return $this->parseNullsafeExpr($expr);
         }
+        if ($expr->name instanceof Node\Identifier && strcasecmp($expr->name->name, 'clear') === 0
+            && $this->isFixedContainerBinding($expr->var)) {
+            return $this->parseContainerClear($expr);
+        }
         $normalized = $this->parseNormalizedBuiltinSyntax($expr);
         if ($normalized !== false) {
             return $normalized;
         }
-        if ($this->isNamedMethod($expr->name)
-            && in_array($expr->name->toString(), ['toStdList', 'toStdDict'], true)) {
+        if ($expr->hasAttribute(GenericLowering::ARRAY_CONVERSION)) {
             return $this->parseTypedArrayConversionCall($expr);
         }
 
@@ -1447,6 +1460,9 @@ trait MethodCallTrait
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
+        if ($expr->getAttribute('typephpAsync') === 'async') {
+            $expr = $this->prepareAsyncCall($expr);
+        }
         $this->validateImmutableCall($expr);
         $parentPropertyHookCall = $this->parseParentPropertyHookCall($expr);
         if ($parentPropertyHookCall !== null) {

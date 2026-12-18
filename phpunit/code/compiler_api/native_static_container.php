@@ -4,8 +4,7 @@ namespace NativeStorage {
     #[\Native, \NoExport]
     class Registry
     {
-        #[\StdMap(\Type::String, Registry::class)]
-        public static $map;
+        public static std::map<string, Registry> $map;
     }
 
     #[\Native, \NoExport]

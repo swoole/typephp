@@ -8,6 +8,8 @@
 
 namespace TypePhp\Transform;
 
+use TypePhp\Syntax\GenericLowering;
+
 final class CompileTimeAttributeRegistry
 {
     public const TARGET_CLASS = 'class';
@@ -100,10 +102,14 @@ final class CompileTimeAttributeRegistry
         $add('Hot', [self::TARGET_FUNCTION, self::TARGET_METHOD], 'Hot can only be applied to functions or methods', self::ARGUMENTS_NONE, self::PHASE_ENTER, true, ['Cold']);
         $add('Cold', [self::TARGET_FUNCTION, self::TARGET_METHOD], 'Cold can only be applied to functions or methods', self::ARGUMENTS_NONE, self::PHASE_ENTER, true, ['Hot']);
         $add('Constructor', [self::TARGET_DECLARED_PROPERTY], 'Constructor can only be applied to instance properties', self::ARGUMENTS_NONE, self::PHASE_CLASS_LEAVE);
-        $containerAttributes = ['StdArray', 'StdVector', 'StdMap', 'StdOrderedMap', 'StdList', 'StdDict'];
-        foreach ($containerAttributes as $name) {
-            $add($name, [self::TARGET_PARAMETER, self::TARGET_DECLARED_PROPERTY], $name . ' can only be applied to function or method parameters or properties', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS, true, array_values(array_diff($containerAttributes, [$name])));
-        }
+        $add(GenericLowering::CONTAINER_ATTRIBUTE, [self::TARGET_PARAMETER, self::TARGET_DECLARED_PROPERTY],
+            'Generic containers require a parameter or property', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS);
+        $add(GenericLowering::RETURN_ATTRIBUTE, [self::TARGET_FUNCTION, self::TARGET_METHOD],
+            'StdReturn requires a named function or method', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS);
+        $add(GenericLowering::SIGNATURE_ATTRIBUTE,
+            [self::TARGET_PARAMETER, self::TARGET_FUNCTION, self::TARGET_METHOD, self::TARGET_DECLARED_PROPERTY],
+            'StdSignature requires a callback parameter, result or property', self::ARGUMENTS_STD_CONTAINER, self::PHASE_PREPROCESS,
+            true, [GenericLowering::CONTAINER_ATTRIBUTE]);
 
         return $definitions;
     }

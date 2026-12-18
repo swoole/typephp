@@ -37,6 +37,7 @@
   "autoload": {
     "psr-4": {
       "TypePhp\\": "src",
+      "TypePhp\\Syntax\\": "parser/src",
       "PhpParser\\": "parser/upstream/lib/PhpParser"
     }
   },

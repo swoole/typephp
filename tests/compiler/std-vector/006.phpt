@@ -4,13 +4,13 @@ std vector: unsafe_cast
 <?php
 function std_vector_unsafe_ptr_update($source): void
 {
-    $vector = $source->toStdVector(Type::Int);
+    $vector = $source->toStdVector<int>();
     var_dump($vector[1]);
     $vector[2] = 9;
 }
 
 function main() {
-    $vector = std::vector(Type::Int, 3);
+    $vector = std::vector<int>(3);
     $vector[0] = 1;
     $vector[1] = 7;
     $vector[2] = 3;

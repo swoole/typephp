@@ -11,21 +11,17 @@ final class TypedArrayReadItem
 
 class TypedArrayReadBox
 {
-    #[StdList(Type::Int)]
-    public array $numbers = [2, 3];
+    public std::list<int> $numbers = [2, 3];
 
-    #[StdList(TypedArrayReadItem::class)]
-    public array $items = [];
+    public std::list<TypedArrayReadItem> $items = [];
 
-    #[StdDict(Type::String, Type::Int)]
-    public static array $counts = ['3' => 4];
+    public static std::dict<string, int> $counts = ['3' => 4];
 }
 
 #[Native]
 class TypedArrayNativeReadBox
 {
-    #[StdList(Type::Int)]
-    public array $numbers = [5, 6];
+    public std::list<int> $numbers = [5, 6];
 }
 
 function typedArrayPropertySum(TypedArrayReadBox $box): int
@@ -112,6 +108,9 @@ function typedArrayPropertyDynamicKey(TypedArrayReadBox $box, any $key): int
     return $box->numbers[$key];
 }
 
+// Simulate unchecked values arriving from Zend rather than a statically invalid literal.
+function untypedValues(array $values): array { return $values; }
+
 function main(): void
 {
     $box = new TypedArrayReadBox();
@@ -137,19 +136,19 @@ function main(): void
     } catch (TypeError $error) {
         echo "key type checked\n";
     }
-    $box->numbers = ['invalid'];
+    $box->numbers = untypedValues(['invalid']);
     try {
         typedArrayPropertyFallback($box, 0);
     } catch (TypeError $error) {
         echo "selected value checked\n";
     }
-    $box->numbers = [0 => 1, 1 => 'invalid'];
+    $box->numbers = untypedValues([0 => 1, 1 => 'invalid']);
     try {
         typedArrayPropertySum($box);
     } catch (TypeError $error) {
         echo "foreach value checked\n";
     }
-    $box->items = [new stdClass()];
+    $box->items = untypedValues([new stdClass()]);
     try {
         typedArrayPropertyObjects($box);
     } catch (TypeError $error) {

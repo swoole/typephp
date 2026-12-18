@@ -5,15 +5,13 @@ TypedProperty lists allow sparse and negative integer keys after unset
 
 class TypedPropertyListWithHoles
 {
-    #[StdList(Type::String)]
-    public array $values = [];
+    public std::list<string> $values = [];
 }
 
 #[Native]
 class NativeTypedPropertyListWithHoles
 {
-    #[StdList(Type::Int)]
-    public array $values = [];
+    public std::list<int> $values = [];
 }
 
 function writeListValue(TypedPropertyListWithHoles $box, int $index, string $value): void

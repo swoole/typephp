@@ -99,7 +99,7 @@ class Translator extends Preprocessor
     use ResourceCompilationTrait;
     use ClassConstantValueTrait;
 
-    public const string VERSION = '0.10.0';
+    public const string VERSION = '0.11.0';
     public const string APP_NAME = 'TypePHP Compiler (AOT)';
     protected bool $hasExplicitOutput = false;
 
@@ -1337,7 +1337,7 @@ class Translator extends Preprocessor
         // genExtension() is also a public code-generation entry used directly
         // by tooling and tests, outside SourcePipelineTrait::convert(). Keep the
         // whole-program property-default invariant local to the consumer too.
-        $this->finalizeRequestArrayDefaultMetadata();
+        $this->finalizeRuntimePropertyDefaults();
         $this->genClassCeList();
         // Clean incremental metadata is restored in source-path order, while a
         // full conversion discovers globals in dependency order. Definitions,
@@ -1453,13 +1453,13 @@ class Translator extends Preprocessor
         // entry. Request storage owns ordinary PHPX values and scalar defaults.
         foreach ($nativeStatics as $symbol => $property) {
             if (!isset($staticContainers[$symbol])) {
-                $code .= $this->getIndent() . $this->nativeStaticPropertyType($property) . ' ' . $symbol . '{};' . PHP_EOL;
+                $code .= $this->getIndent() . $this->getNativeObjectPropertyType($property) . ' ' . $symbol . '{};' . PHP_EOL;
             }
         }
         $code .= '};' . PHP_EOL;
         $code .= 'static THREAD_LOCAL php_request_cache_storage *php_request_cache = nullptr;' . PHP_EOL;
         foreach ($nativeStatics as $symbol => $property) {
-            $type = $this->nativeStaticPropertyType($property);
+            $type = $this->getNativeObjectPropertyType($property);
             $slot = 'php_request_cache->' . $symbol;
             if (isset($staticContainers[$symbol])) {
                 $code .= 'static THREAD_LOCAL php::NativeStaticContainer<' . $type . '> ' . $symbol . ';' . PHP_EOL;
@@ -1736,7 +1736,8 @@ CODE;
         // SUCCESS. So from the first class registration to the end of MINIT
         // no step may return FAILURE; every fallible step stays above. This
         // is enforced at generation time.
-        $registrationCode = $this->genClassPropertyInit() . PHP_EOL;
+        $hasCallbackProperties = false;
+        $registrationCode = $this->genClassPropertyInit($hasCallbackProperties) . PHP_EOL;
         $registrationCode .= '// register symbols' . PHP_EOL;
         foreach ($this->registerSymbols as $registerSymbolFn) {
             $registrationCode .= $registerSymbolFn . '(module_number);' . PHP_EOL;
@@ -1785,6 +1786,9 @@ CODE;
         }
         if ($traitMetadata['registration'] !== '') {
             $code .= 'typephp_unregister_trait_metadata(module_number);' . PHP_EOL;
+        }
+        if ($hasCallbackProperties) {
+            $code .= 'typephp_unregister_callback_properties(module_number);' . PHP_EOL;
         }
         $code .= 'typephp_uninstall_reflection_attribute_handlers();' . PHP_EOL;
         if ($this->isSapiBuild()) {
@@ -1974,12 +1978,12 @@ CODE;
             $entryFile = $entryFunction->sourceFile;
             $entryFileArg = $this->genCharPtr($entryFile, true);
             $entryLineOffset = max(0, $entryFunction->startLine - 1);
-            if (count($entryFunction->argInfoList) == 2) {
-                $entryScript = 'global $argc, $argv; main($argc, $argv);';
-            } else {
-                $entryScript = 'main();';
-            }
-
+            $withArguments = count($entryFunction->argInfoList) === 2;
+            $entryScript = $withArguments ? 'global $argc, $argv; ' : '';
+            $arguments = $withArguments ? '$argc, $argv' : '';
+            $entryScript .= $this->asyncComponents !== []
+                ? '\TypePhp\Async\Driver::runMain("main", [' . $arguments . ']);'
+                : 'main(' . $arguments . ');';
             $entryScriptArg = $this->genCharPtr($entryScript, true);
             if ($entryLineOffset > 0) {
                 // entryLineOffset is main()'s source start line minus one. The
@@ -2067,9 +2071,9 @@ CODE;
             $code .= '}' . PHP_EOL;
         }
 
-        // Runtime requirements are declared explicitly in project YAML. Source
-        // analysis is used separately to select php-builder extension sources.
-        $extensionDependencies = $this->extensionDependencies;
+        // Only declared dependencies and required language runtimes belong
+        // in the Zend module table. General inference is specific to php-builder.
+        $extensionDependencies = $this->getExtensionDependencies();
         if ($extensionDependencies === []) {
             $moduleHeader = '    STANDARD_MODULE_HEADER,';
         } else {
@@ -2173,7 +2177,7 @@ CODE;
      */
     private function resolvePhpBuilderExtensions(): array
     {
-        $dependencies = $this->extensionDependencies;
+        $dependencies = $this->getExtensionDependencies();
         $seen = [];
         $sourceIndex = $this->isPhpBuilderBuild() && $this->sapiPhpSourceDirectory !== null
             ? PhpSourceExtensionIndex::forSource($this->sapiPhpSourceDirectory)
@@ -3643,7 +3647,7 @@ CODE;
             $functionAttribute = $this->getFunctionOptimizationAttribute($func);
             $returnType = $func->returnsByRef
                 ? Type::REF
-                : ($this->getNativeObjectReturnType($func) ?? $func->returnType);
+                : ($this->nativeCallbackType($func->callbackReturn) ?? $this->getNativeObjectReturnType($func) ?? $func->returnType);
             $code .= $functionDeclarationPrefix . $functionAttribute . $returnType . ' ' . self::PREFIX . $name . '(' . $params . ');' . PHP_EOL;
             if ($func->hasMultiReturn()) {
                 $code .= 'namespace ' . self::MULTI_RETURN_NAMESPACE . ' {' . PHP_EOL;
@@ -3655,11 +3659,25 @@ CODE;
         return $code;
     }
 
+    private function sourceHeaderStem(string $file): string
+    {
+        // Materialized sources live inside the build tree. Repeating the
+        // absolute worker directory in the filename can exceed MSVC's MAX_PATH.
+        $normalized = str_replace('\\', '/', $file);
+        $build = str_replace('\\', '/', $this->getBuildDir()) . '/';
+        if (str_starts_with($normalized, $build)) {
+            $path = 'build_' . substr(hash('sha256', $build), 0, 10) . '/' . substr($normalized, strlen($build));
+        } else {
+            $path = $this->getRelativePath($file);
+        }
+        $path = str_replace(['.stub.php', '.php'], '', $path);
+        return $this->escapeFileName(str_replace(['/', '\\'], '_', $path));
+    }
+
     public function getDeclarationHeaderFile(string $file, bool $relative = false): string
     {
         $realFile = realpath($file) ?: $file;
-        $path = $this->getRelativePath(str_replace(['.stub.php', '.php'], '', $realFile));
-        $name = $this->escapeFileName(str_replace(['/', '\\'], '_', $path));
+        $name = $this->sourceHeaderStem($realFile);
         $name .= '_' . substr(hash('sha256', str_replace('\\', '/', $realFile)), 0, 10);
         $absolute = $this->getIncludeDir() . '/php_' . $this->targetName . '_' . $name . '_decl.h';
         return $relative ? basename($absolute) : $absolute;
@@ -3919,9 +3937,7 @@ CODE;
 
     public function getArgInfoHeaderFile(string $file, bool $relative = false): string
     {
-        $filePath = $this->getRelativePath(str_replace(['.stub.php', '.php'], '', $file));
-        $filename = self::PREFIX . str_replace(['/', '\\'], '_', $filePath);
-        $filename = $this->escapeFileName($filename);
+        $filename = self::PREFIX . $this->sourceHeaderStem($file);
         $absPath = $this->getIncludeDir() . "/{$filename}_arginfo.h";
         if ($relative) {
             return ltrim($this->removeCommonPrefix($this->getIncludeDir(), $absPath), '/');
@@ -4082,18 +4098,24 @@ CODE;
     }
 
     /**
-     * Finalize whole-program metadata required to materialize non-empty array
+     * Finalize whole-program metadata required to materialize runtime
      * property defaults. This cannot be a side effect of per-file conversion:
      * an incrementally reused file does not run genClassWrapper(), while the
      * regenerated extension source still needs the custom object allocator.
      */
-    protected function finalizeRequestArrayDefaultMetadata(): void
+    protected function finalizeRuntimePropertyDefaults(): void
     {
         foreach ($this->symbols->classes() as $classDef) {
             if ($classDef->trait !== null || $classDef->nativeObject) {
                 continue;
             }
             foreach ($classDef->properties as $property) {
+                // A mutable box belongs to one instance (or one request for
+                // statics). It cannot live in Zend's shared default table.
+                if ($property->stdContainer !== null && $property->defaultExpr === null && !$property->virtual) {
+                    $property->default = $this->genStdBoxDefault($property->stdContainer);
+                    $property->requiresRuntimeDefaultInit = !$property->isStatic();
+                }
                 if ($property->isStatic() || !$property->requiresRuntimeDefaultInit) {
                     continue;
                 }
@@ -4212,7 +4234,7 @@ CODE;
         return $code === '' ? '' : "// request array property defaults\n{$code}";
     }
 
-    public function genClassPropertyInit(): string
+    public function genClassPropertyInit(bool &$hasCallbackProperties = false): string
     {
         $code = '';
         foreach ($this->classCeList as $ce) {
@@ -4295,6 +4317,13 @@ CODE;
                 $needsHookReadHandler = false;
                 $needsHookWriteHandler = false;
                 foreach ($classDef->properties as $property) {
+                    if ($property->callbackSignature !== null) {
+                        $hasCallbackProperties = true;
+                        $needsHookWriteHandler = $needsHookWriteHandler || !$property->isStatic();
+                        $code .= "typephp_register_callback_property(module_number, {$ce}, "
+                            . $this->genCharPtr($property->name, true) . ', '
+                            . $this->callbackSignatureInitializer($property->callbackSignature) . ');' . PHP_EOL;
+                    }
                     if ($property->getter !== null) {
                         $needsHookReadHandler = true;
                         $needsHookWriteHandler = true;
@@ -6449,8 +6478,8 @@ CODE;
             $typeA = $paramA->type ? $this->typeNodeToString($paramA->type) : null;
             $typeB = $paramB->type ? $this->typeNodeToString($paramB->type) : null;
             if ($typeA !== $typeB
-                || $this->parseStdParameterDefinition($paramA) !== $this->parseStdParameterDefinition($paramB)
-                || $this->parseTypedArrayParameterDefinition($paramA) !== $this->parseTypedArrayParameterDefinition($paramB)) {
+                || $this->parseContainerDeclaration($paramA) !== $this->parseContainerDeclaration($paramB)
+                || $this->parseCallbackSignature($paramA) !== $this->parseCallbackSignature($paramB)) {
                 $this->fatalError(
                     $classStmt,
                     "Trait `{$traitA}` and Trait `{$traitB}` define the same abstract method `{$methodName}` " .
@@ -7034,6 +7063,7 @@ CODE;
 
         $callParams = '';
         $refWrapVars = [];
+        $typedRefArgs = [];
         $copyDirectly = $this->canCopyFrameArgumentsDirectly($functionDef);
         foreach ($functionDef->argInfoList as $k => $argInfo) {
             if ($copyDirectly) {
@@ -7090,8 +7120,16 @@ CODE;
                     $refWrapVars[] = $wrapVar;
                     $cppCode .= $this->getIndent() . 'php::RefWrap<' . $referencedType . '> '
                         . $wrapVar . '(' . $argExpr . ');' . PHP_EOL;
+                    // Two Zend arguments may reference the same slot. Bind both
+                    // T& parameters to the first proxy so writes are visible immediately.
+                    $binding = $wrapVar . '.typed()';
+                    foreach ($typedRefArgs[$referencedType] ?? [] as $previousWrap => $previousArg) {
+                        $binding = $wrapVar . '.ref().unwrap_ptr() == ' . $previousWrap . '.ref().unwrap_ptr()'
+                            . ' ? ' . $previousArg . ' : ' . $binding;
+                    }
+                    $typedRefArgs[$referencedType][$wrapVar] = $var;
                     $cppCode .= $this->getIndent() . $cppType . ' ' . $var . ' = '
-                        . $wrapVar . '.typed();' . PHP_EOL;
+                        . $binding . ';' . PHP_EOL;
                 } elseif ($this->isStrictScalarType($argInfo->type)) {
                     $rawVar = 'raw_' . $var;
                     $cppCode .= $this->getIndent() . Type::VAR . ' ' . $rawVar . ' = ' . $argExpr . ';' . PHP_EOL;
@@ -7305,6 +7343,9 @@ CODE;
                 ? Type::ARRAY
                 : ($this->getNativeObjectArgumentType($argInfo) ?? $argInfo->type);
             $this->addArgument($argInfo->name, $argumentType);
+            if ($argInfo->callbackSignature !== null) {
+                $this->context->callbackSignatures[$argInfo->name] = $argInfo->callbackSignature;
+            }
             if ($argInfo->typedArray !== null) {
                 $this->context->registerTypedArrayContract($argInfo->name, $argInfo->typedArray);
             }
@@ -7419,7 +7460,7 @@ CODE;
             ? $this->functionDef->getMultiReturnCppType()
             : ($this->functionDef->returnsByRef
                 ? Type::REF
-                : ($this->getNativeObjectReturnType($this->functionDef) ?? $this->getReturnType()));
+                : ($this->nativeCallbackType($this->functionDef->callbackReturn) ?? $this->getNativeObjectReturnType($this->functionDef) ?? $this->getReturnType()));
         $nativeName = self::PREFIX . $name;
         $nativeClassMethod = $this->classDef?->nativeObject === true;
         $functionAttribute = $this->getFunctionOptimizationAttribute($this->functionDef);
@@ -7985,6 +8026,12 @@ CODE;
         string $childClass,
         string $parentClass,
     ): bool {
+        if ($parentFuncDef->callbackReturn !== $childFuncDef->callbackReturn) {
+            return false;
+        }
+        if ($parentFuncDef->containerReturn !== null || $childFuncDef->containerReturn !== null) {
+            return $parentFuncDef->containerReturn === $childFuncDef->containerReturn;
+        }
         if ($parentFuncDef->returnTypeUndeclared) {
             return true;
         }
@@ -8153,6 +8200,9 @@ CODE;
 
     private function isParameterTypeOverrideCompatible(ArgInfo $childArg, ArgInfo $parentArg): bool
     {
+        if ($childArg->callbackSignature !== $parentArg->callbackSignature) {
+            return false;
+        }
         if ($childArg->typedArray !== null || $parentArg->typedArray !== null) {
             return $childArg->typedArray !== null && $childArg->typedArray === $parentArg->typedArray;
         }
@@ -8795,7 +8845,9 @@ CODE;
                     if ($childProp->type !== $parentProp->type
                         || $childProp->class !== $parentProp->class
                         || $childProp->nativeStorageType !== $parentProp->nativeStorageType
-                        || ($classDef->nativeObject && $childProp->stdContainer !== $parentProp->stdContainer)
+                        || $childProp->stdContainer !== $parentProp->stdContainer
+                        || $childProp->typedArray !== $parentProp->typedArray
+                        || $childProp->callbackSignature !== $parentProp->callbackSignature
                     ) {
                         $this->fatalError($classStmt,
                             "Declaration of `{$className}::\${$name}` must be compatible " .
@@ -9599,6 +9651,7 @@ CODE;
             || $existing->class !== $incoming->class
             || $existing->nullable !== $incoming->nullable
             || $existing->typedArray != $incoming->typedArray
+            || $existing->callbackSignature !== $incoming->callbackSignature
             || $existing->stdContainer != $incoming->stdContainer
         ) {
             return false;

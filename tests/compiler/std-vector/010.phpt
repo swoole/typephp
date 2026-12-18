@@ -3,7 +3,7 @@ std vector: assign to PHP array
 --FILE--
 <?php
 function main() {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 10;
     $vector[] = 20;
 

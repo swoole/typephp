@@ -314,6 +314,9 @@ abstract class Preprocessor extends CompilerBase
 
     protected function genArgumentDeclaration(ArgInfo $argInfo): string
     {
+        if (($callback = $this->nativeCallbackType($argInfo->callbackSignature)) !== null) {
+            return $callback . ' ' . $argInfo->name;
+        }
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
             return $argInfo->stdContainer['decl'] . ' &' . $argInfo->name;
         }
@@ -469,6 +472,19 @@ abstract class Preprocessor extends CompilerBase
                 $ast = $this->getAstCache()->load($this->file, $phpCode);
             } catch (\PhpParser\Error $error) {
                 $this->fatalPhpParserError($error);
+            }
+
+            $components = isset($ast[0]) ? $ast[0]->getAttribute('typephpAsyncRuntime', []) : [];
+            if ($components !== []) {
+                if (!$this->isBuildModeBin() || !$this->hasSapi('embed') || $this->isSapiBuild()) {
+                    $this->fatalError($ast[0], 'Async operations require bin mode with the embed SAPI');
+                }
+                if ($this->isNanoPolicyMode() || $this->isWasiTarget()) {
+                    $this->fatalError($ast[0], 'async requires the Zend runtime and Swoole');
+                }
+                foreach ($components as $component) {
+                    $this->asyncComponents[$component] = true;
+                }
             }
 
             $this->stubImportLibrary = $this->stubFile && $this->hasLibraryImportAnnotation($ast)
@@ -1464,13 +1480,12 @@ abstract class Preprocessor extends CompilerBase
                 $this->fatalError($param, 'Cannot use `$this` as parameter of class method');
             }
             $argInfo = new ArgInfo();
-            $argInfo->stdContainer = $this->parseStdParameterDefinition($param);
-            $argInfo->typedArray = $this->parseTypedArrayParameterDefinition($param);
+            [$argInfo->stdContainer, $argInfo->typedArray] = $this->parseContainerDeclaration($param);
             if ($argInfo->typedArray !== null && $functionDef->generator) {
                 $this->fatalError($param, 'Typed array parameters are not supported on generators');
             }
             if ($argInfo->stdContainer !== null && $functionDef->generator) {
-                $this->fatalError($param, 'Std container parameter attributes are not supported on generators');
+                $this->fatalError($param, 'Std container parameters are not supported on generators');
             }
             $type = $this->parseParameterType($param, $argInfo, $name);
             if ($argInfo->typedArray !== null) {
@@ -1494,7 +1509,11 @@ abstract class Preprocessor extends CompilerBase
             $argInfo->byRef = $param->byRef;
             $argInfo->variadic = $param->variadic;
             $argInfo->property = $param->isPromoted();
-            $argInfo->immutable = \TypePhp\Transform\CompileTimeAttribute::consume($param, 'Immutable');
+            $argInfo->callbackSignature = $this->parseCallbackSignature($param);
+            $argInfo->immutable = CompileTimeAttribute::consume($param, 'Immutable');
+            if ($argInfo->callbackSignature !== null && $functionDef->generator) {
+                $this->fatalError($param, 'std::func parameters are not supported on generators');
+            }
             if ($param->type === null || $this->typeDeclarationAllowsNull($param->type)) {
                 $argInfo->nullable = $argInfo->stdContainer === null && $argInfo->typedArray === null;
             }
@@ -1715,7 +1734,9 @@ abstract class Preprocessor extends CompilerBase
             }
         }
 
-        $multiReturn = !$this->method ? $this->getOptimizableMultiReturn($v, $functionDef) : null;
+        $this->prepareContainerReturn($v, $functionDef);
+        $this->prepareCallbackReturn($v, $functionDef);
+        $multiReturn = !$this->method && !$functionDef->containerReturn ? $this->getOptimizableMultiReturn($v, $functionDef) : null;
         if ($multiReturn !== null) {
             $functionDef->multiReturnCount = count($multiReturn->items);
             // The fixed tuple is an internal ABI detail. PHP and ordinary native
@@ -2836,19 +2857,20 @@ abstract class Preprocessor extends CompilerBase
     protected function parseClassPropertyDef(Node\Stmt\Property $v): void
     {
         $this->validateClassPropertyHookPlacement($v);
-        $typedArray = $this->parseTypedArrayPropertyDefinition($v);
-        $stdContainer = $this->parseStdParameterDefinition($v);
+        [$stdContainer, $typedArray] = $this->parseContainerDeclaration($v);
+        $callback = $this->parseCallbackProperty($v);
         $nativeStatic = $this->classDef->nativeObject && $v->isStatic();
-        if (!$nativeStatic && $this->isNativeObjectClass($stdContainer['class'] ?? '')) {
-            $this->fatalError($v, 'Std container properties cannot hold Native objects unless static on a Native class');
+        $nativeContainer = $this->classDef->nativeObject && $stdContainer !== null;
+        if (!$nativeContainer && $this->isNativeObjectClass($stdContainer['class'] ?? '')) {
+            $this->fatalError($v, 'Zend class properties cannot hold Native objects in Std containers');
         }
-        if ($nativeStatic && $stdContainer !== null) {
-            if ($v->type !== null) {
-                $this->fatalError($v, 'Std containers holding Native objects cannot be declared as box');
+        if ($nativeContainer) {
+            if ($v->hooks !== []) {
+                $this->fatalError($v, 'Native container properties cannot declare hooks');
             }
             foreach ($v->props as $prop) {
                 if ($prop->default !== null) {
-                    $this->fatalError($prop, 'Native static containers are initialized automatically and cannot declare defaults');
+                    $this->fatalError($prop, 'Native class containers are initialized automatically and cannot declare defaults');
                 }
             }
         }
@@ -2866,24 +2888,27 @@ abstract class Preprocessor extends CompilerBase
                 $this->fatalError($v, 'Native class readonly properties are not supported');
             }
         }
-        $this->withFunctionContext($this->classDef->propertyContext, function () use ($v, $typedArray, $stdContainer, $nativeStatic): void {
-            $nullable = $v->type instanceof NullableType;
+        $this->withFunctionContext($this->classDef->propertyContext, function () use ($v, $typedArray, $stdContainer, $nativeStatic, $nativeContainer, $callback): void {
+            $nullable = $v->type instanceof NullableType || $callback !== null;
 
             foreach ($v->props as $prop) {
                 $propName = $this->parseIdentifier($prop->name);
                 $propertyType = $v->type ?? ($typedArray !== null ? new Node\Identifier('array') : null);
-                if ($propertyType === null && $stdContainer !== null && !$nativeStatic) {
+                if ($propertyType === null && $stdContainer !== null && !$nativeContainer) {
                     $propertyType = new Node\Name('box');
                 }
+                if ($typedArray !== null && $prop->default instanceof Node\Expr\Array_) {
+                    $this->checkStdFlatInitializer($prop->default, 'std::' . $typedArray['kind'],
+                        $typedArray['kind'] === 'list' ? 'integer' : 'map', $typedArray);
+                }
                 $propDef = $this->addClassProperty($propName, $v->flags, $propertyType, $prop->default, $nullable, $v);
+                $propDef->callbackSignature = $callback;
                 $propDef->typedArray = $typedArray;
                 $propDef->stdContainer = $stdContainer;
-                if ($nativeStatic) {
-                    if ($stdContainer !== null) {
-                        $propDef->type = Type::stdContainerType($stdContainer['kind']);
-                        $propDef->nullable = false;
-                    }
-                } elseif ($this->classDef->nativeObject && $this->isNativeObjectForbiddenPropertyType($propDef)) {
+                if ($nativeContainer) {
+                    $propDef->type = Type::stdContainerType($stdContainer['kind']);
+                    $propDef->nullable = false;
+                } elseif (!$nativeStatic && $this->classDef->nativeObject && $this->isNativeObjectForbiddenPropertyType($propDef)) {
                     $message = $propDef->type === Type::BOX
                         ? 'Native class properties cannot use Box types'
                         : 'Native class properties cannot use Std Container types';

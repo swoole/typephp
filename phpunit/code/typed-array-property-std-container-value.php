@@ -1,11 +1,10 @@
 <?php
 class TypedArrayPropertyStdContainerValueBox
 {
-    #[StdList(Type::Int)]
-    public array $values = [];
+    public std::list<int> $values = [];
 }
 function typedArrayPropertyStdContainerValue(TypedArrayPropertyStdContainerValueBox $box): void
 {
-    $values = std::vector(Type::Int);
+    $values = std::vector<int>();
     $box->values[] = $values;
 }

@@ -209,6 +209,8 @@ extension-dependencies:
 
 编译器会为每一项生成 `ZEND_MOD_REQUIRED`。Zend 在加载 TypePHP 模块时检查这些扩展是否已加载。该配置不表示原生链接库；C/C++ 链接依赖仍使用 `link-libs`。
 
+使用 `async`、`await`、`std::chan()`、`std::latch()` 或 `std::socket()` 的[异步程序](ASYNC.md)仅支持 Embed SAPI 的 `bin` 模式。编译器自动为目标程序添加 `swoole` 依赖，无需重复配置。编译器本身无需加载 Swoole，目标环境必须在启动前加载该扩展。
+
 ### 内嵌 PHP 依赖和资源
 
 发布用的 `mode: bin` 项目可以通过 `embedded-files` 将 Composer vendor、PHP

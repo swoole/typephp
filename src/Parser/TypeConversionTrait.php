@@ -452,6 +452,9 @@ trait TypeConversionTrait
         }
 
         $name ??= $this->parseIdentifier($expr);
+        if (isset($this->context->callbackSignatures[$name])) {
+            $this->fatalError($errorNode, 'std::func cannot be passed by reference');
+        }
         if (!$this->hasVar($name)) {
             return;
         }

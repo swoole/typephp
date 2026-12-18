@@ -4,10 +4,10 @@ Nested std container iterations release their guards before later structural wri
 <?php
 function main(): void
 {
-    $values = std::vector([1, 2]);
-    $fixed = std::array([10, 20]);
-    $map = std::map(['a' => 3]);
-    $ordered = std::orderedMap([1 => 4]);
+    $values = std::vector<int>([1, 2]);
+    $fixed = std::array<int, 2>([10, 20]);
+    $map = std::map<string, int>(['a' => 3]);
+    $ordered = std::orderedMap<int, int>([1 => 4]);
     $sum = 0;
     foreach ($values as $left) {
         foreach ($values as $right) {

@@ -2,8 +2,7 @@
 
 class TypedArrayPropertyReferenceBox
 {
-    #[StdList(Type::Int)]
-    public array $numbers = [1];
+    public std::list<int> $numbers = [1];
 }
 
 function typedArrayPropertyElementReference(TypedArrayPropertyReferenceBox $box): void

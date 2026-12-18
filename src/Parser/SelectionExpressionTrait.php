@@ -231,7 +231,7 @@ trait SelectionExpressionTrait
         $selected = $probe;
         $propertyArray = $this->getTypedArrayPropertyReadDefinition($expr->left);
         if ($propertyArray !== null) {
-            $selected = $this->convertTypedArrayPropertyValue(
+            $selected = $this->checkedGenericValue(
                 $propertyArray['type'], $propertyArray['class'] ?? '', $probe,
             );
         }
@@ -372,13 +372,15 @@ trait SelectionExpressionTrait
         return $code;
     }
 
-    protected function parseMatch(Expr\Match_ $expr): string
+    protected function parseMatch(Expr\Match_ $expr, ?array $callback = null): string
     {
         $nativeClass = $this->detectClassOfExpr($expr);
         $nativeSelection = $this->isNativeObjectClass($nativeClass);
         $conditionNativeClass = $this->detectClassOfExpr($expr->cond);
         $nativeCondition = $this->isNativeObjectClass($conditionNativeClass);
-        if ($nativeSelection) {
+        if ($callback !== null) {
+            $returnType = $this->nativeCallbackType($callback);
+        } elseif ($nativeSelection) {
             $returnType = $this->getNativeObjectPointerType($nativeClass);
         } else {
             $inferredType = $this->detectTypeOfExpr($expr);
@@ -407,13 +409,16 @@ trait SelectionExpressionTrait
         $this->appendCapturedStmtLinesToContext($subjectAfter);
         $caseValues = $conditionType === Type::INT ? $this->getNativeMatchCaseValues($expr) : null;
 
+        $emitArm = fn(Expr $body) => $callback !== null
+            ? $this->nativeCallbackArm($body, $callback)
+            : $this->formatMatchReturn($body, $nativeClass, $returnType);
         $code = '[&]() -> ' . $returnType . ' {' . PHP_EOL;
         $code .= $this->withIndentedBlock(function () use (
-            $expr, $var, $nativeCondition, $conditionNativeClass,
+            $expr, $var, $nativeCondition, $conditionNativeClass, $emitArm,
             $nativeClass, $nativeSelection, $returnType, $conditionType, $caseValues,
         ): string {
             $code = $caseValues !== null
-                ? $this->formatNativeMatchArms($expr, $var, $caseValues, $nativeClass, $returnType)
+                ? $this->formatNativeMatchArms($expr, $var, $caseValues, $emitArm)
                 : '';
             $default = null;
             foreach ($expr->arms as $arm) {
@@ -487,7 +492,7 @@ trait SelectionExpressionTrait
                 }
                 $code .= $this->getIndent() . 'if (' . $matched . ') {' . PHP_EOL;
                 $code .= $this->withIndentedBlock(
-                    fn() => $this->formatMatchReturn($arm->body, $nativeClass, $returnType),
+                    fn() => $emitArm($arm->body),
                 );
                 $code .= $this->getIndent() . '}' . PHP_EOL;
             }
@@ -495,7 +500,7 @@ trait SelectionExpressionTrait
             if ($default) {
                 $code .= $this->getIndent() . '{' . PHP_EOL;
                 $code .= $this->withIndentedBlock(
-                    fn() => $this->formatMatchReturn($default, $nativeClass, $returnType),
+                    fn() => $emitArm($default),
                 );
                 $code .= $this->getIndent() . '}' . PHP_EOL;
             } else {
@@ -558,11 +563,10 @@ trait SelectionExpressionTrait
         Expr\Match_ $expr,
         string $var,
         array $caseValues,
-        string $nativeClass,
-        string $returnType,
+        callable $emitArm,
     ): string {
         $code = $this->getIndent() . 'switch (' . $var . ') {' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($expr, $caseValues, $nativeClass, $returnType): string {
+        $code .= $this->withIndentedBlock(function () use ($expr, $caseValues, $emitArm): string {
             $code = '';
             foreach ($caseValues as $index => $values) {
                 foreach ($values as $value) {
@@ -570,7 +574,7 @@ trait SelectionExpressionTrait
                 }
                 $code .= $this->getIndent() . '{' . PHP_EOL;
                 $code .= $this->withIndentedBlock(
-                    fn() => $this->formatMatchReturn($expr->arms[$index]->body, $nativeClass, $returnType),
+                    fn() => $emitArm($expr->arms[$index]->body),
                 );
                 $code .= $this->getIndent() . '}' . PHP_EOL;
             }

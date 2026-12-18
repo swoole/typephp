@@ -10,12 +10,14 @@ namespace TypePhp\Parser;
 use PhpParser\Node;
 use PhpParser\NodeAbstract;
 use TypePhp\Analysis\ObjectBindingAnalyzer;
+use TypePhp\Analysis\ReturnFlow;
 use TypePhp\Type;
 
 trait ConditionalControlTrait
 {
     protected function prepareObjectBindingFacts(NodeAbstract|array|null $body): void
     {
+        $this->context->callbackStatements = is_array($body) ? $body : [];
         $unsafe = [];
         foreach ((new ObjectBindingAnalyzer())->analyze($body) as $name => $_) {
             $unsafe[$name === '*' ? '*' : $this->escapeVarName($name)] = true;
@@ -66,8 +68,14 @@ trait ConditionalControlTrait
                 unset($bindings[$name]);
             }
         }
+        $incoming = $this->context->callbackSignatures;
+        $unbound = $this->context->unboundBranchLocals;
+        $localCount = count($this->context->localVars);
         $code .= $this->context->withRefinedObjectClasses($bindings, fn() => $this->parseBlockStmts($stmts));
         $hasTail = isset($arms[$index + 1]) || ($else && !$this->isEmptyStmtList($else->stmts));
+        $taken = $this->context->callbackSignatures;
+        $this->context->callbackSignatures = $incoming;
+        $this->context->unboundBranchLocals = $unbound + array_slice($this->context->localVars, $localCount, null, true);
         if ($hasTail) {
             $code .= $this->getIndent() . '} else {' . PHP_EOL;
             $tail = $this->withIndentedBlock(fn() => $this->parseIfChain($arms, $else, $index + 1));
@@ -77,7 +85,35 @@ trait ConditionalControlTrait
             }
         }
         $code .= $this->getIndent() . '}';
+        $other = $this->context->callbackSignatures;
+        $this->context->unboundBranchLocals = $unbound;
+        if ($taken !== $other && ReturnFlow::canFallThrough($stmts)) {
+            $tailReturns = $else && !ReturnFlow::canFallThrough($else->stmts);
+            for ($i = $index + 1; $tailReturns && isset($arms[$i]); ++$i) {
+                $tailReturns = !ReturnFlow::canFallThrough($arms[$i][1]);
+            }
+            $this->context->callbackSignatures = $tailReturns ? $taken
+                : $this->mergeCallbackBindings($cond, $taken, $other);
+        }
         return $code;
+    }
+
+    private function mergeCallbackBindings(Node\Expr $condition, array $left, array $right): array
+    {
+        $common = array_intersect_key($left, $right);
+        foreach ($common as $name => $signature) {
+            if ($signature !== $right[$name]) {
+                $this->fatalError($condition, 'Conditional assignment requires a matching callback signature');
+            }
+        }
+        // Native callbacks have no dynamic representation. Retain the storage
+        // type across partial assignments and check definite assignment on read.
+        foreach (array_diff_key($left + $right, $common) as $name => $signature) {
+            if ($this->isNativeCallback($signature)) {
+                $common[$name] = $signature;
+            }
+        }
+        return $common;
     }
 
     private function getInstanceofBranchBindings(Node\Expr $condition): array

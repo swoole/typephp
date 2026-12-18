@@ -3,7 +3,7 @@ std orderedMap: assign to PHP array
 --FILE--
 <?php
 function main() {
-    $map = std::orderedMap(Type::Int, Type::Int);
+    $map = std::orderedMap<int, int>();
     $map[10] = 100;
     $map[20] = 200;
 

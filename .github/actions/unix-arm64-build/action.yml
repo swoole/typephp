@@ -40,7 +40,7 @@ runs:
       with:
         php-version: ${{ inputs.php-version }}
         coverage: none
-        extensions: mbstring
+        extensions: mbstring, sockets
         ini-values: precision=17, memory_limit=4G, error_reporting=E_ERROR|E_WARNING, display_errors=1, display_startup_errors=1, log_errors=0
         tools: composer:v2
       env:
@@ -56,7 +56,7 @@ runs:
       with:
         php-version: ${{ inputs.php-version }}
         coverage: none
-        extensions: mbstring
+        extensions: mbstring, sockets
         ini-values: precision=17, memory_limit=4G, error_reporting=E_ERROR|E_WARNING, display_errors=1, display_startup_errors=1, log_errors=0
         tools: composer:v2
       env:
@@ -77,12 +77,12 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install --yes build-essential cmake libgmp-dev libmpfr-dev pkg-config
+        sudo apt-get install --yes build-essential cmake libgmp-dev libmpfr-dev pkg-config libssl-dev zlib1g-dev autoconf
 
     - name: Install macOS build dependencies
       if: inputs.os == 'macos'
       shell: bash
-      run: brew install cmake gmp mpfr pkg-config
+      run: brew install cmake gmp mpfr pkg-config openssl@3 pcre2 autoconf
 
     - name: Verify ZTS PHP and architecture
       shell: bash
@@ -194,6 +194,11 @@ runs:
         test -x "${smoke_binary}"
         output="$("${smoke_binary}")"
         test "${output}" = '${{ inputs.smoke-output }}'
+
+    - name: Test async language features
+      uses: ./.github/actions/compiler-phpt
+      with:
+        php-version: ${{ inputs.php-version }}
 
     - name: Build typephp-mcp
       shell: bash

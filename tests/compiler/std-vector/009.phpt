@@ -7,13 +7,13 @@ namespace StdVectorUnsafeCastNs {
     {
         public static function update($source): void
         {
-            $vector = $source->toStdVector(self::class);
+            $vector = $source->toStdVector<self>();
             echo "ok\n";
         }
 
         public static function run(): void
         {
-            $vector = std::vector(self::class);
+            $vector = std::vector<self>();
             self::update($vector);
         }
     }

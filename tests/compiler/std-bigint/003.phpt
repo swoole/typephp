@@ -4,10 +4,10 @@ std bigint: array write/read
 <?php
 
 function main() {
-    $a = std::array(Type::BigInt, 5);
-    $a[0] = 42;
-    $a[1] = 84;
-    $a[2] = 126;
+    $a = std::array<bigint, 5>();
+    $a[0] = std::bigInt(42);
+    $a[1] = std::bigInt(84);
+    $a[2] = std::bigInt(126);
 
     var_dump($a[0]->toString());
     var_dump($a[1]->toString());

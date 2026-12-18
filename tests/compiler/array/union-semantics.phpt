@@ -53,8 +53,8 @@ function main(): void {
     var_dump($state->values === ['key' => 'left', 'new' => 1]);
     var_dump(UnionState::$shared === [5 => 'left', 9 => 'new']);
 
-    $list = std::list([1, 2]);
-    $other = std::list([3, 4, 5]);
+    $list = std::list<int>([1, 2]);
+    $other = std::list<int>([3, 4, 5]);
     var_dump($list + $other === [1, 2, 5]);
 
     $value = std::any(1);

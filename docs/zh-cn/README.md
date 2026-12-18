@@ -9,6 +9,8 @@
 - [不兼容性分类](PHP_INCOMPATIBILITY_CLASSIFICATION.md)：区分 Hard Limit、Intentional Rule、Pending 和 Partial。
 - [兼容性工程准则](COMPATIBILITY_POLICY.md)：PHP 兼容性工作的优先级、PHPX 抽象边界与 Code Review 规则。
 - [强类型原生引用设计](TYPED_NATIVE_REFERENCE_DESIGN.md)：引用参数只允许编译期推断；其他调用必须显式 `std::ref()`，不再推进运行时自动识别。
+- [Std 泛型](GENERICS.md) 介绍容器创建、参数、属性、返回值与回调签名。
+- [异步程序](ASYNC.md) 介绍入口协程、任务等待、通道、倒计数同步器和套接字。
 - [编译器命令行](COMPILER_CLI.md)：当前 CLI 参数和项目配置。
 - [编译模式](COMPILATION_MODES.md)：binary、extension、library 模式。
 - [快速入门](QUICKSTART.md)：最小编译流程。
@@ -19,13 +21,15 @@
 - [三套对象存储与传递模型](OBJECT_STORAGE_AND_PASSING_MODELS.md)：Zend Object、PHPX Box 与 Native Class Object 的职责、ABI 和不可替代边界。
 - [通用与扩展方法](UNIVERSAL_METHODS.md)、[Generator](YIELD_GENERATOR.md)。
 - [`#[Immutable]` 编译期只读契约](IMMUTABLE.md)：方法、参数、别名、调用边界与动态逃逸规则。
-- [强类型 PHP 数组与类型注解](TYPED_ARRAYS.md)：StdList/StdDict 元数据、直接写入检查与动态逃逸边界。
+- [强类型 PHP 数组](TYPED_ARRAYS.md)
 - [类继承](CLASS_INHERITANCE.md)、[混合 C++/PHP](MIXED_CPP_PHP.md)。
 
 ## 架构与维护
 
-- [类型注解统一设计](TYPE_ANNOTATIONS.md)：StdArray/StdVector/StdMap/StdOrderedMap/StdList/StdDict 的契约、存储、索引和动态边界，区分现有实现与目标设计。
-- [StdFunc / StdArgInfo 类型注解设计](STD_FUNC_DESIGN.md)：拟议的函数签名、Nullable、引用、Optional、Variadic 和调用端缺省值补齐；尚未实现。
+- [泛型边界审查](GENERIC_AUDIT.md) 记录已复现的例外、验证层级和待决规则。
+- [泛型容器契约与存储](TYPE_ANNOTATIONS.md)
+- [普通 Std 容器的运行时初始化](STD_CONTAINER_INITIALIZATION.md)
+- [强类型函数与闭包](STD_FUNC_DESIGN.md)
 - [后端中立 IR](BACKEND_NEUTRAL_IR.md)
 - [TypePHP WASM 技术方案与实施计划](TYPEPHP_WASM_IMPLEMENTATION_PLAN.md)
 - [构建 TypePHP WASI 程序](WASI_BUILD.md)

@@ -12,11 +12,11 @@ class StdVectorUnsafeCastOther
 
 function std_vector_unsafe_ptr_class_type_mismatch($source): void
 {
-    $vector = $source->toStdVector(StdVectorUnsafeCastOther::class);
+    $vector = $source->toStdVector<StdVectorUnsafeCastOther>();
 }
 
 function main() {
-    $vector = std::vector(StdVectorUnsafeCastBase::class);
+    $vector = std::vector<StdVectorUnsafeCastBase>();
     try {
         std_vector_unsafe_ptr_class_type_mismatch($vector);
     } catch (TypeError $e) {

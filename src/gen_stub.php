@@ -33,6 +33,8 @@ use RuntimeException;
 use TypePhp;
 use TypePhp\Exception\Skip;
 use TypePhp\Generator\StringLiteralGenerator;
+use TypePhp\Syntax\GenericLowering;
+use TypePhp\Transform\CompileTimeAttribute;
 use TypePhp\Translator;
 use PhpParser\Comment\Doc as DocComment;
 use PhpParser\ConstExprEvaluator;
@@ -4155,10 +4157,7 @@ class AttributeInfo {
 
         foreach ($attributeGroups as $attrGroup) {
             foreach ($attrGroup->attrs as $attr) {
-                $parts = $attr->name->getParts();
-                $compileTimeAttribute = count($parts) === 1
-                    && TypePhp\Transform\CompileTimeAttributeRegistry::get($parts[0]) !== null;
-                if ($compileTimeAttribute) {
+                if (TypePhp\Transform\CompileTimeAttributeRegistry::get($attr->name->toString()) !== null) {
                     continue;
                 }
                 $attributes[] = new AttributeInfo($attr->name->toString(), $attr->args);
@@ -5229,13 +5228,23 @@ class FileInfo {
                         if (!($classStmt->flags & Class_::VISIBILITY_MODIFIER_MASK)) {
                             $classStmt->flags |= Modifiers::PUBLIC;
                         }
+                        $storage = $classStmt->type;
+                        $contract = CompileTimeAttribute::find($classStmt, GenericLowering::CONTAINER_ATTRIBUTE);
+                        if (in_array($contract->args[0]->value->value ?? null, ['list', 'dict'], true)) {
+                            // Use Zend's immutable empty array and normal copy-on-write.
+                            $storage = new Node\Identifier('array');
+                        } elseif (CompileTimeAttribute::has($classStmt, GenericLowering::SIGNATURE_ATTRIBUTE)) {
+                            // The empty state is an ordinary null zval. Only the
+                            // backing Closure slot needs Zend nullability.
+                            $storage = new Node\NullableType($storage);
+                        }
                         foreach ($classStmt->props as $property) {
                             $propertyInfos[] = parseProperty(
                                 $className,
                                 $classFlags,
                                 $classStmt->flags,
                                 $property,
-                                $classStmt->type,
+                                $storage,
                                 $classStmt->getComments(),
                                 $prettyPrinter,
                                 $this->getMinimumPhpVersionIdCompatibility(),

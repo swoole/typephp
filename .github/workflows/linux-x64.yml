@@ -427,134 +427,16 @@ jobs:
       PHPX_HOME: ${{ github.workspace }}/third_party/phpx
       NO_INTERACTION: 1
       REPORT_EXIT_STATUS: 1
-      TYPEPHP_PHPT_GENERATED_ARTIFACT_DIR: ${{ github.workspace }}/build/phpt-generated
 
     steps:
       - name: Checkout TypePHP
         uses: actions/checkout@v4
 
-      - name: Configure CI build jobs
-        uses: ./.github/actions/configure-build-jobs
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+      - name: Prepare Linux PHPT environment
+        uses: ./.github/actions/linux-phpt-environment
         with:
           php-version: ${{ matrix.php }}
-          coverage: none
-          extensions: curl, redis, mbstring, ffi
-          ini-values: ffi.enable=1, phpy.enable_operator_overloading=0, precision=17, memory_limit=4G, error_reporting=E_ERROR|E_WARNING, display_errors=1, display_startup_errors=1, log_errors=0
-          tools: composer:v2
-        env:
-          fail-fast: true
-          phpts: ts
-          update: true
-
-      - name: Show PHP environment
-        shell: bash
-        run: |
-          php -v
-          php-config --version
-          php --ini
-          php -r 'printf("PHP_ZTS=%d\nopcache.enable=%s\nopcache.enable_cli=%s\nopcache.jit=%s\nopcache.jit_buffer_size=%s\npcre.jit=%s\n", PHP_ZTS, ini_get("opcache.enable"), ini_get("opcache.enable_cli"), ini_get("opcache.jit"), ini_get("opcache.jit_buffer_size"), ini_get("pcre.jit"));'
-
-      - name: Verify ZTS PHP
-        shell: bash
-        run: |
-          php -r 'if (!PHP_ZTS) { fwrite(STDERR, "Expected a ZTS PHP build\n"); exit(1); }'
-          case "$(php -r 'echo PHP_VERSION;')" in
-            "${{ matrix.php }}"*) ;;
-            *) echo "setup-php installed an unexpected PHP version" >&2; exit 1 ;;
-          esac
-
-      - name: Patch php_hash.h C++ compatibility
-        uses: ./.github/actions/patch-php-headers
-
-      - name: Install native build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes build-essential cmake libgmp-dev libmpfr-dev pkg-config python3-dev
-
-      - name: Configure ZTS PHP embed library
-        shell: bash
-        run: |
-          php_home="$(php-config --prefix)"
-          embed_library="${php_home}/lib/libphp.so"
-          test -x "${php_home}/bin/php-config"
-          test -f "${embed_library}"
-          echo "PHP_HOME=${php_home}" >> "${GITHUB_ENV}"
-          echo "Using ZTS PHP $(php-config --version) embed library: ${embed_library}"
-
-      - name: Install Composer dependencies
-        run: composer install --prefer-dist --no-progress
-
-      - name: Download Linux x64 build outputs
-        uses: actions/download-artifact@v4
-        with:
-          name: tpc-linux-x64-php-${{ matrix.php }}-zts
-          path: .
-
-      - name: Verify Linux x64 build outputs
-        shell: bash
-        run: |
-          test -f ./tpc
-          test -f "${PHPX_HOME}/lib/libphpx.so"
-          test -f third_party/phpy/modules/phpy.so
-          chmod +x ./tpc
-          file ./tpc | grep -Eiq 'x86-64|x86_64|amd64'
-
-      - name: Enable phpy extension
-        shell: bash
-        run: |
-          php_ini_dir="$(php-config --ini-dir)"
-          {
-            echo "extension=${GITHUB_WORKSPACE}/third_party/phpy/modules/phpy.so"
-            echo "phpy.enable_operator_overloading=0"
-          } | sudo tee "${php_ini_dir}/90-phpy.ini"
-          echo "PHP_INI_SCAN_DIR=${php_ini_dir}" >> "${GITHUB_ENV}"
-          php --ri phpy
-
-      - name: Build ASan-compatible PHP 8.4 embed runtime
-        if: matrix.sanitize == 'address' && matrix.php == '8.4'
-        shell: bash
-        run: |
-          sudo apt-get install --yes libxml2-dev libssl-dev zlib1g-dev libonig-dev libsqlite3-dev libsodium-dev systemtap-sdt-dev
-          pkg-config --modversion libxml-2.0 openssl zlib libsodium
-          bash .github/scripts/build-asan-php.sh
-
-      - name: Upload ASan runtime build diagnostics
-        if: always() && matrix.sanitize == 'address' && matrix.php == '8.4'
-        uses: actions/upload-artifact@v4
-        with:
-          name: asan-runtime-linux-x64-php-${{ matrix.php }}-zts
-          if-no-files-found: warn
-          retention-days: 7
-          path: |
-            build/asan-php/*.log
-            build/asan-php/*.json
-            build/asan-php/host-configure.txt
-
-      - name: Configure native library path
-        shell: bash
-        run: |
-          test -f "${PHPX_HOME}/lib/libphpx.so"
-          test -f "${PHP_HOME}/lib/libphp.so"
-          library_path="${PHPX_HOME}/lib:${PHP_HOME}/lib"
-          if [[ -n "${TYPEPHP_ASAN_PHP_LIB_DIR:-}" ]]; then
-            library_path="${TYPEPHP_ASAN_PHP_LIB_DIR}:${library_path}"
-          fi
-          echo "LD_LIBRARY_PATH=${library_path}" >> "${GITHUB_ENV}"
-
-      - name: Show build environment
-        run: |
-          ./tpc --version
-          php -v
-          php --ini
-          ldd ./tpc | grep -E 'libphp(x)?[0-9.]*\.so'
-          if [[ -n "${TYPEPHP_ASAN_PHP_LIB_DIR:-}" ]]; then
-            ldd ./tpc | grep -F "${TYPEPHP_ASAN_PHP_LIB_DIR}/libphp.so"
-          fi
-          cmake --version
-          c++ --version
+          sanitize: ${{ matrix.sanitize }}
 
       - name: Verify ASan reports fail PHPT
         id: asan_canary
@@ -572,21 +454,14 @@ jobs:
           path: build/asan-canary
 
       - name: Run compiler PHPT suite with bootstrap compiler
-        shell: bash
+        uses: ./.github/actions/compiler-phpt
+        with:
+          php-version: ${{ matrix.php }}
+          sanitize: ${{ matrix.sanitize }}
+          full-suite: 'true'
         env:
           TYPEPHP_OBSERVED_BINARY: ./tpc
           TYPEPHP_TPC_METRICS_FILE: ${{ github.workspace }}/build/phpt-metrics/tpc-invocations.tsv
-          TYPEPHP_PHPT_SANITIZE: ${{ matrix.sanitize }}
-        run: |
-          mkdir -p build/phpt-metrics
-          sanitizer_args=()
-          if [[ -n "${TYPEPHP_PHPT_SANITIZE}" ]]; then
-            sanitizer_args=(--sanitize "${TYPEPHP_PHPT_SANITIZE}")
-          fi
-          .github/scripts/observe-command.sh build/phpt-metrics -- \
-            php run-tests.php -q -j"${BUILD_JOBS}" --compiler .github/scripts/observe-tpc.sh \
-            "${sanitizer_args[@]}" \
-            -w build/failed-tests.txt -W build/test-results.txt tests/compiler
 
       - name: Summarize PHPT compiler metrics
         if: always() && hashFiles('build/phpt-metrics/tpc-invocations.tsv') != ''

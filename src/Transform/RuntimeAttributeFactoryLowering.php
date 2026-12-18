@@ -99,7 +99,7 @@ final class RuntimeAttributeFactoryLowering extends NodeVisitorAbstract
 
     private function lowerAttribute(Node\Attribute $attribute): void
     {
-        if (CompileTimeAttributeRegistry::get($attribute->name->toString()) !== null) {
+        if (CompileTimeAttributeRegistry::get(CompileTimeAttribute::resolvedName($attribute)) !== null) {
             return;
         }
 

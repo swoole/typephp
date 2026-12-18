@@ -43,7 +43,7 @@ trait CompilationStateTrait
                 if ($this->context->getTypedArrayContract($name) !== null) {
                     $this->fatalError(new Variable($sourceName), 'Typed arrays cannot be captured by reference');
                 }
-                if ($this->isStdContainerParameter($name)) {
+                if ($this->isStdContainer($name)) {
                     $this->fatalError(new Variable($sourceName), 'Std container parameters cannot be captured by reference');
                 }
                 $type = $this->getRawVarType($name);

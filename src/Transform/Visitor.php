@@ -80,6 +80,13 @@ class Visitor extends NodeVisitorAbstract
         if ($node instanceof Node\Scalar\MagicConst\Namespace_) {
             return new Node\Scalar\String_($this->namespaceMagicName, $node->getAttributes());
         }
+        // Bind paths before a trait's AST is copied into another source file.
+        if ($this->sourceFile !== '' && $node instanceof Node\Scalar\MagicConst\Dir) {
+            return new Node\Scalar\String_(dirname($this->sourceFile), $node->getAttributes());
+        }
+        if ($this->sourceFile !== '' && $node instanceof Node\Scalar\MagicConst\File) {
+            return new Node\Scalar\String_($this->sourceFile, $node->getAttributes());
+        }
 
         $this->guard($node, static fn () => CompileTimeAttribute::validateNode($node));
         $this->guard($node, static fn () => NativeClassAttributeLowering::lower($node), 'Native');
@@ -92,9 +99,6 @@ class Visitor extends NodeVisitorAbstract
 
     public function leaveNode(Node $node): null
     {
-        if ($node instanceof Node\FunctionLike) {
-            $this->guard($node, static fn () => CompileTimeAttribute::validateStdContainerParameterTarget($node));
-        }
         $nodeId = spl_object_id($node);
         if (isset($this->propertyMagicBoundaries[$nodeId])) {
             unset($this->propertyMagicBoundaries[$nodeId]);

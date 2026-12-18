@@ -13,7 +13,7 @@ class NativeContainerPhpPropertyHolder
 
 function native_container_php_property(): void
 {
-    $values = std::vector(NativePhpPropertyContainerValue::class);
+    $values = std::vector<NativePhpPropertyContainerValue>();
     $holder = new NativeContainerPhpPropertyHolder();
     $holder->value = $values;
 }

@@ -77,17 +77,10 @@ final class StdStorageTest extends TestCase
     public function testBoxBindingPreservesTheRegisteredTypeIdAndDeclaration(): void
     {
         $context = new FunctionContext();
-        $info = $this->info('vector');
+        $info = $this->info('vector') + ['bindAtAssignment' => true];
         $context->registerStdStorage('values', $info);
-        $context->bindStdBoxSource('values', 'source_box');
-        self::assertSame($info + ['boxExpr' => 'source_box'], $context->getStdStorageInfo('values'));
+        self::assertSame($info, $context->getStdStorageInfo('values'));
         self::assertSame(['values' => Type::STD_VECTOR], $context->localVars);
-        try {
-            $context->bindStdBoxSource('missing', 'source_box');
-            self::fail('A Box source requires existing container metadata');
-        } catch (\LogicException) {
-            self::assertNull($context->getStdStorageInfo('missing'));
-        }
     }
 
     public function testNestedIterationFailureKeepsTheOuterContainerProtected(): void

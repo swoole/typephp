@@ -8,7 +8,7 @@ class NativePhpArrayContainerValue
 
 function native_container_php_array(): void
 {
-    $values = std::vector(NativePhpArrayContainerValue::class);
+    $values = std::vector<NativePhpArrayContainerValue>();
     $array = [];
     $array[] = $values;
 }

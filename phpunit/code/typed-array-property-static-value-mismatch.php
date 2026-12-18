@@ -2,8 +2,7 @@
 #[Native]
 class TypedArrayPropertyStaticValueMismatch
 {
-    #[StdList(Type::String)]
-    public array $value = [];
+    public std::list<string> $value = [];
 }
 function typedArrayPropertyStaticValueMismatch(TypedArrayPropertyStaticValueMismatch $box): void
 {

@@ -7,7 +7,7 @@ class TypedCaptureItem
     public int $id = 7;
 }
 
-function make_typed_reader(#[StdList(Type::Int)] $values): Closure
+function make_typed_reader(std::list<int> $values): Closure
 {
     return function () use ($values): int {
         return $values[0];
@@ -16,11 +16,11 @@ function make_typed_reader(#[StdList(Type::Int)] $values): Closure
 
 function main(): void
 {
-    $values = std::list(Type::Int);
+    $values = std::list<int>();
     $values[] = 1;
     $values[] = 2;
     $alias =& $values;
-    $dict = std::dict(Type::Str, Type::Int);
+    $dict = std::dict<string, int>();
     $dict['first'] = 3;
 
     $ordinary = function () use ($values): int {
@@ -48,7 +48,7 @@ function main(): void
         echo 'arrow-yield=', $value, "\n";
     }
 
-    $items = std::list(TypedCaptureItem::class);
+    $items = std::list<TypedCaptureItem>();
     $items[] = new TypedCaptureItem();
     $objects = function () use ($items) {
         foreach ($items as $item) {

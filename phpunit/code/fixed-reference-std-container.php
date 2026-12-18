@@ -2,7 +2,7 @@
 
 function fixedReferenceStdContainer(): void
 {
-    $value = std::vector(Type::Int);
+    $value = std::vector<int>();
     $closure = static function () use (&$value): void {};
     $closure();
 }

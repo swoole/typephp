@@ -1,0 +1,77 @@
+name: Compiler PHPT
+description: Run the full compiler suite or its async subset with the bootstrap compiler
+inputs:
+  php-version:
+    description: PHP minor version for diagnostic artifacts
+    required: true
+  sanitize:
+    description: Sanitizer passed to the TypePHP PHPT harness
+    default: ''
+  full-suite:
+    description: Run the full Linux x64 suite with compiler metrics
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Select Homebrew OpenSSL and PCRE2 for the PHP extension
+      if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        {
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          echo "CPPFLAGS=-I$(brew --prefix pcre2)/include ${CPPFLAGS:-}"
+        } >> "$GITHUB_ENV"
+
+    - name: Build Swoole for the active PHP SDK
+      id: swoole
+      uses: swoole/swoole-src/.github/actions/setup-swoole@6d7adb9c0601c4d2582e494a88502340ecac63de
+      env:
+        TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
+      with:
+        version: eb8323a8e2bd9cbcd12031d8ca35e05940b32b37 # 6.3.2-dev
+        configure-options: --enable-swoole-thread ${{ runner.os == 'Windows' && '--enable-php-sockets' || '--enable-sockets' }}
+        jobs: ${{ env.BUILD_JOBS }}
+        require-embed: 'true'
+        enable: 'false'
+
+    - name: Run PHPT with the bootstrap compiler
+      shell: php {0}
+      env:
+        NO_INTERACTION: '1'
+        REPORT_EXIT_STATUS: '1'
+        SWOOLE_INI_DIR: ${{ steps.swoole.outputs.ini-dir }}
+        SWOOLE_EXTENSION: ${{ steps.swoole.outputs.extension }}
+        TYPEPHP_PHPT_SANITIZE: ${{ inputs.sanitize }}
+        TYPEPHP_PHPT_FULL_SUITE: ${{ inputs.full-suite }}
+        TYPEPHP_PHPT_GENERATED_ARTIFACT_DIR: ${{ github.workspace }}/build/phpt-generated
+      run: <?php require '.github/actions/compiler-phpt/test.php';
+
+    - name: Record Swoole build and cache status
+      if: always()
+      shell: bash
+      env:
+        SHA: ${{ steps.swoole.outputs.sha }}
+        CACHE_HIT: ${{ steps.swoole.outputs.cache-hit }}
+      run: |
+        mkdir -p build/async
+        echo "Swoole $SHA, cache hit $CACHE_HIT" | tee build/async/driver.txt >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Upload async failure diagnostics
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: async-${{ runner.os }}-${{ runner.arch }}-php-${{ inputs.php-version }}-zts
+        retention-days: 7
+        include-hidden-files: true
+        path: |
+          build/async
+          ${{ inputs.full-suite != 'true' && 'build/phpt-generated' || '' }}
+          ${{ runner.temp }}/setup-swoole/module/manifest.json
+          ${{ runner.temp }}/setup-swoole/config.json
+          .setup-swoole/source/config.log
+          tests/compiler/async/*.diff
+          tests/compiler/async/*.log
+          tests/compiler/async/*.out
+          tests/compiler/async/*.exp
+          tests/compiler/async/*.php
+          tests/compiler/async/*.sanitizer-*

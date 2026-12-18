@@ -3,7 +3,7 @@ std map: missing reads do not insert keys
 --FILE--
 <?php
 function main() {
-    $map = std::map(Type::String, Type::Int);
+    $map = std::map<string, int>();
     try {
         var_dump($map['missing']);
     } catch (Throwable $e) {
@@ -11,7 +11,7 @@ function main() {
     }
     var_dump(count($map));
 
-    $ordered = std::orderedMap(Type::String, Type::Int);
+    $ordered = std::orderedMap<string, int>();
     try {
         var_dump($ordered['missing']);
     } catch (Throwable $e) {

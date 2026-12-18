@@ -28,20 +28,20 @@ function std_container_class_value_mixed(mixed $value): mixed
 }
 
 function main() {
-    $map = std::orderedMap(Type::String, StdContainerClassValue::class);
+    $map = std::orderedMap<string, StdContainerClassValue>();
     $map["a"] = new StdContainerClassValue(1);
     $item = $map["a"];
     var_dump($item->getValue());
 
-    $vector = std::vector(StdContainerClassValue::class);
+    $vector = std::vector<StdContainerClassValue>();
     $vector[] = new StdContainerClassValue(2);
     var_dump($vector[0]->getValue());
 
-    $array = std::array(StdContainerClassValue::class, 2);
+    $array = std::array<StdContainerClassValue, 2>();
     $array[0] = new StdContainerClassValue(3);
     var_dump($array[0]->getValue());
 
-    $unordered = std::map(Type::Int, StdContainerClassValue::class);
+    $unordered = std::map<int, StdContainerClassValue>();
     $unordered[1] = std_container_class_value_mixed(new StdContainerClassValue(4));
     var_dump($unordered[1]->getValue());
 

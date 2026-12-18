@@ -5,7 +5,7 @@ std vector compound assignment evaluates its offset before the RHS
 function main(): void
 {
     $index = 0;
-    $vector = std::vector(Type::Int, 2);
+    $vector = std::vector<int>(2);
     $vector[0] = 10;
     $vector[1] = 20;
 

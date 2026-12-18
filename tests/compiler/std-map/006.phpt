@@ -4,11 +4,11 @@ std map: unsafe_cast type mismatch
 <?php
 function std_map_unsafe_ptr_type_mismatch($source): void
 {
-    $map = $source->toStdMap(Type::Int, Type::Float);
+    $map = $source->toStdMap<int, float>();
 }
 
 function main() {
-    $map = std::map(Type::Int, Type::Int);
+    $map = std::map<int, int>();
     try {
         std_map_unsafe_ptr_type_mismatch($map);
     } catch (TypeError $e) {

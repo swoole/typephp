@@ -42,9 +42,10 @@ function main()
         var_dump($e->getMessage());
     }
 
-    $noArgsClosure = static function (): void {
+    // Erase the signature so the Zend wrapper checks the extra argument at runtime.
+    $noArgsClosure = std::any(static function (): void {
         echo "closure\n";
-    };
+    });
     try {
         $noArgsClosure('closure-extra');
     } catch (ArgumentCountError $e) {

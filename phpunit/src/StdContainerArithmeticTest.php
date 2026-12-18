@@ -35,10 +35,10 @@ final class StdContainerArithmeticTest extends BaseTest
     public static function unsupportedOperators(): iterable
     {
         $factories = [
-            'std::array' => 'std::array(Type::Int, 2)',
-            'std::vector' => 'std::vector(Type::Int)',
-            'std::map' => 'std::map(Type::Int, Type::Int)',
-            'std::orderedMap' => 'std::orderedMap(Type::Int, Type::Int)',
+            'std::array' => 'std::array<int, 2>()',
+            'std::vector' => 'std::vector<int>()',
+            'std::map' => 'std::map<int, int>()',
+            'std::orderedMap' => 'std::orderedMap<int, int>()',
         ];
         foreach ($factories as $container => $factory) {
             foreach (['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>'] as $operator) {
@@ -68,22 +68,22 @@ final class StdContainerArithmeticTest extends BaseTest
 
     public static function containerContexts(): iterable
     {
-        yield 'nested row' => ['function main() { $a = std::array(std::array(Type::Int, 2), 2); $a[0] * 2; }', '*', 'std::array'];
-        yield 'three dimensional row' => ['function main() { $a = std::array(std::array(std::array(Type::Int, 2), 2), 2); $a[0][1] += 2; }', '+=', 'std::array'];
-        yield 'nested row RHS' => ['function main() { $a = std::array(std::array(Type::Int, 2), 2); $a[0][0] *= $a[1]; }', '*=', 'std::array'];
-        yield 'suppressed operand' => ['function main() { $a = std::vector(Type::Int); (@$a) * 2; }', '*', 'std::vector'];
-        yield 'value initializer' => ['function main() { $a = std::vector([1, 2]); $a * 2; }', '*', 'std::vector'];
-        yield 'array parameter' => ['function bad(#[StdArray(Type::Int, [2, 2])] box $a) { $a[0] / 2; }', '/', 'std::array'];
-        yield 'vector parameter' => ['function bad(#[StdVector(Type::Int)] box $a) { 2 + $a; }', '+', 'std::vector'];
-        yield 'map parameter' => ['function bad(#[StdMap(Type::Int, Type::Int)] box $a) { $a *= 2; }', '*=', 'std::map'];
-        yield 'ordered map parameter' => ['function bad(#[StdOrderedMap(Type::Int, Type::Int)] box $a) { $a ** 2; }', '**', 'std::orderedMap'];
-        yield 'instance property' => ['class State { #[StdVector(Type::Int)] public box $a; } function bad(State $s) { $s->a * 2; }', '*', 'std::vector'];
-        yield 'inherited property' => ['class State { #[StdVector(Type::Int)] public box $a; } class Child extends State {} function bad(Child $s) { $s->a += 2; }', '+=', 'std::vector'];
-        yield 'nullsafe property' => ['class State { #[StdVector(Type::Int)] public box $a; } function bad(State $s) { $s?->a * 2; }', '*', 'std::vector'];
-        yield 'this property' => ['class State { #[StdVector(Type::Int)] public box $a; public function bad() { $this->a * 2; } }', '*', 'std::vector'];
-        yield 'nested property row' => ['class State { #[StdArray(Type::Int, [2, 2])] public box $a; } function bad(State $s) { $s->a[0] * 2; }', '*', 'std::array'];
-        yield 'static property' => ['class State { #[StdMap(Type::Int, Type::Int)] public static box $a; } function bad() { State::$a + 2; }', '+', 'std::map'];
-        yield 'static property compound' => ['class State { #[StdArray(Type::Int, 2)] public static box $a; } function bad() { State::$a *= 2; }', '*=', 'std::array'];
+        yield 'nested row' => ['function main() { $a = std::array<int, [2, 2]>(); $a[0] * 2; }', '*', 'std::array'];
+        yield 'three dimensional row' => ['function main() { $a = std::array<int, [2, 2, 2]>(); $a[0][1] += 2; }', '+=', 'std::array'];
+        yield 'nested row RHS' => ['function main() { $a = std::array<int, [2, 2]>(); $a[0][0] *= $a[1]; }', '*=', 'std::array'];
+        yield 'suppressed operand' => ['function main() { $a = std::vector<int>(); (@$a) * 2; }', '*', 'std::vector'];
+        yield 'value initializer' => ['function main() { $a = std::vector<int>([1, 2]); $a * 2; }', '*', 'std::vector'];
+        yield 'array parameter' => ['function bad(std::array<int, [2, 2]> $a) { $a[0] / 2; }', '/', 'std::array'];
+        yield 'vector parameter' => ['function bad(std::vector<int> $a) { 2 + $a; }', '+', 'std::vector'];
+        yield 'map parameter' => ['function bad(std::map<int, int> $a) { $a *= 2; }', '*=', 'std::map'];
+        yield 'ordered map parameter' => ['function bad(std::orderedMap<int, int> $a) { $a ** 2; }', '**', 'std::orderedMap'];
+        yield 'instance property' => ['class State { public std::vector<int> $a; } function bad(State $s) { $s->a * 2; }', '*', 'std::vector'];
+        yield 'inherited property' => ['class State { public std::vector<int> $a; } class Child extends State {} function bad(Child $s) { $s->a += 2; }', '+=', 'std::vector'];
+        yield 'nullsafe property' => ['class State { public std::vector<int> $a; } function bad(State $s) { $s?->a * 2; }', '*', 'std::vector'];
+        yield 'this property' => ['class State { public std::vector<int> $a; public function bad() { $this->a * 2; } }', '*', 'std::vector'];
+        yield 'nested property row' => ['class State { public std::array<int, [2, 2]> $a; } function bad(State $s) { $s->a[0] * 2; }', '*', 'std::array'];
+        yield 'static property' => ['class State { public static std::map<int, int> $a; } function bad() { State::$a + 2; }', '+', 'std::map'];
+        yield 'static property compound' => ['class State { public static std::array<int, 2> $a; } function bad() { State::$a *= 2; }', '*=', 'std::array'];
     }
 
     #[DataProvider('acceptedOperators')]
@@ -94,12 +94,12 @@ final class StdContainerArithmeticTest extends BaseTest
 
     public static function acceptedOperators(): iterable
     {
-        yield 'nested scalar' => ['$a = std::array(std::array(Type::Int, 2), 2); $a[0][1] * 2; $a[0][1] *= 2;'];
-        yield 'vector element' => ['$a = std::vector([1, 2]); $a[0] + $a[1]; $a[0] += $a[1];'];
-        yield 'map element' => ['$a = std::map([0 => 1]); $a[0] * 2; $a[0] *= 2;'];
+        yield 'nested scalar' => ['$a = std::array<int, [2, 2]>(); $a[0][1] * 2; $a[0][1] *= 2;'];
+        yield 'vector element' => ['$a = std::vector<int>([1, 2]); $a[0] + $a[1]; $a[0] += $a[1];'];
+        yield 'map element' => ['$a = std::map<int, int>([0 => 1]); $a[0] * 2; $a[0] *= 2;'];
         yield 'PHP array union' => ['$a = [1, 2]; $b = [3, 4]; $a + $b; $a += $b;'];
-        yield 'typed PHP array union' => ['$a = std::list([1, 2]); $b = std::list([3, 4]); $a + $b;'];
+        yield 'typed PHP array union' => ['$a = std::list<int>([1, 2]); $b = std::list<int>([3, 4]); $a + $b;'];
         yield 'explicit erasure' => ['$v = std::any([1, 2]); $v * 2;'];
-        yield 'logical and comparison operators' => ['$a = std::array(Type::Int, 2); $a == $a; $a < $a; $a > $a; $a <= $a; $a >= $a; $a && true; $a || false;'];
+        yield 'logical and comparison operators' => ['$a = std::array<int, 2>(); $a == $a; $a < $a; $a > $a; $a <= $a; $a >= $a; $a && true; $a || false;'];
     }
 }

@@ -1,0 +1,6 @@
+{
+    "name": "typephp/parser-tools",
+    "require": {
+        "ircmaxell/php-yacc": "0.0.7"
+    }
+}

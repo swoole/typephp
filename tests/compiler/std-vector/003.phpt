@@ -24,7 +24,7 @@ function std_vector_class_value_mixed(mixed $value): mixed
 }
 
 function main() {
-    $vector = std::vector(StdVectorClassValue::class);
+    $vector = std::vector<StdVectorClassValue>();
     $vector[] = new StdVectorClassValue(1);
     var_dump($vector[0]->getValue());
 

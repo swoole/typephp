@@ -5,6 +5,7 @@ namespace TypePhp\Analysis;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use TypePhp\Syntax\AsyncLowering;
 
 /** Proves local array bindings which retain their literal keys and values. */
 final class LiteralArrayAnalyzer
@@ -15,7 +16,11 @@ final class LiteralArrayAnalyzer
     private array $invalid = [];
     private ?\Closure $byValueCall = null;
 
-    /** Bindings whose reads can all be replaced by constant-key prefixes. */
+    /**
+     * Bindings whose reads can all be replaced by constant-key prefixes.
+     * @param array<string, Expr\Assign> $candidates
+     * @return array<string, Expr\Assign>
+     */
     public function constantBindings(array $statements, array $candidates, array $nameReaders): array
     {
         $visit = function (mixed $value, ?Node $parent = null) use (&$visit, &$candidates, $nameReaders): void {
@@ -95,6 +100,10 @@ final class LiteralArrayAnalyzer
                 continue;
             }
             if ($node instanceof Expr\Closure) {
+                if ($node->getAttribute(AsyncLowering::BLOCK)) {
+                    $this->scan($node->stmts, false);
+                    continue;
+                }
                 foreach ($node->uses as $use) {
                     $this->scan($use->var, false);
                 }
@@ -132,8 +141,9 @@ final class LiteralArrayAnalyzer
             }
             if ($node instanceof Expr\Assign && $node->var instanceof Expr\Variable
                 && is_string($node->var->name) && ($this->candidates[$node->var->name] ?? null) === $node) {
+                $name = $node->var->name;
                 $this->scan($node->expr, $read, $node);
-                $this->defined[$node->var->name] = true;
+                $this->defined[$name] = true;
                 continue;
             }
             foreach ($node->getSubNodeNames() as $field) {

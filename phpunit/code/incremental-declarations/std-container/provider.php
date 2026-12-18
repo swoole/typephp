@@ -1,3 +1,3 @@
 <?php
 namespace Incremental;
-function answer(#[\StdVector(\Type::Int)] $vec): int { return $vec[0]; }
+function answer(std::vector<int> $vec): int { return $vec[0]; }

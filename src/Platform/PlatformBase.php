@@ -173,6 +173,15 @@ abstract class PlatformBase
         $long = rtrim($long, $separator);
         $shortParts = explode($separator, $short);
         $longParts = explode($separator, $long);
+        if ($separator === '\\' && preg_match('/^[A-Za-z]:$/D', $longParts[0])) {
+            // The suffix is also used below the build directory. A drive
+            // designator is invalid there, but different drives must stay distinct.
+            if (strcasecmp($shortParts[0], $longParts[0]) !== 0) {
+                $longParts[0] = 'drive-' . strtoupper($longParts[0][0]);
+                return implode($separator, $longParts);
+            }
+            $shortParts[0] = $longParts[0];
+        }
         $prefixLen = 0;
         $len = min(count($shortParts), count($longParts));
 

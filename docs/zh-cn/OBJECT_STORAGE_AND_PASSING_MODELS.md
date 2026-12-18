@@ -23,7 +23,7 @@ TypePHP 当前存在三套对象存储与传递机制：
 
 ## 2. 总览
 
-按[术语表](GLOSSARY.md)的定义，Native Container 是保存 Native Object 指针的 Std 容器。Native GC 通过容器根追踪这些对象。Zend Array（包括 `StdList` 和 `StdDict`）无法保存 Native Object。
+按[术语表](GLOSSARY.md)的定义，Native Container 是保存 Native Object 指针的 Std 容器。Native GC 通过容器根或所属实例追踪这些对象。Zend Array（包括 `std::list<T>` 和 `std::dict<K, V>`）无法保存 Native Object。
 
 | 维度 | Zend Object | PHPX Box | Native Class Object |
 | --- | --- | --- | --- |
@@ -102,11 +102,11 @@ auto &values_ref = values.toBox<php::StdContainerBox<Container>>()->container;
 `php::Var` 负责生命周期和必要的边界传递，具体容器引用用于后续元素访问，避免每次操作都
 重复提取 Box。容器的 key/value/长度等泛型信息由编译器和具体 C++ 模板类型共同保存。
 
-具名函数和方法可以用 `#[StdVector(Type::Int)] $values` 等注解声明普通 Std 容器参数。
-调用时由 `php::Var` 持有 Box，入口代码校验类型并恢复具体的 C++ 容器引用。详见[Std 容器参数类型注解](STD_CONTAINER_PARAMETER_ATTRIBUTES.md)。
+具名函数和方法可以用 `std::vector<int> $values` 等泛型类型声明普通 Std 容器参数。
+调用时由 `php::Var` 持有 Box，入口代码校验类型并恢复具体的 C++ 容器引用。详见[Std 容器参数](STD_CONTAINER_PARAMETER_ATTRIBUTES.md)。
 
 Native Container 直接通过 C++ 引用传递。编译器要求容器种类、键值类型和定长数组维度等信息完全匹配。
-参数只写[类型注解](TYPE_ANNOTATIONS.md)，省略 PHP 的 `&` 和 `box`。
+参数只写[泛型类型](TYPE_ANNOTATIONS.md)，省略 PHP 的 `&` 和 `box`。
 
 ### 4.3 Box 的边界
 
@@ -161,7 +161,7 @@ Native Object 使用 PHPX 中独立的 Wren 风格精确、非移动、stop-the-
 
 - Native 局部变量、参数、返回临时值和 global/static slot 进入精确 root frame；
 - Native 对象 descriptor 负责 trace Native pointer 字段；
-- Native Container 的所有者注册容器根，跟踪容器中的 Native Object。
+- 局部和静态 Native Container 登记容器根，实例容器由所属对象追踪。
 - 循环引用由 tracing GC 回收，不依赖引用计数降为零；
 - 16-byte GC header 保存收集器所需的最小状态；
 - `__destruct()` 由 Native finalization 执行，而不是由 Zend object destructor 执行。

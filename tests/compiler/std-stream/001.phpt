@@ -4,7 +4,7 @@ std stream: vector push_back and use
 <?php
 
 function main() {
-    $v = std::vector(Type::Stream);
+    $v = std::vector<stream>();
     $tmpfile = tempnam(sys_get_temp_dir(), 'aot');
 
     $fp = fopen($tmpfile, 'w+');

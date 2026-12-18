@@ -3,12 +3,12 @@ std containers: foreach structural mutation through aliases is rejected safely
 --FILE--
 <?php
 function append_to_std_vector($container): void {
-    $alias = $container->toStdVector(Type::Int);
+    $alias = $container->toStdVector<int>();
     $alias[] = 3;
 }
 
 function main() {
-    $vector = std::vector(Type::Int);
+    $vector = std::vector<int>();
     $vector[] = 1;
     $vector[] = 2;
 

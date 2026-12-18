@@ -177,6 +177,78 @@ final class AstCacheTest extends TestCase
         self::assertCount(1, glob($this->buildDirectory . '/cache/ast/*.ast'));
     }
 
+    public function testPrepareAndConvertPreserveAsyncStorageOnCacheHit(): void
+    {
+        global $translator;
+
+        $source = <<<'PHP'
+<?php
+function fetchNumber(): int { return 42; }
+function main(): void
+{
+    $direct = fetchNumber();
+    $result = async fetchNumber();
+    $copy = $result;
+    await $result, $copy;
+    var_dump($direct, $result, $copy);
+}
+PHP;
+        file_put_contents($this->sourceFile, $source);
+        $compiler = CompilerTest::create($this->directory);
+        $translator = $compiler;
+        (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);
+        $files = (new \ReflectionMethod($compiler, 'preprocessProjectFiles'))->invoke(
+            $compiler, [$this->sourceFile], 'async-cache-test',
+        );
+        self::assertCount(2, $files);
+        self::assertSame('async_runtime.php', basename($files[1]));
+        self::assertSame(['swoole'], $compiler->getExtensionDependencies());
+
+        $compiler = CompilerTest::create($this->directory);
+        $translator = $compiler;
+        (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);
+        self::assertTrue((new \ReflectionMethod($compiler, 'restorePreparedProject'))->invoke(
+            $compiler, 'async-cache-test',
+        ));
+        self::assertSame(['swoole'], $compiler->getExtensionDependencies());
+        $generated = $compiler->convertFile($this->sourceFile);
+        $cpp = file_get_contents($generated);
+        self::assertStringContainsString('php::Int direct', $cpp);
+        self::assertStringContainsString('php::Var result', $cpp);
+        self::assertStringContainsString('php::Var copy', $cpp);
+    }
+
+    public function testAsyncFactoryFilesAreSharedAndRestoredFromProjectCache(): void
+    {
+        global $translator;
+        $other = $this->directory . '/other.php';
+        file_put_contents($this->sourceFile, '<?php function one() { return std::chan(1); }');
+        file_put_contents($other, '<?php function two() { std::chan(2); std::router(); return std::latch(0); }');
+        $compiler = CompilerTest::create($this->directory);
+        $translator = $compiler;
+        (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);
+        $files = (new \ReflectionMethod($compiler, 'preprocessProjectFiles'))->invoke(
+            $compiler, [$this->sourceFile, $other], 'async-factories',
+        );
+        self::assertSame(
+            [
+                'program.php', 'other.php', 'async_runtime.php', 'async_chan.php', 'async_latch.php',
+                'async_fast_route.php', 'async_http_message.php', 'async_http.php', 'async_router.php',
+            ],
+            array_map('basename', $files),
+        );
+        $compiler = CompilerTest::create($this->directory);
+        $translator = $compiler;
+        (new \ReflectionMethod($compiler, 'setBuildDir'))->invoke($compiler, $this->buildDirectory);
+        self::assertTrue((new \ReflectionMethod($compiler, 'restorePreparedProject'))->invoke(
+            $compiler, 'async-factories',
+        ));
+        unlink($files[5]);
+        $restored = (new \ReflectionMethod($compiler, 'materializeAsyncRuntime'))->invoke($compiler);
+        self::assertSame(array_slice($files, 2), $restored);
+        self::assertFileExists($files[5]);
+    }
+
     private function createCountingParser(): CountingParser
     {
         return new CountingParser((new ParserFactory())->createForVersion(

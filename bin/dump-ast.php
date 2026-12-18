@@ -13,9 +13,9 @@
 
 require_once __DIR__ . '/../vendor/autoload.php';
 
-use PhpParser\ParserFactory;
 use PhpParser\Node;
 use PhpParser\NodeAbstract;
+use TypePhp\Syntax\ParserFactory;
 
 // ─── Argument parsing ─────────────────────────────────────
 

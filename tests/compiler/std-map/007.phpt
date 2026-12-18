@@ -3,7 +3,7 @@ std map: assign to PHP array
 --FILE--
 <?php
 function main() {
-    $map = std::map(Type::Int, Type::Int);
+    $map = std::map<int, int>();
     $map[10] = 100;
     $map[20] = 200;
 

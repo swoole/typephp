@@ -3,7 +3,7 @@ std map: foreach allows value updates and blocks structural writes
 --FILE--
 <?php
 function main() {
-    $map = std::map(Type::String, Type::Int);
+    $map = std::map<string, int>();
     $map['a'] = 1;
     $map['b'] = 2;
 

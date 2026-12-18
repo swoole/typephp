@@ -6,7 +6,7 @@ namespace TypePhp\Build;
 trait PreparedProjectCacheTrait
 {
     private const array PREPARED_PROJECT_FIELDS = [
-        'symbols', 'preparedFileAsts', 'constants', 'symbolDeclInFile', 'symbolCallInFile',
+        'symbols', 'preparedFileAsts', 'asyncComponents', 'constants', 'symbolDeclInFile', 'symbolCallInFile',
         'classMethodOverride', 'classSubClasses', 'internalFunctions',
         'stdTypeMap', 'nativeClassDeclarations', 'nativeGlobalObjects', 'nativeGlobalTypeResolver',
         'globalVars', 'globalVarsInFile', 'globalVarDeclInFile', 'linkLibs',
@@ -36,7 +36,7 @@ trait PreparedProjectCacheTrait
             ];
         }
         return hash('sha256', serialize([
-            4, $this->getIncrementalGeneratorFingerprint(), $sources, PHP_VERSION,
+            5, $this->getIncrementalGeneratorFingerprint(), $this->sapiTargets, $sources, PHP_VERSION,
             $extensions, get_defined_constants(), $this->linkLibs,
             $this->varIntTypes, $this->decimalTypes, $this->bigintTypes, $initialState, $runtimeConstants,
         ]));

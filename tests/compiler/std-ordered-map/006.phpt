@@ -4,11 +4,11 @@ std orderedMap: unsafe_cast type mismatch
 <?php
 function std_map_unsafe_ptr_type_mismatch($source): void
 {
-    $map = $source->toStdMap(Type::String, Type::Float);
+    $map = $source->toStdMap<string, float>();
 }
 
 function main() {
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     try {
         std_map_unsafe_ptr_type_mismatch($map);
     } catch (TypeError $e) {

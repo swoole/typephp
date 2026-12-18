@@ -4,10 +4,10 @@ std bigint: vector push_back and read
 <?php
 
 function main() {
-    $v = std::vector(Type::BigInt);
-    $v[] = 99;
-    $v[] = 88;
-    $v[] = 77;
+    $v = std::vector<bigint>();
+    $v[] = std::bigInt(99);
+    $v[] = std::bigInt(88);
+    $v[] = std::bigInt(77);
 
     var_dump($v[0]->toString());
     var_dump($v[1]->toString());

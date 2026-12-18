@@ -8,6 +8,6 @@ class NativeDestructuredContainerValue
 
 function native_container_destructure(): void
 {
-    $values = std::array(NativeDestructuredContainerValue::class, 1);
+    $values = std::array<NativeDestructuredContainerValue, 1>();
     [$first] = $values;
 }

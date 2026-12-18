@@ -317,12 +317,27 @@ trait FunctionCallTrait
 
         if ($this->isVarExpr($expr->name) && is_string($expr->name->name)) {
             $localName = $this->parseIdentifier($expr->name);
+            if (isset($this->context->callbackSignatures[$localName])) {
+                return $this->parseSignedCallbackCall($expr, $localName, $this->context->callbackSignatures[$localName]);
+            }
+            if (($layout = $this->dynamicCallbackReferences($expr, $localName)) !== null) {
+                return $this->parseSignedCallbackCall($expr, $localName, $layout);
+            }
             $nativeClosureCall = $this->parseNativeLocalClosureCall($expr, $localName);
             if ($nativeClosureCall !== null) {
                 return $nativeClosureCall;
             }
         }
 
+        if ($expr->name instanceof Expr && !$expr->name instanceof Expr\Variable && !$expr->isFirstClassCallable()
+            && ($signature = $this->callbackValueSignature($expr->name)) !== null) {
+            if ($this->isNativeCallback($signature)) {
+                return $this->parseSignedCallbackCall($expr, '', $signature);
+            }
+            $target = $this->addTmpVar(Type::VAR);
+            $this->materializeStatementTemporary($target, $this->parseExprAsValue($expr->name));
+            return $this->parseSignedCallbackCall($expr, $target, $signature);
+        }
         $callableClass = $this->detectClassOfExpr($expr->name);
         if ($this->isNativeObjectClass($callableClass)) {
             if ($expr->isFirstClassCallable()) {

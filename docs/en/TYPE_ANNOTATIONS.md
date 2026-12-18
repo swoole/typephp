@@ -1,146 +1,65 @@
-# Unified Type Annotation Design
+# Generic container types and storage
 
-Status: a combined record of existing container behavior and target design. The `StdArray` annotation is implemented; `StdFunc` and `StdArgInfo` are deferred.
+TypePHP AOT source files construct containers with `std::name<type arguments>(...)`. Use the same generic type without parentheses for parameters and return types of named functions and methods, and for properties. Type arguments are explicit. Class names follow namespace and `use` alias resolution.
 
-## Terminology and responsibilities
+| Type | Storage | Access |
+| --- | --- | --- |
+| `std::array<T, N>` | Fixed C++ array | Bounds checked per dimension, no append |
+| `std::vector<T>` | C++ vector | Contiguous integer indices, `[]` append |
+| `std::map<K, V>` | C++ hash map | Key lookup |
+| `std::orderedMap<K, V>` | Ordered C++ map | Sorted by key |
+| `std::list<T>` | Zend Array | Sparse integer keys and append |
+| `std::dict<K, V>` | Zend Array | Explicit keys required |
 
-`StdArray`, `StdVector`, `StdMap`, `StdOrderedMap`, `StdList`, `StdDict`, and `StdFunc` are collectively **type annotations**. They describe TypePHP static contracts, rather than runtime validators or compile-time functions that create containers.
+Maps and dictionaries accept `int` or `string` keys. Only fixed arrays support multiple dimensions. `std::array<int, [3, 4]>` has three rows and four columns. Its last element is `$matrix[2][3]`. A single length of `16` is equivalent to `[16]`. Dimensions must be non-negative integer literals and dimension lists must be nonempty. The compiler checks element count and byte size for overflow and matches the full shape across calls.
 
-- `std::vector(...)`, `std::list(...)`, etc. are compile-time value factories.
-- `#[StdVector(...)]`, `#[StdList(...)]`, etc. annotate parameter or property contracts.
-- Proposed nested `new StdList(...)` expressions describe types; they do not create arrays.
-- `new StdArgInfo(...)` describes one function parameter: its value type, Nullable, reference mode, Optional, Variadic, and default value.
+## Parameters and returns
 
-See [StdFunc and StdArgInfo](STD_FUNC_DESIGN.md), [typed PHP arrays](TYPED_ARRAYS.md), and [C++ containers](STD_CONTAINERS.md).
-
-## Type and storage models
-
-Ordinary local variables for the first four Std Containers typically use PHPX Box. [Native Containers](GLOSSARY.md) store Native Object pointers directly and pass by C++ reference. Static Std Container properties on Native Classes also use direct C++ storage. Their element type determines whether they qualify as Native Containers.
-
-| Type annotation | Value factory | Storage and passing | Contract |
-|---|---|---|---|
-| `StdArray(T, sizeOrDimensions)` | `std::array(T, N)` or existing nested factories | Fixed-size C++ template instances | Leaf type, full shape, no holes |
-| `StdVector(T)` | `std::vector(T[, size])` | C++ template instance | Contiguous integer indices and element type |
-| `StdMap(K, V)` | `std::map(K, V)` | C++ hash map | Key and value types |
-| `StdOrderedMap(K, V)` | `std::orderedMap(K, V)` | C++ ordered map | Key and value types |
-| `StdList(T)` | `std::list(T)` | Ordinary PHP array with COW | Integer keys, value type, append permitted |
-| `StdDict(K, V)` | `std::dict(K, V)` | Ordinary PHP array with COW | Key and value types, explicit keys required |
-| `StdFunc(R, args)` | Existing function or closure value | Proposed signature-bearing callable | Parameters, result, references, and omission rules |
-
-Both the `std::array` container and its `StdArray` annotation are implemented. The annotation declares parameter/property contracts; it does not create values.
-
-Every value factory also accepts one non-empty PHP array initializer: `std::array($values)`, `std::vector($values)`, `std::map($values)`, `std::orderedMap($values)`, `std::list($values)`, and `std::dict($values)`. The compiler infers the contract from arbitrary key/value expressions whose static types are known. Types must match exactly; keys must be definite Int or Str values, and a var/any/mixed key or value is rejected. StdArray additionally infers and validates a rectangular shape. Empty arrays must use an explicit-type factory.
-
-Similar type arguments do not make storage models interchangeable. A Box is not a PHP array, and annotations do not change PHP's native type system.
-
-## Declarations and compatible PHP types
+Ordinary [Std Containers](STD_CONTAINERS.md) **pass and return the Box by value and share the underlying C++ container**. Both the caller and the callee can modify the same elements without PHP's `&`. When a function returns its parameter, the variable receiving the result shares that container too. Writes do not trigger copy-on-write.
 
 ```php
-class State
+function update(std::vector<int> $v): std::vector<int>
 {
-    #[StdVector(Type::Int)] public box $values;
-    #[StdList(MyUser::class)] public array $users = [];
-    #[StdDict(Type::Str, Type::Int)] public $counts = [];
+    $v[] = 20;
+    return $v;
 }
 
-function append(#[StdList(Type::Int)] array &$items): void
+function main(): void
 {
-    $items[] = 42;
+    $a = std::vector<int>([10]);
+    $b = update($a);
+    var_dump($a[1]); // int(20)
+
+    $b[] = 30;
+    var_dump($a[2]); // int(30)
+
+    $a[0] = 40;
+    var_dump($b[0]); // int(40)
 }
 ```
 
-An annotation supplies the full contract. The PHP type may be omitted or name compatible storage:
+If `foo()` declares a `std::vector<int>` return type, `$a = foo();` retains the Box returned by that call. So does `$v = foo()->toStdVector<int>();`. The recovery method is optional when the return type is known. Using `$copy = std::vector<int>(foo());` [constructs an independent copy](STD_CONTAINER_INITIALIZATION.md). If `foo()` creates a new container each time, separate calls produce independent containers. To copy the vector you already received, use `$copy = std::vector<int>($a);`.
 
-- `box` for `StdVector`, `StdMap`, and `StdOrderedMap`.
-- An omitted PHP type or `box` for `StdArray`, not PHP `array` storage.
-- `array` for `StdList` and `StdDict`.
-- A `callable` parameter for proposed `StdFunc`; nullable callback bindings require compatible nullable declarations, as specified in its design.
+Ordinary Std Container parameters exclude `&`, defaults, variadics and property promotion. Functions with generic return types require direct AOT calls. All normal paths must return an exactly matching value. Receive a C++ container in a separate assignment to a new local at function top level. Both parameter binding and result binding check the Box type and recover a C++ reference.
 
-Explicit `mixed`, `any`, and incompatible PHP types are rejected. `Type::Any` as a container element type is a separate concept and does not permit `mixed $parameter`.
+Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
 
-A declaration has one primary type annotation; duplicates and conflicting container kinds are rejected. Existing container parameter/property declarations do not support nullable types or unions. Proposed `StdArgInfo` modifiers do not retroactively enable these declaration features.
+A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. Locals and static Native Class properties register roots. Instance containers are traced through their owners. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
 
-## C++ container indices and lifetime
+### Local assignments
 
-- Fixed-size `std::array` indices must be in `[0, N)`. Known integer-literal indices are checked at compile time; other indices use runtime `safeIndex()` checks.
-- Variable-length `std::vector` does not track its current length at compile time. Reads and writes check `[0, size)`. `$v[size] = ...` is not append; use `$v[] = ...`.
-- Array/vector never contain holes. `unset($v[$i])` resets the element to its default without removing its position.
-- Map/orderedMap keys support Int or Str (String is an alias). Their C++ rules are separate from PHP dict numeric-string key normalization.
-- Existing Box parameter entry checks the Box, container kind, and element contract, then recovers a concrete C++ reference. It does not copy or convert every element; mutations are visible to the caller.
-- Box parameters reject references, variadics, defaults and property promotion.
-- For Native elements, declare only the container annotation, as in `#[StdMap(Type::String, Foo::class)] $map`. All four C++ containers use direct C++ references with exact compile-time type checking. Explicit `box` and dynamic ZendVM calls are rejected. See [Native container parameters](NATIVE_CLASS_OBJECT.md).
-- On a Native Class, `#[StdMap(Type::String, Foo::class)] public static $map;` declares a request-scoped container. Omit the PHP type and default value for all four static container kinds. For a Native element class, the container root traces its current elements.
-- Existing static iteration restrictions and runtime alias guards continue to protect structural mutations.
+If `$v` is an ordinary Vector local, assigning `$a = $v;` to a new ordinary variable produces a PHP array. If `$a` already owns an independent container of the same type, assignment copies the contents into the existing Box. Receiving a typed return value shares its Box. See [built-in generics](GENERICS.md).
 
-## StdArray: dimension arrays describe nesting
+### Property ownership
 
-**Special case: StdArray uses a different annotation form from other containers.** StdVector/StdList describe an element type, and StdMap/StdOrderedMap/StdDict describe key/value types. StdArray must describe both its leaf element type and fixed shape; the second argument is a length or dimension array, not a key type or another container type. Only StdArray supports structural nesting, so other containers' type-argument counts and parsing rules cannot be reused unchanged. Declaration checks, matching, caches, and stubs must retain dimensions.
+A Zend property holding an ordinary Std Container stores a Box. Use `$items = $obj->items->toStdVector<int>();` to keep that vector alive across reads and writes. Native classes hold C++ containers directly. Modify their elements without replacing the field. Request shutdown clears static fields.
 
-Do not use recursive `new StdArray(new StdArray(...), ...)` descriptors or other container types as structural leaf types. Declarations are:
+## Existing values and dynamic access
 
-```php
-function process(#[StdArray(Type::Int, 100)] box $values): void {}
-function matrix(#[StdArray(Type::Int, [100, 200, 8])] box $values): void {}
-```
+[Typed PHP arrays](TYPED_ARRAYS.md) retain copy-on-write and allow reference parameters with identical contracts. Local assignment propagates the contract. An ordinary array or a copy of a dynamic property requires explicit validation. `std::list<int>($raw)` and `std::dict<string, int>($raw)` can also be passed by value or returned directly with matching types.
 
-The second argument is one length or a nonempty dimension array, ordered outermost to innermost. `[100, 200, 8]` means `100 × 200 × 8`, accessed as `$values[$i][$j][$k]` with respective bounds of 100, 200, and 8.
+Use `$items = $boxes['items']->toStdVector<int>();` to recover an existing Box from an array. The local retains the original Box. All six [conversion keyword methods](COMPILE_TIME_FUNCTIONS.md#std-container-conversion-keyword-methods) use generic type arguments followed by empty parentheses.
 
-- `StdArray(T, 100)` and `StdArray(T, [100])` normalize to the same type.
-- Retain the leaf type, resolved class, and outer-to-inner `dimensions`. Equality includes rank, order, and each length, not merely total element count.
-- Dimensions are integer literals, never dynamic variables, constant expressions, or function calls. Negative dimensions are invalid; zero-length dimensions follow C++ `std::array<T, 0>`. Total element and estimated-byte calculations check overflow.
-- Only StdArray supports structural nesting. Multidimensional contracts lower to existing nested C++ `StdArray` storage. Existing nested `std::array(...)` value-factory syntax stays unchanged.
-- Each index consumes one dimension. For example, `$values[$i]` from this three-dimensional container has type `StdArray(T, [200, 8])`.
-- Simpler syntax does not solve subarray ownership. This implementation restores complete StdArray parameters only. Shared borrowing, subarray parameters, reference assignment, and raw subarray pointers require separate lifetime design and are not automatically enabled.
-- Default initialization recursively preserves the full shape. If Optional StdArray parameters are later enabled, their empty value is a correctly shaped default-initialized container, not ordinary `[]`; allocation, class-element initialization, and lifetime still need validation.
+## Metadata
 
-Parameter entry validates the Box, container kind, leaf type, and full shape before recovering the concrete C++ reference. Properties retain the same contract but still follow the existing property-read recovery boundary below. Declaration caches and library stubs retain dimensions. Independent subarray-parameter propagation is not enabled.
-
-## StdList / StdDict keys and values
-
-Typed PHP arrays primarily establish their constraints statically. They introduce no runtime typed-array object and do not change PHP HashTable storage. Explicit `toStdList()` / `toStdDict()` conversion uses PHPX `toTypedArray()` to check each entry of the source array.
-
-- A list is an integer-key PHP array, allowing negative keys, sparse keys, and holes. It permits append.
-- A dict declares Int or Str keys and requires explicit keys, even for integer-key dicts.
-- Lists and integer-key dicts share storage, but not contracts or parameter compatibility.
-- Non-var/any keys must match their declared type; mismatches are compilation errors, not implicit conversions.
-- Var/any keys use PHPX's internal exact integer/string extraction checks. Generated helpers can use existing `php::toIntExact` / `php::toStringExact` wrappers. Public keyword methods remain `toInt()` / `toString()`; no public `toExactInt()` method is introduced.
-- String-key dicts retain PHP numeric-string key normalization in storage. `foreach` converts normalized numeric keys back to Str, keeping the iteration variable's type definite without forcing HashTable keys to remain strings.
-- Values support PHP value types and non-Native class contracts such as `MyUser::class`. Writes follow static assignment compatibility. `Type::Any` values remain dynamic; arbitrary var values are not automatically trusted as concrete types.
-- Foreach key/value types are definite: Int keys for lists, declared keys for dicts, and the declared value type.
-
-## Propagation, parameters, and aliases
-
-Ordinary local list/dict assignment propagates the contract and preserves PHP COW. Reference assignment propagates the same contract and alias relationship. TypePHP function/method parameters, including reference parameters, require annotations with the same kind and key/value types.
-
-Direct index reads from a statically resolved `StdList` or `StdDict` property without hooks use the declared element type. By-value `foreach` uses the declared key and value types for simple locals with compatible storage. The compiler checks each consumed element because the property can be replaced. It does not scan the array. Use `isset` or `??` for missing keys. A by-value copy of the whole property remains an ordinary PHP array with COW.
-
-The target design also propagates property contracts:
-
-```php
-$box = $obj->values; // Target: inherit StdVector(Type::Int).
-```
-
-This is not a completed implementation promise. Properties retain type metadata, but automatic Box-property recovery, ownership lifetime, dynamic replacement checks, and closed PHP-array property mutation protection still require implementation and acceptance tests. A local C++ reference must not borrow a container whose property owner may be replaced or destroyed.
-
-Shared Box contents and PHP-array COW are different semantics. Assignment, parameter passing, and reference passing cannot all use one copy strategy.
-
-## Dynamic PHP boundaries
-
-The goal is preventing dynamic code from invalidating a static contract, not rescanning an entire array on each read.
-
-- Typed PHP arrays permit audited read-only array builtins and TypePHP reads, such as `array_search` and `count`.
-- Dynamic mutation through `array_push`, sorting, references, or callbacks is forbidden. A read-only result does not prove a call has no mutation side effects.
-- `std::ref()`, element references, and dynamic reference escape paths are forbidden. Ordinary callable or unannotated `array` parameters cannot recover a trusted list/dict contract.
-- Array results of read-only operations normally remain ordinary PHP arrays unless their result contract is separately proven and propagated.
-- TypePHP rejects explicit reference acquisition for statically resolved typed array properties and their elements. The annotations still allow whole-property replacement and cannot prevent mutation through arbitrary dynamic Zend objects. Reads validate elements before using their declared types.
-- List/dict descriptors within `StdFunc` grant no exception: both the callback and its bridge must preserve the contract, rather than using an ordinary Zend Bridge that loses metadata.
-
-The historical `ArrayDef` has been removed in favor of `StdList` / `StdDict`. Its old hole restrictions no longer apply to PHP typed arrays. Independent C++ array/vector bounds checks remain intact.
-
-## Metadata and acceptance
-
-Canonical contracts include the kind, key/value types, and resolved class names. Declaration caches must not retain temporary type IDs from a particular build. Declarations, parameters, properties, locals, exported library stubs, and dependency invalidation share the same contract semantics.
-
-Nested descriptors use whitelisted AST parsing, not execution of user functions or constructors. IR and diagnostics distinguish container values, type descriptors, and native PHP types.
-
-Acceptance covers compatible/conflicting PHP types, kind mismatches, classes, strict dynamic keys, string-key iteration, COW and aliases, array/vector bounds, read-only/mutation boundaries, property replacement and lifetime, caching, and stub round trips. Documentation alone must not mark incomplete property protection as implemented.
+Declaration caches and library stubs preserve the container kind, key and value types, resolved class names and all dimensions. A declaration change invalidates dependent callers. Library stubs use PHP-compatible internal metadata for reimport. Files read directly by ZendVM or OPcache must still use PHP syntax. For callback parameters, see [Strongly typed functions and closures](STD_FUNC_DESIGN.md).

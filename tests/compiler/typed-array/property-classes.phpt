@@ -18,11 +18,9 @@ namespace Demo {
 
     class UserCollection
     {
-        #[\StdList(Member::class)]
-        public array $list = [];
+        public std::list<Member> $list = [];
 
-        #[\StdDict(\Type::String, \App\User::class)]
-        public array $map = [];
+        public std::dict<string, \App\User> $map = [];
     }
 
     function putList(UserCollection $collection, \App\User $value): void

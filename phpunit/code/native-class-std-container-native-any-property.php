@@ -14,7 +14,7 @@ class NativeContainerAnyPropertyHolder
 
 function native_container_native_any_property(): void
 {
-    $values = std::vector(NativeAnyPropertyContainerValue::class);
+    $values = std::vector<NativeAnyPropertyContainerValue>();
     $holder = new NativeContainerAnyPropertyHolder();
     $holder->value = $values;
 }

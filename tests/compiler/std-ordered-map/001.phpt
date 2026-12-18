@@ -3,7 +3,7 @@ std orderedMap: 001
 --FILE--
 <?php
 function main() {
-    $map = std::orderedMap(Type::Int, Type::Float);
+    $map = std::orderedMap<int, float>();
     $map[10] = 1.25;
     $map[10] += 0.75;
     $map[11] = 3.5;

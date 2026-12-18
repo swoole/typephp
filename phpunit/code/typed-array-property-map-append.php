@@ -1,8 +1,7 @@
 <?php
 class TypedArrayPropertyMapAppend
 {
-    #[StdDict(Type::Int, Type::String)]
-    public array $value = [];
+    public std::dict<int, string> $value = [];
 }
 function typedArrayPropertyMapAppend(TypedArrayPropertyMapAppend $box): void
 {

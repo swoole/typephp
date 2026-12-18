@@ -13,7 +13,7 @@ function writeNumber(int $number, int $color): void
         return;
     }
 
-    $digits = std::vector(Type::Int);
+    $digits = std::vector<int>();
     while ($number > 0) {
         $digit = $number % 10;
         $digits[] = $digit;
@@ -145,7 +145,7 @@ function runFilesystemSelfCheck(): void
 
 function runPrimeDemo(int $limit): void
 {
-    $primes = std::vector(Type::Int);
+    $primes = std::vector<int>();
     for ($candidate = 0; $candidate <= $limit; $candidate++) {
         if (isPrime($candidate)) {
             $primes[] = $candidate;

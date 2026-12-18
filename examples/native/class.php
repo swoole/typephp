@@ -32,7 +32,7 @@ function main()
     echo $p, "\n";
     $p->foo();
 
-    $array = std::array(Point::class, 10);
+    $array = std::array<Point, 10>();
     $array[0] = $p;
 
     echo $array[0], "\n";

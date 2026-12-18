@@ -22,9 +22,9 @@ function main(): void
     $number = std::any(40);
     var_dump($arrow(std::ref($number)), $number);
 
-    $typed = static function (int &$value): void {
+    $typed = std::any(static function (int &$value): void {
         $value++;
-    };
+    });
     $typed(std::ref($number));
     var_dump($number);
 

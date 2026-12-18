@@ -2,17 +2,17 @@
 Typed PHP arrays retain COW storage, native references, sparse keys and foreach types
 --FILE--
 <?php
-function copy_list(#[StdList(Type::Int)] $list): void
+function copy_list(std::list<int> $list): void
 {
     $list[] = 99;
 }
-function append_list(#[StdList(Type::Int)] &$list): void
+function append_list(std::list<int> &$list): void
 {
     $list[] = 42;
 }
 function main(): void
 {
-    $list = std::list(Type::Int);
+    $list = std::list<int>();
     $list[-3] = 5;
     $list[100] = 7;
     $list[] = 8;
@@ -26,7 +26,7 @@ function main(): void
     foreach ($list as $key => $value) {
         echo $key, ':', $value, "\n";
     }
-    $dict = std::dict(Type::Int, Type::Str);
+    $dict = std::dict<int, string>();
     $dict[-10] = 'minus';
     $dict[1000] = 'sparse';
     foreach ($dict as $id => $name) {

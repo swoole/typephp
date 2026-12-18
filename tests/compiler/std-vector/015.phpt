@@ -28,7 +28,7 @@ function std_container_abstract_mixed(mixed $value): mixed
 }
 
 function main() {
-    $vector = std::vector(StdContainerAbstractValue::class);
+    $vector = std::vector<StdContainerAbstractValue>();
     $vector[] = std_container_abstract_mixed(new StdContainerAbstractChild(1));
     var_dump($vector[0]->getValue());
 

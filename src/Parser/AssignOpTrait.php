@@ -15,6 +15,7 @@ use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
 use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 trait AssignOpTrait
@@ -249,8 +250,15 @@ trait AssignOpTrait
         $chain = array_reverse($chain);
         $list  = [];
 
+        if (($signature = $this->callbackValueSignature($next)) !== null) {
+            $this->context->callbackSignatures[$tmpVar] = $signature;
+        }
         $list[] = $tmpVar . ' = ' . $this->parseExpr($next);
         $rightVar  = new Variable($tmpVar);
+        // Every destination must accept the Promise, even after flattening.
+        if ($next->getAttribute('typephpAsync') === 'async') {
+            $rightVar->setAttribute('typephpAsync', 'async');
+        }
         foreach ($chain as $var) {
             $list[] = $this->parseAssignFinally($var, $rightVar);
             // The synthetic temporary has no PHP-level binding metadata. Use
@@ -468,8 +476,36 @@ trait AssignOpTrait
         bool $foldIntoDeclaration = false,
         bool $resultUnused = false,
     ): string {
-        $this->assertImmutableMutationTarget($left);
+        $this->assertImmutableMutationTarget($left, true);
+        $this->bindCallbackAssignment($left, $right);
+        $nativeCallback = $this->parseNativeCallbackAssignment($left, $right);
+        if ($nativeCallback !== null) {
+            return $nativeCallback;
+        }
+        // Dimension writes keep the nested assignments to preserve evaluation order.
+        $source = $right;
+        while ($source instanceof Expr\Assign) {
+            $source = $source->expr;
+        }
+        $async = $source->getAttribute('typephpAsync');
+        if ($async !== null) {
+            if (!$left instanceof Variable || !is_string($left->name)) {
+                $this->fatalError($left, 'async results require a simple var variable');
+            }
+            $destination = $this->parseWritableIdentifier($left);
+            if ($async === 'await') {
+                // A mixed value can carry a Promise across calls. Only the
+                // runtime can check the current value before replacing it.
+                $this->requireVar($left, $destination);
+            }
+            if ($this->hasVar($destination) && $this->getRawVarType($destination) !== Type::VAR) {
+                $this->fatalError($left, $async . ' requires var storage for $' . $destination);
+            }
+        }
         $this->recordImmutableAlias($left, $right);
+        if ($left instanceof Expr\PropertyFetch || $left instanceof Expr\StaticPropertyFetch) {
+            $this->checkGenericPropertyAssignment($left, $right);
+        }
         $typedArrayAssignment = $this->parseTypedArrayAssignment($left, $right);
         if ($typedArrayAssignment !== null) {
             return $typedArrayAssignment;
@@ -519,14 +555,8 @@ trait AssignOpTrait
         }
         $rightClass = $this->detectClassOfExpr($right);
 
-        // Native container storage is owned by the declaring function. A
-        // borrowed reference must never escape its container root frame.
-        if ($this->isVarExpr($right)) {
-            $this->assertStdContainerDoesNotEscapeNativeObjects(
-                $right,
-                $this->parseIdentifier($right),
-            );
-        }
+        // Native callback copies have already been handled above.
+        $this->assertExprCanBeUsedAsValue($right, 'assignment');
 
         if ($left instanceof Expr\List_) {
             if ($this->isNativeObjectClass($rightClass)) {
@@ -631,6 +661,10 @@ trait AssignOpTrait
             $this->fatalError($left, 'Cannot write to read-only hooked property');
         }
 
+        if ($left instanceof Expr\StaticPropertyFetch
+            && (!$left->name instanceof Node\Identifier || !$left->class instanceof Node\Name)) {
+            return $this->parseDynamicStaticPropertyFetch($left, write: $right);
+        }
         if ($left instanceof Expr\StaticPropertyFetch && ($static = $this->nativeClassStaticProperty($left)) !== null) {
             return $this->assignNativeClassProperty($propertyWriteTarget, $static->requestedClass, $right);
         }
@@ -660,6 +694,11 @@ trait AssignOpTrait
             if ($var === 'this_') {
                 $this->fatalError($left, 'Cannot re-assign $this');
             }
+            $return = $right instanceof Expr\CallLike ? $this->calledContainerReturn($right)
+                : ($this->selectionValues($right) !== null ? $this->selectedBoxContract($right) : null);
+            if (isset($return['decl'])) {
+                return $this->bindReturnedContainer($var, $right, $return, $resultUnused);
+            }
             $assigningNullToTypedObject = $this->hasVar($var)
                 && $this->getVarType($var) === Type::OBJECT
                 && $this->isNull($right);
@@ -668,9 +707,7 @@ trait AssignOpTrait
                 if ($copyAssign !== null) {
                     return $copyAssign;
                 }
-                if ($this->isStdContainerParameter($var)) {
-                    $this->fatalError($left, 'Std container parameter bindings cannot be replaced; modify the container contents instead');
-                }
+                $this->fatalError($left, 'Std container bindings cannot be replaced; modify the container contents instead');
             }
             // Infer the type and obtain the object's class name; return an empty string for non-objects
             $rightClass = $this->detectClassOfExpr($right);
@@ -721,17 +758,16 @@ trait AssignOpTrait
                     $this->checkVarAssignExpr($left, $this->getVarType($var), Type::OBJECT);
                 }
             } else {
-                if ($this->isMethodCall($right) and $this->isNamedMethod($right->name)) {
+                if ($right instanceof Expr\MethodCall && $right->hasAttribute(GenericLowering::BOX_CONVERSION)) {
                     $methodName = $right->name->toString();
-                    if (in_array($methodName, ['toStdArray', 'toStdVector', 'toStdMap', 'toStdOrderedMap'], true)) {
-                        if ($this->hasVar($var)) {
-                            $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
-                        }
-                        if ($this->context->scopeLevel > 1) {
-                            $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
-                        }
-                        return $this->parseToStdAssign($var, $right);
+                    if ($this->hasVar($var)) {
+                        $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
                     }
+                    if (!$resultUnused || $this->context->scopeLevel > 1 || $this->hasScopeGlobalVar($var)
+                        || $this->hasStaticVar($var) || isset($this->context->varTypeDegradations[$var])) {
+                        $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
+                    }
+                    return $this->parseToStdAssign($var, $right);
                 }
                 if ($this->isFuncCallExpr($right) and $this->isNameExpr($right->name)) {
                     $type = $type === Type::VOID ? Type::VAR : $type;
@@ -755,20 +791,7 @@ trait AssignOpTrait
                             if ($this->context->scopeLevel > 1) {
                                 $this->fatalError($left, "Must create std::{$right->name->toString()} in the top-level scope of the function");
                             }
-                            if ($stdMethod === 'array') {
-                                $this->addLocalVar($var, Type::STD_ARRAY);
-                                return $this->parseStdArray($var, $right);
-                            }
-                            if ($stdMethod === 'vector') {
-                                $this->addLocalVar($var, Type::STD_VECTOR);
-                                return $this->parseStdVector($var, $right);
-                            }
-                            if ($stdMethod === 'map') {
-                                $this->addLocalVar($var, Type::STD_MAP);
-                                return $this->parseStdMap($var, $right);
-                            }
-                            $this->addLocalVar($var, Type::STD_ORDERED_MAP);
-                            return $this->parseStdOrderedMap($var, $right);
+                            return $this->parseGenericFactory($right, $var);
                         } else {
                             if (!$this->hasVar($var)) {
                                 $valueExpr = $this->parseStdCall($right);
@@ -812,6 +835,16 @@ trait AssignOpTrait
                 }
                 // On first assignment the variable's type is determined. PHP variable scope is function-level, so variables declared in for/while blocks remain usable outside the block
                 if (!$this->hasVar($var)) {
+                    // Only bindings that exist before launch can supply operands
+                    // or implicit captures. Do not expose the new Promise slot.
+                    if ($async === 'async') {
+                        $value = $this->parseAssignRightExpr($right);
+                        if ($this->getRawVarType($var) !== Type::VAR) {
+                            $this->fatalError($left, 'async requires var storage for $' . $var);
+                        }
+                        $this->addLocalVar($var, Type::VAR);
+                        return $var . ' = ' . $value;
+                    }
                     $finalVarType = $this->getNormalAssignType($type);
                     if ($finalVarType === Type::OBJECT && $this->context->getObjectBindingWriteCount($var) > 1) {
                         // Generic object unions may later be rebound to a

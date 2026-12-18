@@ -13,6 +13,6 @@ class NativeContainerStaticPropertyHolder
 
 function native_container_static_property(): void
 {
-    $values = std::vector(NativeStaticPropertyContainerValue::class);
+    $values = std::vector<NativeStaticPropertyContainerValue>();
     NativeContainerStaticPropertyHolder::$value = $values;
 }

@@ -4,7 +4,7 @@ std orderedMap: unsafe_cast
 <?php
 function std_map_unsafe_ptr_update($source): void
 {
-    $map = $source->toStdOrderedMap(Type::String, Type::Int);
+    $map = $source->toStdOrderedMap<string, int>();
     var_dump($map["b"]);
     $map["c"] = 9;
 
@@ -15,7 +15,7 @@ function std_map_unsafe_ptr_update($source): void
 }
 
 function main() {
-    $map = std::orderedMap(Type::String, Type::Int);
+    $map = std::orderedMap<string, int>();
     $map["a"] = 1;
     $map["b"] = 7;
     $map["c"] = 3;

@@ -3,8 +3,8 @@ std orderedMap: same type copy
 --FILE--
 <?php
 function main() {
-    $a = std::orderedMap(Type::Int, Type::Int);
-    $b = std::orderedMap(Type::Int, Type::Int);
+    $a = std::orderedMap<int, int>();
+    $b = std::orderedMap<int, int>();
 
     $b[10] = 100;
     $b[20] = 200;

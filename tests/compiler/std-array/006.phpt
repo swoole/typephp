@@ -24,7 +24,7 @@ function std_array_class_value_mixed(mixed $value): mixed
 }
 
 function main() {
-    $array = std::array(StdArrayClassValue::class, 3);
+    $array = std::array<StdArrayClassValue, 3>();
     $array[0] = new StdArrayClassValue(1);
     var_dump($array[0]->getValue());
 

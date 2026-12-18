@@ -292,8 +292,8 @@ class SsaAnalysisTest extends TestCase
     public function testSsaBuilderWithParams(): void
     {
         $argInfoList = [
-            (object) ['name' => 'a', 'byRef' => false],
-            (object) ['name' => 'b', 'byRef' => true],
+            (object) ['name' => 'a', 'phpName' => '', 'byRef' => false],
+            (object) ['name' => 'b', 'phpName' => '', 'byRef' => true],
         ];
 
         $builder = new SsaBuilder([], $argInfoList);
@@ -306,6 +306,22 @@ class SsaAnalysisTest extends TestCase
         $bVar = reset($bVars);
         $this->assertNotFalse($bVar);
         $this->assertTrue(($bVar->flags & SsaFlags::REFERENCE) !== 0, 'byRef param should have REFERENCE flag');
+    }
+
+    public function testCallbackReferenceInvalidatesOnlyTheWritableArgument(): void
+    {
+        $callback = (object) [
+            'name' => 'fn_', 'phpName' => 'fn',
+            'callbackSignature' => ['params' => [Type::STR, Type::INT_REF], 'result' => Type::VOID],
+        ];
+        $call = new Expr\FuncCall(new Expr\Variable('fn'), [
+            new Arg(new Expr\Variable('text')),
+            new Arg(new Expr\Variable('count')),
+        ]);
+        $builder = new SsaBuilder([new Stmt\Expression($call)], [$callback]);
+        $builder->build();
+        $escaped = array_filter($builder->ssaVars, fn($v) => ($v->flags & SsaFlags::ESCAPED) !== 0);
+        self::assertSame(['count'], array_values(array_map(fn($v) => $v->origName, $escaped)));
     }
 
     public function testSsaBuilderGetStmts(): void

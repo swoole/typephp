@@ -286,7 +286,7 @@ final class NativeClassValidationTest extends \BaseTest
     public function testRejectsReferencingStdContainerHoldingNativeObjects(): void
     {
         $this->expectException(TestError::class);
-        $this->expectExceptionMessage('Std containers holding Native objects cannot cross a PHP/ZendVM value boundary');
+        $this->expectExceptionMessage('Std containers cannot be passed by reference');
         $this->compile('native-class-std-container-reference.php');
     }
 

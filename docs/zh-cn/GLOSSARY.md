@@ -21,21 +21,21 @@
 
 | 英文术语 | 中文 | 在 TypePHP 中的含义 |
 | --- | --- | --- |
-| **Std Container** | Std 容器 | TypePHP 的四种 C++ 容器，分别对应 `StdArray`、`StdVector`、`StdMap`、`StdOrderedMap`。元素可以是标量、Zend Object 或 Native Object 等受支持的类型。 |
-| **Native Container** | 原生容器 | 上述 Std 容器中直接保存 Native Object 指针的子集。所有者登记容器 GC 根。匹配的 AOT 函数或方法通过 C++ 引用访问同一容器。 |
+| **Std Container** | Std 容器 | TypePHP 的四种 C++ 容器，分别对应 `std::array<T, N>`、`std::vector<T>`、`std::map<K, V>`、`std::orderedMap<K, V>`。元素可以是标量、Zend Object 或 Native Object 等受支持的类型。 |
+| **Native Container** | 原生容器 | 上述 Std 容器中直接保存 Native Object 指针的子集。局部和静态容器登记 GC 根，实例容器由所属对象追踪。匹配的 AOT 函数或方法通过 C++ 引用访问同一容器。 |
 | **Zend Array** | Zend 数组、PHP 数组 | PHP 的 `array`，底层是 `zend_array`，PHPX 用 `php::Array` 封装。元素以 `zval` 存储，遵循 PHP 数组的写时复制语义。 |
-| **Typed PHP Array** | 强类型 PHP 数组 | 带有 `StdList` 或 `StdDict` 键值类型约束的 Zend Array。类型注解保留原有数组存储。 |
+| **Typed PHP Array** | 强类型 PHP 数组 | 带有 `std::list<T>` 或 `std::dict<K, V>` 键值类型约束的 Zend Array。 |
 | **PHPX Box** | PHPX 盒装值 | 通过 Zend resource 持有 C++ 值的机制。普通 Std 容器局部变量和高精度数值可使用 Box。Native Container 不能装入 Box。 |
 
 沿用上面的 `Point` 和 `User`，可以按下面的方式判断。
 
 | 表达式 | 分类 | 判断依据 |
 | --- | --- | --- |
-| `std::map(Type::String, Point::class)` | Native Container，属于 Std Container | 值为 Native Object |
-| `std::map(Type::String, User::class)` | 普通 Std Container | 值为 Zend Object |
-| `std::map(Type::String, Type::Int)` | 普通 Std Container | 值为整数 |
-| `std::array(Point::class, 4)` | Native Container，属于 Std Container | 定长数组的元素为 Native Object |
-| `std::list(Type::Int)`、`std::dict(Type::Str, Type::Int)` | Typed PHP Array，属于 Zend Array | 使用 PHP 数组存储 |
+| `std::map<string, Point>()` | Native Container，属于 Std Container | 值为 Native Object |
+| `std::map<string, User>()` | 普通 Std Container | 值为 Zend Object |
+| `std::map<string, int>()` | 普通 Std Container | 值为整数 |
+| `std::array<Point, 4>()` | Native Container，属于 Std Container | 定长数组的元素为 Native Object |
+| `std::list<int>()`、`std::dict<string, int>()` | Typed PHP Array，属于 Zend Array | 使用 PHP 数组存储 |
 | `[new User()]`、`[]` | Zend Array | 普通 PHP 数组 |
 
 ## 属性与作用域
@@ -48,8 +48,7 @@ class Registry
     public static int $count = 0;
     public static array $events = [];
 
-    #[StdMap(Type::String, Point::class)]
-    public static $points;
+    public static std::map<string, Point> $points;
 }
 ```
 
@@ -76,7 +75,7 @@ class Registry
 | **RC / Zend GC** | Zend 通过引用计数管理字符串、数组和对象等值的生命周期，循环垃圾收集器处理不可达的循环引用。 |
 | **COW**（Copy-on-Write，写时复制） | PHP 数组按值赋值后可以共享底层存储，发生写入时按需分离。 |
 | **Native Heap / Native GC** | Native Heap 存放堆分配的 Native Object。Native GC 从根出发追踪对象间的指针，回收不可达的对象。 |
-| **GC Root**（GC 根） | 垃圾回收器开始追踪的入口。原生对象指针槽可以是根，Native Container 通过容器根追踪当前元素。静态属性槽本身由请求管理。 |
+| **GC Root**（GC 根） | 垃圾回收器开始追踪的入口。原生对象指针槽可以是根，局部和静态 Native Container 通过容器根追踪当前元素。静态属性槽本身由请求管理。 |
 | **RINIT / RSHUTDOWN** | PHP 扩展的请求初始化和关闭阶段。Native Container 静态属性在每个请求重新登记根，在 `php::request_shutdown()` 返回后清空键和值。同一 PHP-FPM worker 可复用容器并保留部分容量。 |
 
 ## 相关文档

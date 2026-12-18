@@ -4,13 +4,13 @@ std map: unsafe_cast
 <?php
 function std_map_unsafe_ptr_update($source): void
 {
-    $map = $source->toStdMap(Type::Int, Type::Int);
+    $map = $source->toStdMap<int, int>();
     var_dump($map[2]);
     $map[3] = 9;
 }
 
 function main() {
-    $map = std::map(Type::Int, Type::Int);
+    $map = std::map<int, int>();
     $map[1] = 1;
     $map[2] = 7;
     $map[3] = 3;

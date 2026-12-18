@@ -1,181 +1,205 @@
-# StdFunc / StdArgInfo 类型注解设计
+# 强类型函数与闭包
 
-状态：`StdFunc` / `StdArgInfo` 方案已暂缓，不进入当前实现计划；本文仅保留历史设计记录。其中引用的 StdArray 类型注解已经实现。统一术语及容器类型见 [类型注解统一设计](TYPE_ANNOTATIONS.md)。
+`std::func<(string): int>` 表示接收一个字符串、返回一个整数的函数。编译器根据签名检查赋值、传参、返回值和调用。开发者通常只需在函数或方法的接口上写出签名。
 
-## 目标与非目标
-
-`StdFunc` 给 callable 声明完整调用契约，约束参数数量、参数值类型、引用方式和返回值。`StdArgInfo` 专门描述一个参数的类型与修饰规则。
-
-本设计不是箭头函数静态执行优化。普通、可静态验证的 PHP 回调仍可通过 Zend Bridge 执行；只有强类型数组/Native 等边界另有要求时才使用受控 TypePHP 调用路径。不得为了签名约束强制把所有闭包改成 C++ lambda。
-
-## 声明形式
+## 使用闭包
 
 ```php
-function run(
-    #[StdFunc(
-        Type::Void,
-        [
-            Type::Int,
-            new StdArgInfo(Type::Float, default: 1.0),
-            new StdArgInfo(Type::Str, Type::Optional),
-            new StdArgInfo(Type::Int, Type::Variadic),
-        ],
-    )]
-    callable $callback
-): void {
-    $callback(10);
-    $callback(10, 2.5, 'tag', 1, 2);
+function measure(std::func<(string): int> $fn, string $text): int
+{
+    return $fn($text);
+}
+
+function makeMeasure(): std::func<(string): int>
+{
+    return fn(string $s) => strlen($s);
+}
+
+function main(): void
+{
+    $length = makeMeasure();
+    echo measure($length, 'abc');              // 3
+    echo measure(fn($s) => strlen($s), 'abcd'); // 4
 }
 ```
 
-拟议接口：`StdArgInfo(type, flags = 0, default = <未设置>)`。简单 `Type::Int` 等价于 `new StdArgInfo(Type::Int)`，即必选、非 Nullable、按值参数。
+用箭头函数或匿名函数创建强类型函数。已有的同签名值可以直接赋值、传递或返回。零参数写 `()`，无返回值写 `void`，例如 `std::func<(): void>`。
 
-所有参数的 Nullable、Ref、Optional、Variadic 和默认值集中在 `StdArgInfo`，不再使用独立 `optional:` 列表、`variadic:` 参数或嵌套 `RefType` / `NullableType` 参数描述。
+`std::func` 只表示类型，没有构造函数。字符串函数名、数组形式的 callable、可调用对象和具名函数的一等可调用写法（如 `strlen(...)`）都不能初始化它。需要调用具名函数时，可以用 `fn(string $s) => strlen($s)` 明确约定接口。
 
-PHP 属性参数不允许普通函数调用，不能写 `StdArgInfo(...)` 或 `std::list(...)`。PHP 8.1 起允许属性实参中的 `new` 表达式。TypePHP 只识别白名单类型描述 AST，不执行描述对象构造函数或任意用户代码。[PHP 属性语法](https://www.php.net/manual/en/language.attributes.syntax.php)、[PHP 8.1 new 初始化表达式](https://www.php.net/manual/en/migration81.new-features.php)
-
-公共 `Type::Void`、`Type::Nullable`、`Type::Ref`、`Type::Optional`、`Type::Variadic` 和 `StdArgInfo` 均待新增；编译器内部已有 VOID 不代表公共 Void 描述已实现。
-
-## 标志与组合验证
-
-标志使用可按位或组合的整数，值类型描述与标志空间分开：
-
-| 标志 | 含义 | 是否允许省略 |
-|---|---|---|
-| 无 | 必选、按值、非 Nullable | 否 |
-| `Nullable` | 值允许为 null | 不改变必选性 |
-| `Ref` | 可写引用，输入和输出均受类型约束 | 不改变必选性 |
-| `Optional` | 可省略，由契约提供缺省值 | 是 |
-| `Variadic` | 零个或多个同类型额外实参 | 是，表示零个元素 |
-
-提供 `default` 自动增加 Optional。显式 `default: null` 也算提供默认值，但只有 Nullable（或类型本身允许 null）时才合法；不能隐式增加 Nullable。
-
-必选参数必须在所有 Optional 参数之前；Variadic 只能有一个且必须位于最后。Nullable/Ref 等标志只能用于有意义的值类型，Void 不能作为参数类型。未知标志、冲突主类型和无意义组合给出编译错误。
-
-## Optional 与默认值
-
-未提供显式 default 的 Optional 参数使用以下类型缺省值：
-
-| 类型 | 缺省值 |
-|---|---|
-| Int / Float | `0` / `0.0` |
-| Bool | `false` |
-| Str / String | `''` |
-| Array | 新的空数组 |
-| StdList / StdDict | 带原契约的新空 PHP 数组 |
-| Nullable 类型 | `null`，优先于非空类型的零值 |
-| 非 Nullable 类对象 | 无安全缺省值，编译错误 |
-| 其他类型 | 必须定义安全初始化规则，否则编译错误 |
-
-不自动创建类对象，不为非 Nullable 对象填 null，也不把普通空数组当作 Box。非 Nullable Box 容器的自动创建与销毁规则尚待专项评估，不因 Optional 自动开放。
-
-显式默认值必须符合值类型。第一阶段建议只接受可静态验证的标量常量、null 和安全数组初始化；对象、Box 及其他复杂默认值需要另外设计，不能执行任意工厂函数求值。
-
-默认值是 `StdFunc` 契约的一部分。相同参数类型但默认值不同的两个契约不能无条件互换：缺省调用的可观察行为不同。可以共用底层函数 ABI 类型，但保留各自调用契约或显式适配，不得在类型传导中丢失默认值。
-
-必须区分“未提供 default”和“显式提供 null”。AST 中记录是否出现该实参；缓存/stub 中使用独立 `hasDefault`。将来描述对象的运行时接口也需要未设置哨兵，不能仅以 `default = null` 判断。
-
-## 缺省参数由调用端补齐
-
-这是已确认的语义，与单纯声明“实际回调有默认参数”不同：
+## 推断签名
 
 ```php
-// 契约：Optional Int，没有显式默认值，因此缺省为 0。
-// 实现：function handler(int $value = 10): void { ... }
-// 通过该 StdFunc 省略参数调用时，handler 接收到的是 0，不是 10。
+$log = function (int $id, string $name) {}; // (int, string): void
+$size = fn(string $s) => strlen($s);        // (string): int
+$identity = fn($x) => $x;                  // 普通动态 Closure
 ```
 
-调用步骤：先检查实际实参，按 PHP 求值顺序只求值一次，再为省略的固定参数填充契约缺省值，最后传递变长实参。默认数组及引用存储每次调用独立，不得共享可变默认对象。
+1. **参数**优先采用显式声明。已知目标签名时，可以补全省略的参数类型。例如上面的 `measure` 将 `$s` 确定为 `string`，闭包体也按此类型检查。参数数量和 `&` 必须写对。缺少参数类型且没有目标签名时保留动态闭包，不根据后续调用猜测类型。
+2. **返回值**优先采用显式声明，并检查函数体。省略声明时，所有正常结束的路径都不返回值（包括空函数体和 `return;`）则推断为 `void`。所有正常路径都返回同一已知类型时，采用该类型。抛出异常的路径不参与合并。若所有路径都抛出异常，则无法推断返回类型。
+3. **无法确定返回类型**时，强类型上下文要求显式声明。分支返回不同类型时可以显式声明 `mixed`。部分路径没有返回值时，还需补全返回语句。禁止把未知签名自动当作 `mixed` 或 `void`。
 
-回调自身默认值不会参与这些已补齐位置。`func_num_args()`、`func_get_args()`、回调中的回溯参数会看到补齐后的固定参数；这一可观察差异是有意设计。
+对签名不含 Native Class 的回调，用 `if`、三元表达式或 `match` 选择回调时，能确定各分支签名相同，编译器就会保留签名，包括引用参数。已知签名冲突会在编译时报错。没有指定目标签名且有分支类型未知时，结果按动态值处理。如果所有赋值都是参数个数和引用位置一致的闭包，按位置调用时仍可回写引用参数。需要强类型调用时，用 `$fn->toStdFunc<(int &): void>()` 等方法显式校验并恢复签名。
 
-因为调用端补齐固定参数，目标回调的对应参数可以是必选参数，只要能够接受补齐后的值。例如契约 `(Optional Int = 0) -> Void` 可以绑定 `function handler(int $value): void`。不能继续沿用“契约 Optional 则实现必须 Optional”的旧规则。
+回调签名与变量是否已经赋值需要分开判断。例如循环可能一次也不执行。含 Native Class 的回调不能退化为动态值。编译器无法确认局部回调已赋值时会拒绝读取。可以用三元表达式、`match` 或 `??` 选择同签名回调。对空的原生回调属性，`isset` 返回 `false`，`empty` 返回 `true`，`??` 选择右侧回调。详见[泛型边界审查](GENERIC_AUDIT.md)。
 
-## Nullable 与回调本身可空
+## 赋值和传递
 
 ```php
-new StdArgInfo(Type::Int, Type::Nullable | Type::Ref);
-new StdArgInfo(Type::Int, Type::Nullable | Type::Optional);
+$fn = function (int $a, string $b) {};
+$fn = function (int $id, string $name) {}; // 可以，参数名不同
+$fn = function (int $a) {};                // 编译错误，缺少一个参数
+$fn = function (int &$a, string $b) {};    // 编译错误，引用标记不同
+$fn = fn(int $a, string $b) => $a;         // 编译错误，返回 int
 ```
 
-第一项是必选的 Nullable int 引用；第二项允许省略，缺省 null。Nullable 与 Optional 是独立概念。
+局部变量首次获得强类型函数时确定签名。后续赋值、分支合流、函数传参和返回值都要求签名完全一致。签名包含参数数量、按顺序排列的参数类型、每个参数的引用标记和返回类型。参数名、捕获的变量和函数体不参与比较。
 
-回调本身可空不是参数值 Nullable。拟议 `StdFunc(..., nullable: true)` 可单独表达，PHP 类型可省略或使用兼容 `?callable`；非空契约使用省略类型或 `callable`，不允许显式 mixed/any。调用 Nullable callback 必须证明非 null 或插入运行时非空检查。
+函数可以把收到的回调直接返回，也可以把形参改为另一个同签名回调。重新赋值只影响当前函数内的形参，调用方仍持有原来的闭包。
 
-返回值 Nullable 的具体声明语法尚未确定；`StdArgInfo` 只描述参数，不为解决返回语法而复用它。引用返回暂不支持。
+比较签名时不做隐式转换、协变或逆变。`mixed` 只能与 `mixed` 匹配，`void` 只能与 `void` 匹配。调用时按位置传参，`mixed` 形参可以接收不同的 PHP 值。编译器按返回类型检查后续表达式。
 
-## 引用参数
+## 让回调修改原变量
 
-Ref 是签名的一部分，契约与实际回调的按值/按引用方式必须一致。引用值类型采用不变规则，不能把 `&Int` 当作 `&Nullable(Int)`，也不能通过参数逆变放宽引用写入类型。
-
-调用使用 PHP 原生 `$callback($value)`，不在实参处写 `&`。第一阶段只支持静态明确的可写局部变量及已有安全引用 ABI；常量、计算结果和普通返回值不能作为引用实参。属性、数组元素、引用返回值及引用逃逸另行验收。
-
-不能采用复制入/复制出的临时变量模拟已有变量的引用，必须保留别名、求值顺序、异常和嵌套调用中的可见修改。
-
-`Optional | Ref` 属于目标模型：参数省略时，每次调用创建独立、正确类型的可写存储，活到调用结束，禁止回调保存该引用。Nullable Optional Ref 的缺省存储保存 null。该组合的存储生命周期和逃逸证明尚未实现；第一阶段可先诊断拒绝，不能静默降低为值传递。
-
-未知动态回调不能凭注解获得可信的引用写入权限。
-
-## Variadic 参数
+在需要修改的参数类型后加 `&`。下面的回调会同时修改编号、姓名和启用状态。
 
 ```php
-new StdArgInfo(Type::Str, Type::Variadic);
-new StdArgInfo(Type::Int, Type::Nullable | Type::Variadic);
+<?php
+function apply(std::func<(int &, string &, bool &): int> $fn): void
+{
+    $id = 1;
+    $name = 'Alice';
+    $active = false;
+    $result = $fn($id, $name, $active);
+    var_dump($id, $name, $active, $result);
+}
+
+function main(): void
+{
+    apply(function (int &$id, string &$name, bool &$active): int {
+        $id++;
+        $name = 'Bob';
+        $active = true;
+        return $id;
+    });
+}
 ```
 
-描述每个额外实参，不是整个参数集合的类型。零个实参就是空集合，不提供一个默认元素，因此 Variadic 不允许 default。显式 Optional 与 Variadic 的组合可规范化为 Variadic，无需新增行为。
+程序依次输出 `2`、`"Bob"`、`true` 和 `2`。签名里的 `int &` 要和实现里的 `int &$id` 对应。调用时直接写 `$fn($id, $name, $active)`，编译器会根据签名传递引用。也可以混合使用两种参数，例如 `std::func<(int &, string): void>` 只有第一个参数按引用传递。
 
-固定参数（含 Optional）先占用对应位置，剩余实参进入 Variadic。不能通过位置调用跳过一个 Optional，直接填 Variadic。契约允许无限额外实参时，目标也必须有兼容变长能力。
+引用参数支持 `int`、`string`、`float`、`bool`、`array` 和 `mixed`。实参必须可写，不能传常量或计算结果。固定类型的对象、流、Box 和 Std 容器不能作为引用传入，即使形参写成 `mixed &` 也一样。
 
-第一阶段暂不支持 `Variadic | Ref`、命名调用和无法静态证明数量及逐项类型的动态解包。不能利用 PHP 用户函数可能容忍多余实参的行为绕过契约检查。
-
-## 容器作为参数类型
+## 从动态值恢复签名
 
 ```php
-#[StdFunc(
-    Type::Void,
-    [
-        new StdArgInfo(new StdList(MyUser::class), Type::Ref),
-        new StdDict(Type::Str, Type::Int),
-        new StdVector(Type::Int),
-        new StdArray(Type::Int, [100, 200, 8]),
-    ],
-)]
+$fn = fn(int $id, string $name) => $name;
+$array = ['fn' => $fn];
+
+$value = $array['fn']; // var
+$read = $array['fn']->toStdFunc<(int, string): string>();
+echo $read(1, 'Alice'); // Alice
+
+$read('1', 'Alice'); // 编译错误，首个参数必须是 int
 ```
 
-`new StdList` / `new StdDict` / `new StdVector` / `new StdMap` / `new StdOrderedMap` / `new StdArray` 是嵌套类型描述，并复用独立类型注解的规范化契约。StdArray 使用单长度或外到内的维度数组，不使用递归描述对象；`new StdArgInfo(new StdArray(Type::Int, 100))` 可描述一维参数，完整维度必须匹配。
+将强类型函数写入 PHP 数组，或通过 `var`、`mixed`、`object`、`callable`、`Closure` 传递时，接收方失去静态签名。原变量 `$fn` 的签名不受影响。动态值不能直接传给要求 `std::func` 的接口。
 
-StdArray 是容器类型注解中的特殊形式：第二个实参描述固定形状而非类型，其结构性嵌套不能按 map 的 key/value 或 vector 的单元素类型规则解析。嵌入 StdArgInfo 不改变这一特殊性，详见统一设计中的 StdArray 专节。
+`toStdFunc` 显式检查当前值，并返回指向同一闭包的强类型值。它保留捕获状态，不调用闭包、不转换参数，也不修改原数组。后续替换数组元素不影响已恢复的值。
 
-种类、键类型和值类型必须匹配；普通 array、var/any 不能自动获得可信契约。list 与整数键 dict 不互换。按值 PHP 数组保留 COW，按引用传递保留别名；Box 仍保留自身共享生命周期模型。
+| 情况 | 处理 |
+| --- | --- |
+| 静态已知的签名冲突、非法目标签名或确定不是闭包的值 | 编译错误 |
+| 动态值不是匿名闭包、缺少完整签名或签名不匹配 | 转换时抛出 `TypeError` |
+| 实际签名与目标完全相同 | 转换成功，后续调用无需重复比较签名 |
 
-强类型 PHP 数组只能传递给可静态验证并保留同一约束的 TypePHP 回调。现有直接调用采用 `php::Array` / `php::Array &`，而普通 Zend callable 路径可能丢失契约或不支持该 ABI，必须提供受控调用或拒绝，不能仅检查外层 `isCallable()`。
+例如，若上面的数组元素在运行时换成了 `fn(int $id, string $name) => $id`，转换便会因为返回类型为 `int` 而失败。无需等到第一次调用才发现问题。
 
-StdList/StdDict Ref 不能逃逸到动态 PHP。StdVector 等的 Ref 属于独立能力，现有 Box 类型注解参数不支持引用，不能因可嵌套描述而默认开放。Native 对象及容器原有逃逸规则不变。
+## 把回调保存在对象里
 
-## 回调验证、调用与类型传导
+```php
+<?php
+class FnObject
+{
+    public std::func<(string, int): bool> $check;
+}
 
-- 可接受签名明确且目标可验证的闭包、箭头函数、TypePHP 函数和方法的一等 callable，以及已有同契约的值。
-- 未知动态字符串、动态方法数组、普通 var callable 或无法证明签名的实现，第一阶段拒绝绑定。执行方式是 Zend Bridge，不意味着签名来源必须未知。
-- 验证目标能接受全部降低后的调用：固定参数数量和类型、引用方式、Variadic 能力、返回值契约均须成立。
-- 参数按值匹配遵循“输入不能收窄，输出不能放宽”；第一阶段可只支持基础类型和 Nullable 的可证明匹配，复杂联合类型及类方差后续扩展。引用类型必须不变，强类型容器种类和参数必须一致。
-- 已知错误实参、缺少必选参数和多余实参编译报错。普通值参数的 var/any 实参可插入严格运行时检查，不做隐式转换；不能据此恢复强类型数组或可信回调签名。
-- 已验证返回类型传导给调用表达式及接收变量；Void 不能用于值表达式。动态未知返回值不能仅凭注解直接解箱为可信类型。
-- 普通局部赋值传播完整契约，包括 Optional 默认值。签名被重绑定、捕获、缓存或作为参数转传时不能丢失默认值和动态边界规则；普通未注解边界不自动保存可信签名。
-- 回调绑定的引用传递、动态替换、属性读写和逃逸仍需独立保护；第一阶段以参数声明及受控局部传导为范围，属性功能不自动开放。
+function main(): void
+{
+    $handlers = std::map<int, FnObject>();
+    $item = new FnObject();
+    $item->check = fn(string $s, int $n): bool => strlen($s) === $n;
+    $handlers[1] = $item;
 
-## 实现分层与验收计划
+    $check = $handlers[1]->check;
+    var_dump($check('ok', 2)); // bool(true)
+}
+```
 
-1. 注册类型注解及白名单描述 AST，建立 `FunctionSignature` / 参数元数据和缺省哨兵，序列化进入声明缓存及 library stub。
-2. 验证回调绑定，检查普通必选参数和返回值，在变量调用处传播返回类型；保留普通 Zend 闭包执行路径。
-3. 实现 Nullable、Optional 缺省补齐、Variadic 及求值顺序。签名变化必须使依赖调用方失效，因为默认值位于调用端。
-4. 接入已有安全标量引用 ABI，证明别名和异常行为；Optional Ref 生命周期、引用逃逸及受控 typed-array 回调分别验收，不复用不安全临时复制。
-5. 在闭合边界前，不开放属性、命名调用、未知动态回调、引用返回和动态解包。
+如果一组回调都要接收相同的参数、返回相同的类型，可以把签名写在类属性上。上面的 Map 只存放 `FnObject` 对象。取出 `$check` 后，编译器仍然知道它接收字符串和整数，返回布尔值。也可以直接写 `($handlers[1]->check)('ok', 2)`。
 
-测试矩阵包括标志组合、显式 null 与未设置 default、Nullable 缺省、默认值类型错误、契约与实现默认值不同、目标固定参数必选、参数数量可观察行为、逐项求值一次、Variadic 位置与类型、引用别名/异常/逃逸、typed-array COW 与引用、动态修改拒绝、返回类型和缓存/stub 往返。
+Zend Class 和 Native Class 都支持 `std::func` 实例属性和静态属性。先给属性赋值，再调用回调。编译器能确定签名时，匹配就直接写入，不匹配就报编译错误。从 PHP 数组或 `mixed` 变量取出的回调会在写入时检查。检查失败会抛出 `TypeError`，原值不变。
 
-## 其他语言的参考与差异
+回调属性默认是空的。用 `isset($item->check)` 判断是否已经绑定回调。空回调的 `isset()` 返回 `false`，`empty()` 返回 `true`。可以用 `??` 选择备用回调。直接调用空回调会抛出 PHP `Error`，可以用 `catch (Error $e)` 捕获。
 
-TypeScript 将具体默认值从函数类型中擦除，只保留 Optional；Python callable 规范也允许默认值占位，并检查可确定默认值的类型。本设计借鉴参数种类和值类型的分离，但有意不同：`StdArgInfo` 默认值属于调用契约并由调用端补齐，必须保留在契约元数据中。
+`unset($item->check)` 或 `$item->check = null` 会清除绑定，保留属性的签名。之后仍可以绑定签名相同的回调。原先复制到 `$check` 的回调仍然可用。静态属性遵循相同规则。
 
-PHP 传 null 不触发函数默认值；这里同样只在参数省略时补齐，不把 null 当作“未传”。参考：[TypeScript 函数类型](https://www.typescriptlang.org/docs/handbook/functions)、[Python callable 规范](https://typing.python.org/en/latest/spec/callables.html)、[PHP 参数与引用](https://www.php.net/manual/en/functions.arguments.php)。
+TypePHP 不支持泛型嵌套。不能直接写 `std::map<int, std::func<(string, int): bool>>`，也不能在 `std::func` 的参数或返回值中写标准容器类型。多维数组用 `std::array<int, [3, 4]>` 指定各维长度。
+
+属性签名在继承时必须保持一致。不能对回调属性绑定引用、定义属性钩子或声明默认值。
+
+Zend Class 支持用 `$obj->$name` 写入回调。写入处理器会按实际属性检查签名。Zend 静态属性没有实例写入处理器，外部 PHP 代码或反射可以直接替换其中的闭包，因此 TypePHP 读取静态回调时会再次校验签名。Native Class 只支持具名属性。
+
+## 用类名约束回调
+
+参数和返回值都能写类名。例如 `std::func<(User): User>` 接收一个用户对象，返回一个用户对象。赋值时，两边声明的类名必须一致。调用时可以传入子类实例。类名按当前命名空间和 `use` 别名解析。
+
+下面的回调同时接收原生对象和普通 PHP 对象。
+
+```php
+class Options { public int $offset = 1; }
+
+#[Native]
+class Item { public int $id = 41; }
+
+#[Native]
+class Handler {
+    public std::func<(Item, Options): int> $read;
+}
+
+function main(): void {
+    $handler = new Handler();
+    $handler->read = fn(Item $item, Options $opts): int => $item->id + $opts->offset;
+    echo ($handler->read)(new Item(), new Options()); // 42
+}
+```
+
+如果签名只涉及 Zend Class 和普通 PHP 类型，Zend Class 和 Native Class 都能保存这个回调。将它存入 PHP 数组后，可以用 `toStdFunc` 恢复签名。恢复时会核对每个类名，`object` 不能代替指定的类。
+
+只要参数或返回值中出现 Native Class，这个回调就只能在 TypePHP 编译的代码中使用。可以把它存到 Native Class 的属性，或通过同签名的函数参数和返回值传递。编译器直接检查签名，无需在运行时再次比对。不能将它放入 Zend Class 的属性或方法签名，也不能通过 PHP 数组、`mixed` 或 `toStdFunc` 传递。需要在回调中使用原生对象时，请通过参数传入。此类回调只支持按值捕获普通 PHP 值。
+
+## 语法边界
+
+- 参数类型支持 `int`、`float`、`bool`、`string`、`array`、`object`、类名和 `mixed`。返回值另支持 `void`。
+- 标准容器不支持将 `std::func` 作为元素类型。`std::map<int, Closure>` 只约束值为闭包，允许不同签名的闭包共存。取出后可用 `toStdFunc` 校验签名。
+- 只支持固定参数。排除默认值、可变参数、引用返回、生成器、可空类型和嵌套泛型签名。回调参数本身不能按引用传递、设为可选参数或提升为属性。
+- 泛型语法限于内置 Std 容器、`std::func` 类型及其对应的七个转换关键词方法。不支持用户自定义泛型。
+
+## 编译器与 PHPX 的职责
+
+**编译器**负责推断和检查签名，在声明缓存和库 stub 中保留完整的参数及返回签名。局部闭包若能直接编译为 C++ 调用，就不必为类型恢复创建 Zend 对象。需要生成 Zend Closure 时，编译器把已经验证的签名交给 PHPX，包括从上下文和函数体推断出的类型。
+
+含 Native Class 的签名使用 `std::function`，原生对象参数和返回值直接使用指针。写入属性和转发同签名值都不需要 PHPX 比对签名。调用前检查保存的回调是否为空，避免 C++ 抛出 `std::bad_function_call`。Zend 回调属性的默认值直接放在属性槽中，用 `IS_NULL` 表示，不分配 Closure。以下 `arg_info` 和 `type_id` 规则只适用于 Zend Closure。
+
+**PHPX** 使用 Zend 的 `arg_info` 保存参数、引用标记和返回类型。零参数函数也有返回类型。未声明类型与显式 `mixed` 不同。同一 AOT 闭包表达式的所有实例共享只读签名，捕获的变量仍由各实例分别持有。无捕获闭包也可以恢复类型。
+
+### 精确匹配签名
+
+PHPX 为固定签名生成 64 位 `type_id`。返回类型和每个参数各占 4 位。参数的低 3 位表示类型，最高位表示引用。类型码从 1 开始，0 留给无法编码的签名。编码包含顺序，既不依赖项目注册顺序，也没有哈希碰撞。
+
+| 签名来源 | 转换时的检查 |
+| --- | --- |
+| 不含类名且最多 15 个参数的 PHPX 闭包 | 检查闭包来源、参数数量和固定签名约束，再比较两个 ID |
+| 包含类名或超过 15 个参数的 PHPX 闭包 | 按顺序比对完整 Zend 类型和引用标记 |
+| 普通 PHP 匿名闭包 | 要求完整的类型声明，按顺序比对 Zend 签名 |
+
+PHPX 把 ID 存在自己分配的签名前缀中。读取前先确认这是 PHPX 创建的内部匿名闭包。普通 PHP 函数和方法的一等可调用对象不能通过转换绕过初始化限制。参数默认值、可变参数、生成器和引用返回值均不参与恢复。转换成功后保留原闭包的所有权，后续调用仍执行正常的参数和返回值检查。

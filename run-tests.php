@@ -1897,6 +1897,18 @@ function run_test(string $php, $file, array $env): string
         $skipCache = new SkipCache($enableSkipCache, $cfg['keep']['skip']);
     }
 
+    // Only the selected tests and their SKIPIF scripts load optional extensions.
+    // Workers, the bootstrap compiler and other tests retain their own ini.
+    if (isset($env['TYPEPHP_TEST_INI_MAP'])) {
+        static $testIni;
+        $testIni ??= json_decode($env['TYPEPHP_TEST_INI_MAP'], true, flags: JSON_THROW_ON_ERROR);
+        $path = realpath(is_array($file) ? $file[0] : $file);
+        if (isset($testIni[$path])) {
+            $env['PHP_INI_SCAN_DIR'] = $testIni[$path];
+        }
+        unset($env['TYPEPHP_TEST_INI_MAP']);
+    }
+
     $orig_php = $php;
     $php = escapeshellarg($php);
 

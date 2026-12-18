@@ -444,7 +444,16 @@ trait ArrayExpressionTrait
         $hasVarKey = false;
         $hasNextInsert = false;
         $hasReference = false;
-        foreach ($items as $item) {
+        $lastEffect = 0;
+        foreach ($items as $index => $item) {
+            // A later operand can force an ordered snapshot. Preserve the
+            // same owning Box that an inline array element would receive.
+            if (!$item->unpack && !$item->byRef) {
+                $this->retainStdBoxValue($item->value);
+            }
+            if ($this->shouldMaterializeOrderedOperand($item->value)) {
+                $lastEffect = $index;
+            }
             $valueClass = $this->detectClassOfExpr($item->value);
             if ($this->isNativeObjectClass($valueClass)) {
                 $this->fatalError($item->value, 'Native objects cannot be stored in PHP arrays');
@@ -497,7 +506,7 @@ trait ArrayExpressionTrait
             }
         }
         $keyBindings = [];
-        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, &$keyBindings): array {
+        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, $lastEffect, &$keyBindings): array {
             $list = [];
             foreach ($items as $index => $item) {
                 $this->assertExprCanBeUsedAsValue($item->value, 'array value');
@@ -507,8 +516,13 @@ trait ArrayExpressionTrait
                 // `[mutate($value), $value]`. C++ initializer ordering alone is
                 // insufficient when the commit is otherwise queued for the end
                 // of the containing PHP statement.
-                $value = $dimensions[$index]
-                    ?? $this->materializeRefReturnAsValue($item->value, $this->parseOrderedOperand($item->value, false));
+                // A later item may emit a pre-statement that changes an earlier
+                // read (including an async receiver, method name or argument).
+                $snapshot = $index < $lastEffect && !$this->isHoistSafeDeclarationInitializer($item->value);
+                $value = $dimensions[$index] ?? $this->materializeRefReturnAsValue(
+                    $item->value,
+                    $this->parseOrderedOperand($item->value, false, $snapshot),
+                );
                 if ($item->key) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');
                     $key = $this->parseArrayKey($item->key, $captureStringValues);
@@ -620,6 +634,9 @@ trait ArrayExpressionTrait
             return $this->parsePropertyFetchUpdate($expr);
         }
 
+        if ($expr instanceof Expr\StaticPropertyFetch) {
+            return $this->parseStaticPropertyFetch($expr);
+        }
         if ($expr instanceof Expr\NullsafePropertyFetch) {
             return $this->parseNullsafePropertyFetchUpdate($expr);
         }
@@ -768,6 +785,12 @@ trait ArrayExpressionTrait
 
     private function parseArrayDimFetchValue(Expr\ArrayDimFetch $node): string
     {
+        if (($access = $this->temporaryContainerAccess($node)) !== null) {
+            if ($this->isArrayDimFetchUpdate($node) || count($access[2]) !== count($access[1]['dimensions'] ?? [1])) {
+                $this->fatalError($node, 'Bind the returned container to a local before modifying it or taking a row');
+            }
+            return $this->withTemporaryContainer($access, fn(string $ref) => $this->temporaryElement($ref, $access[2]));
+        }
         if ($this->getTypedArrayAccessDefinition($node) !== null) {
             if ($this->isArrayDimFetchUpdate($node)) {
                 $this->fatalError($node, 'Typed array writes must use checked element assignment');

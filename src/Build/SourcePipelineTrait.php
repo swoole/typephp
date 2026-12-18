@@ -633,11 +633,52 @@ trait SourcePipelineTrait
     {
         $files = $this->getFiles($path);
         $this->prepareBuildEnvironment();
+        // A recursive source directory may contain a previous build.
+        $runtimeDir = realpath($this->getBuildDir() . '/cache/runtime');
+        if ($runtimeDir !== false) {
+            $files = array_values(array_filter($files, static fn (string $file): bool =>
+                dirname(realpath($file) ?: $file) !== $runtimeDir));
+        }
         $preparedKey = $this->preparedProjectKey($files);
         if (!$this->restorePreparedProject($preparedKey)) {
             $files = $this->preprocessProjectFiles($files, $preparedKey);
+        } else {
+            // A snapshot restores declarations, but not the compilation file list.
+            $files = array_merge($files, $this->materializeAsyncRuntime());
         }
         return $this->finalizePreparedProject($files);
+    }
+
+    private const array ASYNC_SOURCES = [
+        'runtime' => ['async_runtime.inc'],
+        'chan' => ['async/chan.inc'],
+        'latch' => ['async/latch.inc'],
+        'socket' => ['async/socket.inc'],
+        'router' => ['async/fast_route.inc', 'async/http_message.inc', 'async/http.inc', 'async/router.inc'],
+    ];
+
+    /** @return list<string> */
+    private function materializeAsyncRuntime(): array
+    {
+        $files = [];
+        $directory = $this->getBuildDir() . '/cache/runtime/';
+        foreach (self::ASYNC_SOURCES as $component => $paths) {
+            if (!isset($this->asyncComponents[$component])) {
+                continue;
+            }
+            foreach ($paths as $path) {
+                $source = file_get_contents(__DIR__ . '/../../native/' . $path);
+                if (!is_string($source)) {
+                    throw new \RuntimeException("Cannot read TypePHP runtime source {$path}");
+                }
+                $runtime = $directory . str_replace(['/', '.inc'], ['_', '.php'], $path);
+                if (!is_file($runtime) || file_get_contents($runtime) !== $source) {
+                    AtomicFile::write($runtime, $source);
+                }
+                $files[] = $runtime;
+            }
+        }
+        return $files;
     }
 
     private function prepareBuildEnvironment(): void
@@ -771,7 +812,7 @@ trait SourcePipelineTrait
             );
             $requiredExtensions = SapiExtensionRequirements::merge(
                 $this->phpBuilderExtensions,
-                $this->extensionDependencies,
+                $this->getExtensionDependencies(),
                 $composerDependencies,
                 $sourceDependencies ?? [],
             );
@@ -935,6 +976,11 @@ trait SourcePipelineTrait
                 }
             }
         }
+        foreach ($this->materializeAsyncRuntime() as $runtime) {
+            $this->prepareFile($runtime);
+            $files[] = $runtime;
+            ++$inputCount;
+        }
         // Trait declarations can only be flattened after the complete source
         // set has been prepared: a consuming class may precede its Trait file.
         // Complete the declaration graph before any body is converted.
@@ -1091,7 +1137,7 @@ trait SourcePipelineTrait
         // assigned exclusively in the convert phase.
         $declarationFiles = $this->getDeclarationInputFiles($files);
         $this->finalizeDeclarationExpressions($declarationFiles);
-        $this->finalizeRequestArrayDefaultMetadata();
+        $this->finalizeRuntimePropertyDefaults();
         $this->initializeDeclarationHeaderFiles($files);
         $this->restoreCleanIncrementalMetadata($files);
 

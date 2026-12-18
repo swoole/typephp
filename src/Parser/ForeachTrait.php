@@ -41,7 +41,12 @@ trait ForeachTrait
                     $item->key ?? new Int_($k, $item->getAttributes()),
                     $item->getAttributes(),
                 );
-                $code .= $this->getIndent() . $this->parseDestructuringWrite($item->value, $value) . ';' . PHP_EOL;
+                if ($this->isTypedForeachTarget($item->value)) {
+                    [$slot, $write] = $this->typedForeachBinding($item->value);
+                    $code .= $this->getIndent() . $slot . ' = ' . $this->parseExprAsValue($value) . ';' . PHP_EOL . $write;
+                } else {
+                    $code .= $this->getIndent() . $this->parseDestructuringWrite($item->value, $value) . ';' . PHP_EOL;
+                }
             } else {
                 $this->fatalError($item, 'Unsupported foreach item type');
             }
@@ -54,6 +59,26 @@ trait ForeachTrait
         return $this->parseStmts($node->stmts);
     }
 
+    private function isTypedForeachTarget(Expr $target): bool
+    {
+        return $target instanceof Expr\ArrayDimFetch
+            && ($this->getTypedArrayAccessDefinition($target) !== null
+                || $this->getTypedArrayPropertyDefinition($target->var) !== null);
+    }
+
+    /** Keep the key expression and its temporaries inside the loop. */
+    private function typedForeachBinding(Expr $target, string $type = Type::VAR, string $class = ''): array
+    {
+        $slot = $this->addTmpVar($type);
+        if ($class !== '') {
+            $this->addObject($slot, $class);
+        }
+        $value = new Expr\Variable($slot, $target->getAttributes());
+        [$write, $before, $after] = $this->captureStmtLines(fn() => $this->parseDestructuringWrite($target, $value));
+        return [$slot, $this->formatCapturedStmtLines($before)
+            . $this->getIndent() . $write . ';' . PHP_EOL . $this->formatCapturedStmtLines($after)];
+    }
+
     /** @return array{?string, string} Key slot and any conversion that must precede reading the value. */
     private function parseForeachKeyBinding(Foreach_ $node, string $iterator): array
     {
@@ -61,6 +86,9 @@ trait ForeachTrait
             return [null, ''];
         }
 
+        if ($this->isTypedForeachTarget($node->keyVar)) {
+            return $this->typedForeachBinding($node->keyVar);
+        }
         $key = $this->parseIdentifier($node->keyVar);
         if ($this->isVarExpr($node->keyVar) && $this->hasVar($key) && $this->getRawVarType($key) !== Type::VAR) {
             $tmp = $this->addTmpVar(Type::VAR);
@@ -93,6 +121,9 @@ trait ForeachTrait
             $this->fatalError($node, 'Foreach by reference only supports variable as value');
         }
 
+        if ($this->isTypedForeachTarget($node->valueVar)) {
+            return $this->typedForeachBinding($node->valueVar);
+        }
         if ($this->isArrayDimFetch($node->valueVar)) {
             $array = $this->parseIdentifier($node->valueVar->var);
             if (!$this->hasVar($array) or $node->valueVar->dim === null) {
@@ -222,6 +253,20 @@ trait ForeachTrait
 
     protected function parseForeach(Foreach_ $node): string
     {
+        foreach ([$node->keyVar, $node->valueVar] as $target) {
+            if ($target === null) {
+                continue;
+            }
+            if ($this->isFixedContainerBinding($target)) {
+                $this->fatalError($target, 'Foreach cannot replace a container binding');
+            }
+            if ($this->context->callbackSignatures) {
+                $this->assertImmutableMutationTarget($target);
+            }
+        }
+        if (($access = $this->temporaryContainerAccess($node->expr)) !== null && !$access[2]) {
+            return $this->withTemporaryContainer($access, fn(string $ref) => $this->parseForeachStdContainer($node, $ref), true);
+        }
         if (($container = $this->stdContainerOperand($node->expr)) !== null) {
             return $this->parseForeachStdContainer($node, $container);
         }

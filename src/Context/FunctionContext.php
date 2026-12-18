@@ -137,6 +137,16 @@ class FunctionContext
     private bool $needsUserCodeCallableScope = false;
     public int $tmpVarIndex = 0;
     public array $arguments = [];
+    /** @var array<string, array{params: list<string>, result: string}> */
+    public array $callbackSignatures = [];
+    public array $callbackStatements = [];
+    /** @var array<string, \TypePhp\Analysis\NativeCallbackInitialization> */
+    public array $callbackInitialization = [];
+    public string $nativeCallbackReturnClass = '';
+    /** Locals first declared in a sibling arm are still unbound in this arm. */
+    public array $unboundBranchLocals = [];
+    /** @var array<string, array{params: list<string>, writes: int}> Reference positions only, never a std::func type. */
+    public array $callbackReferenceLayouts = [];
     /** @var array<string, true> Bindings protected by #[Immutable]. */
     public array $immutableVars = [];
     /** @var array<string, true> Immutable bindings which may contain object identity. */
@@ -198,6 +208,12 @@ class FunctionContext
         $this->typedRefBridgeScopes = [];
         $this->staticVars = [];
         $this->arguments = [];
+        $this->callbackSignatures = [];
+        $this->callbackStatements = [];
+        $this->callbackInitialization = [];
+        $this->nativeCallbackReturnClass = '';
+        $this->unboundBranchLocals = [];
+        $this->callbackReferenceLayouts = [];
         $this->immutableVars = [];
         $this->immutableObjectVars = [];
         $this->objects = [];
@@ -582,23 +598,15 @@ class FunctionContext
     }
 
     /** Track aliases for foreach without allocating a local or duplicating the request root. */
-    public function registerStaticStdStorage(string $key, array $info, string $accessor): void
+    public function registerStdAccessor(string $key, array $info, string $accessor): void
     {
-        $info['staticAccessor'] = $accessor;
+        $info['accessor'] = $accessor;
         $this->stdStorage[$key] = $info;
     }
 
     public function getStdStorageInfo(string $name): ?array
     {
         return $this->stdStorage[$name] ?? null;
-    }
-
-    public function bindStdBoxSource(string $name, string $source): void
-    {
-        if (!isset($this->stdStorage[$name])) {
-            throw new \LogicException('A Box source requires registered std container storage');
-        }
-        $this->stdStorage[$name]['boxExpr'] = $source;
     }
 
     public function isStdContainerIterating(string $name): bool

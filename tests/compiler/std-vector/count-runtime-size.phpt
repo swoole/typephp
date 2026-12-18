@@ -3,11 +3,11 @@ std vector: count uses current runtime size
 --FILE--
 <?php
 function main() {
-    $vector = std::vector(Type::Int, 2);
+    $vector = std::vector<int>(2);
     $vector[] = 3;
     var_dump(count($vector));
 
-    $arrays = std::vector(Type::Array);
+    $arrays = std::vector<array>();
     $arrays[] = [1, 2, 3, 4];
     var_dump(count($arrays[0]));
 }

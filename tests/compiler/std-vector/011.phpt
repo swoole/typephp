@@ -3,8 +3,8 @@ std vector: same type copy
 --FILE--
 <?php
 function main() {
-    $a = std::vector(Type::Int);
-    $b = std::vector(Type::Int);
+    $a = std::vector<int>();
+    $b = std::vector<int>();
 
     $b[] = 10;
     $b[] = 20;

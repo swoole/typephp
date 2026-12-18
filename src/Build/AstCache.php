@@ -17,7 +17,7 @@ final class AstCache
     // Keep the upstream version aligned with composer.json. Bump the schema
     // for local syntax changes that affect the cached tree.
     public const string PARSER_VERSION = '5.10.0';
-    private const int SCHEMA_VERSION = 1;
+    private const int SCHEMA_VERSION = 15;
 
     private readonly string $cacheDirectory;
     private readonly string $parserVersion;

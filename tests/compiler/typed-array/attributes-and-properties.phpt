@@ -1,43 +1,43 @@
 --TEST--
-Std attributes accept matching array/box storage types and sparse property list writes
+Generic properties preserve array and box storage and sparse property list writes
 --FILE--
 <?php
 class PropertyState
 {
-    #[StdList(Type::Int)] public array $values = [];
-    #[StdDict(Type::Str, Type::Int)] public array $counts = [];
-    #[StdList(Type::Str)] public $names = [];
-    #[StdDict(Type::Int, Type::Str)] public static array $labels = [];
-    #[StdVector(Type::Int)] public box $vector;
+    public std::list<int> $values = [];
+    public std::dict<string, int> $counts = [];
+    public std::list<string> $names = [];
+    public static std::dict<int, string> $labels = [];
+    public std::vector<int> $vector;
 }
 #[Native]
 class NativePropertyState
 {
-    #[StdList(Type::Int)] public $values = [];
+    public std::list<int> $values = [];
 }
-function append_vector(#[StdVector(Type::Int)] box $v): void { $v[] = 5; }
-function write_map(#[StdMap(Type::Str, Type::Int)] box $m): void { $m['a'] = 6; }
-function write_ordered(#[StdOrderedMap(Type::Int, Type::Str)] box $m): void { $m[1] = 'one'; }
-function copy_list(#[StdList(Type::Int)] array $a): void { $a[] = 7; }
-function append_list(#[StdList(Type::Int)] array &$a): void { $a[] = 8; }
-function write_dict(#[StdDict(Type::Str, Type::Int)] array &$a): void { $a['a'] = 9; }
+function append_vector(std::vector<int> $v): void { $v[] = 5; }
+function write_map(std::map<string, int> $m): void { $m['a'] = 6; }
+function write_ordered(std::orderedMap<int, string> $m): void { $m[1] = 'one'; }
+function copy_list(std::list<int> $a): void { $a[] = 7; }
+function append_list(std::list<int> &$a): void { $a[] = 8; }
+function write_dict(std::dict<string, int> &$a): void { $a['a'] = 9; }
 function write_property(PropertyState $s, $key): void { $s->values[$key] = 40; }
 function main(): void
 {
-    $v = std::vector(Type::Int);
+    $v = std::vector<int>();
     append_vector($v);
     echo $v[0], "\n";
-    $m = std::map(Type::Str, Type::Int);
+    $m = std::map<string, int>();
     write_map($m);
     echo $m['a'], "\n";
-    $o = std::orderedMap(Type::Int, Type::Str);
+    $o = std::orderedMap<int, string>();
     write_ordered($o);
     echo $o[1], "\n";
-    $a = std::list(Type::Int);
+    $a = std::list<int>();
     copy_list($a);
     append_list($a);
     echo count($a), ':', $a[0], "\n";
-    $d = std::dict(Type::Str, Type::Int);
+    $d = std::dict<string, int>();
     write_dict($d);
     echo $d['a'], "\n";
     $s = new PropertyState();

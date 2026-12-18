@@ -1,5 +1,86 @@
 # TypePHP change log
 
+## 0.11.0
+
+### Breaking changes to container syntax
+
+TypePHP now bundles its parser based on PHP-Parser 5.10.0. Use the new syntax in
+AOT sources only. Files executed by Zend PHP or compiled by OPcache still require PHP syntax.
+
+- Replace the six container factories and their parameter and property attributes with explicit
+  generic types. For example, `std::vector(Type::Int)` becomes `std::vector<int>()`, and
+  `#[StdVector(Type::Int)] box $v` becomes `std::vector<int> $v`. Initializers also require
+  type arguments. Use `std::array<int, [3, 4]>` for three rows of four integers.
+- Write `<` immediately after the built-in generic name. A space, line break or comment
+  before `<` leaves the expression to PHP's comparison grammar.
+- Named functions and methods can return matching generic containers and accept fixed callback
+  signatures such as `std::func<(string): int>`. Mark reference parameters with `&`, as in
+  `std::func<(int &, string): void>`. Ordinary Std container parameters and results
+  share a Box. Typed PHP arrays (`std::list` and `std::dict`) retain copy-on-write.
+- Local closures infer fixed signatures when the compiler can determine their types.
+  Pass anonymous functions or arrow functions to `std::func` parameters and return them
+  from named functions or methods. Wrap named callables explicitly in a closure.
+  Recover a dynamic Closure with `$value->toStdFunc<(int): string>()`. PHPX checks
+  the exact signature once at conversion. Rebuild PHPX and generated code together.
+- All six container conversion methods now require generic type arguments. Replace
+  `$box->toStdVector(Type::Int)` with `$box->toStdVector<int>()` and use
+  `$rows->toStdList<User>()` for a list of objects. Reserve `Type::*` for compile-time attributes.
+- Construct `std::array`, `std::vector`, `std::map` and `std::orderedMap` from checked PHP arrays
+  or copy a matching container or Box. Use `$box->toStdVector<int>()` to share its vector
+  and `std::vector<int>($box)` to copy it.
+  Update the PHPX headers together with the compiler.
+- Native classes support AOT-only static properties with request cleanup. Containers of Native
+  Objects can live in local variables or Native static properties and pass by typed reference.
+
+### Asynchronous programs
+
+Embed SAPI binaries support `$result = async call();` and `await $result;`. Waiting replaces
+the Promise in that variable with the result. Use `std::chan()` for messages, `std::latch()`
+for keyed results and `std::socket()` for coroutine I/O. The compiler adds a runtime dependency on
+Swoole 6.3.0 or later and manages the event loop. An uncaught exception in a task terminates the process.
+Use `async { ... }` for a task with its own scope and by-value captures. Launch tasks as statements
+or assign them directly to simple variables. Calls snapshot operands in source order and reject
+reference arguments. Multiple coroutines may await one Promise. Cloning, serialization and
+waiting on the current task itself are rejected.
+`std::router()` creates a router with bundled FastRoute. Register routes first, then call
+`$app->listen($address, $options)` to bind the HTTP server and run the event loop. Handlers and
+middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for driver-specific features.
+Public async types and exceptions use the `Std\` namespace. On macOS, the single-process
+async runtime enables kqueue before starting the first coroutine.
+
+## 0.11.0（中文）
+
+### 容器语法的不兼容变更
+
+TypePHP 内置基于 PHP-Parser 5.10.0 的解析器。新语法仅用于 AOT 源文件。由 Zend PHP 执行或
+OPcache 编译的文件仍须使用 PHP 语法。
+
+- 移除六种容器工厂函数和对应的参数、属性类型注解，统一使用显式泛型。
+  将 `std::vector(Type::Int)` 改为 `std::vector<int>()`，将 `#[StdVector(Type::Int)] box $v`
+  改为 `std::vector<int> $v`。提供初始化列表时也必须写出类型。三行四列的定长数组写作 `std::array<int, [3, 4]>`。
+- 具名函数和方法可以返回类型匹配的泛型容器，也可用 `std::func<(string): int>` 等签名声明回调参数。
+  参数类型后加 `&` 表示按引用传递，例如 `std::func<(int &, string): void>`。
+  普通 Std 容器传参和返回时共享 Box。`std::list` 和 `std::dict` 保留 PHP 数组的写时复制语义。
+- 六种容器转换方法统一使用泛型。将 `$box->toStdVector(Type::Int)` 改为 `$box->toStdVector<int>()`。
+  类名直接写在尖括号里，例如 `$rows->toStdList<User>()`。`Type::*` 仅用于编译期注解。
+- `std::array`、`std::vector`、`std::map` 和 `std::orderedMap` 可校验并导入 PHP 数组，也可复制同型容器或 Box。
+  `$box->toStdVector<int>()` 共享原向量，`std::vector<int>($box)` 创建副本。
+  更新编译器时请同步更新 PHPX 头文件。
+- Native Class 支持仅供 AOT 代码访问的静态属性，请求结束时清理。包含 Native Object 的容器可由局部变量或
+  Native Class 静态属性持有，支持按强类型引用传参。
+
+### 异步程序
+
+使用 Embed SAPI 的 bin 程序支持 `$result = async call();` 和 `await $result;`。等待完成后，结果替换变量中的 Promise。
+`std::chan()` 用于收发消息，`std::latch()` 按键收集结果，`std::socket()` 提供协程 I/O。
+编译器自动声明 Swoole 扩展依赖并管理事件循环，运行时要求 Swoole 6.3.0 或更高版本。异步任务中未捕获的异常会终止进程。
+`async { ... }` 代码块拥有独立作用域，按值捕获外部变量。可以单独启动任务，也可以直接赋给简单变量。
+异步调用按书写顺序保存各操作数，不支持引用参数。多个协程可以等待同一个 Promise。禁止克隆和序列化 Promise，任务不能等待自身。
+`std::router()` 创建使用内置 FastRoute 的路由器。先注册路由，再调用 `$app->listen($address, $options)` 绑定端口并运行 HTTP 服务。
+中间件与处理器共享 `Std\Http\Request` 和
+`Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。
+公开的异步类型和异常统一使用 `Std\` 命名空间。在 macOS 上，单进程异步运行时会在创建首个协程前启用 kqueue。
+
 ## 0.10.0
 
 ### Keyword methods can be implemented by classes (type contract fixed)

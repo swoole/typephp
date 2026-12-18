@@ -2,6 +2,5 @@
 class TypedArrayPropertyClassMapKeyType {}
 class TypedArrayPropertyClassMapKeyBox
 {
-    #[StdDict(TypedArrayPropertyClassMapKeyType::class, Type::String)]
-    public array $value = [];
+    public std::dict<TypedArrayPropertyClassMapKeyType, string> $value = [];
 }

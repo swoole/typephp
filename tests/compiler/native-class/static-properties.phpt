@@ -22,8 +22,7 @@ class State
     public static $other;
     public static ?Record $record = null;
     public static ?stdClass $object = null;
-    #[StdMap(Type::String, Type::Int)]
-    public static $counts;
+    public static std::map<string, int> $counts;
     private static int $secret = 10;
 
     public function next(): int

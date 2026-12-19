@@ -61,8 +61,8 @@ final class ArraySnapshotForeachTest extends BaseTest
     {
         $code = $this->generate();
         self::assertStringContainsString('.nextPackedValue(v)', $this->body($code, 'snapshotValues'));
-        self::assertStringContainsString('.nextKeyValue(k, v)', $this->body($code, 'snapshotKeys'));
-        self::assertStringContainsString('.nextKeyValue(v, v)', $this->body($code, 'snapshotSame'));
+        self::assertStringContainsString('.nextPackedKeyValue(k, v)', $this->body($code, 'snapshotKeys'));
+        self::assertStringContainsString('.nextPackedKeyValue(v, v)', $this->body($code, 'snapshotSame'));
         $this->assertConvertedSlot($this->body($code, 'snapshotTyped'));
     }
 
@@ -80,9 +80,9 @@ final class ArraySnapshotForeachTest extends BaseTest
             '/\.nextKey\((tmp_var_\d+)\).*?k = php::toInt\(\1\);.*?\.assignCurrentValue\((tmp_var_\d+)\);.*?v = php::toInt\(\2\);/s',
             $typed,
         );
-        self::assertStringNotContainsString('.nextKeyValue(', $typed);
+        self::assertDoesNotMatchRegularExpression('/\.next(?:Packed)?KeyValue\(/', $typed);
         $plain = $this->body($code, 'snapshotValuePair');
-        self::assertMatchesRegularExpression('/\.nextKeyValue\(k, (tmp_var_\d+)\).*?v = php::toInt\(\1\);/s', $plain);
+        self::assertMatchesRegularExpression('/\.nextPackedKeyValue\(k, (tmp_var_\d+)\).*?v = php::toInt\(\1\);/s', $plain);
     }
 
     public function testListAndLocalReadsCaptureOwnedValues(): void

@@ -32,7 +32,7 @@ final class IncrementalDeclarationTest extends TestCase
         $this->removeDirectory($this->directory);
     }
 
-    public function testDeclarationsAreSplitBySourceAndDependenciesAreIncluded(): void
+    public function testDeclarationsAreSplitBySourceWhileCallDependenciesStayInCpp(): void
     {
         $compiler = $this->convertProject();
         $providerHeader = $compiler->getDeclarationHeaderFile($this->provider);
@@ -65,12 +65,18 @@ final class IncrementalDeclarationTest extends TestCase
         self::assertStringContainsString('extern THREAD_LOCAL php::Var _global_var_shared;', $consumerCode);
         self::assertStringNotContainsString('php_main(', $providerDeclarations);
         self::assertStringContainsString('php_main(', $consumerDeclarations);
-        self::assertStringContainsString(
+        // Calling another file's function does not require its types in this
+        // declaration header; only the translation unit needs those headers.
+        self::assertStringNotContainsString(
             '#include <' . basename($providerHeader) . '>',
             $consumerDeclarations,
         );
         self::assertStringContainsString(
             '#include <' . basename($consumerHeader) . '>',
+            $consumerCode,
+        );
+        self::assertStringContainsString(
+            '#include <' . basename($providerHeader) . '>',
             $consumerCode,
         );
         self::assertStringContainsString(
@@ -92,6 +98,159 @@ final class IncrementalDeclarationTest extends TestCase
 
         self::assertSame($this->provider, $this->invoke($compiler, 'getSymbolDeclarationFile', 'function:incremental\\answer'));
         self::assertSame($this->provider, $this->invoke($compiler, 'getSymbolDeclarationFile', 'constant:Incremental\\LIMIT'));
+    }
+
+    public function testMethodBodyCrossClassReferenceDoesNotEnterDeclarationHeaders(): void
+    {
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+namespace IncrementalBody;
+class Alpha
+{
+    public function value(): int { return 1; }
+}
+PHP);
+        file_put_contents($this->consumer, <<<'PHP'
+<?php
+namespace IncrementalBody {
+    class Beta
+    {
+        public function run(): int { return (new Alpha())->value(); }
+    }
+}
+namespace {
+    function main(): void {}
+}
+PHP);
+        file_put_contents($this->independent, <<<'PHP'
+<?php
+namespace IncrementalBody;
+class Gamma
+{
+    public static function bonus(): int { return 2; }
+}
+PHP);
+
+        $first = $this->convertProject();
+        $providerHeader = $first->getDeclarationHeaderFile($this->provider);
+        $consumerHeader = $first->getDeclarationHeaderFile($this->consumer);
+        $independentHeader = $first->getDeclarationHeaderFile($this->independent);
+        self::assertStringNotContainsString(
+            '#include <' . basename($providerHeader) . '>',
+            (string) file_get_contents($consumerHeader),
+        );
+        $consumerCpp = $this->invoke($first, 'getCppFile', $this->consumer);
+        $consumerCppContents = (string) file_get_contents($consumerCpp);
+        self::assertStringContainsString(
+            '#include <' . basename($providerHeader) . '>',
+            $consumerCppContents,
+        );
+        $consumerContents = (string) file_get_contents($consumerHeader);
+        $providerContents = (string) file_get_contents($providerHeader);
+
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+namespace IncrementalBody;
+class Alpha
+{
+    public function value(): int { return 1 + Gamma::bonus(); }
+}
+PHP);
+        $second = $this->convertProject();
+        self::assertStringContainsString(
+            '__gamma__bonus(',
+            (string) file_get_contents($this->invoke($second, 'getCppFile', $this->provider)),
+        );
+        self::assertStringNotContainsString(
+            '#include <' . basename($independentHeader) . '>',
+            (string) file_get_contents($providerHeader),
+        );
+        self::assertSame($providerContents, (string) file_get_contents($providerHeader));
+        self::assertSame($consumerContents, (string) file_get_contents($consumerHeader));
+        self::assertSame($consumerCppContents, (string) file_get_contents($consumerCpp));
+    }
+
+    public function testDeclarationHeaderIncludesNativeSignatureAndInheritanceDependencies(): void
+    {
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+namespace IncrementalNative;
+#[\Native]
+class NativeChild extends NativeParent
+{
+    public ?NativeSibling $sibling = null;
+}
+function native_make(): NativeParent { return new NativeParent(); }
+PHP);
+        file_put_contents($this->independent, <<<'PHP'
+<?php
+namespace IncrementalNative;
+#[\Native]
+class NativeParent
+{
+    public int $value = 0;
+}
+#[\Native]
+class NativeSibling
+{
+    public int $value = 0;
+}
+PHP);
+        file_put_contents($this->consumer, "<?php\nfunction main(): void {}\n");
+
+        $compiler = $this->convertProject();
+        $providerHeader = (string) file_get_contents($compiler->getDeclarationHeaderFile($this->provider));
+        $independentHeader = $compiler->getDeclarationHeaderFile($this->independent);
+        self::assertStringContainsString(
+            '#include <' . basename($independentHeader) . '>',
+            $providerHeader,
+        );
+        self::assertStringContainsString(
+            'class php_incrementalnative__nativechild : public php_incrementalnative__nativeparent',
+            $providerHeader,
+        );
+        self::assertStringContainsString(
+            'php_incrementalnative__nativeparent * php_incrementalnative__native_make(',
+            $providerHeader,
+        );
+    }
+
+    public function testTraitMethodBodyDependenciesStayInCompilationUnit(): void
+    {
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+namespace IncTrait;
+trait SharedRun
+{
+    public function run(): int { return Target::value(); }
+}
+PHP);
+        file_put_contents($this->independent, <<<'PHP'
+<?php
+namespace IncTrait;
+class Target
+{
+    public static function value(): int { return 3; }
+}
+PHP);
+        file_put_contents($this->consumer, <<<'PHP'
+<?php
+namespace IncTrait {
+    class TraitUser
+    {
+        use SharedRun;
+    }
+}
+namespace {
+    function main(): void {}
+}
+PHP);
+
+        $compiler = $this->convertProject();
+        $consumerCpp = (string) file_get_contents($this->invoke($compiler, 'getCppFile', $this->consumer));
+        $independentHeader = $compiler->getDeclarationHeaderFile($this->independent);
+        self::assertStringContainsString('#include <' . basename($independentHeader) . '>', $consumerCpp);
+        self::assertStringContainsString('__target__value(', $consumerCpp);
     }
 
     public function testDevirtualizedDescendantIncludesItsImplementationDeclaration(): void
@@ -383,6 +542,30 @@ PHP);
         );
     }
 
+    public function testMemoizedGeneratedCacheKeyMatchesUncachedKeyByteForByte(): void
+    {
+        $compiler = $this->convertProject();
+        $cpp = $this->invoke($compiler, 'getCppFile', $this->consumer);
+        $object = $compiler->getObjectFile($cpp);
+
+        $uncachedKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+
+        $memo = $this->findProperty($compiler, 'memoizeGeneratedCompileInputs');
+        $cache = $this->findProperty($compiler, 'generatedCompileInputCache');
+        $includeRoot = $this->findProperty($compiler, 'generatedIncludeRoot');
+        $memo->setValue($compiler, true);
+        $cache->setValue($compiler, []);
+        $includeRoot->setValue($compiler, null);
+        try {
+            $firstKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+            $secondKey = $this->invoke($compiler, 'getGeneratedObjectCacheKey', $cpp, $object);
+            self::assertSame($uncachedKey, $firstKey);
+            self::assertSame($firstKey, $secondKey);
+        } finally {
+            $memo->setValue($compiler, false);
+        }
+    }
+
     public function testSdkHeaderUpdatesInvalidateGeneratedObjectsWithoutChangingProjectCode(): void
     {
         $compiler = $this->convertProject();
@@ -472,8 +655,10 @@ PHP);
         $header = $first->getDeclarationHeaderFile($this->provider);
         self::assertFileExists($header);
         self::assertStringContainsString('php_incremental__answer(', file_get_contents($header));
-        self::assertStringContainsString('#include <' . basename($header) . '>',
+        self::assertStringNotContainsString('#include <' . basename($header) . '>',
             file_get_contents($first->getDeclarationHeaderFile($this->consumer)));
+        self::assertStringContainsString('#include <' . basename($header) . '>',
+            file_get_contents($this->invoke($first, 'getCppFile', $this->consumer)));
         self::assertFileDoesNotExist($this->invoke($first, 'getCppFile', $this->provider));
         self::assertFileExists($first->getArgInfoHeaderFile($this->provider));
         $extension = $this->buildDirectory . '/extension-incremental.cc';
@@ -531,6 +716,20 @@ PHP);
         self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $this->consumer));
         self::assertNotSame($oldCode, file_get_contents($extension));
         self::assertStringContainsString('43', file_get_contents($extension));
+    }
+
+    public function testStubImportLibraryAnnotationChangeInvalidatesTheStub(): void
+    {
+        $this->prepareNativeStub();
+        $this->convertProject();
+        $contents = (string) file_get_contents($this->provider);
+        $withAnnotation = preg_replace('/^<\?php\s*/', "<?php\n/** @import-library */\n", $contents, 1);
+        self::assertIsString($withAnnotation);
+        file_put_contents($this->provider, $withAnnotation);
+
+        $second = $this->convertProject();
+        self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $this->provider));
+        self::assertTrue($this->invoke($second, 'shouldRegeneratePhpFile', $this->consumer));
     }
 
     public function testMissingStubHeaderIsRegeneratedAndInvalidatesConsumers(): void
@@ -684,7 +883,6 @@ PHP);
         // Exercise the same on-disk stable-ID registry used by real builds.
         $reflection = new ReflectionClass($compiler);
         $forTest = $reflection->getProperty('forTest');
-        $forTest->setAccessible(true);
         $forTest->setValue($compiler, false);
         $compiler->setTargetName($target);
         $this->invoke($compiler, 'setBuildDir', $this->buildDirectory);
@@ -695,16 +893,22 @@ PHP);
     {
         $reflection = new ReflectionClass($compiler);
         $methodReflection = $reflection->getMethod($method);
-        $methodReflection->setAccessible(true);
         return $methodReflection->invoke($compiler, ...$arguments);
     }
 
     private function property(CompilerTest $compiler, string $name): mixed
     {
+        return $this->findProperty($compiler, $name)->getValue($compiler);
+    }
+
+    private function findProperty(CompilerTest $compiler, string $name): \ReflectionProperty
+    {
         $reflection = new ReflectionClass($compiler);
+        while ($reflection !== false && !$reflection->hasProperty($name)) {
+            $reflection = $reflection->getParentClass();
+        }
         $property = $reflection->getProperty($name);
-        $property->setAccessible(true);
-        return $property->getValue($compiler);
+        return $property;
     }
 
     private function removeDirectory(string $directory): void

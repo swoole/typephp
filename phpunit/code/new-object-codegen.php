@@ -75,3 +75,40 @@ function createRuntimeObject(): object
 function main(): void
 {
 }
+
+class PromotedRowCodegen
+{
+    public function __construct(public int $number, public string $label = '') {}
+}
+
+class ExtendedRowCodegen extends PromotedRowCodegen {}
+
+class CustomRowCodegen
+{
+    public function __construct(public int $number) {
+        ++$this->number;
+    }
+}
+
+function buildRowsCodegen(array $labels): void
+{
+    $rows = std::map<string, PromotedRowCodegen>();
+    foreach ($labels as $i => $label) {
+        $key = 'key:' . (string)$label;
+        $rows[$key] = new PromotedRowCodegen((int)$i, (string)$label);
+    }
+    $sum = 0;
+    $sum += $rows['key:a']->number;
+    $default = new PromotedRowCodegen(1);
+    $named = new PromotedRowCodegen(label: 'test', number: 2);
+    $child = new ExtendedRowCodegen(3, 'test');
+    $custom = new CustomRowCodegen(4);
+}
+
+function importRowsCodegen(array $rows, mixed $id): void
+{
+    $index = std::map<int, PromotedRowCodegen>();
+    $index[0] = $rows[$id];
+    $index[1] = $rows[1];
+    $index[2] = $rows['id'];
+}

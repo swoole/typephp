@@ -166,17 +166,19 @@ trait ForeachTrait
     }
 
     /** @return array{string, string} Loop condition and assignments at the start of each iteration. */
-    private function parseForeachStep(Foreach_ $node, string $iterator, bool $direct): array
+    private function parseForeachStep(Foreach_ $node, string $iterator, ?string $snapshotType): array
     {
+        $direct = $snapshotType === Type::ARRAY || $snapshotType === Type::VAR;
         [$key, $keyWrite] = $this->parseForeachKeyBinding($node, $iterator);
         [$value, $valueWrite] = $this->parseForeachValueBinding($node, $iterator);
 
         // A key conversion can run user code or throw. Never fetch the value
         // ahead of such a write.
         if ($direct && $keyWrite === '' && $value !== null) {
+            $pair = $snapshotType === Type::ARRAY ? 'nextPackedKeyValue' : 'nextKeyValue';
             $next = $key === null
                 ? "{$iterator}.nextPackedValue({$value})"
-                : "{$iterator}.nextKeyValue({$key}, {$value})";
+                : "{$iterator}.{$pair}({$key}, {$value})";
             return [$next, $valueWrite];
         }
 
@@ -209,11 +211,10 @@ trait ForeachTrait
             Type::VAR => "auto {$iterator} = php::ForeachIterator::byValue({$iterable}, {$scope});",
             default => "php::ForeachIterator {$iterator}{{$iterable}, {$byRef}, {$scope}};",
         };
-        $direct = $snapshotType === Type::ARRAY || $snapshotType === Type::VAR;
         $code = '{' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $declaration, $direct): string {
-            [$next, $assignments, $body] = $this->withIndentedBlock(function () use ($node, $iterator, $direct): array {
-                [$next, $assignments] = $this->parseForeachStep($node, $iterator, $direct);
+        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $declaration, $snapshotType): string {
+            [$next, $assignments, $body] = $this->withIndentedBlock(function () use ($node, $iterator, $snapshotType): array {
+                [$next, $assignments] = $this->parseForeachStep($node, $iterator, $snapshotType);
                 return [$next, $assignments, $this->parseForeachBody($node)];
             });
 

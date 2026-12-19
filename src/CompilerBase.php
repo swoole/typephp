@@ -18,7 +18,9 @@ use PhpParser\NodeAbstract;
 use PhpParser\Parser;
 use PhpParser\PhpVersion;
 use PhpParser\PrettyPrinter;
+use TypePhp\Analysis\ArrayCapacityAnalyzer;
 use TypePhp\Analysis\CompilationStatistics;
+use TypePhp\Analysis\LocalMapAnalyzer;
 use TypePhp\Analysis\MethodDispatchAnalysis;
 use TypePhp\Backend\CompilerBackend;
 use TypePhp\Backend\CompilerFactory;
@@ -2517,7 +2519,14 @@ abstract class CompilerBase implements PropertyAccessContext
 
     private function parseScopedStmts(array $stmts): string
     {
-        (new \TypePhp\Analysis\ArrayCapacityAnalyzer())->annotate($stmts);
+        (new ArrayCapacityAnalyzer())->annotate($stmts);
+        if ($this->context->scopeLevel === 1 && !$this->inGeneratorBody) {
+            (new LocalMapAnalyzer())->annotate(
+                $stmts,
+                fn (Expr\FuncCall $call): bool => $this->isContextBuiltinCall($call, 'count', 1, 1),
+                $this->useFunctions,
+            );
+        }
         $lines     = [];
         $last = array_key_last($stmts);
         foreach ($stmts as $i => $v) {
@@ -5135,7 +5144,12 @@ abstract class CompilerBase implements PropertyAccessContext
         if (empty($args)) {
             return 'php::newObject(' . $cePtr . ')';
         }
-        return 'php::newObject(' . $cePtr . ', ' . $this->parseCallArgs($args, '__construct', $ctorClassName) . ')';
+        $arguments = $this->parseCallArgs($args, '__construct', $ctorClassName);
+        if ($expr->class instanceof Node\Name
+            && ($promoted = $this->promotedConstructor($ctorClassName, $args)) !== null) {
+            return 'typephp_new_promoted_object(' . $cePtr . ', ' . $promoted . ', ' . $arguments . ')';
+        }
+        return 'php::newObject(' . $cePtr . ', ' . $arguments . ')';
     }
 
     protected function parseClone(Expr\Clone_ $expr): string
@@ -6442,7 +6456,8 @@ abstract class CompilerBase implements PropertyAccessContext
             if ($this->context->getConstantLiteral($name) !== null) {
                 continue;
             }
-            if ($this->context->isNativeLocalClosure($name)) {
+            if ($this->context->isNativeLocalClosure($name)
+                || isset($this->context->getStdStorageInfo($name)['localMap'])) {
                 continue;
             }
             if (isset($this->context->arguments[$name])) {

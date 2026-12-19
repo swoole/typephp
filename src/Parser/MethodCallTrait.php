@@ -618,6 +618,10 @@ trait MethodCallTrait
             && $this->isFixedContainerBinding($expr->var)) {
             return $this->parseContainerClear($expr);
         }
+        if ($expr->name instanceof Node\Identifier && strcasecmp($expr->name->name, 'reserve') === 0
+            && ($this->isFixedContainerBinding($expr->var) || $this->boxedContract($expr->var) !== null)) {
+            return $this->parseContainerReserve($expr);
+        }
         $normalized = $this->parseNormalizedBuiltinSyntax($expr);
         if ($normalized !== false) {
             return $normalized;

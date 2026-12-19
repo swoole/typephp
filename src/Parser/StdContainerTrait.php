@@ -211,6 +211,40 @@ trait StdContainerTrait
         return $this->clearStdStorage($name);
     }
 
+    protected function parseContainerReserve(Expr\MethodCall $call): string
+    {
+        if (count($call->args) !== 1 || !$call->args[0] instanceof Node\Arg
+            || $call->args[0]->unpack || $call->args[0]->name !== null) {
+            $this->fatalError($call, 'reserve() expects one positional integer capacity');
+        }
+        $this->assertImmutableMutationTarget($call->var);
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::VOID);
+        $capacity = $call->args[0]->value;
+        $emit = function (string $name) use ($call, $capacity): string {
+            if (!$this->isStdMap($name) && !$this->isStdVector($name)) {
+                $this->fatalError($call, 'reserve() requires std::map or std::vector');
+            }
+            $this->assertStdContainerStructureMutable($call, $name);
+            $this->assertExprCanBeUsedAsValue($capacity, 'capacity');
+            $type = Type::getReferencedType($this->detectTypeOfExpr($capacity));
+            if ($this->isNull($capacity) || !in_array($type, [Type::INT, Type::VAR], true)) {
+                $this->fatalError($capacity, 'reserve() capacity must be int');
+            }
+            $ref = $this->stdContainerRef($name);
+            $count = $this->checkedGenericValue(Type::INT, '', $this->parseExprAsValue($capacity));
+            return $ref . '.reserve(' . $count . ')';
+        };
+        $name = $this->stdContainerOperand($call->var);
+        if ($name !== null) {
+            return $emit($name);
+        }
+        $info = $this->boxedContract($call->var);
+        if ($info === null) {
+            $this->fatalError($call, 'reserve() requires std::map or std::vector');
+        }
+        return $this->withTemporaryContainer([$call->var, $info, []], $emit);
+    }
+
     private function clearStdStorage(string $name): string
     {
         $ref = $this->stdContainerRef($name);
@@ -772,6 +806,20 @@ trait StdContainerTrait
         return $arrayDimFetch . ' ' . $binaryOp . '= ' . $this->convertParsedStdValueExpr($info, $expr->expr, $rightExpr);
     }
 
+    /** A literal RHS cannot change the key before the map lookup. */
+    private function canBorrowMapUpdateKey(Expr\AssignOp $node): bool
+    {
+        $slot = $node->var;
+        if (!$slot instanceof Expr\ArrayDimFetch || !$slot->var instanceof Expr\Variable
+            || !$slot->dim instanceof Expr\Variable || !is_string($slot->dim->name)
+            || !($node->expr instanceof Node\Scalar\Int_ || $node->expr instanceof Node\Scalar\Float_)) {
+            return false;
+        }
+        $key = $this->escapeVarName($slot->dim->name);
+        return $this->hasLocalVar($key) && $this->getRawVarType($key) === Type::STR
+            && ($this->getStdContainerInfo($slot)['kind'] ?? null) === 'map';
+    }
+
     protected function parseStdContainerAssignOp(Expr\AssignOp $expr, string $op): string
     {
         if (($access = $this->temporaryContainerAccess($expr->var)) !== null) {
@@ -792,8 +840,10 @@ trait StdContainerTrait
 
         $info = $this->getStdContainerInfo($expr->var);
         $containerDimFetch = $this->parseStdContainerDimFetch($expr->var, true);
-        $rightExpr = $this->parseExpr($expr->expr);
         if (in_array($info['type'], [Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL], true)) {
+            // A call on the RHS may reserve or grow the same container.
+            // Evaluate it before borrowing the element for arithmetic.
+            $rightExpr = $this->parseOrderedOperand($expr->expr, false, !$expr->expr instanceof Node\Scalar);
             $rightType = $this->detectTypeOfExpr($expr->expr);
             $item = $this->genTmpVarName();
             $bigExpr = $this->parseBigAssignOpExpr(
@@ -805,9 +855,10 @@ trait StdContainerTrait
                 $expr->var,
                 $expr->expr
             );
-            return '([&](php::Var &' . $item . ') -> php::Var & { return ' . $item . ' = ' . $bigExpr . '; })('
+            return '([&](php::Var &' . $item . ') -> php::Var { return ' . $item . ' = ' . $bigExpr . '; })('
                 . $containerDimFetch . ')';
         }
+        $rightExpr = $this->parseExpr($expr->expr);
         return $containerDimFetch . ' ' . $binaryOp . '= ' . $this->convertParsedStdValueExpr($info, $expr->expr, $rightExpr);
     }
 
@@ -930,6 +981,27 @@ trait StdContainerTrait
         return [$code, $valueVar];
     }
 
+    /** A numeric operand consumes the property before the next expression. */
+    private function copyStdElementProperty(Expr $expr): ?string
+    {
+        if ($this->isWasiTarget() || !$expr instanceof Expr\PropertyFetch || !$expr->name instanceof Node\Identifier
+            || !$expr->var instanceof Expr\ArrayDimFetch || !$expr->var->var instanceof Expr\Variable
+            || $expr->var->dim === null || ($info = $this->getStdContainerInfo($expr->var)) === null
+            || $info['kind'] !== 'map' || $info['type'] !== Type::OBJECT
+            || $this->isNativeObjectClass($info['class'] ?? '')) {
+            return null;
+        }
+        $property = $this->findReadablePropertyDefinition($expr);
+        if (!$property || !$property->isPublic() || $property->getter || $property->virtual
+            || !in_array($property->type, [Type::INT, Type::FLOAT], true)) {
+            return null;
+        }
+        $map = $this->stdContainerRef($this->stdDimensionBase($expr->var));
+        $key = $this->stdIndex($info, $expr->var->dim);
+        return 'typephp_copy_element_property(' . $map . '.offsetGet(' . $key . '), '
+            . $this->getLiteralString($expr->name->toString()) . ', ' . $this->getPropertyAccessCache() . ')';
+    }
+
     protected function parseStdContainerDimFetch(Expr\ArrayDimFetch $expr, bool $forUpdate = false): string
     {
         if (($array = $this->getStdArrayInfo($expr)) !== null) {
@@ -965,7 +1037,7 @@ trait StdContainerTrait
         $key = $this->stdIndex($info, $dim);
         $method = $forUpdate && ($info['kind'] === 'map' || $info['kind'] === 'ordered_map')
             ? 'offsetGetForUpdate'
-            : 'offsetGet';
+            : ($info['kind'] === 'map' && !$this->isArrayDimFetchUpdate($expr) ? 'readValue' : 'offsetGet');
         $args = $key;
         if ($method === 'offsetGetForUpdate') {
             $defaultValue = $this->getStdContainerDefaultValueExpr($info['type']);
@@ -976,6 +1048,12 @@ trait StdContainerTrait
         }
         $access = $this->stdContainerRef($container) . '.' . $method . '(' . $args . ')';
 
+        // readValue returns a snapshot, so ordered operands can keep the
+        // declared scalar type even if the next operand mutates the map.
+        if ($method === 'readValue' && $this->usesNativeScalarStorage($info['type'])
+            && $this->getNativeType($info['type']) === $info['type']) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $info['type']);
+        }
         return $access;
     }
 
@@ -1000,6 +1078,10 @@ trait StdContainerTrait
             $this->fatalError($expr, 'Std container key must have type ' . $expected);
         }
         $index = $this->parseExprAsValue($expr);
+        if ($expected === Type::STR && $expr instanceof Expr\Variable
+            && $this->hasLocalVar($index) && $this->getRawVarType($index) === Type::STR) {
+            return $index;
+        }
         if ($actual === Type::VAR || ($expected === Type::INT && $this->varIntTypes && $this->exprCanOverflowInt($expr))) {
             return $this->checkedGenericValue($expected, '', $index);
         }
@@ -1239,6 +1321,15 @@ trait StdContainerTrait
 
     protected function convertStdValueExpr(array $info, NodeAbstract $expr): string
     {
+        $class = $info['class'] ?? '';
+        if ($class !== '' && !$this->isNativeObjectClass($class) && !$this->isWasiTarget()
+            && $expr instanceof Expr\ArrayDimFetch && $this->context->getMaterializedExpression($expr) === null
+            && $this->getLiteralArrayElement($expr) === null && $this->detectTypeOfExpr($expr) === Type::VAR
+            && ($args = $this->getDirectArrayDimOperands($expr, true)) !== null
+            && $this->getDirectArrayOperandType($expr->var, $args[0]) === Type::ARRAY) {
+            return 'typephp_read_object_dim(' . $args[0] . ', ' . $args[1] . ', '
+                . $this->getLocalClassEntryPtr($class) . ')';
+        }
         return $this->convertParsedStdValueExpr($info, $expr, $this->parseExprAsValue($expr));
     }
 
@@ -1281,6 +1372,13 @@ trait StdContainerTrait
         if ($rightClass !== '') {
             if (!$this->isObjectClassStaticallyAssignableTo($rightClass, $class)) {
                 $this->fatalError($expr, "Cannot assign object of class `{$rightClass}` to std container value of class `{$class}`");
+            }
+            // A successful named construction already owns a non-null Object.
+            // Other expressions can still contain null or a dynamic value.
+            if ($expr instanceof Expr\New_ && $expr->class instanceof Node\Name
+                && !$expr->class->isSpecialClassName() && $this->hasClass($rightClass)
+                && strcasecmp(ltrim($rightClass, '\\'), ltrim($class, '\\')) === 0) {
+                return $valueExpr;
             }
         }
 
@@ -1344,6 +1442,9 @@ trait StdContainerTrait
     private function genStdMapValueInitializer(string $var, array $info, array $items): string
     {
         $statements = [];
+        if ($info['kind'] === 'map' && count($items) > 1) {
+            $statements[] = $var . '_ref.reserve(' . count($items) . ')';
+        }
         foreach ($items as $index => $item) {
             $key = $item->key === null
                 ? (string) $index

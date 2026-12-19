@@ -47,6 +47,30 @@ class BackendTest extends TestCase
         rmdir($dir);
     }
 
+    public function testPreprocessingKeepsInputOptionsAndLeavesBuildArtifactsAlone(): void
+    {
+        $options = [
+            'preprocess_only' => true,
+            'dependency_file' => 'compile.deps',
+            'user_defines' => ['FEATURE=42'],
+            'include_paths' => ['custom-headers'],
+        ];
+        foreach ([new Gcc(new Linux()), new Clang(new Linux()), new Msvc(new Windows())] as $backend) {
+            $msvc = $backend instanceof Msvc;
+            foreach ([
+                $backend->buildCompileCommand('plugin.cpp', 'snapshot.i', $options),
+                $backend->buildCCompileCommand('plugin.c', 'snapshot.i', $options),
+            ] as $command) {
+                self::assertStringContainsString($msvc ? ' /P ' : ' -E ', $command);
+                self::assertStringContainsString(($msvc ? ' /Fi' : ' -o ') . escapeshellarg('snapshot.i'), $command);
+                self::assertStringContainsString('custom-headers', $command);
+                self::assertStringContainsString('FEATURE=42', $command);
+                self::assertStringNotContainsString('compile.deps', $command);
+                self::assertStringNotContainsString($msvc ? ' /Fo' : ' -c ', $command);
+            }
+        }
+    }
+
     /**
      * 测试 MSVC 编译器基本信息
      */

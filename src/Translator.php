@@ -2321,6 +2321,301 @@ CODE;
         return hash('sha256', $this->buildCompileFileCommand($sourceFile, $objectFile) . "\0" . serialize($abi));
     }
 
+    /**
+     * Project-provided native sources (project.yml `sources:` C/C++ files) are
+     * immutable build inputs like the PHP sources, so they can share the object
+     * cache. Their dependency list comes from the compiler's own dependency
+     * report, which resolves macros and unusual include directives the source
+     * text alone cannot.
+     */
+    private function isExternalNativeSource(string $sourceFile): bool
+    {
+        if (!$this->isNativeSourceFile($sourceFile)) {
+            return false;
+        }
+        // Objective-C and assembly use module imports and assembler include
+        // directives the compiler dependency report does not cover the same
+        // way; leave those uncached rather than risk a stale object.
+        if (!in_array(strtolower(pathinfo($sourceFile, PATHINFO_EXTENSION)), ['c', 'cc', 'cpp', 'cxx'], true)) {
+            return false;
+        }
+        return !$this->isPhpxMiscFile($sourceFile)
+            && !isset($this->nanoRuntimeSources[$sourceFile])
+            && !$this->isGeneratedProjectSource($sourceFile)
+            && !$this->isProjectRuntimeEntryFile($sourceFile);
+    }
+
+    private function getExternalDependencyFile(string $objectFile): string
+    {
+        return $objectFile . '.typephp-deps';
+    }
+
+    /** @return array{key: string, deps: list<string>}|null */
+    private function readExternalObjectCacheMetadata(string $objectFile): ?array
+    {
+        $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+        if (!is_file($metadataFile)) {
+            return null;
+        }
+        $contents = @file_get_contents($metadataFile);
+        if (!is_string($contents)) {
+            return null;
+        }
+        try {
+            $metadata = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($metadata)
+            || ($metadata['version'] ?? null) !== 3
+            || !is_string($metadata['key'] ?? null)
+            || !is_array($metadata['deps'] ?? null)) {
+            return null;
+        }
+        $deps = [];
+        foreach ($metadata['deps'] as $dep) {
+            if (!is_string($dep) || $dep === '') {
+                return null;
+            }
+            $deps[] = $dep;
+        }
+        return ['key' => $metadata['key'], 'deps' => $deps];
+    }
+
+    private function hasExternalObjectFileCache(string $sourceFile, string $objectFile, ?string $fingerprint): bool
+    {
+        if ($fingerprint === null
+            || $this->climate->arguments->defined('force')
+            || $this->enableProfiler
+            || !is_file($sourceFile)
+            || !is_file($objectFile)) {
+            return false;
+        }
+        $metadata = $this->readExternalObjectCacheMetadata($objectFile);
+        if ($metadata === null) {
+            return false;
+        }
+        $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $metadata['deps'], $fingerprint);
+        return $key !== null && $metadata['key'] === $key;
+    }
+
+    /** @param list<string> $dependencies */
+    private function computeExternalObjectCacheKey(
+        string $sourceFile,
+        string $objectFile,
+        array $dependencies,
+        string $fingerprint,
+    ): ?string {
+        $context = hash_init('sha256');
+        hash_update($context, $this->getMiscObjectCacheKey($sourceFile, $objectFile));
+        hash_update($context, "\0external-deps-v3\0" . $fingerprint);
+        foreach ($dependencies as $input) {
+            $real = realpath($input);
+            if ($real === false || !is_file($real)) {
+                return null;
+            }
+            $digest = @hash_file('sha256', $real);
+            if ($digest === false) {
+                return null;
+            }
+            hash_update($context, $input . "\0" . $real . "\0" . $digest . "\0");
+        }
+        return hash_final($context);
+    }
+
+    /**
+     * A depfile describes only files the previous compilation opened. It
+     * cannot account for a new earlier include candidate or __has_include.
+     * Ask the same compiler, with the same flags, before accepting a hit.
+     * Stream through a temporary file so large headers stay out of PHP memory.
+     */
+    private function computeExternalInputFingerprint(string $sourceFile): ?string
+    {
+        if ($this->enableProfiler || !$this->getCompilerBackend()->supportsSourceDependencies()) {
+            return null;
+        }
+        clearstatcache(true);
+        $sourceHash = @hash_file('sha256', $sourceFile);
+        if ($sourceHash === false) {
+            return null;
+        }
+        $language = $this->getLanguageFromExtension($sourceFile);
+        $options = $this->getSourceCompileCommandOptions($sourceFile, $language)
+            ->with('preprocess_only', true);
+        $output = @tempnam(sys_get_temp_dir(), 'tpc-pp-');
+        if ($output === false) {
+            return null;
+        }
+        try {
+            $result = $this->getNativeBuilder()->compile($sourceFile, $output, $options, $language, true);
+            if ($result['status'] !== 0 || !is_file($output) || !@filesize($output)) {
+                return null;
+            }
+            $digest = @hash_file('sha256', $output);
+            return $digest === false ? null : $sourceHash . $digest;
+        } finally {
+            @unlink($output);
+        }
+    }
+
+    private function removeExternalDependencyFile(string $objectFile): void
+    {
+        $file = $this->getExternalDependencyFile($objectFile);
+        if (is_file($file)) {
+            @unlink($file);
+        }
+    }
+
+    /** @return list<string>|null */
+    private function parseExternalDependencyReport(string $reportFile): ?array
+    {
+        if (!is_file($reportFile)) {
+            return null;
+        }
+        $contents = @file_get_contents($reportFile);
+        if (!is_string($contents) || trim($contents) === '') {
+            return null;
+        }
+        if (str_starts_with(ltrim($contents, "\xEF\xBB\xBF \t\r\n"), '{')) {
+            return $this->parseMsvcSourceDependencies($contents);
+        }
+        return $this->parseGccDependencyFile($contents);
+    }
+
+    /** @return list<string>|null */
+    private function parseMsvcSourceDependencies(string $contents): ?array
+    {
+        if (str_starts_with($contents, "\xEF\xBB\xBF")) {
+            $contents = substr($contents, 3);
+        }
+        try {
+            $payload = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+        if (!is_array($payload) || !is_array($payload['Data'] ?? null)) {
+            return null;
+        }
+        $data = $payload['Data'];
+        $entries = [];
+        if (is_array($data['Includes'] ?? null)) {
+            $entries[] = $data;
+        }
+        if (is_array($data['SourceLevel'] ?? null)) {
+            foreach ($data['SourceLevel'] as $level) {
+                if (!is_array($level)) {
+                    return null;
+                }
+                $entries[] = $level;
+            }
+        }
+        if ($entries === []) {
+            return null;
+        }
+        $deps = [];
+        foreach ($entries as $entry) {
+            // Module and header-unit imports need separate artifact tracking;
+            // skip caching rather than guess which artifacts contributed.
+            if (!empty($entry['ImportedModules']) || !empty($entry['ImportedHeaderUnits'])) {
+                return null;
+            }
+            $includes = $entry['Includes'] ?? null;
+            if (!is_array($includes)) {
+                return null;
+            }
+            foreach ($includes as $include) {
+                if (!is_string($include) || $include === '') {
+                    return null;
+                }
+                $deps[] = $include;
+            }
+            if (is_string($entry['PCH'] ?? null) && $entry['PCH'] !== '') {
+                $deps[] = $entry['PCH'];
+            }
+        }
+        return $deps;
+    }
+
+    /** @return list<string>|null */
+    private function parseGccDependencyFile(string $contents): ?array
+    {
+        // Join make-style continuation lines, then split the target from its
+        // prerequisites at the first colon followed by whitespace.
+        $normalized = str_replace(["\\\r\n", "\\\n"], ' ', $contents);
+        if (preg_match('/^\s*(.+?):(?:\s+|$)(.*)$/s', $normalized, $match) !== 1) {
+            return null;
+        }
+        $deps = [];
+        $current = '';
+        $length = strlen($match[2]);
+        for ($i = 0; $i < $length; ++$i) {
+            $char = $match[2][$i];
+            if ($char === '\\' && $i + 1 < $length) {
+                $next = $match[2][$i + 1];
+                if ($next === ' ' || $next === "\t" || $next === '#' || $next === '\\') {
+                    $current .= $next;
+                    ++$i;
+                    continue;
+                }
+            }
+            if ($char === '$' && $i + 1 < $length && $match[2][$i + 1] === '$') {
+                $current .= '$';
+                ++$i;
+                continue;
+            }
+            if (ctype_space($char)) {
+                if ($current !== '') {
+                    $deps[] = $current;
+                    $current = '';
+                }
+                continue;
+            }
+            $current .= $char;
+        }
+        if ($current !== '') {
+            $deps[] = $current;
+        }
+        return $deps === [] ? null : $deps;
+    }
+
+    private function finalizeExternalObjectCache(
+        string $sourceFile,
+        string $objectFile,
+        ?string $inputFingerprint,
+    ): void {
+        $this->invalidateMiscObjectCache($objectFile);
+        try {
+            if ($inputFingerprint === null) {
+                return;
+            }
+            $report = $this->parseExternalDependencyReport($this->getExternalDependencyFile($objectFile));
+            if ($report === null) {
+                return;
+            }
+            // Keep logical paths in metadata so retargeted symlinks are
+            // resolved afresh even if the old target is still present.
+            $dependencies = array_values(array_unique([$sourceFile, ...$report]));
+            sort($dependencies, SORT_STRING);
+            // Bind metadata to the pre-compile snapshot, including on a
+            // cold build or when this compilation discovered new headers.
+            $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $dependencies, $inputFingerprint);
+            if ($key === null || $this->computeExternalInputFingerprint($sourceFile) !== $inputFingerprint) {
+                return;
+            }
+            $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
+            $payload = json_encode([
+                'version' => 3,
+                'key' => $key,
+                'deps' => $dependencies,
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            if (file_put_contents($metadataFile, $payload . PHP_EOL) === false) {
+                throw new \RuntimeException('Cannot write external object cache metadata: ' . $metadataFile);
+            }
+        } finally {
+            $this->removeExternalDependencyFile($objectFile);
+        }
+    }
+
     protected function getGeneratedObjectCacheKey(string $sourceFile, string $objectFile): string
     {
         $context = hash_init('sha256');
@@ -2338,14 +2633,26 @@ CODE;
     }
     private bool $memoizeGeneratedCompileInputs = false;
     private ?int $generatedSdkHeaderMtime = null;
+    private string|false|null $generatedIncludeRoot = null;
 
-    /** @var array<string, array{digest: string, headers: array}> */
+    /** @var array<string, array{digest: string, headers: array, resolvedHeaders: ?array}> */
     private array $generatedCompileInputCache = [];
 
     /** @param array<string, true> $visited */
-    private function hashGeneratedCompileInput(\HashContext $context, string $file, array &$visited): void
-    {
-        $real = realpath($file);
+    private function hashGeneratedCompileInput(
+        \HashContext $context,
+        string $file,
+        array &$visited,
+        bool $resolved = false,
+    ): void {
+        // $resolved paths are already normalized by realpath() when collected
+        // into resolvedHeaders, so they can key the visited set directly. Most
+        // calls revisit shared headers; short-circuiting here avoids a
+        // realpath() + stat() per edge (tens of thousands per build).
+        if ($resolved && isset($visited[$file])) {
+            return;
+        }
+        $real = $resolved ? $file : realpath($file);
         // Generated files can be replaced atomically while a parallel build is
         // finishing. realpath() may therefore succeed immediately before the
         // old directory entry disappears. Treat that race like a cache miss:
@@ -2355,32 +2662,52 @@ CODE;
             return;
         }
         $visited[$real] = true;
-        $input = $this->memoizeGeneratedCompileInputs ? ($this->generatedCompileInputCache[$real] ?? null) : null;
+        $memoize = $this->memoizeGeneratedCompileInputs;
+        $input = $memoize ? ($this->generatedCompileInputCache[$real] ?? null) : null;
         if ($input === null) {
             $contents = @file_get_contents($real);
             if (!is_string($contents)) {
                 return;
             }
             preg_match_all('/^\s*#\s*include\s*[<\"]([^>\"]+)[>\"]/m', $contents, $matches);
-            $input = ['digest' => hash('sha256', $contents), 'headers' => $matches[1] ?? []];
-            if ($this->memoizeGeneratedCompileInputs) {
+            $input = ['digest' => hash('sha256', $contents), 'headers' => $matches[1] ?? [], 'resolvedHeaders' => null];
+            if ($memoize) {
                 $this->generatedCompileInputCache[$real] = $input;
             }
         }
         hash_update($context, 'digest-v2' . "\0" . str_replace('\\', '/', $real) . "\0" . $input['digest'] . "\0");
-        $includeRoot = realpath($this->getIncludeDir());
+
+        if ($memoize && $this->generatedIncludeRoot !== null) {
+            $includeRoot = $this->generatedIncludeRoot;
+        } else {
+            $includeRoot = realpath($this->getIncludeDir());
+            if ($memoize) {
+                $this->generatedIncludeRoot = $includeRoot;
+            }
+        }
         if ($includeRoot === false) {
             return;
         }
-        foreach ($input['headers'] as $header) {
-            $candidate = $includeRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $header);
-            $resolved = realpath($candidate);
-            if ($resolved === false
-                || ($resolved !== $includeRoot
-                    && !str_starts_with($resolved, $includeRoot . DIRECTORY_SEPARATOR))) {
-                continue;
+
+        if ($input['resolvedHeaders'] === null) {
+            $resolvedHeaders = [];
+            foreach ($input['headers'] as $header) {
+                $candidate = $includeRoot . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $header);
+                $resolvedHeader = realpath($candidate);
+                if ($resolvedHeader === false
+                    || ($resolvedHeader !== $includeRoot
+                        && !str_starts_with($resolvedHeader, $includeRoot . DIRECTORY_SEPARATOR))) {
+                    continue;
+                }
+                $resolvedHeaders[] = $resolvedHeader;
             }
-            $this->hashGeneratedCompileInput($context, $resolved, $visited);
+            $input['resolvedHeaders'] = $resolvedHeaders;
+            if ($memoize) {
+                $this->generatedCompileInputCache[$real] = $input;
+            }
+        }
+        foreach ($input['resolvedHeaders'] as $headerPath) {
+            $this->hashGeneratedCompileInput($context, $headerPath, $visited, true);
         }
     }
 
@@ -2539,7 +2866,9 @@ CODE;
      *     options: CompileOptions,
      *     cacheable_misc: bool,
      *     nano_runtime: bool,
-     *     generated_project: bool
+     *     generated_project: bool,
+     *     external_source: bool,
+     *     input_fingerprint: ?string
      * }|null
      */
     private function prepareCompileFileTask(
@@ -2552,6 +2881,10 @@ CODE;
         $isNanoRuntimeSource = isset($this->nanoRuntimeSources[$cppFile]);
         $isGeneratedProjectSource = $this->isGeneratedProjectSource($cppFile)
             || $this->isProjectRuntimeEntryFile($cppFile);
+        $isExternalSource = !$isCacheableMiscFile
+            && !$isNanoRuntimeSource
+            && !$isGeneratedProjectSource
+            && $this->isExternalNativeSource($cppFile);
         if ($isCacheableMiscFile && $this->hasMiscObjectFileCache($cppFile)) {
             if (!$parallel) {
                 $this->climate->darkGray('[cache] skip: ' . $cppFile);
@@ -2564,9 +2897,16 @@ CODE;
         if ($isGeneratedProjectSource && $this->hasGeneratedObjectFileCache($cppFile, $objectFile)) {
             return null;
         }
+        $externalInputFingerprint = $isExternalSource ? $this->computeExternalInputFingerprint($cppFile) : null;
+        if ($isExternalSource && $this->hasExternalObjectFileCache($cppFile, $objectFile, $externalInputFingerprint)) {
+            return null;
+        }
 
-        if ($isCacheableMiscFile || $isGeneratedProjectSource) {
+        if ($isCacheableMiscFile || $isGeneratedProjectSource || $isExternalSource) {
             $this->invalidateMiscObjectCache($objectFile);
+        }
+        if ($isExternalSource) {
+            $this->removeExternalDependencyFile($objectFile);
         }
 
         $language = $this->getLanguageFromExtension($cppFile);
@@ -2576,14 +2916,23 @@ CODE;
             'cacheable_misc' => $isCacheableMiscFile,
             'nano_runtime' => $isNanoRuntimeSource,
             'generated_project' => $isGeneratedProjectSource,
+            'external_source' => $isExternalSource,
+            'input_fingerprint' => $externalInputFingerprint,
         ];
     }
 
-    /** @param array{cacheable_misc: bool, nano_runtime: bool, generated_project: bool} $task */
+    /** @param array{language: ?string, options: CompileOptions, cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool, input_fingerprint: ?string} $task */
     private function finalizeCompileFileTask(string $cppFile, string $objectFile, array $task): void
     {
         if ($task['cacheable_misc'] || $task['nano_runtime']) {
             $this->writeMiscObjectCacheMetadata($cppFile, $objectFile);
+        }
+        if ($task['external_source']) {
+            $this->finalizeExternalObjectCache(
+                $cppFile,
+                $objectFile,
+                $task['input_fingerprint'],
+            );
         }
         if ($task['generated_project']) {
             $this->writeGeneratedObjectCacheMetadata($cppFile, $objectFile);
@@ -2625,7 +2974,14 @@ CODE;
             && isset($options['forced_include'])) {
             $values = $options->toArray();
             unset($values['forced_include']);
-            return new CompileOptions($values);
+            $options = new CompileOptions($values);
+        }
+        if ($this->isExternalNativeSource($sourceFile)
+            && $this->getCompilerBackend()->supportsSourceDependencies()) {
+            $options = $options->with(
+                'dependency_file',
+                $this->getExternalDependencyFile($this->getObjectFile($sourceFile)),
+            );
         }
         return $options;
     }
@@ -2826,12 +3182,14 @@ CODE;
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
         $this->generatedSdkHeaderMtime = null;
+        $this->generatedIncludeRoot = null;
         try {
             return $this->compileSourceFileUncached($sourceFiles);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
             $this->generatedSdkHeaderMtime = null;
+            $this->generatedIncludeRoot = null;
         }
     }
 
@@ -2876,7 +3234,7 @@ CODE;
             throw new \Exception('Compilation failed for: ' . implode(', ', $failedFiles));
         }
 
-        $this->climate->green("Successfully compiled {$totalFiles} files");
+        $this->climate->green("Successfully prepared {$totalFiles} files");
         return $objectFiles;
     }
 
@@ -2887,19 +3245,21 @@ CODE;
         $this->memoizeGeneratedCompileInputs = true;
         $this->generatedCompileInputCache = [];
         $this->generatedSdkHeaderMtime = null;
+        $this->generatedIncludeRoot = null;
         try {
             return $this->compileWithProcessPoolUncached($sourceFiles, $job);
         } finally {
             $this->memoizeGeneratedCompileInputs = false;
             $this->generatedCompileInputCache = [];
             $this->generatedSdkHeaderMtime = null;
+            $this->generatedIncludeRoot = null;
         }
     }
 
     private function compileWithProcessPoolUncached(array $sourceFiles, int $job): array
     {
         $totalFiles = count($sourceFiles);
-        $this->climate->lightBlue("Starting parallel compilation with {$job} jobs for {$totalFiles} files");
+        $this->climate->lightBlue("Preparing native compilation for {$totalFiles} files with {$job} jobs");
         $progress = null;
         if (!$this->noProgress) {
             $progress = new Progressbar();
@@ -2944,6 +3304,13 @@ CODE;
             $taskMetadata[$object] = $task;
         }
 
+        $toCompile = count($tasks);
+        $this->climate->lightBlue(sprintf(
+            'Compilation plan: %d cached, %d to compile (%d total)',
+            $completedBeforeDispatch,
+            $toCompile,
+            $totalFiles,
+        ));
         if ($completedBeforeDispatch > 0 && !$this->noProgress) {
             $progress->renderInPlace($completedBeforeDispatch, $totalFiles, 'Compiling');
         }
@@ -2993,7 +3360,9 @@ CODE;
         if ($result['failures'] !== []) {
             throw new \Exception('Compilation failed for: ' . implode(', ', $result['failures']));
         }
-        $this->climate->green("Successfully compiled {$totalFiles} files");
+        $this->climate->green(
+            "Successfully prepared {$totalFiles} files ({$completedBeforeDispatch} cached, {$toCompile} compiled)",
+        );
         // Parallel completion and cache-hit order are intentionally unrelated
         // to dependency order. Return objects in the stable source-list order
         // so the link command (and therefore its cache key) is reproducible.
@@ -3389,7 +3758,7 @@ CODE;
         $code .= '#include <typephp_fiber_generator.h>' . PHP_EOL;
         if ($sourceFile !== null && $this->declarationHeaderFiles !== []) {
             $code .= '#include <' . $this->getRuntimeDeclarationHeaderName() . '>' . PHP_EOL;
-            foreach ($this->getDeclarationHeadersForFile($sourceFile, false) as $header) {
+            foreach ($this->getDeclarationHeaderDependencies($sourceFile, $functions) as $header) {
                 $code .= '#include <' . $header . '>' . PHP_EOL;
             }
         }
@@ -3509,16 +3878,160 @@ CODE;
         if ($includeOwn && isset($this->declarationHeaderFiles[$file])) {
             $headers[] = $this->declarationHeaderFiles[$file];
         }
-        foreach ($this->getFileSymbolUses($file) as $symbol) {
-            $dependencyFile = $this->getSymbolDeclarationFile($symbol);
-            if ($dependencyFile === null || $dependencyFile === $file) {
-                continue;
-            }
-            if (isset($this->declarationHeaderFiles[$dependencyFile])) {
-                $headers[] = $this->declarationHeaderFiles[$dependencyFile];
+        $owners = [$file, ...$this->getComposedTraitSourceFiles($file)];
+        foreach (array_unique($owners) as $owner) {
+            foreach ($this->getFileSymbolUses($owner) as $symbol) {
+                $dependencyFile = $this->getSymbolDeclarationFile($symbol);
+                if ($dependencyFile === null || $dependencyFile === $file) {
+                    continue;
+                }
+                if (isset($this->declarationHeaderFiles[$dependencyFile])) {
+                    $headers[] = $this->declarationHeaderFiles[$dependencyFile];
+                }
             }
         }
         $headers = array_values(array_unique($headers));
+        sort($headers, SORT_STRING);
+        return $headers;
+    }
+
+    /**
+     * Trait method bodies are emitted into each consuming class translation
+     * unit, while their symbol uses are recorded under the trait source file.
+     * Include those dependencies alongside the file's own uses.
+     *
+     * @return list<string>
+     */
+    private function getComposedTraitSourceFiles(string $file): array
+    {
+        $queue = [];
+        foreach ($this->symbols->classes() as $classDef) {
+            if ($classDef->sourceFile === $file) {
+                foreach ($classDef->usedTraits as $trait) {
+                    $queue[] = $trait;
+                }
+            }
+        }
+        $visited = [];
+        $traitFiles = [];
+        while ($queue !== []) {
+            $traitName = array_pop($queue);
+            $key = strtolower(ltrim($traitName, '\\'));
+            if ($key === '' || isset($visited[$key]) || !$this->hasClass($traitName)) {
+                continue;
+            }
+            $visited[$key] = true;
+            $traitDef = $this->getClass($traitName);
+            if ($traitDef->trait === null) {
+                continue;
+            }
+            if ($traitDef->sourceFile !== $file && $traitDef->sourceFile !== '') {
+                $traitFiles[$traitDef->sourceFile] = true;
+            }
+            foreach ($traitDef->usedTraits as $nestedTrait) {
+                $queue[] = $nestedTrait;
+            }
+        }
+        return array_keys($traitFiles);
+    }
+
+    /**
+     * Declaration headers referenced by a file's own header. Bodies are not
+     * part of that header, so only declaration signatures and native class
+     * layouts may pull in other headers.
+     *
+     * @param array<FunctionDef> $functions
+     * @return list<string>
+     */
+    private function getDeclarationHeaderDependencies(string $sourceFile, array $functions): array
+    {
+        $dependencies = [];
+        $addClass = function (?string $class) use (&$dependencies, $sourceFile): void {
+            if ($class === null || $class === '' || !$this->isNativeObjectClass($class)) {
+                return;
+            }
+            $class = ltrim($class, '\\');
+            if (!$this->hasClass($class)) {
+                return;
+            }
+            $classFile = $this->getClass($class)->sourceFile;
+            if ($classFile === $sourceFile || !isset($this->declarationHeaderFiles[$classFile])) {
+                return;
+            }
+            $dependencies[$classFile] = $this->declarationHeaderFiles[$classFile];
+        };
+        $addSignature = function (FunctionDef $function) use ($addClass): void {
+            if (!$function->returnsByRef) {
+                if ($function->returnType === Type::OBJECT) {
+                    $addClass($function->returnClass);
+                }
+                foreach ($function->callbackReturn['classes'] ?? [] as $class) {
+                    $addClass($class);
+                }
+            }
+            foreach ($function->argInfoList as $argument) {
+                if ($argument->variadic) {
+                    continue;
+                }
+                if ($argument->type === Type::OBJECT) {
+                    $addClass($argument->declaredClass ?: $argument->class);
+                }
+                foreach ($argument->callbackSignature['classes'] ?? [] as $class) {
+                    $addClass($class);
+                }
+                if ($argument->stdContainer !== null) {
+                    $addClass($argument->stdContainer['class'] ?? null);
+                }
+            }
+        };
+
+        foreach ($functions as $function) {
+            if ($function->abstractMethod
+                || ($function->method && $this->isNativeObjectClass($function->declaringClass))) {
+                continue;
+            }
+            $addSignature($function);
+        }
+        foreach ($this->getNativeObjectClassesInDeclarationOrder() as $class) {
+            if ($class->sourceFile !== $sourceFile) {
+                continue;
+            }
+            $addClass($class->extends);
+            foreach ($class->properties as $property) {
+                if ($property->flags & Modifiers::STATIC
+                    || $this->isNativeObjectInheritedPropertyRedeclaration($class, $property)) {
+                    continue;
+                }
+                if ($property->type === Type::OBJECT) {
+                    $addClass($property->class);
+                }
+                foreach ($property->callbackSignature['classes'] ?? [] as $callbackClass) {
+                    $addClass($callbackClass);
+                }
+                if ($property->stdContainer !== null) {
+                    $addClass($property->stdContainer['class'] ?? null);
+                }
+            }
+            foreach ($class->methods as $method) {
+                if ($method->functionDef !== null && !($method->flags & Modifiers::ABSTRACT)) {
+                    $addSignature($method->functionDef);
+                }
+            }
+            $constructor = $this->findNativeObjectMethod($class->getNamespacedName(false), '__construct');
+            if ($constructor?->functionDef !== null) {
+                $addSignature($constructor->functionDef);
+            }
+            foreach ([...$class->methods, ...$class->abstractMethodDefs] as $method) {
+                foreach ($this->getNativeVirtualMethodSlots($class, $method) as $slot) {
+                    $slotMethod = $slot[1];
+                    if ($slotMethod->functionDef !== null) {
+                        $addSignature($slotMethod->functionDef);
+                    }
+                }
+            }
+        }
+
+        $headers = array_values(array_unique($dependencies));
         sort($headers, SORT_STRING);
         return $headers;
     }

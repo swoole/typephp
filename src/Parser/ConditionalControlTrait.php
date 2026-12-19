@@ -41,6 +41,10 @@ trait ConditionalControlTrait
 
     protected function parseIf(Node\Stmt\If_ $v): string
     {
+        $update = $this->mapCounterUpdate($v);
+        if ($update !== null) {
+            return $this->parseStmts([$update]);
+        }
         $arms = [[$v->cond, $v->stmts]];
         foreach ($v->elseifs as $elseif) {
             $arms[] = [$elseif->cond, $elseif->stmts];
@@ -48,6 +52,47 @@ trait ConditionalControlTrait
 
         return $this->parseBeforeStmtLines()
             . $this->parseIfChain($arms, $v->else, 0) . PHP_EOL;
+    }
+
+    // An int map has no null values and += inserts zero on a miss. Reuse
+    // normal compound lowering for both arms when the same delta is added.
+    private function mapCounterUpdate(Node\Stmt\If_ $if): ?Node\Stmt\Expression
+    {
+        $test = $if->cond;
+        $negated = $test instanceof Node\Expr\BooleanNot;
+        if ($negated) {
+            $test = $test->expr;
+        }
+        if (!$test instanceof Node\Expr\Isset_ || count($test->vars) !== 1
+            || $if->elseifs || !$if->else || count($if->stmts) !== 1 || count($if->else->stmts) !== 1) {
+            return null;
+        }
+        $hit = $negated ? $if->else->stmts[0] : $if->stmts[0];
+        $miss = $negated ? $if->stmts[0] : $if->else->stmts[0];
+        $slot = $test->vars[0];
+        if (!$hit instanceof Node\Stmt\Expression || !$hit->expr instanceof Node\Expr\AssignOp\Plus
+            || !$miss instanceof Node\Stmt\Expression || !$miss->expr instanceof Node\Expr\Assign
+            || !$slot instanceof Node\Expr\ArrayDimFetch || !$slot->var instanceof Node\Expr\Variable
+            || !is_string($slot->var->name) || !$slot->dim instanceof Node\Expr\Variable || !is_string($slot->dim->name)) {
+            return null;
+        }
+        $info = $this->getStdContainerInfo($slot);
+        $key = $this->escapeVarName($slot->dim->name);
+        if (($info['kind'] ?? null) !== 'map' || $info['type'] !== Type::INT
+            || !$this->hasLocalVar($key) || $this->getRawVarType($key) !== $info['keyType']) {
+            return null;
+        }
+        foreach ([$hit->expr->var, $miss->expr->var] as $access) {
+            if (!$access instanceof Node\Expr\ArrayDimFetch || !$access->var instanceof Node\Expr\Variable
+                || !$access->dim instanceof Node\Expr\Variable || $slot->var->name !== $access->var->name
+                || $slot->dim->name !== $access->dim->name) {
+                return null;
+            }
+        }
+        $delta = $hit->expr->expr;
+        $initial = $miss->expr->expr;
+        return $delta instanceof Node\Scalar\Int_ && $initial instanceof Node\Scalar\Int_
+            && $delta->value === $initial->value ? $hit : null;
     }
 
     protected function parseIfChain(array $arms, ?Node\Stmt\Else_ $else, int $index): string

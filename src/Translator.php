@@ -3974,7 +3974,8 @@ CODE;
         };
 
         foreach ($functions as $function) {
-            if ($function->method && $this->isNativeObjectClass($function->declaringClass)) {
+            if ($function->abstractMethod
+                || ($function->method && $this->isNativeObjectClass($function->declaringClass))) {
                 continue;
             }
             $addSignature($function);

@@ -140,9 +140,10 @@ PHP);
             (string) file_get_contents($consumerHeader),
         );
         $consumerCpp = $this->invoke($first, 'getCppFile', $this->consumer);
+        $consumerCppContents = (string) file_get_contents($consumerCpp);
         self::assertStringContainsString(
             '#include <' . basename($providerHeader) . '>',
-            (string) file_get_contents($consumerCpp),
+            $consumerCppContents,
         );
         $consumerContents = (string) file_get_contents($consumerHeader);
         $providerContents = (string) file_get_contents($providerHeader);
@@ -166,6 +167,7 @@ PHP);
         );
         self::assertSame($providerContents, (string) file_get_contents($providerHeader));
         self::assertSame($consumerContents, (string) file_get_contents($consumerHeader));
+        self::assertSame($consumerCppContents, (string) file_get_contents($consumerCpp));
     }
 
     public function testDeclarationHeaderIncludesNativeSignatureAndInheritanceDependencies(): void

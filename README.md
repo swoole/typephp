@@ -82,9 +82,11 @@ This two-phase design keeps multi-file and self-hosted builds deterministic.
   on numeric code.
 - **High-precision numerics** — `bigInt` (GMP), `decimal` (libmpdec), and
   `bigFloat` (MPFR), with typed operators and method APIs.
-- **Strongly-typed containers** — `std::array`, `std::vector`, `std::map`, and
-  `std::orderedMap` with compile-time element types; up to **10×** faster than
-  PHP arrays and on par with C++ `std::vector`.
+- **[Built-in generics](#3-generic-containers-and-callbacks)** — the compiler checks
+  key and value types in `std::map<string, int>` and callback signatures in `std::func<(string): int>`.
+- **[Asynchronous programming](#4-concurrent-tasks-with-async-and-await)** — start
+  a call or block with `async` and wait for one or more tasks with `await`.
+  TypePHP manages Swoole coroutines and the event loop.
 - **Universal methods** — call methods directly on primitives
   (`$s->upper()`, `$arr->contains()`, `$big->mul(2)`); statically-known calls
   are resolved directly at compile time.
@@ -592,37 +594,83 @@ function main(): void
 See [High-precision types](docs/en/HIGH_PRECISION_TYPES.md) and
 [Native types](docs/en/NATIVE_TYPES.md).
 
-### 3. Strongly-typed containers
+### 3. Generic containers and callbacks
+
+This function takes a vector of strings and a callback, then returns a map of
+word lengths. The signature `std::func<(string): int>` requires a callback that
+takes one string and returns an integer.
 
 ```php
 <?php
 
+function wordLengths(
+    std::vector<string> $words,
+    std::func<(string): int> $measure
+): std::map<string, int> {
+    $lengths = std::map<string, int>();
+    foreach ($words as $word) {
+        $lengths[$word] = $measure($word);
+    }
+    return $lengths;
+}
+
 function main(): void
 {
-    $vector = std::vector<int>();
-
-    $vector[] = 1;
-    $vector[] = 2;
-    $vector[] = 3;
-
-    $sum = 0;
-    foreach ($vector as $value) {
-        $sum += $value;
-    }
-
-    echo $sum . "\n";       // 6
-    echo $vector[1] . "\n"; // 2
-
-    // key-value map with fixed key/value types
-    $map = std::orderedMap<string, int>();
-    $map["a"] = 1;
-    $map["b"] = 2;
+    $words = std::vector<string>(['hello', 'TypePHP']);
+    $lengths = wordLengths($words, fn(string $s): int => strlen($s));
+    echo $lengths['hello'], ' ', $lengths['TypePHP'], "\n"; // 5 7
 }
 ```
 
-See [Std containers](docs/en/STD_CONTAINERS.md).
+All six containers require explicit type arguments. Put `<` immediately after
+the name. Use the same syntax for constructors, parameters, properties and
+return types.
 
-### 4. Universal methods
+- `std::array<int, [3, 4]>` has three rows and four columns. A `std::vector<int>` can grow.
+- `std::map<string, int>` supports key lookup. A `std::orderedMap<string, int>` iterates in key order.
+- `std::list<int>` and `std::dict<string, int>` use PHP arrays and retain copy-on-write semantics when passed by value.
+
+### 4. Concurrent tasks with async and await
+
+Async programs require `bin` mode with the Embed SAPI and **Swoole 6.3.0 or
+later** loaded in the target runtime. TypePHP runs `main()` in a coroutine and
+starts the event loop automatically.
+
+```php
+<?php
+
+function lookup(int $id): string
+{
+    usleep(1000); // Simulate waiting for I/O.
+    return 'user-' . $id;
+}
+
+function main(): void
+{
+    $first = async lookup(1);
+    $id = 2;
+    $second = async {
+        return strtoupper(lookup($id));
+    };
+
+    await $first, $second;
+    echo $first, ' ', $second, "\n"; // user-1 USER-2
+}
+```
+
+`async` starts a task and returns a `Std\Promise`. The block captures `$id` by
+value. The `await` statement accepts simple variables and replaces each Promise
+with its result. Catch recoverable exceptions inside each task. An uncaught
+task exception terminates the process.
+
+Use `std::chan()` to pass data between tasks or `std::latch()` to collect results
+by key. For network services, see the examples for [`std::socket()`](tests/compiler/async/socket.phpt)
+and [`std::router()`](tests/compiler/async/router.phpt).
+
+The generics and async examples use TypePHP AOT syntax. Save either example as
+`example.php` and run `php bin/tpc.php example.php -r` from the repository root.
+
+### 5. Universal methods
 
 ```php
 <?php
@@ -647,7 +695,7 @@ Method calls on primitives are resolved at compile time into direct C/C++
 function calls — no vtable lookup, no reflection, no runtime dispatch. See
 [Universal methods](docs/en/UNIVERSAL_METHODS.md).
 
-### 5. Mixed C++ / PHP
+### 6. Mixed C++ / PHP
 
 Write performance-critical kernels in C++ and call them from PHP:
 
@@ -877,6 +925,8 @@ rules and a PHPT whenever runtime output or diagnostics are observable.
 - [Incompatible PHP features](docs/en/INCOMPATIBLE_PHP_FEATURES.md) — current limits
 - [Native types](docs/en/NATIVE_TYPES.md) — native scalar types
 - [High-precision types](docs/en/HIGH_PRECISION_TYPES.md) — BigInt / Decimal / BigFloat
+- [Built-in generics](docs/en/GENERICS.md) — containers, parameters, properties, return types and callback signatures
+- [Async programming (Chinese)](docs/zh-cn/ASYNC.md) — tasks, channels, latches, sockets and HTTP routes
 - [Std containers](docs/en/STD_CONTAINERS.md) — strongly-typed containers
 - [Universal methods](docs/en/UNIVERSAL_METHODS.md) — compile-time method resolution
 - [Compile-time functions](docs/en/COMPILE_TIME_FUNCTIONS.md) — `std::any()`, `std::ref()`, `std::expected()`, …

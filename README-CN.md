@@ -72,8 +72,10 @@ AST，待全部项目符号就绪后再在 convert 阶段解析。这一两阶�
   （`int64_t`、`double`、`bool`），数值代码可获得数量级的性能提升。
 - **高精度数值** —— `bigInt`（GMP）、`decimal`（libmpdec）、`bigFloat`（MPFR），
   提供强类型运算符和方法 API。
-- **强类型容器** —— `std::array`、`std::vector`、`std::map`、`std::orderedMap`，
-  元素类型在编译期确定；最高比 PHP 数组快 **10 倍**，性能与 C++ `std::vector` 相当。
+- **[内置泛型](#3-泛型容器与回调)** —— 用 `std::map<string, int>` 声明键值类型，
+  用 `std::func<(string): int>` 声明回调签名，编译器会检查类型是否匹配。
+- **[异步编程](#4-用-async-和-await-并发执行任务)** —— 用 `async` 启动函数调用或代码块，用 `await` 等待一个或多个任务。
+  TypePHP 自动管理 Swoole 协程和事件循环。
 - **通用方法（Universal Methods）** —— 在原生类型上直接调用方法
   （`$s->upper()`、`$arr->contains()`、`$big->mul(2)`）；静态类型已知时在编译期
   直接解析调用。
@@ -523,37 +525,78 @@ function main(): void
 
 详见[高精度类型](docs/zh-cn/HIGH_PRECISION_TYPES.md)和[原生类型](docs/zh-cn/NATIVE_TYPES.md)。
 
-### 3. 强类型容器
+### 3. 泛型容器与回调
+
+下面的函数接收一个字符串向量和一个回调，返回每个单词的长度。
+`std::func<(string): int>` 表示回调接收一个字符串并返回整数。
 
 ```php
 <?php
 
+function wordLengths(
+    std::vector<string> $words,
+    std::func<(string): int> $measure
+): std::map<string, int> {
+    $lengths = std::map<string, int>();
+    foreach ($words as $word) {
+        $lengths[$word] = $measure($word);
+    }
+    return $lengths;
+}
+
 function main(): void
 {
-    $vector = std::vector<int>();
-
-    $vector[] = 1;
-    $vector[] = 2;
-    $vector[] = 3;
-
-    $sum = 0;
-    foreach ($vector as $value) {
-        $sum += $value;
-    }
-
-    echo $sum . "\n";       // 6
-    echo $vector[1] . "\n"; // 2
-
-    // 固定 key/value 类型的映射
-    $map = std::orderedMap<string, int>();
-    $map["a"] = 1;
-    $map["b"] = 2;
+    $words = std::vector<string>(['hello', 'TypePHP']);
+    $lengths = wordLengths($words, fn(string $s): int => strlen($s));
+    echo $lengths['hello'], ' ', $lengths['TypePHP'], "\n"; // 5 7
 }
 ```
 
-详见 [Std 容器](docs/zh-cn/STD_CONTAINERS.md)。
+六种容器都需要显式类型实参，名称与 `<` 之间不能有空格。创建容器、声明参数、
+属性和返回值时使用相同的泛型写法。
 
-### 4. 通用方法
+- `std::array<int, [3, 4]>` 表示 3 行 4 列的定长数组，`std::vector<int>` 可变长。
+- `std::map<string, int>` 按键查找，`std::orderedMap<string, int>` 按键排序遍历。
+- `std::list<int>` 和 `std::dict<string, int>` 使用 PHP 数组，按值传参时保留写时复制语义。
+
+### 4. 用 async 和 await 并发执行任务
+
+异步程序仅支持使用 Embed SAPI 的 `bin` 模式。目标运行环境需要加载 **Swoole 6.3.0 或更高版本**。
+TypePHP 在协程中运行 `main()`，自动启动事件循环。
+
+```php
+<?php
+
+function lookup(int $id): string
+{
+    usleep(1000); // 模拟等待 I/O
+    return 'user-' . $id;
+}
+
+function main(): void
+{
+    $first = async lookup(1);
+    $id = 2;
+    $second = async {
+        return strtoupper(lookup($id));
+    };
+
+    await $first, $second;
+    echo $first, ' ', $second, "\n"; // user-1 USER-2
+}
+```
+
+`async` 启动任务并返回 `Std\Promise`。代码块按值捕获外部变量 `$id`。
+`await` 只接受简单变量，等待后会把这些变量中的 Promise 替换为各自的结果。
+请在任务内部捕获可恢复的异常，未捕获的任务异常会终止进程。
+
+任务之间可以用 `std::chan()` 传递数据，或用 `std::latch()` 按键收集结果。
+网络服务可使用 `std::socket()` 和 `std::router()`，详见[异步程序](docs/zh-cn/ASYNC.md)。
+
+泛型和异步示例都使用 TypePHP 的 AOT 语法。任选一个示例保存为 `example.php`，
+在仓库根目录执行 `php bin/tpc.php example.php -r` 即可编译运行。
+
+### 5. 通用方法
 
 ```php
 <?php
@@ -577,7 +620,7 @@ function main(): void
 原生类型上的方法调用在编译期被解析为直接的 C/C++ 函数调用——没有虚表查找、
 没有反射、没有运行时派发。详见[通用方法](docs/zh-cn/UNIVERSAL_METHODS.md)。
 
-### 5. 混合 C++ / PHP
+### 6. 混合 C++ / PHP
 
 用 C++ 编写性能关键内核，并在 PHP 中调用：
 
@@ -795,6 +838,8 @@ GitHub Actions 会在 PHP 8.4 和 8.5 上分别运行 PHPUnit 与自举 PHPT。�
 - [不兼容 PHP 特性清单](docs/zh-cn/INCOMPATIBLE_PHP_FEATURES.md) —— 当前限制
 - [原生类型](docs/zh-cn/NATIVE_TYPES.md) —— 原生标量类型
 - [高精度类型](docs/zh-cn/HIGH_PRECISION_TYPES.md) —— BigInt / Decimal / BigFloat
+- [内置泛型](docs/zh-cn/GENERICS.md) —— 容器、参数、属性、返回值与回调签名
+- [异步程序](docs/zh-cn/ASYNC.md) —— 任务等待、通道、倒计数同步器、套接字与 HTTP 路由
 - [Std 容器](docs/zh-cn/STD_CONTAINERS.md) —— 强类型容器
 - [通用方法](docs/zh-cn/UNIVERSAL_METHODS.md) —— 编译期方法解析
 - [编译期函数](docs/zh-cn/COMPILE_TIME_FUNCTIONS.md) —— `std::any()`、`std::ref()`、`std::expected()` 等

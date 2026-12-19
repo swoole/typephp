@@ -49,6 +49,15 @@ class CompilerFactory
         $normalized = self::normalizeCompilerName($compilerName);
         $lowerCommand = strtolower($compilerName);
 
+        // clang-cl is the MSVC-compatible clang driver, not the GNU-style
+        // clang++ driver handled by the Clang backend below.
+        if ($normalized === 'clang-cl' || str_contains($normalized, 'clang-cl')) {
+            if (!$platform instanceof Windows) {
+                throw new \RuntimeException("clang-cl compiler is only supported on Windows");
+            }
+            return new ClangCli($platform, $compilerName);
+        }
+
         if (str_contains($normalized, 'clang') || str_contains($lowerCommand, 'clang')) {
             $linker = $platform instanceof Windows ? Clang::detectWindowsLinker($compilerName) : null;
             return new Clang($platform, $compilerName, $linker);

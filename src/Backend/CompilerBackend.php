@@ -159,6 +159,39 @@ abstract class CompilerBackend
     }
 
     /**
+     * Remove standalone "-" tokens from a user-supplied flag string.
+     *
+     * A bare "-" is not a flag. cl.exe happens to tolerate it, but clang-cl
+     * treats it as "read from standard input" (failing with "use /Tc or /Tp
+     * to set input type for standard input") and GCC/Clang try to open it as
+     * an input file. Users can produce such a token accidentally, for example
+     * when a YAML list item is mis-indented and two flags become one scalar
+     * ("/MD - /DNOMINMAX"). Whitespace inside double quotes (a define value
+     * with spaces) is preserved; only the exact token "-" is dropped.
+     */
+    protected function sanitizeUserFlags(string $flags): string
+    {
+        $flags = trim($flags);
+        if ($flags === '') {
+            return '';
+        }
+
+        $tokens = preg_split('/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/', $flags);
+        if ($tokens === false) {
+            return $flags;
+        }
+
+        $kept = [];
+        foreach ($tokens as $token) {
+            if ($token !== '' && $token !== '-') {
+                $kept[] = $token;
+            }
+        }
+
+        return implode(' ', $kept);
+    }
+
+    /**
      * Write the object file list to a Response File to avoid exceeding the OS command-line length limit (8191 characters on Windows).
      *
      * @param array  $objectFiles List of object file paths.

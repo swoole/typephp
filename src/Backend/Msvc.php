@@ -34,12 +34,13 @@ class Msvc extends CompilerBackend
         return $this->linkerCommand;
     }
 
-    private function buildCommonCompileFlags(array $config, bool $includeCppOptions = true): string
+    protected function buildCommonCompileFlags(array $config, bool $includeCppOptions = true): string
     {
         // Generated code/templates can exceed ordinary COFF section limits.
         $cmd = ' /bigobj';
 
-        $cmd .= ' /utf-8 /Zc:preprocessor /DZEND_WIN32 /DPHP_WIN32 /DZEND_DEBUG=0 /DENABLE_INTSAFE_SIGNED_FUNCTIONS';
+        $cmd .= ' /utf-8' . $this->getPreprocessorCompatibilityFlag()
+            . ' /DZEND_WIN32 /DPHP_WIN32 /DZEND_DEBUG=0 /DENABLE_INTSAFE_SIGNED_FUNCTIONS';
 
         if (!empty($config['is_zts'])) {
             $cmd .= ' /DZTS';
@@ -52,13 +53,7 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($config['debug'])) {
-            $cmd .= ' /Od /Zi';
-            if (!empty($config['compiler_pdb'])) {
-                $cmd .= ' /Fd' . escapeshellarg($config['compiler_pdb']);
-                // All translation units of one target share this compiler PDB.
-                // Serialize writes within the target while /Fd isolates apps.
-                $cmd .= ' /FS';
-            }
+            $cmd .= $this->getDebugCompileFlags($config);
         } else {
             $optimizeLevel = $config['optimize'] ?? 2;
             $optMap = [0 => '/Od', 1 => '/O1', 2 => '/O2', 3 => '/Ox'];
@@ -89,28 +84,36 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($config['lto'])) {
-            $cmd .= ' /GL';
+            $cmd .= ' ' . $this->getLtoCompileFlag();
         }
 
         // Match -ffunction-sections/-fdata-sections used by the other Nano
         // backends. /OPT:REF can discard an unused runtime function only when
         // MSVC emitted it as an individual COMDAT.
         if (!empty($config['section_gc'])) {
-            $cmd .= ' /Gy /Gw /Zc:inline';
+            $sectionGcFlags = $this->getSectionGcCompileFlags();
+            if ($sectionGcFlags !== '') {
+                $cmd .= ' ' . $sectionGcFlags;
+            }
         }
 
         // Keep every translation unit on the same dynamic CRT. In particular,
         // source-composed Nano mixes PHP C sources with PHPX/TypePHP C++.
         $cmd .= ' /MD';
 
+        $cmd .= $this->getMarchFlag($config);
+
         if ($includeCppOptions) {
             $cmd .= ' /EHsc';
             if (!empty($config['cpp_std'])) {
-                $cmd .= ' /std:' . $config['cpp_std'];
+                $cmd .= ' ' . $this->formatCppStandardFlag($config['cpp_std']);
             }
 
             if (!empty($config['cxxflags'])) {
-                $cmd .= ' ' . $config['cxxflags'];
+                $cxxflags = $this->sanitizeUserFlags($config['cxxflags']);
+                if ($cxxflags !== '') {
+                    $cmd .= ' ' . $cxxflags;
+                }
             }
 
             if (!empty($config['forced_include'])) {
@@ -118,16 +121,74 @@ class Msvc extends CompilerBackend
             }
         } else {
             if (!empty($config['c_std'])) {
-                $cmd .= ' /std:' . $config['c_std'];
+                $cmd .= ' ' . $this->formatCStandardFlag($config['c_std']);
             }
             if (!empty($config['cflags'])) {
-                $cmd .= ' ' . $config['cflags'];
+                $cflags = $this->sanitizeUserFlags($config['cflags']);
+                if ($cflags !== '') {
+                    $cmd .= ' ' . $cflags;
+                }
             }
         }
 
         $cmd .= ' /nologo';
 
         return $cmd;
+    }
+
+    /** Compiler flag for the conforming preprocessor; empty when it is implicit. */
+    protected function getPreprocessorCompatibilityFlag(): string
+    {
+        return ' /Zc:preprocessor';
+    }
+
+    /** Compiler flags that emit debug information. */
+    protected function getDebugCompileFlags(array $config): string
+    {
+        $flags = ' /Od /Zi';
+        if (!empty($config['compiler_pdb'])) {
+            $flags .= ' /Fd' . escapeshellarg($config['compiler_pdb']);
+            // All translation units of one target share this compiler PDB.
+            // Serialize writes within the target while /Fd isolates apps.
+            $flags .= ' /FS';
+        }
+        return $flags;
+    }
+
+    /** Compiler flag enabling link-time code generation; backends without LTO throw. */
+    protected function getLtoCompileFlag(): string
+    {
+        return '/GL';
+    }
+
+    /** Compiler flags for function/data section garbage collection (Nano). */
+    protected function getSectionGcCompileFlags(): string
+    {
+        return '/Gy /Gw /Zc:inline';
+    }
+
+    /** Optional target CPU flag; cl.exe selects the target through its environment. */
+    protected function getMarchFlag(array $config): string
+    {
+        return '';
+    }
+
+    /** Format a C++ standard name for this compiler driver. */
+    protected function formatCppStandardFlag(string $standard): string
+    {
+        return '/std:' . $standard;
+    }
+
+    /** Format a C standard name for this compiler driver. */
+    protected function formatCStandardFlag(string $standard): string
+    {
+        return '/std:' . $standard;
+    }
+
+    /** Linker flag enabling LTCG; backends without LTO throw. */
+    protected function getLtoLinkFlag(): string
+    {
+        return '/LTCG';
     }
 
     public function buildCompileCommand(string $sourceFile, string $outputFile, array $options = []): string
@@ -207,7 +268,10 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($options['ldflags'])) {
-            $cmd .= ' ' . $options['ldflags'];
+            $ldflags = $this->sanitizeUserFlags($options['ldflags']);
+            if ($ldflags !== '') {
+                $cmd .= ' ' . $ldflags;
+            }
         }
 
         $cmd .= $this->buildLinkOptions($options);
@@ -272,7 +336,7 @@ class Msvc extends CompilerBackend
 
         // LTO (Link Time Code Generation).
         if (!empty($config['lto'])) {
-            $cmd .= ' /LTCG';
+            $cmd .= ' ' . $this->getLtoLinkFlag();
         }
 
         if (!empty($config['section_gc'])) {

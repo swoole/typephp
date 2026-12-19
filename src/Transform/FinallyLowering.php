@@ -11,6 +11,7 @@ namespace TypePhp\Transform;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Stmt;
+use TypePhp\Analysis\ReturnFlow;
 
 /**
  * Route non-local exits through a single finally outside its protected region.
@@ -101,9 +102,13 @@ final class FinallyLowering
      */
     private function lowerFinally(Stmt\TryCatch $statement, array $parents, int $depth): array
     {
+        // Analyze the original finally before nested returns become jumps to
+        // an enclosing cleanup. Only a fallthrough can resume a pending exit.
+        $resumes = ReturnFlow::canFallThrough($statement->finally->stmts);
+        $action = $resumes ? ($this->allocateName)() : null;
+        $exception = $resumes ? ($this->allocateName)() : null;
         $scope = new FinallyLoweringScope(
-            ($this->allocateName)(),
-            ($this->allocateName)(),
+            $action,
             $this->cleanupLabel(),
             $depth,
             $this->findLabels([...$statement->stmts, ...$statement->catches]),
@@ -119,27 +124,33 @@ final class FinallyLowering
             }
             $body = [new Stmt\TryCatch($body, $catches, null, $statement->getAttributes())];
         }
+        $result = [];
         $caught = ($this->allocateName)();
-        $result = [
-            $this->assign($scope->action, new Node\Scalar\Int_(0)),
-            $this->assign($scope->exception, new Expr\ConstFetch(new Node\Name('null'))),
-            new Stmt\TryCatch($body, [new Stmt\Catch_(
-                [new Node\Name\FullyQualified('Throwable')],
-                new Expr\Variable($caught),
-                [$this->assign($scope->exception, new Expr\Variable($caught))],
-            )], null, $statement->getAttributes()),
-            new Stmt\Label($scope->cleanup),
-        ];
+        $catchBody = [];
+        if ($action !== null) {
+            $result[] = $this->assign($action, new Node\Scalar\Int_(0));
+            $result[] = $this->assign($exception, new Expr\ConstFetch(new Node\Name('null')));
+            $catchBody[] = $this->assign($exception, new Expr\Variable($caught));
+        }
+        $result[] = new Stmt\TryCatch($body, [new Stmt\Catch_(
+            [new Node\Name\FullyQualified('Throwable')],
+            new Expr\Variable($caught),
+            $catchBody,
+        )], null, $statement->getAttributes());
+        $result[] = new Stmt\Label($scope->cleanup);
         // This finally is no longer active while its body runs. A return or
         // throw here replaces the pending action and can still leave parents.
         array_push($result, ...$this->lowerStatements($statement->finally->stmts, $parents, $depth));
+        if ($action === null) {
+            return $result;
+        }
         $result[] = new Stmt\If_(new Expr\BinaryOp\NotIdentical(
-            new Expr\Variable($scope->exception),
+            new Expr\Variable($exception),
             new Expr\ConstFetch(new Node\Name('null')),
-        ), ['stmts' => [new Stmt\Expression(new Expr\Throw_(new Expr\Variable($scope->exception)))]]);
+        ), ['stmts' => [new Stmt\Expression(new Expr\Throw_(new Expr\Variable($exception)))]]);
         foreach ($scope->exits as $index => $exit) {
             $result[] = new Stmt\If_(new Expr\BinaryOp\Identical(
-                new Expr\Variable($scope->action), new Node\Scalar\Int_($index + 1),
+                new Expr\Variable($action), new Node\Scalar\Int_($index + 1),
             ), ['stmts' => $this->lowerExit($exit, $parents, $depth)]);
         }
         return $result;
@@ -169,9 +180,17 @@ final class FinallyLowering
             if ($exit instanceof Stmt\Goto_ && isset($scope->labels[$exit->name->name])) {
                 continue;
             }
+            $jump = new Stmt\Goto_($scope->cleanup, $exit->getAttributes());
             $saved = clone $exit;
             $result = [];
             if ($exit instanceof Stmt\Return_ && $exit->expr !== null) {
+                // Keep nontrivial results alive through cleanup: discarding an
+                // object here could run its destructor before the finally.
+                if ($scope->action === null && !$this->returnsByRef
+                    && ($exit->expr instanceof Node\Scalar\Int_ || $exit->expr instanceof Node\Scalar\Float_
+                        || $exit->expr instanceof Node\Scalar\String_)) {
+                    return [$jump];
+                }
                 $value = ($this->allocateName)();
                 $capture = $this->returnsByRef
                     ? new Expr\AssignRef(new Expr\Variable($value), $exit->expr)
@@ -187,9 +206,11 @@ final class FinallyLowering
                     ? new Stmt\Break_($level, $exit->getAttributes())
                     : new Stmt\Continue_($level, $exit->getAttributes());
             }
-            $scope->exits[] = $saved;
-            $result[] = $this->assign($scope->action, new Node\Scalar\Int_(count($scope->exits)));
-            $result[] = new Stmt\Goto_($scope->cleanup, $exit->getAttributes());
+            if ($scope->action !== null) {
+                $scope->exits[] = $saved;
+                $result[] = $this->assign($scope->action, new Node\Scalar\Int_(count($scope->exits)));
+            }
+            $result[] = $jump;
             return $result;
         }
         return [$exit];

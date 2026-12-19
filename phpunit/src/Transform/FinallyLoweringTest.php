@@ -27,6 +27,11 @@ final class FinallyLoweringTest extends TestCase
         // An empty enclosing finally lets the production pass visit a whole
         // function, including loops and labels around the cases under test.
         $root = new Stmt\TryCatch($body, [], new Stmt\Finally_([]));
+        return $this->lowerTry($root, $byRef);
+    }
+
+    private function lowerTry(Stmt\TryCatch $root, bool $byRef = false): string
+    {
         $next = 0;
         $lowering = new FinallyLowering(static function () use (&$next): string {
             return 'review_exit_' . $next++;
@@ -36,6 +41,20 @@ final class FinallyLoweringTest extends TestCase
         $result = $printer->prettyPrint($lowering->lower($root));
         self::assertSame($original, $printer->prettyPrint([$root]), 'Lowering must not mutate the source AST');
         return $result;
+    }
+
+    public function testReturningFinallyOmitsPendingExitDispatch(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        foreach (['return 2;', 'if ($flag) { return 2; } else { return 3; }'] as $cleanup) {
+            [$root] = $parser->parse('<?php try { return 12345; } finally { ' . $cleanup . ' }');
+            $lowered = $this->lowerTry($root);
+            self::assertStringStartsWith('try {', $lowered);
+            self::assertStringNotContainsString('12345', $lowered);
+            self::assertStringNotContainsString('throw ', $lowered);
+            self::assertStringNotContainsString(' = ', $lowered);
+            self::assertStringNotContainsString('return $', $lowered);
+        }
     }
 
     private function execute(string $source): array
@@ -66,6 +85,22 @@ final class FinallyLoweringTest extends TestCase
         yield 'void return' => ['try { try { return; } catch (Throwable $e) {} } finally { $events[] = "outer"; }'];
         yield 'normal fallthrough' => ['try { try { $events[] = "try"; } finally { $events[] = "inner"; } } finally { $events[] = "outer"; } return 7;'];
         yield 'finally return replaces return' => ['try { try { return 1; } finally { $events[] = "inner"; return 2; } } finally { $events[] = "outer"; }'];
+        yield 'overridden expression runs once before cleanup' => ['try { return $events[] = "try"; } finally { $events[] = "finally"; return 2; }'];
+        yield 'overridden expression throws into catch' => ['try { return (function () { throw new RuntimeException(); })(); } catch (RuntimeException $e) { return $events[] = "caught"; } finally { $events[] = "finally"; return 2; }'];
+        yield 'conditional finally resumes return' => ['try { return $events[] = "try"; } finally { if (!$events) { return 2; } }'];
+        yield 'conditional finally resumes throw' => ['try { throw new RuntimeException("kept"); } finally { if ($events) { return 2; } }'];
+        yield 'overridden temporary survives cleanup' => [<<<'PHP'
+            try {
+                return new class($events) {
+                    private $events;
+                    public function __construct(&$events) { $this->events =& $events; }
+                    public function __destruct() { $this->events[] = "destroy"; }
+                };
+            } finally {
+                $events[] = "finally";
+                return 2;
+            }
+            PHP];
         yield 'finally return replaces exception' => ['try { try { throw new RuntimeException("discard"); } finally { return 2; } } finally { $events[] = "outer"; }'];
         yield 'outer finally return wins' => ['try { try { return 1; } finally { return 2; } } finally { return 3; }'];
         yield 'finally throw replaces return' => ['try { return 1; } finally { $events[] = "cleanup"; throw new LogicException("cleanup"); }'];

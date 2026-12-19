@@ -644,12 +644,23 @@ trait ClosureGenerator
             ? 'php::Object(' . $call . ')' : $this->convertExprFromType($storage['type'], $call);
     }
 
-    protected function isReturnStmtInLastLine(array $stmts): bool
+    protected function isReturnStmtInLastLine(array $stmts, bool $inFinally = false): bool
     {
-        if (count($stmts) === 0) {
-            return false;
+        $last = $stmts[array_key_last($stmts)] ?? null;
+        if ($last instanceof Node\Stmt\TryCatch && $last->finally !== null) {
+            return $this->isReturnStmtInLastLine($last->finally->stmts, true);
         }
-        return $stmts[array_key_last($stmts)] instanceof Node\Stmt\Return_;
+        // A PHP throw or exit may compile to an ordinary call. Omit the C++
+        // fallback only when every branch ends in an explicit return.
+        if (!$inFinally || !$last instanceof Node\Stmt\If_ || $last->else === null) {
+            return $last instanceof Node\Stmt\Return_;
+        }
+        foreach ([$last, ...$last->elseifs, $last->else] as $branch) {
+            if (!$this->isReturnStmtInLastLine($branch->stmts, true)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     protected function genUserCodeCallableScopeGuard(): string

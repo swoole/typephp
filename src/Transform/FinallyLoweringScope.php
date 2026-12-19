@@ -18,8 +18,7 @@ final class FinallyLoweringScope
 
     /** @param array<string, true> $labels */
     public function __construct(
-        public string $action,
-        public string $exception,
+        public ?string $action,
         public string $cleanup,
         public int $depth,
         public array $labels,

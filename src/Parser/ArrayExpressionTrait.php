@@ -394,22 +394,34 @@ trait ArrayExpressionTrait
     private function predictedArrayCapacity(Expr\Array_ $node): ?string
     {
         $hint = $node->getAttribute('aotArrayCapacityHint');
-        if (!is_array($hint) || $this->bigintTypes || $this->decimalTypes || $this->inGeneratorBody) {
+        if (!is_array($hint)) {
             return null;
         }
         $target = $this->escapeVarName($hint['target']);
-        if ($this->hasScopeGlobalVar($target) || $this->hasStaticVar($target)
-            || ($this->hasVar($target) && $this->getRawVarType($target) !== Type::ARRAY)
+        if (($this->hasVar($target) && $this->getRawVarType($target) !== Type::ARRAY)
             || $this->context->getTypedArrayContract($target) !== null) {
+            return null;
+        }
+        $capacity = $this->loopCapacity($hint);
+        return $capacity === null ? null : 'php::Array::withCapacityHint(' . $capacity . ')';
+    }
+
+    private function loopCapacity(array $hint): ?string
+    {
+        $target = $this->escapeVarName($hint['target']);
+        if ($this->bigintTypes || $this->decimalTypes || $this->inGeneratorBody
+            || $this->hasScopeGlobalVar($target) || $this->hasStaticVar($target)) {
             return null;
         }
         if ($hint['kind'] === 'foreach') {
             $source = $this->escapeVarName($hint['source']);
-            if (!$this->hasVar($source) || $this->getRawVarType($source) !== Type::ARRAY
-                || $this->hasScopeGlobalVar($source) || $this->hasStaticVar($source)) {
+            if (!$this->hasVar($source) || $this->hasScopeGlobalVar($source) || $this->hasStaticVar($source)) {
                 return null;
             }
-            return 'php::Array::withCapacityHint(' . $source . '.count())';
+            if ($this->isStdContainer($source)) {
+                return $this->stdContainerRef($source) . '.size()';
+            }
+            return $this->getRawVarType($source) === Type::ARRAY ? $source . '.count()' : null;
         }
         $counter = $this->escapeVarName($hint['counter']);
         if ($this->hasArgument($counter) || $this->hasScopeGlobalVar($counter) || $this->hasStaticVar($counter)
@@ -418,7 +430,7 @@ trait ArrayExpressionTrait
         }
         if (is_int($hint['bound'])) {
             return $hint['bound'] > 8 && $hint['bound'] <= 1048576
-                ? 'php::Array::withCapacityHint(' . $hint['bound'] . 'L)' : null;
+                ? $hint['bound'] . 'L' : null;
         }
         $bound = $this->escapeVarName($hint['bound']);
         if (!$this->usesNativeScalarStorage(Type::INT) || !$this->hasVar($bound)
@@ -426,7 +438,7 @@ trait ArrayExpressionTrait
             || $this->hasScopeGlobalVar($bound) || $this->hasStaticVar($bound)) {
             return null;
         }
-        return 'php::Array::withCapacityHint(' . $bound . ')';
+        return $bound;
     }
 
     private function parseUncachedArray(Expr\Array_ $node): string
@@ -920,7 +932,7 @@ trait ArrayExpressionTrait
     {
         $tmpVar = $this->genTmpVarName();
         $this->addLocalVar($tmpVar, Type::ARRAY);
-        // Release the temporary variable to avoid array copies when the array is modified
+        // A previous iteration may have exited before finishing the literal.
         $this->addBeforeStmtLine($this->getIndent() . $tmpVar . '.clean();');
 
         $items = $node->items;
@@ -964,6 +976,9 @@ trait ArrayExpressionTrait
             }
         }
 
+        // The consumer owns its snapshot. Keeping the builder alive would
+        // retain objects and force a copy on the consumer's first write.
+        $this->scheduleTemporaryCleanup($tmpVar);
         return $tmpVar;
     }
 }

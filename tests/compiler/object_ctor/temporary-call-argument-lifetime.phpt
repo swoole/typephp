@@ -29,8 +29,15 @@ function main(): void
 
     consume_temporary_array([new TemporaryArgumentLifetimeProbe()]);
     echo 'array=', TemporaryArgumentLifetimeProbe::$destroyed, "\n";
+
+    for ($i = 0; $i < 2; ++$i) {
+        consume_temporary_array([new TemporaryArgumentLifetimeProbe(), 'key' => new TemporaryArgumentLifetimeProbe()]);
+        echo 'mixed=', TemporaryArgumentLifetimeProbe::$destroyed, "\n";
+    }
 }
 ?>
 --EXPECT--
 object=1
 array=2
+mixed=4
+mixed=6

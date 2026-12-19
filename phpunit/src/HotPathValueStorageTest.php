@@ -68,7 +68,7 @@ final class HotPathValueStorageTest extends BaseTest
             self::assertMatchesRegularExpression('/php::Array tmp_var_\d+ = /', $body);
             self::assertStringContainsString('php::Array::emptyValue()', $body);
         }
-        self::assertStringContainsString('.nextKeyValue(key, value)', $this->body('expressionKeys'));
+        self::assertStringContainsString('.nextPackedKeyValue(key, value)', $this->body('expressionKeys'));
         $dynamic = $this->body('dynamicExpression');
         self::assertStringContainsString('.next()', $dynamic);
         self::assertStringContainsString('.value()', $dynamic);

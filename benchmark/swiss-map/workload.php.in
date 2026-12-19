@@ -1,0 +1,122 @@
+function grow@KIND@(array $keys): int
+{
+    $map = @EMPTY@;@RESERVE_MAP@
+    $value = 0;
+    foreach ($keys as $raw) {
+        $key = (@TYPE@)$raw;
+        $map[$key] = ++$value;
+    }
+    return count($map) + $map[(@TYPE@)$keys[0]] + $map[(@TYPE@)$keys[$value - 1]];
+}
+
+function import@KIND@(array $source, @TYPE@ $first, @TYPE@ $last): int
+{
+    $map = @IMPORT@;
+    return count($map) + $map[$first] + $map[$last];
+}
+
+// Group a stream of events by ID, then aggregate the per-ID counts.
+function countEvents@KIND@(array $queries): int
+{
+    $counts = @EMPTY@;@RESERVE_COUNTS@
+    for ($pass = 0; $pass < 4; ++$pass) {
+        foreach ($queries as $raw) {
+            $id = (@TYPE@)$raw;
+            if (isset($counts[$id])) {
+                $counts[$id] += 1;
+            } else {
+                $counts[$id] = 1;
+            }
+        }
+    }
+    $sum = 0;
+    foreach ($counts as $count) {
+        $sum += (int)$count * (int)$count;
+    }
+    return $sum + count($counts);
+}
+
+function run@KIND@(array $keys, array $source, array $queries, array $missing, int $reps): void
+{
+    $first = (@TYPE@)$keys[0];
+    $last = (@TYPE@)$keys[count($keys) - 1];
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        $sum += grow@KIND@($keys);
+    }
+    reportTime('grow', $start, $sum);
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        $sum += import@KIND@($source, $first, $last);
+    }
+    reportTime('import', $start, $sum);
+
+    $map = @EMPTY@;@RESERVE_MAP@
+    $value = 0;
+    foreach ($keys as $raw) {
+        $key = (@TYPE@)$raw;
+        $map[$key] = ++$value;
+    }
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        foreach ($queries as $raw) {
+            $key = (@TYPE@)$raw;
+            $sum += (int)$map[$key];
+        }
+    }
+    reportTime('hit', $start, $sum);
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        foreach ($missing as $raw) {
+            $key = (@TYPE@)$raw;
+            if (!isset($map[$key])) {
+                ++$sum;
+            }
+        }
+    }
+    reportTime('miss', $start, $sum);
+
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        foreach ($queries as $raw) {
+            $key = (@TYPE@)$raw;
+            $map[$key] += 1;
+        }
+    }
+    reportTime('increment', $start, (int)$map[$first] + (int)$map[$last]);
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        foreach ($map as $v) {
+            $sum += (int)$v;
+        }
+    }
+    reportTime('scan', $start, $sum);
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        foreach ($queries as $raw) {
+            $key = (@TYPE@)$raw;
+            unset($map[$key]);
+            $map[$key] = $i + 1;
+        }
+        $sum += count($map) + $map[$last];
+    }
+    reportTime('churn', $start, $sum);
+
+    $sum = 0;
+    $start = hrtime(true);
+    for ($i = 0; $i < $reps; ++$i) {
+        $sum += countEvents@KIND@($queries);
+    }
+    reportTime('events', $start, $sum);
+}

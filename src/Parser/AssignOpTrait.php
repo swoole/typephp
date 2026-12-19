@@ -1109,7 +1109,7 @@ trait AssignOpTrait
     protected function parseAssignRightExpr(Expr $right): string
     {
         $rightExpr = $this->parseExprAsValue($right);
-        if ($this->isVarExpr($right)) {
+        if ($this->isVarExpr($right) && !$right->getAttribute('owningStdBox')) {
             $rightVar = $this->parseIdentifier($right);
             if ($this->isStdContainer($rightVar)) {
                 return $this->convertArrayExpr($rightExpr);
@@ -1135,6 +1135,7 @@ trait AssignOpTrait
             && ($this->isStdContainerExpr($node->var)
                 || ($this->isVarExpr($node->var->var) && $node->var->var->name === 'GLOBALS'))
             && !$this->canUpdateKnownArraySlotInPlace($node, $op)
+            && !$this->canBorrowMapUpdateKey($node)
         ) {
             $node = clone $node;
             $node->var = $this->stabilizeAssignOpArrayAccess($node->var);
@@ -1247,8 +1248,10 @@ trait AssignOpTrait
             return $nativePropertyAssignOp;
         }
 
+        if ($node->var instanceof Expr\ArrayDimFetch && $this->isStdContainerExpr($node->var)) {
+            return $this->parseStdContainerAssignOp($node, $op);
+        }
         if ($node->var instanceof Expr\ArrayDimFetch
-            && !$this->isStdContainerExpr($node->var)
             && !($this->isVarExpr($node->var->var) && $node->var->var->name === 'GLOBALS')
             && !$this->canUpdateKnownArraySlotInPlace($node, $op)
         ) {
@@ -1257,7 +1260,9 @@ trait AssignOpTrait
 
         $arrayDimFetch = $this->isArrayDimFetch($node->var);
         $var          = $arrayDimFetch ? '' : $this->parseWritableIdentifier($node->var);
-        $expr         = $this->isAssignOpConcat($op) ? '' : (string) $this->parseIdentifier($node->expr);
+        $operand = $node->var instanceof Expr\Variable && in_array($op, ['+=', '-=', '*=', '/='], true)
+            ? $this->copyStdElementProperty($node->expr) : null;
+        $expr = $this->isAssignOpConcat($op) ? '' : ($operand ?? (string) $this->parseIdentifier($node->expr));
 
         if ($this->isVarExpr($node->var)) {
             if (!$this->hasVar($var)) {
@@ -1339,9 +1344,6 @@ trait AssignOpTrait
         }
 
         if ($arrayDimFetch) {
-            if ($this->isStdContainerExpr($node->var)) {
-                return $this->parseStdContainerAssignOp($node, $op);
-            }
             if ($this->canUpdateKnownArraySlotInPlace($node, $op)) {
                 if ($this->isVarExpr($node->var->var) && $node->var->var->name === 'GLOBALS') {
                     $slot = $this->parseGlobalsArrayDimFetch($node->var);

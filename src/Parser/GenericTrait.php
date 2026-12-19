@@ -87,6 +87,10 @@ trait GenericTrait
         } else {
             $this->registerStdStorage($var, $info);
             if ($initializer === null) {
+                $hint = $call->getAttribute('aotMapCapacityHint');
+                if ($kind === 'map' && is_array($hint) && ($count = $this->loopCapacity($hint)) !== null) {
+                    return $this->stdContainerRef($var) . '.reserveHint(' . $count . ')';
+                }
                 return '// ' . $info['decl'];
             }
         }
@@ -211,6 +215,8 @@ trait GenericTrait
         $property = $this->findReadablePropertyDefinition($left, true);
         if ($property?->stdContainer !== null && !$this->isStdContainerType($property->type)) {
             $this->selectedBoxContract($right, $property->stdContainer);
+            // A direct local must retain the same Box as a selected branch.
+            $this->retainStdBoxValue($right);
         }
         if ($property?->typedArray === null) {
             return;

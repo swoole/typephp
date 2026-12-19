@@ -5135,7 +5135,12 @@ abstract class CompilerBase implements PropertyAccessContext
         if (empty($args)) {
             return 'php::newObject(' . $cePtr . ')';
         }
-        return 'php::newObject(' . $cePtr . ', ' . $this->parseCallArgs($args, '__construct', $ctorClassName) . ')';
+        $arguments = $this->parseCallArgs($args, '__construct', $ctorClassName);
+        if ($expr->class instanceof Node\Name
+            && ($promoted = $this->promotedConstructor($ctorClassName, $args)) !== null) {
+            return 'typephp_new_promoted_object(' . $cePtr . ', ' . $promoted . ', ' . $arguments . ')';
+        }
+        return 'php::newObject(' . $cePtr . ', ' . $arguments . ')';
     }
 
     protected function parseClone(Expr\Clone_ $expr): string

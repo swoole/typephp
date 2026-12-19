@@ -45,6 +45,15 @@ abstract class CompilerBackend
         return false;
     }
 
+    /**
+     * Whether the backend can report the headers a translation unit actually
+     * includes through a compiler-emitted dependency file.
+     */
+    public function supportsSourceDependencies(): bool
+    {
+        return false;
+    }
+
     public function getPrecompiledHeaderArtifact(string $headerFile): string
     {
         throw new \LogicException($this->getName() . ' does not support precompiled headers');

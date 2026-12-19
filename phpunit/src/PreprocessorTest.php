@@ -51,7 +51,6 @@ class PreprocessorTest extends TestCase
     private function invokeMethod(string $method, ...$args): mixed
     {
         $m = $this->ref->getMethod($method);
-        $m->setAccessible(true);
         return $m->invoke($this->compiler, ...$args);
     }
 
@@ -69,7 +68,6 @@ class PreprocessorTest extends TestCase
             return;
         }
         $prop = $this->ref->getProperty($name);
-        $prop->setAccessible(true);
         $prop->setValue($this->compiler, $value);
     }
 
@@ -80,7 +78,6 @@ class PreprocessorTest extends TestCase
             return $symbols->{$name}();
         }
         $prop = $this->ref->getProperty($name);
-        $prop->setAccessible(true);
         return $prop->getValue($this->compiler);
     }
 
@@ -213,6 +210,324 @@ class PreprocessorTest extends TestCase
         $this->assertSame('foo.c.o', basename($cObject));
         $this->assertSame('foo.cpp.o', basename($cppObject));
         $this->assertSame('foo.cc.o', basename($ccObject));
+    }
+
+    public function testExternalSourceCacheUsesCompilerDependencyReport(): void
+    {
+        $source = $this->testDir . '/plugin.cc';
+        $header = $this->testDir . '/plugin.h';
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int plug();');
+        file_put_contents($source, '#include "plugin.h"' . PHP_EOL . 'int plug() { return 1; }');
+        $object = $this->compiler->getObjectFile($source);
+
+        $this->simulateExternalCompile($source, $object, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+
+        // Changing only the header must invalidate the cached object.
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int plug(); int extra();');
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+
+        // Recompiling records fresh inputs; changing the source then misses.
+        $this->simulateExternalCompile($source, $object, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+        file_put_contents($source, '#include "plugin.h"' . PHP_EOL . 'int plug() { return 2; }');
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
+    public function testExternalSourceCacheTracksAbsoluteAndCommentSeparatedIncludes(): void
+    {
+        $header = $this->testDir . '/version.h';
+        file_put_contents($header, '#define VERSION 1');
+        $absolute = $this->testDir . '/absolute.cc';
+        file_put_contents($absolute, '#include "' . str_replace('\\', '/', $header) . '"' . PHP_EOL);
+        $absoluteObject = $this->compiler->getObjectFile($absolute);
+        $this->simulateExternalCompile($absolute, $absoluteObject, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($absolute, $absoluteObject));
+
+        $commented = $this->testDir . '/commented.cc';
+        file_put_contents($commented, '#include/**/"config.h"' . PHP_EOL);
+        $commentedHeader = $this->testDir . '/config.h';
+        file_put_contents($commentedHeader, '#define CONFIG 1');
+        $commentedObject = $this->compiler->getObjectFile($commented);
+        $this->simulateExternalCompile($commented, $commentedObject, [$commentedHeader]);
+        self::assertTrue($this->hasExternalObjectCache($commented, $commentedObject));
+
+        // The compiler report is authoritative, so changing either header
+        // invalidates even though the include spellings are unusual.
+        file_put_contents($header, '#define VERSION 2');
+        file_put_contents($commentedHeader, '#define CONFIG 2');
+        self::assertFalse($this->hasExternalObjectCache($absolute, $absoluteObject));
+        self::assertFalse($this->hasExternalObjectCache($commented, $commentedObject));
+    }
+
+    public function testExternalSourceCacheIsDisabledWithoutReliableDependencyReport(): void
+    {
+        $source = $this->testDir . '/unreliable.cc';
+        file_put_contents($source, 'int impl() { return 1; }');
+        $object = $this->compiler->getObjectFile($source);
+
+        // A compile that produced no dependency report must stay uncached.
+        $this->simulateExternalCompile($source, $object, null);
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+        self::assertFileDoesNotExist($this->metadataFile($object));
+
+        // Malformed reports are equally unusable.
+        $this->simulateExternalCompile($source, $object, null, 'not a dependency file');
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
+    public function testExternalSourceCacheRejectsInputsChangedDuringCompile(): void
+    {
+        $source = $this->testDir . '/race.cc';
+        $header = $this->testDir . '/race.h';
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int race();');
+        file_put_contents($source, '#include "race.h"' . PHP_EOL . 'int race() { return 1; }');
+        $object = $this->compiler->getObjectFile($source);
+        $this->writeObject($object);
+
+        $task = $this->translatorMethod('prepareCompileFileTask')
+            ->invoke($this->compiler, $source, $object, true);
+        self::assertIsArray($task);
+        // The compiler read V1, but the source is V2 before finalization.
+        file_put_contents($source, '#include "race.h"' . PHP_EOL . 'int race() { return 2; }');
+        $this->writeDependencyReport($object, [$header]);
+        $this->translatorMethod('finalizeCompileFileTask')->invoke($this->compiler, $source, $object, $task);
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+        self::assertFileDoesNotExist($this->metadataFile($object));
+    }
+
+    public function testExternalSourceCacheRejectsHeaderChangedDuringCompile(): void
+    {
+        $source = $this->testDir . '/race-header.cc';
+        $header = $this->testDir . '/race-header.h';
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int header_race();');
+        file_put_contents($source, '#include "race-header.h"' . PHP_EOL . 'int header_race() { return 1; }');
+        $object = $this->compiler->getObjectFile($source);
+        $this->simulateExternalCompile($source, $object, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+
+        // Changing the header makes the task a cache miss and snapshots V2.
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int header_race(); int v2();');
+        $task = $this->translatorMethod('prepareCompileFileTask')
+            ->invoke($this->compiler, $source, $object, true);
+        self::assertIsArray($task);
+        // V3 arrives before finalization; metadata must not describe V3.
+        file_put_contents($header, '#pragma once' . PHP_EOL . 'int header_race(); int v3();');
+        $this->writeDependencyReport($object, [$header]);
+        $this->translatorMethod('finalizeCompileFileTask')->invoke($this->compiler, $source, $object, $task);
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+        self::assertFileDoesNotExist($this->metadataFile($object));
+    }
+
+    public function testFirstUseOfHeaderCannotPublishAnObjectForNewerContents(): void
+    {
+        foreach (['cold', 'new-include'] as $scenario) {
+            $source = $this->testDir . "/$scenario.cc";
+            $header = $this->testDir . "/$scenario.h";
+            $object = $this->compiler->getObjectFile($source);
+            if ($scenario === 'new-include') {
+                file_put_contents($source, 'int version() { return 0; }');
+                $this->simulateExternalCompile($source, $object, [$source]);
+                self::assertTrue($this->hasExternalObjectCache($source, $object));
+            }
+            file_put_contents($header, '#define VERSION 1');
+            file_put_contents($source, "#include \"$scenario.h\"\nint version() { return VERSION; }");
+            $task = $this->translatorMethod('prepareCompileFileTask')->invoke($this->compiler, $source, $object, true);
+            self::assertIsArray($task);
+            self::assertNotNull($task['input_fingerprint']);
+            $this->writeObject($object);
+            $this->writeDependencyReport($object, [$source, $header]);
+            file_put_contents($header, '#define VERSION 2');
+            $this->translatorMethod('finalizeCompileFileTask')->invoke($this->compiler, $source, $object, $task);
+            self::assertFileDoesNotExist($this->metadataFile($object));
+        }
+    }
+
+    public function testOptionalHeaderAppearingInvalidatesExternalObject(): void
+    {
+        $source = $this->testDir . '/optional.c';
+        file_put_contents($source, <<<'C'
+#if __has_include("optional.h")
+#include "optional.h"
+#else
+#define VERSION 1
+#endif
+int version(void) { return VERSION; }
+C);
+        $object = $this->compiler->getObjectFile($source);
+        $this->simulateExternalCompile($source, $object, [$source]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+        file_put_contents($this->testDir . '/optional.h', '#define VERSION 2');
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
+    public function testHeaderSymlinkRetargetInvalidatesExternalObject(): void
+    {
+        $header = $this->testDir . '/selected.h';
+        $first = $this->testDir . '/first.h';
+        $second = $this->testDir . '/second.h';
+        file_put_contents($first, '#define VERSION 1');
+        file_put_contents($second, '#define VERSION 2');
+        if (!@symlink($first, $header)) {
+            self::markTestSkipped('Symlink creation is unavailable');
+        }
+        $source = $this->testDir . '/selector.cc';
+        file_put_contents($source, "#include \"selected.h\"\nint version() { return VERSION; }");
+        $object = $this->compiler->getObjectFile($source);
+        $this->simulateExternalCompile($source, $object, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+        unlink($header);
+        self::assertTrue(symlink($second, $header));
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
+    public function testExternalSourceCompileRequestsDependencyReport(): void
+    {
+        $source = $this->testDir . '/native-request.cc';
+        file_put_contents($source, 'int native_fn() { return 1; }');
+        $command = $this->translatorMethod('buildCompileFileCommand')
+            ->invoke($this->compiler, $source, $this->compiler->getObjectFile($source));
+        $backend = $this->translatorMethod('getCompilerBackend')->invoke($this->compiler);
+        if ($backend instanceof \TypePhp\Backend\Msvc) {
+            self::assertStringContainsString('/sourceDependencies', $command);
+        } else {
+            self::assertStringContainsString('-MD -MF', $command);
+        }
+        self::assertStringContainsString('.typephp-deps', $command);
+    }
+
+    public function testExternalDependencyReportParsers(): void
+    {
+        $parseReport = $this->translatorMethod('parseExternalDependencyReport');
+        $parseMsvc = $this->translatorMethod('parseMsvcSourceDependencies');
+        $parseGcc = $this->translatorMethod('parseGccDependencyFile');
+
+        $json = "\xEF\xBB\xBF" . json_encode([
+            'Version' => '1.2',
+            'Data' => [
+                'Source' => 'C:\\proj\\main.cpp',
+                'Includes' => ['C:\\proj\\a b.h', 'C:\\proj\\config.h'],
+            ],
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        self::assertSame(
+            ['C:\\proj\\a b.h', 'C:\\proj\\config.h'],
+            $parseMsvc->invoke($this->compiler, $json),
+        );
+
+        $gcc = "C:/build/main.o: C:/src/main.cpp C:/src/my\\ header.h \\\n  C:/src/config.h\n";
+        self::assertSame(
+            ['C:/src/main.cpp', 'C:/src/my header.h', 'C:/src/config.h'],
+            $parseGcc->invoke($this->compiler, $gcc),
+        );
+
+        $gccWindows = "C:\\build\\main.obj: C:\\src\\main.cpp C:\\src\\inc\\a.h\n";
+        self::assertSame(
+            ['C:\\src\\main.cpp', 'C:\\src\\inc\\a.h'],
+            $parseGcc->invoke($this->compiler, $gccWindows),
+        );
+
+        self::assertNull($parseReport->invoke($this->compiler, $this->testDir . '/missing.d'));
+        self::assertNull($parseMsvc->invoke($this->compiler, '{"Version":"1.2","Data":[]}'));
+        self::assertNull($parseGcc->invoke($this->compiler, 'garbage without a target'));
+    }
+
+    public function testExternalSourceClassificationLeavesObjectiveCAndAssemblyUncached(): void
+    {
+        $method = $this->translatorMethod('isExternalNativeSource');
+
+        foreach (['plugin.mm', 'plugin.s'] as $name) {
+            $path = $this->testDir . '/' . $name;
+            file_put_contents($path, '');
+            $this->assertFalse($method->invoke($this->compiler, $path), $name);
+        }
+    }
+
+    public function testExternalSourceClassificationExcludesGeneratedUnits(): void
+    {
+        $source = $this->testDir . '/native.c';
+        file_put_contents($source, 'int native_fn(void) { return 0; }');
+
+        $method = $this->translatorMethod('isExternalNativeSource');
+        $this->assertTrue($method->invoke($this->compiler, $source));
+        $this->assertFalse($method->invoke($this->compiler, $this->testDir . '/notes.txt'));
+    }
+
+    private function translatorMethod(string $method): \ReflectionMethod
+    {
+        $ref = $this->ref;
+        while ($ref && !$ref->hasMethod($method)) {
+            $ref = $ref->getParentClass();
+        }
+        $this->assertInstanceOf(\ReflectionClass::class, $ref, $method);
+        return $ref->getMethod($method);
+    }
+
+    private function hasExternalObjectCache(string $source, string $object): bool
+    {
+        $fingerprint = $this->translatorMethod('computeExternalInputFingerprint')->invoke($this->compiler, $source);
+        return (bool) $this->translatorMethod('hasExternalObjectFileCache')
+            ->invoke($this->compiler, $source, $object, $fingerprint);
+    }
+
+    private function metadataFile(string $object): string
+    {
+        return (string) $this->translatorMethod('getMiscObjectCacheMetadataFile')
+            ->invoke($this->compiler, $object);
+    }
+
+    private function writeObject(string $object): void
+    {
+        $directory = dirname($object);
+        if (!is_dir($directory) && !mkdir($directory, 0777, true) && !is_dir($directory)) {
+            self::fail('Cannot create object directory: ' . $directory);
+        }
+        file_put_contents($object, 'object');
+    }
+
+    /** @param list<string>|null $headers */
+    private function simulateExternalCompile(
+        string $source,
+        string $object,
+        ?array $headers,
+        ?string $rawReport = null,
+    ): void {
+        $this->writeObject($object);
+        $task = $this->translatorMethod('prepareCompileFileTask')
+            ->invoke($this->compiler, $source, $object, true);
+        self::assertIsArray($task);
+        self::assertTrue($task['external_source']);
+        if ($rawReport !== null) {
+            file_put_contents(
+                $this->translatorMethod('getExternalDependencyFile')->invoke($this->compiler, $object),
+                $rawReport,
+            );
+        } elseif ($headers !== null) {
+            $this->writeDependencyReport($object, $headers);
+        }
+        $this->translatorMethod('finalizeCompileFileTask')->invoke($this->compiler, $source, $object, $task);
+    }
+
+    /** @param list<string> $headers */
+    private function writeDependencyReport(string $object, array $headers): void
+    {
+        $reportFile = (string) $this->translatorMethod('getExternalDependencyFile')
+            ->invoke($this->compiler, $object);
+        $backend = $this->translatorMethod('getCompilerBackend')->invoke($this->compiler);
+        if ($backend instanceof \TypePhp\Backend\Msvc) {
+            file_put_contents($reportFile, json_encode([
+                'Version' => '1.2',
+                'Data' => [
+                    'Source' => '',
+                    'Includes' => array_values($headers),
+                ],
+            ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+            return;
+        }
+        $escaped = array_map(
+            static fn (string $path): string => str_replace(['\\', ' '], ['/', '\\ '], $path),
+            $headers,
+        );
+        file_put_contents($reportFile, $object . ': ' . implode(' ', $escaped) . PHP_EOL);
     }
 
     // ========================================================================

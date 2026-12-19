@@ -9,6 +9,8 @@ trait IncrementalCompilationTrait
     private string $incrementalBuildStateFile = '';
     /** @var array<string, string> */
     private array $incrementalSourceHashes = [];
+    /** @var array<string, string> Hashes used for dirty decisions (semantic when available). */
+    private array $incrementalEffectiveHashes = [];
     /** @var array<string, list<string>> Dependencies found before body conversion. */
     private array $incrementalPreparedSymbolUses = [];
     /** @var array<string, list<string>> */
@@ -42,6 +44,92 @@ trait IncrementalCompilationTrait
         return array_keys($inputs);
     }
 
+    /**
+     * Hash the tokens that can affect generated code. Comments and whitespace
+     * are ignored only when they cannot affect line numbers, reflection, or a
+     * compiler directive. Keep token boundaries explicit to avoid collisions
+     * between differing token sequences with the same concatenation.
+     */
+    private function hashPhpSourceSemantically(string $contents): string
+    {
+        $tokens = token_get_all($contents);
+        if ($this->isLineSensitivePhpSource($tokens)) {
+            // Closure names, __LINE__, and debug output embed exact line
+            // numbers; the raw hash is the only safe fallback.
+            return hash('sha256', $contents);
+        }
+
+        $parts = [];
+        foreach ($tokens as $token) {
+            if (!is_array($token)) {
+                $parts[] = $token;
+                continue;
+            }
+            [$id, $text] = $token;
+            if ($id === T_DOC_COMMENT) {
+                // Reflection exposes docblock text through generated arginfo.
+                $parts[] = $id . ':' . $text;
+                continue;
+            }
+            if ($id === T_COMMENT) {
+                // gen_stub interprets hash-prefixed comments as preprocessor
+                // directives, including #if/#else/#endif and invalid directives.
+                if (str_starts_with($text, '#') || preg_match('/@import-library\b/', $text) === 1) {
+                    $parts[] = 'directive:' . $text;
+                }
+                continue;
+            }
+            if ($id === T_WHITESPACE) {
+                continue;
+            }
+            $parts[] = $id . ':' . $text;
+        }
+        return hash('sha256', implode("\0", $parts));
+    }
+
+    /** @param list<int|string|array{int, string, int}> $tokens */
+    private function isLineSensitivePhpSource(array $tokens): bool
+    {
+        if ($this->debug) {
+            return true;
+        }
+        $count = count($tokens);
+        for ($i = 0; $i < $count; ++$i) {
+            $token = $tokens[$i];
+            if (!is_array($token)) {
+                continue;
+            }
+            // The host tokenizer sees TypePHP's async as an identifier.
+            // AsyncLowering synthesizes a closure with the original line.
+            if ($token[0] === T_LINE || $token[0] === T_FN
+                || ($token[0] === T_STRING && strcasecmp($token[1], 'async') === 0)) {
+                return true;
+            }
+            if ($token[0] !== T_FUNCTION) {
+                continue;
+            }
+            // Closure names embed their start line; named functions keep a
+            // stable name, so only anonymous declarations are line-sensitive.
+            for ($j = $i + 1; $j < $count; ++$j) {
+                $next = $tokens[$j];
+                if (is_array($next)
+                    && ($next[0] === T_WHITESPACE
+                        || $next[0] === T_COMMENT
+                        || $next[0] === T_DOC_COMMENT)) {
+                    continue;
+                }
+                if ($next === '&' || (is_array($next) && $next[1] === '&')) {
+                    continue;
+                }
+                if ($next === '(') {
+                    return true;
+                }
+                break;
+            }
+        }
+        return false;
+    }
+
     /** @param list<string> $files */
     protected function initializeIncrementalCompilation(array $files): void
     {
@@ -64,20 +152,50 @@ trait IncrementalCompilationTrait
         sort($phpFiles, SORT_STRING);
 
         $this->incrementalSourceHashes = [];
-        foreach ($phpFiles as $file) {
-            $hash = hash_file('sha256', $file);
-            if (!is_string($hash)) {
-                throw new \RuntimeException('Cannot hash PHP source: ' . $file);
-            }
-            $this->incrementalSourceHashes[$file] = $hash;
-        }
+        $this->incrementalEffectiveHashes = [];
         $state = $this->getIncrementalBuildState();
         $this->incrementalGeneratorFingerprint = $this->getIncrementalGeneratorFingerprint();
+        // Semantic hashes must be recorded on the first build too, otherwise
+        // the next build compares a semantic hash against a stored raw hash.
+        // A generator-fingerprint mismatch already invalidates everything in
+        // dirtyFiles(), so enabling them here cannot mask a stale plan.
+        $useSemanticHashes = !$this->climate->arguments->defined('force');
+        $stateMatchesGenerator = $state->matchesGeneratorFingerprint($this->incrementalGeneratorFingerprint);
+        foreach ($phpFiles as $file) {
+            $rawHash = hash_file('sha256', $file);
+            if (!is_string($rawHash)) {
+                throw new \RuntimeException('Cannot hash PHP source: ' . $file);
+            }
+            $this->incrementalSourceHashes[$file] = $rawHash;
+            $effectiveHash = $rawHash;
+            if ($useSemanticHashes) {
+                $previous = $state->metadata($file);
+                $previousRawHash = $previous['rawHash'] ?? null;
+                $previousHash = $previous['hash'] ?? null;
+                if ($stateMatchesGenerator
+                    && $previousRawHash === $rawHash
+                    && is_string($previousHash)) {
+                    // Byte-identical under the same generator: reuse the last
+                    // decision without tokenizing.
+                    $effectiveHash = $previousHash;
+                } else {
+                    // A changed generator (for example Release to Debug) alters
+                    // what line numbers mean, so the previous decision is not
+                    // valid even for byte-identical sources.
+                    $contents = file_get_contents($file);
+                    if (!is_string($contents)) {
+                        throw new \RuntimeException('Cannot hash PHP source: ' . $file);
+                    }
+                    $effectiveHash = $this->hashPhpSourceSemantically($contents);
+                }
+            }
+            $this->incrementalEffectiveHashes[$file] = $effectiveHash;
+        }
         $this->restoreConversionSymbolUsesForPlanning($phpFiles, $state);
         $this->restoreGlobalDependencyOwnersForPlanning($phpFiles, $state);
         $this->incrementalDependencies = $this->buildPhpFileDependencyGraph($phpFiles);
         $this->incrementalDirtyFiles = $state->dirtyFiles(
-            $this->incrementalSourceHashes,
+            $this->incrementalEffectiveHashes,
             $this->incrementalDependencies,
             $this->incrementalGeneratorFingerprint,
             function (string $source, ?array $metadata): bool {
@@ -130,7 +248,7 @@ trait IncrementalCompilationTrait
         foreach ($files as $file) {
             $this->incrementalPreparedSymbolUses[$file] = $this->getFileSymbolUses($file);
             $metadata = $reuse ? $state->metadata($file) : null;
-            if (($metadata['hash'] ?? null) !== $this->incrementalSourceHashes[$file]
+            if (($metadata['hash'] ?? null) !== $this->incrementalEffectiveHashes[$file]
                 || !is_array($metadata['conversionSymbolsUsed'] ?? null)) {
                 continue;
             }
@@ -301,7 +419,8 @@ trait IncrementalCompilationTrait
                 throw new \RuntimeException('Cannot hash generated outputs for PHP source: ' . $path);
             }
             $stateFiles[$path] = [
-                'hash' => $this->incrementalSourceHashes[$path],
+                'hash' => $this->incrementalEffectiveHashes[$path],
+                'rawHash' => $this->incrementalSourceHashes[$path],
                 'dependencies' => $dependencies,
                 'symbolsDeclared' => $declared,
                 'symbolsUsed' => $used,

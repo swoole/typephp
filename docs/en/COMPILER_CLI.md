@@ -126,6 +126,28 @@ release (patch) version only warns. See [PHP builder](LIBPHP_INSTALLER.md).
 
 The minimum runtime version for both TypePHP and PHPX is PHP 8.4. Without php-builder, `--php-version` and the actually linked `libphp.so` do not need to match exactly in minor version, but both must be PHP 8.4 or higher. With php-builder, the selected PHP branch must match the major/minor version of the PHP running the compiler.
 
+### Building with clang-cl on Windows
+
+Windows uses MSVC by default. To build with LLVM, open an x64 Visual Studio developer
+shell, make sure `clang-cl.exe` is on `PATH`, and run `tpc project.yml --compiler clang-cl`.
+You can also select the compiler in `project.yml`.
+
+```yaml
+cpp-compiler: clang-cl
+cxx-std: c++20
+```
+
+TypePHP uses the MSVC ABI, the dynamic CRT (`/MD`), and Microsoft's `link.exe`.
+Keep the Visual Studio Build Tools and Windows SDK installed. You can use the same
+PHP and PHPX libraries as an MSVC build. External C and C++ sources use Clang
+dependency files for incremental builds.
+
+- C++17 is the default. C++20, C++23 (`c++2b`) and C++26 (`c++2c`) require a
+  driver that supports the selected revision. `c++latest` follows the installed driver.
+- `--lto` and `lto: true` are unsupported with this backend. Use `cl` for MSVC LTO.
+- TypePHP passes custom flags through unchanged. Keep each YAML list item at
+  the same indentation. A stray `-` tells clang-cl to read from standard input.
+
 ## C++ Compilation and Link Arguments
 
 These arguments can all be repeated:

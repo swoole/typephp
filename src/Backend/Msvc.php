@@ -32,9 +32,14 @@ class Msvc extends CompilerBackend
     private function appendDependencyFlags(string $cmd, array $options): string
     {
         if (empty($options['preprocess_only']) && !empty($options['dependency_file'])) {
-            $cmd .= ' /sourceDependencies ' . escapeshellarg($options['dependency_file']);
+            $cmd .= $this->formatDependencyFlags($options['dependency_file']);
         }
         return $cmd;
+    }
+
+    protected function formatDependencyFlags(string $file): string
+    {
+        return ' /sourceDependencies ' . escapeshellarg($file);
     }
 
     public function getCompilerCommand(): string
@@ -52,7 +57,8 @@ class Msvc extends CompilerBackend
         // Generated code/templates can exceed ordinary COFF section limits.
         $cmd = ' /bigobj';
 
-        $cmd .= ' /utf-8 /Zc:preprocessor /DZEND_WIN32 /DPHP_WIN32 /DZEND_DEBUG=0 /DENABLE_INTSAFE_SIGNED_FUNCTIONS';
+        $cmd .= ' /utf-8' . $this->getPreprocessorCompatibilityFlag()
+            . ' /DZEND_WIN32 /DPHP_WIN32 /DZEND_DEBUG=0 /DENABLE_INTSAFE_SIGNED_FUNCTIONS';
 
         if (!empty($config['is_zts'])) {
             $cmd .= ' /DZTS';
@@ -65,13 +71,7 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($config['debug'])) {
-            $cmd .= ' /Od /Zi';
-            if (!empty($config['compiler_pdb'])) {
-                $cmd .= ' /Fd' . escapeshellarg($config['compiler_pdb']);
-                // All translation units of one target share this compiler PDB.
-                // Serialize writes within the target while /Fd isolates apps.
-                $cmd .= ' /FS';
-            }
+            $cmd .= $this->getDebugCompileFlags($config);
         } else {
             $optimizeLevel = $config['optimize'] ?? 2;
             $optMap = [0 => '/Od', 1 => '/O1', 2 => '/O2', 3 => '/Ox'];
@@ -102,24 +102,29 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($config['lto'])) {
-            $cmd .= ' /GL';
+            $cmd .= ' ' . $this->getLtoCompileFlag();
         }
 
         // Match -ffunction-sections/-fdata-sections used by the other Nano
         // backends. /OPT:REF can discard an unused runtime function only when
         // MSVC emitted it as an individual COMDAT.
         if (!empty($config['section_gc'])) {
-            $cmd .= ' /Gy /Gw /Zc:inline';
+            $sectionGcFlags = $this->getSectionGcCompileFlags();
+            if ($sectionGcFlags !== '') {
+                $cmd .= ' ' . $sectionGcFlags;
+            }
         }
 
         // Keep every translation unit on the same dynamic CRT. In particular,
         // source-composed Nano mixes PHP C sources with PHPX/TypePHP C++.
         $cmd .= ' /MD';
 
+        $cmd .= $this->getMarchFlag($config);
+
         if ($includeCppOptions) {
             $cmd .= ' /EHsc';
             if (!empty($config['cpp_std'])) {
-                $cmd .= ' /std:' . $config['cpp_std'];
+                $cmd .= ' ' . $this->formatCppStandardFlag($config['cpp_std']);
             }
 
             if (!empty($config['cxxflags'])) {
@@ -131,7 +136,7 @@ class Msvc extends CompilerBackend
             }
         } else {
             if (!empty($config['c_std'])) {
-                $cmd .= ' /std:' . $config['c_std'];
+                $cmd .= ' ' . $this->formatCStandardFlag($config['c_std']);
             }
             if (!empty($config['cflags'])) {
                 $cmd .= ' ' . $config['cflags'];
@@ -141,6 +146,61 @@ class Msvc extends CompilerBackend
         $cmd .= ' /nologo';
 
         return $cmd;
+    }
+
+    /** Compiler flag for the conforming preprocessor; empty when it is implicit. */
+    protected function getPreprocessorCompatibilityFlag(): string
+    {
+        return ' /Zc:preprocessor';
+    }
+
+    /** Compiler flags that emit debug information. */
+    protected function getDebugCompileFlags(array $config): string
+    {
+        $flags = ' /Od /Zi';
+        if (!empty($config['compiler_pdb'])) {
+            $flags .= ' /Fd' . escapeshellarg($config['compiler_pdb']);
+            // All translation units of one target share this compiler PDB.
+            // Serialize writes within the target while /Fd isolates apps.
+            $flags .= ' /FS';
+        }
+        return $flags;
+    }
+
+    /** Compiler flag enabling link-time code generation; backends without LTO throw. */
+    protected function getLtoCompileFlag(): string
+    {
+        return '/GL';
+    }
+
+    /** Compiler flags for function/data section garbage collection (Nano). */
+    protected function getSectionGcCompileFlags(): string
+    {
+        return '/Gy /Gw /Zc:inline';
+    }
+
+    /** Optional target CPU flag; cl.exe selects the target through its environment. */
+    protected function getMarchFlag(array $config): string
+    {
+        return '';
+    }
+
+    /** Format a C++ standard name for this compiler driver. */
+    protected function formatCppStandardFlag(string $standard): string
+    {
+        return '/std:' . $standard;
+    }
+
+    /** Format a C standard name for this compiler driver. */
+    protected function formatCStandardFlag(string $standard): string
+    {
+        return '/std:' . $standard;
+    }
+
+    /** Linker flag enabling LTCG; backends without LTO throw. */
+    protected function getLtoLinkFlag(): string
+    {
+        return '/LTCG';
     }
 
     public function buildCompileCommand(string $sourceFile, string $outputFile, array $options = []): string
@@ -287,7 +347,7 @@ class Msvc extends CompilerBackend
 
         // LTO (Link Time Code Generation).
         if (!empty($config['lto'])) {
-            $cmd .= ' /LTCG';
+            $cmd .= ' ' . $this->getLtoLinkFlag();
         }
 
         if (!empty($config['section_gc'])) {

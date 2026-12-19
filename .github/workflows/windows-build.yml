@@ -460,6 +460,33 @@ jobs:
             throw "Unexpected Windows smoke output: $stdout"
           }
 
+      - name: Compile, link and run the Windows smoke project with clang-cl
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PHPRC = Join-Path $env:PHP_HOME 'php.ini'
+          $env:PATH = "$env:PHPX_HOME\build;$env:PATH"
+          clang-cl --version
+          if ($LASTEXITCODE -ne 0) { throw 'clang-cl is unavailable' }
+
+          $dir = Join-Path $env:RUNNER_TEMP 'clang-cl smoke'
+          $exe = Join-Path $env:RUNNER_TEMP 'clangcl_smoke.exe'
+          & .\tpc.exe tests\windows\smoke\project.yml --compiler clang-cl --build-dir $dir --output $exe `
+              -D TYPEPHP_EXPECT_CLANG_CL=1 --job $env:BUILD_JOBS --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'clang-cl smoke build failed' }
+
+          # The external C++ source must have a usable Make dependency report.
+          $cache = @(Get-ChildItem $dir -Recurse -Filter 'winapi*.obj.typephp-cache')
+          if ($cache.Count -ne 1) { throw 'Missing clang-cl object cache for winapi.cc' }
+          $metadata = Get-Content $cache[0].FullName -Raw | ConvertFrom-Json
+          if (-not ($metadata.deps -match '[/\\]phpx\.h$')) { throw 'Missing phpx.h dependency' }
+
+          Remove-Item Env:PHPRC
+          $result = & $exe zts
+          if ($LASTEXITCODE -ne 0 -or ($result | Out-String).Trim() -ne 'windows-smoke-ok:zts') {
+              throw "Unexpected clang-cl smoke result ($LASTEXITCODE) $result"
+          }
+
       - name: Run Windows Nano smoke test
         shell: pwsh
         run: |

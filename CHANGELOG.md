@@ -48,6 +48,11 @@ middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for dri
 Public async types and exceptions use the `Std\` namespace. On macOS, the single-process
 async runtime enables kqueue before starting the first coroutine.
 
+### Windows builds
+
+- Select `clang-cl` with `--compiler clang-cl` or `cpp-compiler: clang-cl`. This backend
+  uses the MSVC ABI and `link.exe` and supports incremental builds of C and C++ sources.
+
 ## 0.11.0（中文）
 
 ### 容器语法的不兼容变更
@@ -80,6 +85,11 @@ OPcache 编译的文件仍须使用 PHP 语法。
 中间件与处理器共享 `Std\Http\Request` 和
 `Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。
 公开的异步类型和异常统一使用 `Std\` 命名空间。在 macOS 上，单进程异步运行时会在创建首个协程前启用 kqueue。
+
+### Windows 构建
+
+- 使用 `--compiler clang-cl` 或 `cpp-compiler: clang-cl` 选择 LLVM 的 clang-cl 驱动。
+  该后端沿用 MSVC 的 ABI 和 `link.exe`，支持项目中 C 和 C++ 源文件的增量编译。
 
 ## 0.10.0
 

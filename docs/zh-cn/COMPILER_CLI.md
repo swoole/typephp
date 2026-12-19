@@ -122,6 +122,27 @@ php-builder:
 
 TypePHP 和 PHPX 的最低运行时版本均为 PHP 8.4。未启用 php-builder 时，`--php-version` 与实际链接的 `libphp.so` 不要求小版本完全相同，但两者都必须为 PHP 8.4 或更高版本。启用 php-builder 时，所选 PHP 分支必须与运行编译器的 PHP major/minor 一致。
 
+### 在 Windows 上使用 clang-cl
+
+Windows 默认使用 MSVC。要改用 LLVM，请打开 Visual Studio 的 x64 开发者命令行，确认
+`PATH` 中能找到 `clang-cl.exe`，再执行 `tpc project.yml --compiler clang-cl`。
+也可以在 `project.yml` 中指定编译器。
+
+```yaml
+cpp-compiler: clang-cl
+cxx-std: c++20
+```
+
+请保留 Visual Studio Build Tools 和 Windows SDK。clang-cl 沿用 MSVC 的 ABI、动态运行库
+（`/MD`）和 `link.exe`，可以复用 MSVC 编译的 PHP 和 PHPX 库。
+项目中的 C 和 C++ 源文件通过 Clang 生成的依赖文件参与增量编译。
+
+- 默认使用 C++17。选择 C++20、C++23（`c++2b`）或 C++26（`c++2c`）时，安装的 LLVM
+  需支持相应的标准。`c++latest` 使用当前驱动提供的最新标准。
+- 此后端不支持 `--lto` 和 `lto: true`。需要 MSVC 链接时优化时，请使用 `cl`。
+- 编译器会原样传递自定义参数。请将 YAML 列表项对齐，避免多出单独的 `-`，
+  否则 clang-cl 会尝试从标准输入读取源码。
+
 ## C++ 编译和链接参数
 
 这些参数均可重复：

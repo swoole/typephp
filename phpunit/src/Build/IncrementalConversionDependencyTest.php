@@ -220,6 +220,46 @@ PHP);
         self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
     }
 
+    public function testAsyncBlockLineShiftInvalidatesReleaseBuild(): void
+    {
+        $file = $this->directory . '/async.php';
+        $source = <<<'PHP'
+<?php function main(): void {
+    $p = async /* task */ { return __METHOD__; };
+    await $p;
+    echo $p;
+}
+PHP;
+        file_put_contents($file, $source);
+        $first = $this->convertProject(bin: true);
+        $cpp = $this->invoke($first, 'getCppFile', $file);
+        self::assertStringContainsString('{closure:main():2}', file_get_contents($cpp));
+        file_put_contents($file, str_replace('    $p =', "\n    " . '$p =', $source));
+        $changed = $this->convertProject(bin: true);
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
+        self::assertStringContainsString('{closure:main():3}', file_get_contents($cpp));
+    }
+
+    public function testConditionalDirectiveChangeRegeneratesArginfo(): void
+    {
+        $file = $this->directory . '/conditional.php';
+        $source = <<<'PHP'
+<?php
+#if PHP_VERSION_ID >= 80400
+function conditionalAnswer(): int { return 1; }
+#endif
+function otherAnswer(): int { return 2; }
+PHP;
+        file_put_contents($file, $source);
+        $first = $this->convertProject();
+        $header = $first->getArgInfoHeaderFile($file);
+        self::assertStringContainsString('#if PHP_VERSION_ID >= 80400', file_get_contents($header));
+        file_put_contents($file, str_replace('80400', '80600', $source));
+        $changed = $this->convertProject();
+        self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
+        self::assertStringContainsString('#if PHP_VERSION_ID >= 80600', file_get_contents($header));
+    }
+
     public function testCarriageReturnOnlyLineShiftInvalidatesLineMagicConstant(): void
     {
         $file = $this->directory . '/carriage-return.php';
@@ -278,21 +318,22 @@ PHP);
             $reflection = $reflection->getParentClass();
         }
         $property = $reflection->getProperty('incrementalEffectiveHashes');
-        $property->setAccessible(true);
         return $property->getValue($compiler);
     }
 
-    private function convertProject(bool $debug = false): CompilerTest
+    private function convertProject(bool $debug = false, bool $bin = false): CompilerTest
     {
         global $translator;
         $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
         if ($debug) {
             $property = new \ReflectionProperty($compiler, 'debug');
-            $property->setAccessible(true);
             $property->setValue($compiler, true);
         }
         $compiler->setTargetName('conversion_deps');
-        $compiler->setBuildMode(CompilerBase::BUILD_MODE_EXT);
+        $compiler->setBuildMode($bin ? CompilerBase::BUILD_MODE_BIN : CompilerBase::BUILD_MODE_EXT);
+        if ($bin) {
+            (new \ReflectionProperty($compiler, 'noLiteralStrings'))->setValue($compiler, true);
+        }
         $this->invoke($compiler, 'setBuildDir', $this->directory . '/build');
         $translator = $compiler;
         $files = glob($this->directory . '/*.php');
@@ -301,6 +342,13 @@ PHP);
         if (!$this->invoke($compiler, 'restorePreparedProject', $key)) {
             foreach ($files as $file) {
                 $compiler->prepareFile($file);
+            }
+            if ($bin) {
+                foreach ($this->invoke($compiler, 'materializeAsyncRuntime') as $runtime) {
+                    $compiler->addFiles([$runtime]);
+                    $files[] = $runtime;
+                    $compiler->prepareFile($runtime);
+                }
             }
             $compiler->composeTraitDeclarations($files);
             $this->invoke($compiler, 'storePreparedProject', $key);

@@ -2367,7 +2367,7 @@ CODE;
             return null;
         }
         if (!is_array($metadata)
-            || ($metadata['version'] ?? null) !== 2
+            || ($metadata['version'] ?? null) !== 3
             || !is_string($metadata['key'] ?? null)
             || !is_array($metadata['deps'] ?? null)) {
             return null;
@@ -2382,9 +2382,10 @@ CODE;
         return ['key' => $metadata['key'], 'deps' => $deps];
     }
 
-    private function hasExternalObjectFileCache(string $sourceFile, string $objectFile): bool
+    private function hasExternalObjectFileCache(string $sourceFile, string $objectFile, ?string $fingerprint): bool
     {
-        if ($this->climate->arguments->defined('force')
+        if ($fingerprint === null
+            || $this->climate->arguments->defined('force')
             || $this->enableProfiler
             || !is_file($sourceFile)
             || !is_file($objectFile)) {
@@ -2394,7 +2395,7 @@ CODE;
         if ($metadata === null) {
             return false;
         }
-        $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $metadata['deps']);
+        $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $metadata['deps'], $fingerprint);
         return $key !== null && $metadata['key'] === $key;
     }
 
@@ -2403,71 +2404,58 @@ CODE;
         string $sourceFile,
         string $objectFile,
         array $dependencies,
+        string $fingerprint,
     ): ?string {
-        $inputs = $this->normalizeExternalDependencies($sourceFile, $dependencies);
-        if ($inputs === null) {
-            return null;
-        }
         $context = hash_init('sha256');
         hash_update($context, $this->getMiscObjectCacheKey($sourceFile, $objectFile));
-        hash_update($context, "\0external-deps-v2\0");
-        foreach ($inputs as $input) {
-            $digest = @hash_file('sha256', $input);
-            if (!is_string($digest)) {
-                return null;
-            }
-            hash_update($context, str_replace('\\', '/', $input) . "\0" . $digest . "\0");
-        }
-        return hash_final($context);
-    }
-
-    /** @param list<string> $dependencies @return list<string>|null */
-    private function normalizeExternalDependencies(string $sourceFile, array $dependencies): ?array
-    {
-        $realSource = realpath($sourceFile);
-        if ($realSource === false || !is_file($realSource)) {
-            return null;
-        }
-        $inputs = [$realSource => true];
-        foreach ($dependencies as $dependency) {
-            if (!is_string($dependency) || $dependency === '') {
-                return null;
-            }
-            $real = realpath($dependency);
+        hash_update($context, "\0external-deps-v3\0" . $fingerprint);
+        foreach ($dependencies as $input) {
+            $real = realpath($input);
             if ($real === false || !is_file($real)) {
                 return null;
             }
-            $inputs[$real] = true;
-        }
-        $list = array_keys($inputs);
-        sort($list, SORT_STRING);
-        return $list;
-    }
-
-    /** @param list<string> $dependencies */
-    private function computeExternalInputFingerprint(string $sourceFile, array $dependencies): string
-    {
-        $realSource = realpath($sourceFile);
-        if ($realSource === false || !is_file($realSource)) {
-            return '';
-        }
-        $inputs = [$realSource => true];
-        foreach ($dependencies as $dependency) {
-            if (is_string($dependency) && $dependency !== '') {
-                $real = realpath($dependency);
-                if ($real !== false && is_file($real)) {
-                    $inputs[$real] = true;
-                }
+            $digest = @hash_file('sha256', $real);
+            if ($digest === false) {
+                return null;
             }
-        }
-        $paths = array_keys($inputs);
-        sort($paths, SORT_STRING);
-        $context = hash_init('sha256');
-        foreach ($paths as $path) {
-            $digest = @hash_file('sha256', $path);
-            hash_update($context, str_replace('\\', '/', $path) . "\0" . ($digest === false ? 'missing' : $digest) . "\0");
+            hash_update($context, $input . "\0" . $real . "\0" . $digest . "\0");
         }
         return hash_final($context);
+    }
+
+    /**
+     * A depfile describes only files the previous compilation opened. It
+     * cannot account for a new earlier include candidate or __has_include.
+     * Ask the same compiler, with the same flags, before accepting a hit.
+     * Stream through a temporary file so large headers stay out of PHP memory.
+     */
+    private function computeExternalInputFingerprint(string $sourceFile): ?string
+    {
+        if ($this->enableProfiler || !$this->getCompilerBackend()->supportsSourceDependencies()) {
+            return null;
+        }
+        clearstatcache(true);
+        $sourceHash = @hash_file('sha256', $sourceFile);
+        if ($sourceHash === false) {
+            return null;
+        }
+        $language = $this->getLanguageFromExtension($sourceFile);
+        $options = $this->getSourceCompileCommandOptions($sourceFile, $language)
+            ->with('preprocess_only', true);
+        $output = @tempnam(sys_get_temp_dir(), 'tpc-pp-');
+        if ($output === false) {
+            return null;
+        }
+        try {
+            $result = $this->getNativeBuilder()->compile($sourceFile, $output, $options, $language, true);
+            if ($result['status'] !== 0 || !is_file($output) || !@filesize($output)) {
+                return null;
+            }
+            $digest = @hash_file('sha256', $output);
+            return $digest === false ? null : $sourceHash . $digest;
+        } finally {
+            @unlink($output);
+        }
     }
 
     private function removeExternalDependencyFile(string $objectFile): void
@@ -2590,37 +2578,33 @@ CODE;
         return $deps === [] ? null : $deps;
     }
 
-    /** @param list<string> $previousDependencies */
     private function finalizeExternalObjectCache(
         string $sourceFile,
         string $objectFile,
         ?string $inputFingerprint,
-        array $previousDependencies,
     ): void {
         $this->invalidateMiscObjectCache($objectFile);
         try {
-            // The object was compiled from the inputs present when the task was
-            // prepared. If any changed while the compiler ran, its metadata
-            // must not describe a newer version than the object itself.
-            if ($inputFingerprint === null
-                || $this->computeExternalInputFingerprint($sourceFile, $previousDependencies) !== $inputFingerprint) {
+            if ($inputFingerprint === null) {
                 return;
             }
             $report = $this->parseExternalDependencyReport($this->getExternalDependencyFile($objectFile));
             if ($report === null) {
                 return;
             }
-            $dependencies = $this->normalizeExternalDependencies($sourceFile, $report);
-            if ($dependencies === null) {
-                return;
-            }
-            $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $dependencies);
-            if ($key === null) {
+            // Keep logical paths in metadata so retargeted symlinks are
+            // resolved afresh even if the old target is still present.
+            $dependencies = array_values(array_unique([$sourceFile, ...$report]));
+            sort($dependencies, SORT_STRING);
+            // Bind metadata to the pre-compile snapshot, including on a
+            // cold build or when this compilation discovered new headers.
+            $key = $this->computeExternalObjectCacheKey($sourceFile, $objectFile, $dependencies, $inputFingerprint);
+            if ($key === null || $this->computeExternalInputFingerprint($sourceFile) !== $inputFingerprint) {
                 return;
             }
             $metadataFile = $this->getMiscObjectCacheMetadataFile($objectFile);
             $payload = json_encode([
-                'version' => 2,
+                'version' => 3,
                 'key' => $key,
                 'deps' => $dependencies,
             ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
@@ -2884,8 +2868,7 @@ CODE;
      *     nano_runtime: bool,
      *     generated_project: bool,
      *     external_source: bool,
-     *     input_fingerprint: ?string,
-     *     previous_dependencies: list<string>
+     *     input_fingerprint: ?string
      * }|null
      */
     private function prepareCompileFileTask(
@@ -2914,21 +2897,9 @@ CODE;
         if ($isGeneratedProjectSource && $this->hasGeneratedObjectFileCache($cppFile, $objectFile)) {
             return null;
         }
-        if ($isExternalSource && $this->hasExternalObjectFileCache($cppFile, $objectFile)) {
+        $externalInputFingerprint = $isExternalSource ? $this->computeExternalInputFingerprint($cppFile) : null;
+        if ($isExternalSource && $this->hasExternalObjectFileCache($cppFile, $objectFile, $externalInputFingerprint)) {
             return null;
-        }
-
-        $externalInputFingerprint = null;
-        $externalPreviousDependencies = [];
-        if ($isExternalSource) {
-            $previousMetadata = $this->readExternalObjectCacheMetadata($objectFile);
-            if ($previousMetadata !== null) {
-                $externalPreviousDependencies = $previousMetadata['deps'];
-            }
-            $externalInputFingerprint = $this->computeExternalInputFingerprint(
-                $cppFile,
-                $externalPreviousDependencies,
-            );
         }
 
         if ($isCacheableMiscFile || $isGeneratedProjectSource || $isExternalSource) {
@@ -2947,11 +2918,10 @@ CODE;
             'generated_project' => $isGeneratedProjectSource,
             'external_source' => $isExternalSource,
             'input_fingerprint' => $externalInputFingerprint,
-            'previous_dependencies' => $externalPreviousDependencies,
         ];
     }
 
-    /** @param array{language: ?string, options: CompileOptions, cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool, input_fingerprint: ?string, previous_dependencies: list<string>} $task */
+    /** @param array{language: ?string, options: CompileOptions, cacheable_misc: bool, nano_runtime: bool, generated_project: bool, external_source: bool, input_fingerprint: ?string} $task */
     private function finalizeCompileFileTask(string $cppFile, string $objectFile, array $task): void
     {
         if ($task['cacheable_misc'] || $task['nano_runtime']) {
@@ -2962,7 +2932,6 @@ CODE;
                 $cppFile,
                 $objectFile,
                 $task['input_fingerprint'],
-                $task['previous_dependencies'],
             );
         }
         if ($task['generated_project']) {

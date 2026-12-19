@@ -883,7 +883,6 @@ PHP);
         // Exercise the same on-disk stable-ID registry used by real builds.
         $reflection = new ReflectionClass($compiler);
         $forTest = $reflection->getProperty('forTest');
-        $forTest->setAccessible(true);
         $forTest->setValue($compiler, false);
         $compiler->setTargetName($target);
         $this->invoke($compiler, 'setBuildDir', $this->buildDirectory);
@@ -894,7 +893,6 @@ PHP);
     {
         $reflection = new ReflectionClass($compiler);
         $methodReflection = $reflection->getMethod($method);
-        $methodReflection->setAccessible(true);
         return $methodReflection->invoke($compiler, ...$arguments);
     }
 
@@ -910,7 +908,6 @@ PHP);
             $reflection = $reflection->getParentClass();
         }
         $property = $reflection->getProperty($name);
-        $property->setAccessible(true);
         return $property;
     }
 

@@ -39,7 +39,7 @@ abstract class GccLikeBackend extends CompilerBackend
 
     protected function appendDependencyFlags(string $cmd, array $options): string
     {
-        if (!empty($options['dependency_file'])) {
+        if (empty($options['preprocess_only']) && !empty($options['dependency_file'])) {
             $cmd .= ' -MD -MF ' . escapeshellarg($options['dependency_file']);
         }
         return $cmd;
@@ -233,7 +233,7 @@ abstract class GccLikeBackend extends CompilerBackend
     {
         $cmd = $this->getCompilerCommand();
         $cmd .= $this->getCompilerPrefixFlags();
-        $cmd .= ' -c';
+        $cmd .= !empty($options['preprocess_only']) ? ' -E' : ' -c';
         $cmd .= ' ' . escapeshellarg($sourceFile);
         $cmd .= ' -o ' . escapeshellarg($outputFile);
 
@@ -251,7 +251,7 @@ abstract class GccLikeBackend extends CompilerBackend
     {
         $cmd = $this->getCompilerCommand();
         $cmd .= $this->getCompilerPrefixFlags();
-        $cmd .= ' -c';
+        $cmd .= !empty($options['preprocess_only']) ? ' -E' : ' -c';
         $cmd .= ' -x c';
         $cmd .= ' ' . escapeshellarg($sourceFile);
         $cmd .= ' -o ' . escapeshellarg($outputFile);

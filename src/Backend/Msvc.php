@@ -31,7 +31,7 @@ class Msvc extends CompilerBackend
 
     private function appendDependencyFlags(string $cmd, array $options): string
     {
-        if (!empty($options['dependency_file'])) {
+        if (empty($options['preprocess_only']) && !empty($options['dependency_file'])) {
             $cmd .= ' /sourceDependencies ' . escapeshellarg($options['dependency_file']);
         }
         return $cmd;
@@ -146,9 +146,9 @@ class Msvc extends CompilerBackend
     public function buildCompileCommand(string $sourceFile, string $outputFile, array $options = []): string
     {
         $cmd = $this->getCompilerCommand();
-        $cmd .= ' /c';
+        $cmd .= !empty($options['preprocess_only']) ? ' /P' : ' /c';
         $cmd .= ' ' . escapeshellarg($sourceFile);
-        $cmd .= ' /Fo' . escapeshellarg($outputFile);
+        $cmd .= (!empty($options['preprocess_only']) ? ' /Fi' : ' /Fo') . escapeshellarg($outputFile);
 
         if (!empty($options['include_paths'])) {
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);
@@ -167,10 +167,10 @@ class Msvc extends CompilerBackend
     public function buildCCompileCommand(string $sourceFile, string $outputFile, array $options = []): string
     {
         $cmd = $this->getCompilerCommand();
-        $cmd .= ' /c';
+        $cmd .= !empty($options['preprocess_only']) ? ' /P' : ' /c';
         $cmd .= ' /TC';
         $cmd .= ' ' . escapeshellarg($sourceFile);
-        $cmd .= ' /Fo' . escapeshellarg($outputFile);
+        $cmd .= (!empty($options['preprocess_only']) ? ' /Fi' : ' /Fo') . escapeshellarg($outputFile);
 
         if (!empty($options['include_paths'])) {
             $cmd .= ' ' . $this->formatIncludePaths($options['include_paths']);

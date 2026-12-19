@@ -72,7 +72,9 @@ trait IncrementalCompilationTrait
                 continue;
             }
             if ($id === T_COMMENT) {
-                if (preg_match('/@import-library\b/', $text) === 1) {
+                // gen_stub interprets hash-prefixed comments as preprocessor
+                // directives, including #if/#else/#endif and invalid directives.
+                if (str_starts_with($text, '#') || preg_match('/@import-library\b/', $text) === 1) {
                     $parts[] = 'directive:' . $text;
                 }
                 continue;
@@ -97,7 +99,10 @@ trait IncrementalCompilationTrait
             if (!is_array($token)) {
                 continue;
             }
-            if ($token[0] === T_LINE || $token[0] === T_FN) {
+            // The host tokenizer sees TypePHP's async as an identifier.
+            // AsyncLowering synthesizes a closure with the original line.
+            if ($token[0] === T_LINE || $token[0] === T_FN
+                || ($token[0] === T_STRING && strcasecmp($token[1], 'async') === 0)) {
                 return true;
             }
             if ($token[0] !== T_FUNCTION) {

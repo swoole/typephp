@@ -51,7 +51,6 @@ class PreprocessorTest extends TestCase
     private function invokeMethod(string $method, ...$args): mixed
     {
         $m = $this->ref->getMethod($method);
-        $m->setAccessible(true);
         return $m->invoke($this->compiler, ...$args);
     }
 
@@ -69,7 +68,6 @@ class PreprocessorTest extends TestCase
             return;
         }
         $prop = $this->ref->getProperty($name);
-        $prop->setAccessible(true);
         $prop->setValue($this->compiler, $value);
     }
 
@@ -80,7 +78,6 @@ class PreprocessorTest extends TestCase
             return $symbols->{$name}();
         }
         $prop = $this->ref->getProperty($name);
-        $prop->setAccessible(true);
         return $prop->getValue($this->compiler);
     }
 
@@ -266,7 +263,7 @@ class PreprocessorTest extends TestCase
     public function testExternalSourceCacheIsDisabledWithoutReliableDependencyReport(): void
     {
         $source = $this->testDir . '/unreliable.cc';
-        file_put_contents($source, '#include PLUGIN_HEADER' . PHP_EOL . 'int impl() { return 1; }');
+        file_put_contents($source, 'int impl() { return 1; }');
         $object = $this->compiler->getObjectFile($source);
 
         // A compile that produced no dependency report must stay uncached.
@@ -322,6 +319,68 @@ class PreprocessorTest extends TestCase
         self::assertFileDoesNotExist($this->metadataFile($object));
     }
 
+    public function testFirstUseOfHeaderCannotPublishAnObjectForNewerContents(): void
+    {
+        foreach (['cold', 'new-include'] as $scenario) {
+            $source = $this->testDir . "/$scenario.cc";
+            $header = $this->testDir . "/$scenario.h";
+            $object = $this->compiler->getObjectFile($source);
+            if ($scenario === 'new-include') {
+                file_put_contents($source, 'int version() { return 0; }');
+                $this->simulateExternalCompile($source, $object, [$source]);
+                self::assertTrue($this->hasExternalObjectCache($source, $object));
+            }
+            file_put_contents($header, '#define VERSION 1');
+            file_put_contents($source, "#include \"$scenario.h\"\nint version() { return VERSION; }");
+            $task = $this->translatorMethod('prepareCompileFileTask')->invoke($this->compiler, $source, $object, true);
+            self::assertIsArray($task);
+            self::assertNotNull($task['input_fingerprint']);
+            $this->writeObject($object);
+            $this->writeDependencyReport($object, [$source, $header]);
+            file_put_contents($header, '#define VERSION 2');
+            $this->translatorMethod('finalizeCompileFileTask')->invoke($this->compiler, $source, $object, $task);
+            self::assertFileDoesNotExist($this->metadataFile($object));
+        }
+    }
+
+    public function testOptionalHeaderAppearingInvalidatesExternalObject(): void
+    {
+        $source = $this->testDir . '/optional.c';
+        file_put_contents($source, <<<'C'
+#if __has_include("optional.h")
+#include "optional.h"
+#else
+#define VERSION 1
+#endif
+int version(void) { return VERSION; }
+C);
+        $object = $this->compiler->getObjectFile($source);
+        $this->simulateExternalCompile($source, $object, [$source]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+        file_put_contents($this->testDir . '/optional.h', '#define VERSION 2');
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
+    public function testHeaderSymlinkRetargetInvalidatesExternalObject(): void
+    {
+        $header = $this->testDir . '/selected.h';
+        $first = $this->testDir . '/first.h';
+        $second = $this->testDir . '/second.h';
+        file_put_contents($first, '#define VERSION 1');
+        file_put_contents($second, '#define VERSION 2');
+        if (!@symlink($first, $header)) {
+            self::markTestSkipped('Symlink creation is unavailable');
+        }
+        $source = $this->testDir . '/selector.cc';
+        file_put_contents($source, "#include \"selected.h\"\nint version() { return VERSION; }");
+        $object = $this->compiler->getObjectFile($source);
+        $this->simulateExternalCompile($source, $object, [$header]);
+        self::assertTrue($this->hasExternalObjectCache($source, $object));
+        unlink($header);
+        self::assertTrue(symlink($second, $header));
+        self::assertFalse($this->hasExternalObjectCache($source, $object));
+    }
+
     public function testExternalSourceCompileRequestsDependencyReport(): void
     {
         $source = $this->testDir . '/native-request.cc';
@@ -374,12 +433,7 @@ class PreprocessorTest extends TestCase
 
     public function testExternalSourceClassificationLeavesObjectiveCAndAssemblyUncached(): void
     {
-        $ref = $this->ref;
-        while ($ref && !$ref->hasMethod('isExternalNativeSource')) {
-            $ref = $ref->getParentClass();
-        }
-        $method = $ref->getMethod('isExternalNativeSource');
-        $method->setAccessible(true);
+        $method = $this->translatorMethod('isExternalNativeSource');
 
         foreach (['plugin.mm', 'plugin.s'] as $name) {
             $path = $this->testDir . '/' . $name;
@@ -393,12 +447,7 @@ class PreprocessorTest extends TestCase
         $source = $this->testDir . '/native.c';
         file_put_contents($source, 'int native_fn(void) { return 0; }');
 
-        $ref = $this->ref;
-        while ($ref && !$ref->hasMethod('isExternalNativeSource')) {
-            $ref = $ref->getParentClass();
-        }
-        $method = $ref->getMethod('isExternalNativeSource');
-        $method->setAccessible(true);
+        $method = $this->translatorMethod('isExternalNativeSource');
         $this->assertTrue($method->invoke($this->compiler, $source));
         $this->assertFalse($method->invoke($this->compiler, $this->testDir . '/notes.txt'));
     }
@@ -415,8 +464,9 @@ class PreprocessorTest extends TestCase
 
     private function hasExternalObjectCache(string $source, string $object): bool
     {
+        $fingerprint = $this->translatorMethod('computeExternalInputFingerprint')->invoke($this->compiler, $source);
         return (bool) $this->translatorMethod('hasExternalObjectFileCache')
-            ->invoke($this->compiler, $source, $object);
+            ->invoke($this->compiler, $source, $object, $fingerprint);
     }
 
     private function metadataFile(string $object): string

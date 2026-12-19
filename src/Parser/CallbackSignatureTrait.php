@@ -2,6 +2,7 @@
 
 namespace TypePhp\Parser;
 
+use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\NodeAbstract;
@@ -267,6 +268,16 @@ trait CallbackSignatureTrait
                     $scope->bindNativeObjectClass($name, $classes[$i + 1]);
                 }
             }
+        }
+        // Body inference must see the same `$this` binding as the real closure.
+        // Without it, `fn() => $this->x = $v` is rejected as an undefined
+        // variable while inferring the callback's return type, even though the
+        // emitted closure binds `this_` from the enclosing method.
+        if ($this->methodDef && !$this->classDef?->nativeObject && !$closure->static
+            && !($this->methodDef->flags & Modifiers::STATIC)
+            && (!$this->context->inClosure || isset($this->context->arguments['this_']))) {
+            $scope->arguments['this_'] = Type::OBJECT;
+            $scope->localVars['this_'] = Type::OBJECT;
         }
         return $this->withFunctionContext($scope, function () use ($closure): ?array {
             $returns = [];

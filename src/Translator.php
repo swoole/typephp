@@ -3789,7 +3789,7 @@ CODE;
         $code .= '#include <typephp_fiber_generator.h>' . PHP_EOL;
         if ($sourceFile !== null && $this->declarationHeaderFiles !== []) {
             $code .= '#include <' . $this->getRuntimeDeclarationHeaderName() . '>' . PHP_EOL;
-            foreach ($this->getDeclarationHeadersForFile($sourceFile, false) as $header) {
+            foreach ($this->getDeclarationHeaderDependencies($sourceFile, $functions) as $header) {
                 $code .= '#include <' . $header . '>' . PHP_EOL;
             }
         }
@@ -3919,6 +3919,106 @@ CODE;
             }
         }
         $headers = array_values(array_unique($headers));
+        sort($headers, SORT_STRING);
+        return $headers;
+    }
+
+    /**
+     * Declaration headers referenced by a file's own header. Bodies are not
+     * part of that header, so only declaration signatures and native class
+     * layouts may pull in other headers.
+     *
+     * @param array<FunctionDef> $functions
+     * @return list<string>
+     */
+    private function getDeclarationHeaderDependencies(string $sourceFile, array $functions): array
+    {
+        $dependencies = [];
+        $addClass = function (?string $class) use (&$dependencies, $sourceFile): void {
+            if ($class === null || $class === '' || !$this->isNativeObjectClass($class)) {
+                return;
+            }
+            $class = ltrim($class, '\\');
+            if (!$this->hasClass($class)) {
+                return;
+            }
+            $classFile = $this->getClass($class)->sourceFile;
+            if ($classFile === $sourceFile || !isset($this->declarationHeaderFiles[$classFile])) {
+                return;
+            }
+            $dependencies[$classFile] = $this->declarationHeaderFiles[$classFile];
+        };
+        $addSignature = function (FunctionDef $function) use ($addClass): void {
+            if (!$function->returnsByRef) {
+                if ($function->returnType === Type::OBJECT) {
+                    $addClass($function->returnClass);
+                }
+                foreach ($function->callbackReturn['classes'] ?? [] as $class) {
+                    $addClass($class);
+                }
+            }
+            foreach ($function->argInfoList as $argument) {
+                if ($argument->variadic) {
+                    continue;
+                }
+                if ($argument->type === Type::OBJECT) {
+                    $addClass($argument->declaredClass ?: $argument->class);
+                }
+                foreach ($argument->callbackSignature['classes'] ?? [] as $class) {
+                    $addClass($class);
+                }
+                if ($argument->stdContainer !== null) {
+                    $addClass($argument->stdContainer['class'] ?? null);
+                }
+            }
+        };
+
+        foreach ($functions as $function) {
+            if ($function->method && $this->isNativeObjectClass($function->declaringClass)) {
+                continue;
+            }
+            $addSignature($function);
+        }
+        foreach ($this->getNativeObjectClassesInDeclarationOrder() as $class) {
+            if ($class->sourceFile !== $sourceFile) {
+                continue;
+            }
+            $addClass($class->extends);
+            foreach ($class->properties as $property) {
+                if ($property->flags & Modifiers::STATIC
+                    || $this->isNativeObjectInheritedPropertyRedeclaration($class, $property)) {
+                    continue;
+                }
+                if ($property->type === Type::OBJECT) {
+                    $addClass($property->class);
+                }
+                foreach ($property->callbackSignature['classes'] ?? [] as $callbackClass) {
+                    $addClass($callbackClass);
+                }
+                if ($property->stdContainer !== null) {
+                    $addClass($property->stdContainer['class'] ?? null);
+                }
+            }
+            foreach ($class->methods as $method) {
+                if ($method->functionDef !== null && !($method->flags & Modifiers::ABSTRACT)) {
+                    $addSignature($method->functionDef);
+                }
+            }
+            $constructor = $this->findNativeObjectMethod($class->getNamespacedName(false), '__construct');
+            if ($constructor?->functionDef !== null) {
+                $addSignature($constructor->functionDef);
+            }
+            foreach ([...$class->methods, ...$class->abstractMethodDefs] as $method) {
+                foreach ($this->getNativeVirtualMethodSlots($class, $method) as $slot) {
+                    $slotMethod = $slot[1];
+                    if ($slotMethod->functionDef !== null) {
+                        $addSignature($slotMethod->functionDef);
+                    }
+                }
+            }
+        }
+
+        $headers = array_values(array_unique($dependencies));
         sort($headers, SORT_STRING);
         return $headers;
     }

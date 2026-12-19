@@ -3909,18 +3909,61 @@ CODE;
         if ($includeOwn && isset($this->declarationHeaderFiles[$file])) {
             $headers[] = $this->declarationHeaderFiles[$file];
         }
-        foreach ($this->getFileSymbolUses($file) as $symbol) {
-            $dependencyFile = $this->getSymbolDeclarationFile($symbol);
-            if ($dependencyFile === null || $dependencyFile === $file) {
-                continue;
-            }
-            if (isset($this->declarationHeaderFiles[$dependencyFile])) {
-                $headers[] = $this->declarationHeaderFiles[$dependencyFile];
+        $owners = [$file, ...$this->getComposedTraitSourceFiles($file)];
+        foreach (array_unique($owners) as $owner) {
+            foreach ($this->getFileSymbolUses($owner) as $symbol) {
+                $dependencyFile = $this->getSymbolDeclarationFile($symbol);
+                if ($dependencyFile === null || $dependencyFile === $file) {
+                    continue;
+                }
+                if (isset($this->declarationHeaderFiles[$dependencyFile])) {
+                    $headers[] = $this->declarationHeaderFiles[$dependencyFile];
+                }
             }
         }
         $headers = array_values(array_unique($headers));
         sort($headers, SORT_STRING);
         return $headers;
+    }
+
+    /**
+     * Trait method bodies are emitted into each consuming class translation
+     * unit, while their symbol uses are recorded under the trait source file.
+     * Include those dependencies alongside the file's own uses.
+     *
+     * @return list<string>
+     */
+    private function getComposedTraitSourceFiles(string $file): array
+    {
+        $queue = [];
+        foreach ($this->symbols->classes() as $classDef) {
+            if ($classDef->sourceFile === $file) {
+                foreach ($classDef->usedTraits as $trait) {
+                    $queue[] = $trait;
+                }
+            }
+        }
+        $visited = [];
+        $traitFiles = [];
+        while ($queue !== []) {
+            $traitName = array_pop($queue);
+            $key = strtolower(ltrim($traitName, '\\'));
+            if ($key === '' || isset($visited[$key]) || !$this->hasClass($traitName)) {
+                continue;
+            }
+            $visited[$key] = true;
+            $traitDef = $this->getClass($traitName);
+            if ($traitDef->trait === null) {
+                continue;
+            }
+            if ($traitDef->sourceFile !== $file && $traitDef->sourceFile !== '') {
+                $traitFiles[$traitDef->sourceFile] = true;
+            }
+            foreach ($traitDef->usedTraits as $nestedTrait) {
+                $queue[] = $nestedTrait;
+            }
+        }
+        return array_keys($traitFiles);
     }
 
     /**

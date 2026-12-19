@@ -215,6 +215,44 @@ PHP);
         );
     }
 
+    public function testTraitMethodBodyDependenciesStayInCompilationUnit(): void
+    {
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+namespace IncTrait;
+trait SharedRun
+{
+    public function run(): int { return Target::value(); }
+}
+PHP);
+        file_put_contents($this->independent, <<<'PHP'
+<?php
+namespace IncTrait;
+class Target
+{
+    public static function value(): int { return 3; }
+}
+PHP);
+        file_put_contents($this->consumer, <<<'PHP'
+<?php
+namespace IncTrait {
+    class TraitUser
+    {
+        use SharedRun;
+    }
+}
+namespace {
+    function main(): void {}
+}
+PHP);
+
+        $compiler = $this->convertProject();
+        $consumerCpp = (string) file_get_contents($this->invoke($compiler, 'getCppFile', $this->consumer));
+        $independentHeader = $compiler->getDeclarationHeaderFile($this->independent);
+        self::assertStringContainsString('#include <' . basename($independentHeader) . '>', $consumerCpp);
+        self::assertStringContainsString('__target__value(', $consumerCpp);
+    }
+
     public function testDevirtualizedDescendantIncludesItsImplementationDeclaration(): void
     {
         $this->assertDevirtualizedDescendantDeclarations('abstract protected function value(int $step = 1): int;');

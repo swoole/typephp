@@ -3,6 +3,7 @@
 namespace TypePhp\Backend;
 
 use TypePhp\Build\ExecutableLocator;
+use TypePhp\Installer\PhpBuildConfiguration;
 use TypePhp\Platform\Linux;
 use TypePhp\Platform\Macos;
 use TypePhp\Platform\PlatformBase;
@@ -46,33 +47,24 @@ class CompilerFactory
      */
     public static function createByName(string $compilerName, PlatformBase $platform): CompilerBackend
     {
-        $normalized = self::normalizeCompilerName($compilerName);
-        $lowerCommand = strtolower($compilerName);
+        [$words, $index] = self::compilerWords($compilerName, $platform);
+        $normalized = self::normalizeCompilerName($words[$index]);
 
         // clang-cl is the MSVC-compatible clang driver, not the GNU-style
         // clang++ driver handled by the Clang backend below.
-        if ($normalized === 'clang-cl' || str_contains($normalized, 'clang-cl')) {
+        if (preg_match('/(?:^|-)clang-cl(?:-\d+)?$/', $normalized) === 1) {
             if (!$platform instanceof Windows) {
                 throw new \RuntimeException("clang-cl compiler is only supported on Windows");
             }
-            return new ClangCli($platform, $compilerName);
+            return new ClangCl($platform, $compilerName);
         }
 
-        if (str_contains($normalized, 'clang') || str_contains($lowerCommand, 'clang')) {
+        if (str_contains($normalized, 'clang')) {
             $linker = $platform instanceof Windows ? Clang::detectWindowsLinker($compilerName) : null;
             return new Clang($platform, $compilerName, $linker);
         }
 
-        if (
-            $normalized === 'gcc' ||
-            $normalized === 'g++' ||
-            $normalized === 'c++' ||
-            str_ends_with($normalized, '-gcc') ||
-            str_ends_with($normalized, '-g++') ||
-            str_contains($lowerCommand, 'g++') ||
-            str_contains($lowerCommand, 'c++') ||
-            str_contains($lowerCommand, 'gcc')
-        ) {
+        if (str_contains($normalized, 'g++') || str_contains($normalized, 'c++') || str_contains($normalized, 'gcc')) {
             return new Gcc($platform, $compilerName);
         }
 
@@ -173,16 +165,31 @@ class CompilerFactory
         return strtok($command, " \t\r\n");
     }
 
-    private static function normalizeCompilerName(string $compilerName): string
+    /** @return array{list<string>, int} */
+    public static function compilerWords(string $command, PlatformBase $platform): array
     {
-        $firstToken = self::getCommandProgram($compilerName);
-        if ($firstToken === '') {
-            return '';
+        // Split only for detection. Keep Windows path separators from being
+        // interpreted as shell escapes and pass the original command to the driver.
+        $words = PhpBuildConfiguration::parseShellWords(
+            $platform instanceof Windows ? str_replace('\\', '/', $command) : $command,
+        );
+        if ($words === []) {
+            throw new \RuntimeException('The compiler command is empty');
         }
+        foreach ($words as $index => $word) {
+            if (str_starts_with($word, '-')) {
+                continue;
+            }
+            $name = self::normalizeCompilerName($word);
+            if (preg_match('/(?:^|-)(?:clang(?:\+\+|-cl)?|g\+\+|gcc|c\+\+|cl|msvc)(?:-\d+)?$/', $name) === 1) {
+                return [$words, $index];
+            }
+        }
+        return [$words, 0];
+    }
 
-        $name = basename(str_replace('\\', '/', $firstToken));
-        $name = strtolower($name);
-
-        return preg_replace('/\.exe$/', '', $name);
+    private static function normalizeCompilerName(string $program): string
+    {
+        return preg_replace('/\.exe$/i', '', strtolower(basename($program)));
     }
 }

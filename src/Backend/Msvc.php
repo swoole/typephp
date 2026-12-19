@@ -32,9 +32,14 @@ class Msvc extends CompilerBackend
     private function appendDependencyFlags(string $cmd, array $options): string
     {
         if (empty($options['preprocess_only']) && !empty($options['dependency_file'])) {
-            $cmd .= ' /sourceDependencies ' . escapeshellarg($options['dependency_file']);
+            $cmd .= $this->formatDependencyFlags($options['dependency_file']);
         }
         return $cmd;
+    }
+
+    protected function formatDependencyFlags(string $file): string
+    {
+        return ' /sourceDependencies ' . escapeshellarg($file);
     }
 
     public function getCompilerCommand(): string
@@ -47,7 +52,7 @@ class Msvc extends CompilerBackend
         return $this->linkerCommand;
     }
 
-    protected function buildCommonCompileFlags(array $config, bool $includeCppOptions = true): string
+    private function buildCommonCompileFlags(array $config, bool $includeCppOptions = true): string
     {
         // Generated code/templates can exceed ordinary COFF section limits.
         $cmd = ' /bigobj';
@@ -123,10 +128,7 @@ class Msvc extends CompilerBackend
             }
 
             if (!empty($config['cxxflags'])) {
-                $cxxflags = $this->sanitizeUserFlags($config['cxxflags']);
-                if ($cxxflags !== '') {
-                    $cmd .= ' ' . $cxxflags;
-                }
+                $cmd .= ' ' . $config['cxxflags'];
             }
 
             if (!empty($config['forced_include'])) {
@@ -137,10 +139,7 @@ class Msvc extends CompilerBackend
                 $cmd .= ' ' . $this->formatCStandardFlag($config['c_std']);
             }
             if (!empty($config['cflags'])) {
-                $cflags = $this->sanitizeUserFlags($config['cflags']);
-                if ($cflags !== '') {
-                    $cmd .= ' ' . $cflags;
-                }
+                $cmd .= ' ' . $config['cflags'];
             }
         }
 
@@ -283,10 +282,7 @@ class Msvc extends CompilerBackend
         }
 
         if (!empty($options['ldflags'])) {
-            $ldflags = $this->sanitizeUserFlags($options['ldflags']);
-            if ($ldflags !== '') {
-                $cmd .= ' ' . $ldflags;
-            }
+            $cmd .= ' ' . $options['ldflags'];
         }
 
         $cmd .= $this->buildLinkOptions($options);

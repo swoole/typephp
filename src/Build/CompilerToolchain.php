@@ -9,10 +9,11 @@
 namespace TypePhp\Build;
 
 use TypePhp\Backend\Clang;
+use TypePhp\Backend\ClangCl;
 use TypePhp\Backend\CompilerBackend;
+use TypePhp\Backend\CompilerFactory;
 use TypePhp\Backend\Gcc;
 use TypePhp\Backend\Msvc;
-use TypePhp\Installer\PhpBuildConfiguration;
 
 final readonly class CompilerToolchain
 {
@@ -30,7 +31,7 @@ final readonly class CompilerToolchain
     public static function fromBackend(CompilerBackend $backend): self
     {
         $cxx = $backend->getCompilerCommand();
-        [$words, $compilerIndex] = self::compilerWords($cxx);
+        [$words, $compilerIndex] = CompilerFactory::compilerWords($cxx, $backend->getPlatform());
         $compiler = $words[$compilerIndex];
 
         if ($backend instanceof Gcc) {
@@ -44,26 +45,11 @@ final readonly class CompilerToolchain
             return new self($cCompiler, $cxx, $archiver, self::ARCHIVER_UNIX);
         }
         if ($backend instanceof Msvc) {
-            $archiver = self::resolveCompanion($compiler, ['lib.exe', 'lib']);
+            // clang-cl uses the MSVC librarian from the developer environment.
+            $archiver = self::resolveCompanion($backend instanceof ClangCl ? 'cl' : $compiler, ['lib.exe', 'lib']);
             return new self($cxx, $cxx, $archiver, self::ARCHIVER_MSVC);
         }
         throw new \RuntimeException('Unsupported PHP builder compiler toolchain: ' . $backend->getName());
-    }
-
-    /** @return array{list<string>, int} */
-    private static function compilerWords(string $command): array
-    {
-        $words = PhpBuildConfiguration::parseShellWords($command);
-        if ($words === []) {
-            throw new \RuntimeException('The compiler command is empty');
-        }
-        for ($index = count($words) - 1; $index >= 0; --$index) {
-            $name = strtolower(preg_replace('/\.exe$/i', '', basename(str_replace('\\', '/', $words[$index]))) ?? '');
-            if (preg_match('/(?:^|-)clang(?:\+\+|-cl)?(?:-\d+)?$|(?:^|-)(?:g\+\+|gcc|c\+\+|cl)(?:-\d+)?$/', $name) === 1) {
-                return [$words, $index];
-            }
-        }
-        return [$words, 0];
     }
 
     /** @param list<string> $words */

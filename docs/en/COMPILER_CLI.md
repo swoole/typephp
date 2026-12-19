@@ -126,51 +126,27 @@ release (patch) version only warns. See [PHP builder](LIBPHP_INSTALLER.md).
 
 The minimum runtime version for both TypePHP and PHPX is PHP 8.4. Without php-builder, `--php-version` and the actually linked `libphp.so` do not need to match exactly in minor version, but both must be PHP 8.4 or higher. With php-builder, the selected PHP branch must match the major/minor version of the PHP running the compiler.
 
-### Windows: MSVC and clang-cl backends
+### Building with clang-cl on Windows
 
-On Windows, `--compiler cl` (the default) uses the MSVC backend. Selecting `clang-cl` or a
-command whose executable is `clang-cl.exe` through `--compiler` or `cpp-compiler` in
-`project.yml` uses the clang-cl backend:
+Windows uses MSVC by default. To build with LLVM, open an x64 Visual Studio developer
+shell, make sure `clang-cl.exe` is on `PATH`, and run `tpc project.yml --compiler clang-cl`.
+You can also select the compiler in `project.yml`.
 
 ```yaml
 cpp-compiler: clang-cl
-cxx-std: c++23preview
+cxx-std: c++20
 ```
 
-The clang-cl backend uses the MSVC command-line dialect and the Microsoft ABI: compile
-commands use `/c /nologo /Fo /I /D /FI /bigobj /utf-8 /O2 /MD /EHsc /std:...`, and linking
-still runs MSVC `link.exe` with the generated response file. clang-cl objects can therefore
-be linked with prebuilt MSVC libraries and objects built by `cl.exe`.
+TypePHP uses the MSVC ABI, the dynamic CRT (`/MD`), and Microsoft's `link.exe`.
+Keep the Visual Studio Build Tools and Windows SDK installed. You can use the same
+PHP and PHPX libraries as an MSVC build. External C and C++ sources use Clang
+dependency files for incremental builds.
 
-Differences from the `cl` backend:
-
-- **LTO is not supported.** `--lto` / `lto: true` fails with an error instead of passing `/GL`
-  (ignored by clang-cl) or `/LTCG` (not accepted by `link.exe` for clang-cl output). Disable
-  LTO or keep using the `cl` backend.
-- `/GL`, `/LTCG`, `/Gy`, `/Gw`, `/Zc:inline`, `/Zc:preprocessor`, `/Fd` and `/FS` are not
-  emitted. Debug builds use `/Od /Zi`; CodeView information stays in each object. A
-  `/Zc:preprocessor` entry that you put in `cxx-flags` yourself is kept and only produces an
-  unused-argument warning.
-- `--cxx-std` accepts the same names as the GCC/Clang backends and maps them to clang-cl's
-  `/std:` values: `c++23`, `c++2b` and `c++2c` become `c++23preview`; `c++26`, `c++2d` and
-  `c++latest` become `c++latest`; `gnu++*` names map to the matching `c++*` value.
-- `--march` is passed to clang-cl as `-march=<arch>` (for example `-march=native`).
-- C sources use `/TC`; `c11`, `c17` and `c23`/`c2x` map to `/std:c11`, `/std:c17` and
-  `/std:clatest`.
-
-Prerequisites: a Visual Studio / Build Tools developer environment (so that `link.exe`,
-`rc.exe` and the MSVC headers, libraries and standard library are available) and an LLVM
-installation providing `clang-cl.exe`. Keep the CRT selection consistent (`/MD` is emitted
-by the backend). clang-cl 22.1.8 accepts `/std:c++23preview`; older drivers may reject it.
-
-Standalone `-` tokens in user flags (`cxx-flags`, `c-flags`, `ld-flags`, `asm-flags`) are
-dropped by all backends. A bare `-` is not a valid compiler flag: `cl.exe` happens to
-tolerate it, but clang-cl reads it as standard input (`use /Tc or /Tp to set input type for
-standard input`) and GCC/Clang treat it as a missing input file. Such a token can appear when
-a YAML list item is mis-indented: `- /MD` followed by a more-indented `- /DNOMINMAX` is
-parsed as the single scalar `/MD - /DNOMINMAX`, and the generated argv used to contain a
-lone `-` between the two flags. If your project hits this, also fix the list indentation in
-`project.yml`.
+- C++17 is the default. C++20, C++23 (`c++2b`) and C++26 (`c++2c`) require a
+  driver that supports the selected revision. `c++latest` follows the installed driver.
+- `--lto` and `lto: true` are unsupported with this backend. Use `cl` for MSVC LTO.
+- TypePHP passes custom flags through unchanged. Keep each YAML list item at
+  the same indentation. A stray `-` tells clang-cl to read from standard input.
 
 ## C++ Compilation and Link Arguments
 

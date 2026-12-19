@@ -139,10 +139,7 @@ abstract class GccLikeBackend extends CompilerBackend
         }
 
         if (!$includeCppStd && !empty($config['cflags'])) {
-            $cflags = $this->sanitizeUserFlags($config['cflags']);
-            if ($cflags !== '') {
-                $cmd .= ' ' . $cflags;
-            }
+            $cmd .= ' ' . $config['cflags'];
         }
 
         if (!empty($config['target_platform'])) {
@@ -165,10 +162,7 @@ abstract class GccLikeBackend extends CompilerBackend
         }
 
         if ($includeCppStd && !empty($config['cxxflags'])) {
-            $cxxflags = $this->sanitizeUserFlags($config['cxxflags']);
-            if ($cxxflags !== '') {
-                $cmd .= ' ' . $cxxflags;
-            }
+            $cmd .= ' ' . $config['cxxflags'];
         }
 
         if (!empty($config['user_defines'])) {
@@ -293,10 +287,7 @@ abstract class GccLikeBackend extends CompilerBackend
         $cmd = $this->appendDependencyFlags($cmd, $options);
         $cmd .= $this->buildCompileOptions($options);
         if (!empty($options['nativeflags'])) {
-            $nativeflags = $this->sanitizeUserFlags($options['nativeflags']);
-            if ($nativeflags !== '') {
-                $cmd .= ' ' . $nativeflags;
-            }
+            $cmd .= ' ' . $options['nativeflags'];
         }
 
         return $cmd;
@@ -317,10 +308,7 @@ abstract class GccLikeBackend extends CompilerBackend
         }
 
         if (!empty($options['ldflags'])) {
-            $ldflags = $this->sanitizeUserFlags($options['ldflags']);
-            if ($ldflags !== '') {
-                $cmd .= ' ' . $ldflags;
-            }
+            $cmd .= ' ' . $options['ldflags'];
         }
 
         $cmd .= $this->buildLinkOptions($options);

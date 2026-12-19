@@ -122,45 +122,26 @@ php-builder:
 
 TypePHP 和 PHPX 的最低运行时版本均为 PHP 8.4。未启用 php-builder 时，`--php-version` 与实际链接的 `libphp.so` 不要求小版本完全相同，但两者都必须为 PHP 8.4 或更高版本。启用 php-builder 时，所选 PHP 分支必须与运行编译器的 PHP major/minor 一致。
 
-### Windows：MSVC 与 clang-cl 后端
+### 在 Windows 上使用 clang-cl
 
-Windows 上 `--compiler cl`（默认）使用 MSVC 后端。通过 `--compiler` 或 `project.yml` 的
-`cpp-compiler` 选择 `clang-cl`，或选择可执行文件名为 `clang-cl.exe` 的命令时，使用
-clang-cl 后端：
+Windows 默认使用 MSVC。要改用 LLVM，请打开 Visual Studio 的 x64 开发者命令行，确认
+`PATH` 中能找到 `clang-cl.exe`，再执行 `tpc project.yml --compiler clang-cl`。
+也可以在 `project.yml` 中指定编译器。
 
 ```yaml
 cpp-compiler: clang-cl
-cxx-std: c++23preview
+cxx-std: c++20
 ```
 
-clang-cl 后端使用 MSVC 命令行方言与 Microsoft ABI：编译命令为 `/c /nologo /Fo /I /D /FI
-/bigobj /utf-8 /O2 /MD /EHsc /std:...`，链接仍使用 MSVC `link.exe` 与生成的响应文件。
-因此 clang-cl 生成的目标文件可以与预建的 MSVC 库以及 `cl.exe` 生成的目标文件一起链接。
+请保留 Visual Studio Build Tools 和 Windows SDK。clang-cl 沿用 MSVC 的 ABI、动态运行库
+（`/MD`）和 `link.exe`，可以复用 MSVC 编译的 PHP 和 PHPX 库。
+项目中的 C 和 C++ 源文件通过 Clang 生成的依赖文件参与增量编译。
 
-与 `cl` 后端的差异：
-
-- **不支持 LTO。** `--lto` / `lto: true` 会直接报错，而不是传入 `/GL`（clang-cl 忽略）
-  或 `/LTCG`（`link.exe` 不接受 clang-cl 输出）。请关闭 LTO，或继续使用 `cl` 后端。
-- 不发射 `/GL`、`/LTCG`、`/Gy`、`/Gw`、`/Zc:inline`、`/Zc:preprocessor`、`/Fd` 和
-  `/FS`。调试构建使用 `/Od /Zi`，CodeView 信息保留在各目标文件中。若你在 `cxx-flags`
-  中自行写入 `/Zc:preprocessor`，该参数会保留，只产生 unused-argument 警告。
-- `--cxx-std` 接受与 GCC/Clang 后端相同的名称，并映射为 clang-cl 的 `/std:` 值：
-  `c++23`、`c++2b`、`c++2c` 映射为 `c++23preview`；`c++26`、`c++2d`、`c++latest` 映射为
-  `c++latest`；`gnu++*` 映射为对应的 `c++*` 值。
-- `--march` 以 `-march=<arch>` 传给 clang-cl（例如 `-march=native`）。
-- C 源文件使用 `/TC`；`c11`、`c17`、`c23`/`c2x` 分别映射为 `/std:c11`、`/std:c17`、
-  `/std:clatest`。
-
-前提：可用的 Visual Studio / Build Tools 开发人员环境（使 `link.exe`、`rc.exe` 以及 MSVC
-头文件、库、标准库可用），以及提供 `clang-cl.exe` 的 LLVM 安装。C 运行库选择须保持一致
-（后端会发射 `/MD`）。clang-cl 22.1.8 接受 `/std:c++23preview`；更旧的驱动可能拒绝该选项。
-
-所有后端都会丢弃用户 flags（`cxx-flags`、`c-flags`、`ld-flags`、`asm-flags`）中孤立的
-`-` token。裸 `-` 不是合法编译选项：`cl.exe` 恰好容忍它，但 clang-cl 会把它当作标准输入
-（`use /Tc or /Tp to set input type for standard input`），GCC/Clang 则把它当作不存在的输入
-文件。YAML 列表项缩进错误时就会产生这种 token：`- /MD` 后跟缩进更深的 `- /DNOMINMAX` 会被
-解析为单个标量 `/MD - /DNOMINMAX`，生成的 argv 因而在两个选项之间出现一个孤立的 `-`。
-如果你的项目遇到此问题，请同时修正 `project.yml` 的列表缩进。
+- 默认使用 C++17。选择 C++20、C++23（`c++2b`）或 C++26（`c++2c`）时，安装的 LLVM
+  需支持相应的标准。`c++latest` 使用当前驱动提供的最新标准。
+- 此后端不支持 `--lto` 和 `lto: true`。需要 MSVC 链接时优化时，请使用 `cl`。
+- 编译器会原样传递自定义参数。请将 YAML 列表项对齐，避免多出单独的 `-`，
+  否则 clang-cl 会尝试从标准输入读取源码。
 
 ## C++ 编译和链接参数
 

@@ -1,3 +1,7 @@
+#if defined(TYPEPHP_EXPECT_CLANG_CL) && (!defined(__clang__) || !defined(_MSC_VER))
+#error Expected the clang-cl Windows driver
+#endif
+
 #include <phpx.h>
 #include <windows.h>
 

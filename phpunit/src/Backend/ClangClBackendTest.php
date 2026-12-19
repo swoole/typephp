@@ -4,7 +4,7 @@ namespace TypePhp\Tests\Backend;
 
 use PHPUnit\Framework\TestCase;
 use TypePhp\Backend\Clang;
-use TypePhp\Backend\ClangCli;
+use TypePhp\Backend\ClangCl;
 use TypePhp\Backend\CompilerFactory;
 use TypePhp\Backend\Gcc;
 use TypePhp\Backend\Msvc;
@@ -12,28 +12,24 @@ use TypePhp\Build\CompilerToolchain;
 use TypePhp\Platform\Linux;
 use TypePhp\Platform\Windows;
 
-final class ClangCliBackendTest extends TestCase
+final class ClangClBackendTest extends TestCase
 {
-    /** @return list<string> */
-    private function commandTokens(string $command): array
-    {
-        $tokens = preg_split('/\s+(?=(?:[^"]*"[^"]*")*[^"]*$)/', trim($command));
-        self::assertIsArray($tokens);
-        return array_values(array_filter($tokens, static fn (string $token): bool => $token !== ''));
-    }
-
-    public function testFactoryRoutesClangCliCommandsToDedicatedBackend(): void
+    public function testFactoryRoutesClangClCommandsToDedicatedBackend(): void
     {
         $platform = new Windows();
         foreach ([
             'clang-cl',
             'clang-cl.exe',
             'clang-cl-22',
+            'C:\\LLVM\\bin\\clang-cl.exe',
+            'sccache clang-cl',
+            'ccache clang-cl.exe',
+            'sccache "C:\\Program Files\\LLVM\\bin\\clang-cl.exe" /nologo',
             '"C:\\Program Files\\LLVM\\bin\\clang-cl.exe"',
             'C:/LLVM/bin/clang-cl.exe',
         ] as $command) {
             $backend = CompilerFactory::createByName($command, $platform);
-            self::assertInstanceOf(ClangCli::class, $backend, $command);
+            self::assertInstanceOf(ClangCl::class, $backend, $command);
             self::assertSame('ClangCL', $backend->getName());
             self::assertSame($command, $backend->getCompilerCommand());
             self::assertSame('link', $backend->getLinkerCommand());
@@ -42,22 +38,25 @@ final class ClangCliBackendTest extends TestCase
         // The GNU driver and MSVC keep their existing backends.
         self::assertInstanceOf(Clang::class, CompilerFactory::createByName('clang++', $platform));
         self::assertInstanceOf(Msvc::class, CompilerFactory::createByName('cl', $platform));
-        self::assertNotInstanceOf(ClangCli::class, CompilerFactory::createByName('cl', $platform));
+        self::assertNotInstanceOf(ClangCl::class, CompilerFactory::createByName('cl', $platform));
+
+        self::assertInstanceOf(Clang::class, CompilerFactory::createByName('clang-clang++', $platform));
+        self::assertInstanceOf(Gcc::class, CompilerFactory::createByName('g++ -DNAME=clang-cl', new Linux()));
 
         $detected = CompilerFactory::autoDetect('clang-cl', $platform);
-        self::assertInstanceOf(ClangCli::class, $detected['compiler']);
+        self::assertInstanceOf(ClangCl::class, $detected['compiler']);
     }
 
-    public function testFactoryRejectsClangCliOffWindows(): void
+    public function testFactoryRejectsClangClOffWindows(): void
     {
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('clang-cl compiler is only supported on Windows');
         CompilerFactory::createByName('clang-cl', new Linux());
     }
 
-    public function testCompileCommandUsesClangCliCompatibleMsvcLayout(): void
+    public function testCompileCommandUsesClangClCompatibleMsvcLayout(): void
     {
-        $backend = new ClangCli(new Windows([], true), 'C:\\LLVM\\bin\\clang-cl.exe');
+        $backend = new ClangCl(new Windows([], true), 'C:\\LLVM\\bin\\clang-cl.exe');
         $command = $backend->buildCompileCommand('cpp\\set.cc', 'out\\set.obj', [
             'optimize' => 2,
             'debug' => false,
@@ -82,15 +81,14 @@ final class ClangCliBackendTest extends TestCase
             '/W3',
             '/MD',
             '/EHsc',
-            '/std:c++23preview',
+            '/clang:-std=c++2b',
             '/DFEATURE_X=1',
             '/wd4996',
             '/I "C:\\phpx\\include"',
         ] as $flag) {
             self::assertStringContainsString($flag, $command);
         }
-        self::assertStringContainsString('/Fo"out\\set.obj"', $command);
-        self::assertNotContains('-', $this->commandTokens($command));
+        self::assertStringContainsString('/Fo' . escapeshellarg('out\\set.obj'), $command);
 
         foreach (['/GL', '/LTCG', '/Gy', '/Gw', '/Zc:inline', '/Zc:preprocessor', '/Fd', '/FS', '/ZI'] as $flag) {
             self::assertStringNotContainsString($flag, $command, $flag);
@@ -99,7 +97,7 @@ final class ClangCliBackendTest extends TestCase
 
     public function testCompileOptionsOmitMsvcOnlyFlags(): void
     {
-        $backend = new ClangCli(new Windows([], true));
+        $backend = new ClangCl(new Windows([], true));
 
         $debug = $backend->buildCompileOptions([
             'debug' => true,
@@ -122,7 +120,7 @@ final class ClangCliBackendTest extends TestCase
 
     public function testLtoIsRejectedAtCompileAndLinkTime(): void
     {
-        $backend = new ClangCli(new Windows());
+        $backend = new ClangCl(new Windows());
         $calls = [
             'compile options' => static fn () => $backend->buildCompileOptions(['lto' => true]),
             'cpp compile' => static fn () => $backend->buildCompileCommand('app.cc', 'app.obj', ['lto' => true]),
@@ -144,86 +142,75 @@ final class ClangCliBackendTest extends TestCase
         self::assertStringContainsString('/LTCG', $msvc->buildLinkOptions(['lto' => true]));
     }
 
-    public function testBareDashTokensAreRemovedFromUserFlagsInEveryBackend(): void
+    public function testUserFlagsArePassedThroughVerbatim(): void
     {
-        $cases = [
-            [new Msvc(new Windows()), '/MD - /DNOMINMAX', ['/MD', '/DNOMINMAX']],
-            [new ClangCli(new Windows()), '/MD - /DNOMINMAX', ['/MD', '/DNOMINMAX']],
-            [new Gcc(new Linux()), '-O2 - -fno-rtti', ['-O2', '-fno-rtti']],
-            [new Clang(new Linux()), '-O2 - -fno-rtti', ['-O2', '-fno-rtti']],
-        ];
-        foreach ($cases as [$backend, $flags, $expected]) {
-            $command = $backend->buildCompileCommand('src/main.cc', 'obj/main.obj', ['cxxflags' => $flags]);
-            $tokens = $this->commandTokens($command);
-            self::assertNotContains('-', $tokens, get_class($backend));
-            foreach ($expected as $token) {
-                self::assertContains($token, $tokens, get_class($backend));
-            }
-        }
-
-        // C flags and linker flags go through the same sanitizer.
-        $msvc = new Msvc(new Windows());
-        $cCommand = $msvc->buildCCompileCommand('misc.c', 'misc.obj', ['cflags' => '/TC - /D_X']);
-        self::assertNotContains('-', $this->commandTokens($cCommand));
-        self::assertStringContainsString('/D_X', $cCommand);
-
-        $rsp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-clangcli-link-' . uniqid() . '.rsp';
-        try {
-            $linkCommand = $msvc->buildLinkCommand(['a.obj'], 'out\\app.exe', [
-                'response_file' => $rsp,
-                'ldflags' => '/DEBUG - /INCREMENTAL:NO',
-            ]);
-            $tokens = $this->commandTokens($linkCommand);
-            self::assertNotContains('-', $tokens);
-            self::assertStringContainsString('/DEBUG', $linkCommand);
-            self::assertStringContainsString('/INCREMENTAL:NO', $linkCommand);
-        } finally {
-            if (is_file($rsp)) {
-                unlink($rsp);
-            }
+        $flags = "-I'/tmp/SDK - v2/include' -DANSWER='42 - 2' -DVALUE='x  y'";
+        foreach ([new Gcc(new Linux()), new Clang(new Linux()), new Msvc(new Windows()), new ClangCl(new Windows())] as $backend) {
+            self::assertStringContainsString($flags, $backend->buildCompileOptions(['cxxflags' => $flags]));
+            self::assertStringContainsString($flags, $backend->buildCCompileCommand('a.c', 'a.obj', ['cflags' => $flags]));
         }
     }
 
-    public function testBareDashSanitizerKeepsQuotedFlagValues(): void
+    public function testDependencyFileUsesClangMakeFormatWithoutChangingTheCrt(): void
     {
-        $backend = new ClangCli(new Windows());
-        $command = $backend->buildCompileCommand('app.cc', 'app.obj', [
-            'cxxflags' => '/DNAME="hello world" - /DNOMINMAX',
-        ]);
-
-        self::assertStringContainsString('/DNAME="hello world"', $command);
-        self::assertStringContainsString('/DNOMINMAX', $command);
-        self::assertNotContains('-', $this->commandTokens($command));
+        $backend = new ClangCl(new Windows());
+        $options = ['dependency_file' => 'C:\\build dir\\input.obj.typephp-deps'];
+        self::assertTrue($backend->supportsSourceDependencies());
+        foreach (['buildCompileCommand' => 'input.cc', 'buildCCompileCommand' => 'input.c'] as $method => $file) {
+            $command = $backend->$method($file, 'input.obj', $options);
+            self::assertStringContainsString(' /MD ', $command);
+            self::assertStringContainsString(
+                ' /clang:-MD /clang:-MF ' . escapeshellarg('/clang:' . $options['dependency_file']),
+                $command,
+            );
+            self::assertStringNotContainsString('/sourceDependencies', $command);
+            $probe = $backend->$method($file, 'input.i', $options + ['preprocess_only' => true]);
+            self::assertStringContainsString(' /P ', $probe);
+            self::assertStringNotContainsString('/clang:-MD', $probe);
+            self::assertStringNotContainsString('.typephp-deps', $probe);
+        }
     }
 
-    public function testCxxStandardAliasesAreMappedForClangCli(): void
+    public function testStandardAliasesSelectTheRequestedRevision(): void
     {
-        $backend = new ClangCli(new Windows());
+        $backend = new ClangCl(new Windows());
         foreach ([
-            'c++23preview' => 'c++23preview',
-            'c++23' => 'c++23preview',
-            'c++2b' => 'c++23preview',
-            'c++2c' => 'c++23preview',
-            'c++26' => 'c++latest',
-            'c++2d' => 'c++latest',
-            'c++latest' => 'c++latest',
-            'c++20' => 'c++20',
-            'c++17' => 'c++17',
-            'gnu++20' => 'c++20',
-            'gnu++2c' => 'c++23preview',
+            'c++23preview' => '/clang:-std=c++2b',
+            'c++23' => '/clang:-std=c++2b',
+            'c++2b' => '/clang:-std=c++2b',
+            'c++2c' => '/clang:-std=c++2c',
+            'gnu++2c' => '/clang:-std=c++2c',
+            'c++26' => '/clang:-std=c++2c',
+            'c++latest' => '/std:c++latest',
+            'gnu++20' => '/std:c++20',
+            'c++17' => '/std:c++17',
         ] as $input => $expected) {
             $options = $backend->buildCompileOptions(['cpp_std' => $input]);
-            self::assertSame(1, preg_match('/\/std:([^\s]+)/', $options, $match), $input);
-            self::assertSame($expected, $match[1], $input);
+            self::assertStringContainsString(" $expected ", $options, $input);
         }
+    }
+
+    public function testUnsupportedStandardsFailBeforeCompilation(): void
+    {
+        $backend = new ClangCl(new Windows());
+        foreach (['c++11', 'c++2d', 'c++unknown'] as $std) {
+            try {
+                $backend->buildCompileOptions(['cpp_std' => $std]);
+                self::fail("Accepted unsupported standard $std");
+            } catch (\InvalidArgumentException $error) {
+                self::assertStringContainsString($std, $error->getMessage());
+            }
+        }
+        $this->expectException(\InvalidArgumentException::class);
+        $backend->buildCCompileCommand('test.c', 'test.obj', ['c_std' => 'c99']);
     }
 
     public function testCCompileCommandUsesCStandardMappingAndKeepsCOnlyFlags(): void
     {
-        $backend = new ClangCli(new Windows([], true));
+        $backend = new ClangCl(new Windows([], true));
         $command = $backend->buildCCompileCommand('misc.c', 'misc.obj', [
             'c_std' => 'c11',
-            'cflags' => '/TC - /D_X',
+            'cflags' => '/D_X',
             'is_zts' => true,
             'lto' => false,
         ]);
@@ -233,21 +220,20 @@ final class ClangCliBackendTest extends TestCase
         self::assertStringContainsString('/D_X', $command);
         self::assertStringContainsString('/DZTS', $command);
         self::assertStringNotContainsString('/EHsc', $command);
-        self::assertNotContains('-', $this->commandTokens($command));
 
         $gnu = $backend->buildCCompileCommand('misc.c', 'misc.obj', ['c_std' => 'gnu17']);
         self::assertStringContainsString('/std:c17', $gnu);
         $c23 = $backend->buildCCompileCommand('misc.c', 'misc.obj', ['c_std' => 'c23']);
-        self::assertStringContainsString('/std:clatest', $c23);
+        self::assertStringContainsString('/clang:-std=c2x', $c23);
     }
 
-    public function testMarchFlagIsForwardedToClangCliOnly(): void
+    public function testMarchFlagIsForwardedToClangClOnly(): void
     {
-        $clangCli = new ClangCli(new Windows());
-        self::assertStringContainsString(' -march=native', $clangCli->buildCompileOptions(['march' => 'native']));
+        $clangCl = new ClangCl(new Windows());
+        self::assertStringContainsString(' -march=native', $clangCl->buildCompileOptions(['march' => 'native']));
         self::assertStringContainsString(
             ' -march=x86-64-v3',
-            $clangCli->buildCCompileCommand('misc.c', 'misc.obj', ['march' => 'x86-64-v3']),
+            $clangCl->buildCCompileCommand('misc.c', 'misc.obj', ['march' => 'x86-64-v3']),
         );
         self::assertStringNotContainsString(
             '-march',
@@ -255,9 +241,9 @@ final class ClangCliBackendTest extends TestCase
         );
     }
 
-    public function testClangCliLinksWithMsvcLinkerAndResponseFile(): void
+    public function testClangClLinksWithMsvcLinkerAndResponseFile(): void
     {
-        $backend = new ClangCli(new Windows());
+        $backend = new ClangCl(new Windows());
         $rsp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-clangcli-link-' . uniqid() . '.rsp';
         try {
             $command = $backend->buildLinkCommand(['a.obj', 'b c.obj'], 'out\\app.exe', [
@@ -266,7 +252,7 @@ final class ClangCliBackendTest extends TestCase
                 'no_console' => true,
                 'library_paths' => ['C:\\phpx\\lib'],
                 'libraries' => ['phpx', 'php8ts'],
-                'ldflags' => '/INCREMENTAL:NO - /MAP',
+                'ldflags' => '/INCREMENTAL:NO /MAP',
                 'section_gc' => true,
                 'build_mode' => 'ext',
             ]);
@@ -290,7 +276,6 @@ final class ClangCliBackendTest extends TestCase
                 self::assertStringContainsString($flag, $command, $flag);
             }
             self::assertStringNotContainsString('/LTCG', $command);
-            self::assertNotContains('-', $this->commandTokens($command));
             self::assertFileExists($rsp);
             self::assertSame("a.obj\n\"b c.obj\"", file_get_contents($rsp));
         } finally {
@@ -300,9 +285,9 @@ final class ClangCliBackendTest extends TestCase
         }
     }
 
-    public function testCompilerToolchainKeepsMsvcArchiverForClangCli(): void
+    public function testCompilerToolchainKeepsMsvcArchiverForClangCl(): void
     {
-        $toolchain = CompilerToolchain::fromBackend(new ClangCli(new Windows()));
+        $toolchain = CompilerToolchain::fromBackend(new ClangCl(new Windows()));
         self::assertSame('clang-cl', $toolchain->cCompiler);
         self::assertSame('clang-cl', $toolchain->cxxCompiler);
         self::assertSame(CompilerToolchain::ARCHIVER_MSVC, $toolchain->archiverStyle);

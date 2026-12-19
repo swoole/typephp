@@ -11,7 +11,7 @@ The TypePHP API stays the same. The private storage implements only the
 operations used by PHPX. A Swiss rehash relocates slots. AOT reads copy
 values, and active foreach guards reject structural changes.
 
-For Zend object values the Swiss backend stores key-value pairs contiguously.
+For Zend object and `any` values the Swiss backend stores key-value pairs contiguously.
 The control bytes still filter candidate keys. Each occupied hash slot holds
 a 32-bit index into the entries. This adds one dependent read on lookup but
 lets iteration and destruction walk a dense range. Erasing a key moves the
@@ -79,18 +79,25 @@ every key in a permuted order. [workload.php.in](workload.php.in) is expanded
 for both key types. Zend and AOT arrays share the generated array.php.
 
 - `grow` times insertions from an empty container through destruction.
-- `import` measures materialization from a PHP array. Map constructors
-  already know its size. Arrays use array_replace([], $source).
+- `import` starts with a PHP array. Each call constructs a typed Map or
+  runs `array_replace([], $source)`, checks the count and two entries,
+  then releases the result. Zend merges into a new PHP array. A Map
+  validates each key and value and builds a new index. The source is
+  prepared outside the timer. Both Map variants reserve its size.
 - `hit`, `miss`, `increment`, `scan` and `churn` operate on an existing table.
   Churn erases and reinserts each visited key.
 - `events` builds a frequency table over four passes with isset and an
   update or insert, sums squared counts, then drops the table.
 
 The reserved variants call reserve before inserting into empty maps.
-The cost is timed for grow and events. The multistatement or nested loops
-do not qualify for automatic capacity prediction. For import, the two
-programs do identical work. A high duplicate rate in production can make
-the input length a poor estimate of the number of distinct keys.
+The cost is timed for grow and events. Without explicit reservation, the
+compiler can use the input count for both loops. The event loop processes
+the same input four times, so its forecast counts one pass. When keys come
+from values or writes depend on a condition, the Swiss backend allocates
+on the first insertion and grows in stages as distinct keys accumulate.
+Explicit reservation still requests the full capacity. The Map import
+here stays local. Returning the Map or passing it to another function
+requires an owning Box and should be measured separately.
 
 ## Measurement
 

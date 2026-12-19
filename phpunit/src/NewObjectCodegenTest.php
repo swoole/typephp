@@ -173,7 +173,7 @@ final class NewObjectCodegenTest extends \BaseTest
         self::assertSame(1, substr_count($code, 'typephp_new_promoted_object('));
         self::assertStringContainsString('php_promotedrowcodegen____construct, php::VarList{', $code);
         self::assertStringContainsString('typephp_write_property_cached(this_', $code);
-        self::assertStringContainsString('rows_ref.reserveHint(labels.count())', $code);
+        self::assertStringContainsString('rows_ref.reserveEstimate(labels.count())', $code);
         self::assertStringContainsString('typephp_copy_element_property(rows_ref.offsetGet(', $code);
         self::assertStringNotContainsString('php::toObject(typephp_new_promoted_object(', $code);
     }

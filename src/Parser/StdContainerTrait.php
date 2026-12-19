@@ -1048,6 +1048,12 @@ trait StdContainerTrait
         }
         $access = $this->stdContainerRef($container) . '.' . $method . '(' . $args . ')';
 
+        // readValue returns a snapshot, so ordered operands can keep the
+        // declared scalar type even if the next operand mutates the map.
+        if ($method === 'readValue' && $this->usesNativeScalarStorage($info['type'])
+            && $this->getNativeType($info['type']) === $info['type']) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $info['type']);
+        }
         return $access;
     }
 

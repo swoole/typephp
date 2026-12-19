@@ -47,6 +47,31 @@ PHP);
         self::assertStringContainsString('d = ([&]() -> php::Array {', $code);
     }
 
+    public function testLocalMapImportKeepsScalarReadsNative(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$rows = ['a' => 2, 'b' => 4];
+$index = std::map<string, int>($rows);
+$total = count($index) + $index['a'] + $index['b'];
+foreach ($index as $value) {
+    $total += $value;
+}
+echo $total;
+PHP);
+        self::assertStringContainsString('index_ref = php::makeLocalStdMap<php::Str, php::Int>(rows)', $code);
+        self::assertStringNotContainsString('php::Var index;', $code);
+        self::assertSame(2, substr_count($code, 'php::toInt(index_ref.readValue('));
+    }
+
+    public function testMapImportRetainsOwnerWhenStoredOrCaptured(): void
+    {
+        foreach (['$boxes = [$index];', '$callback = fn(): int => $index["a"];'] as $use) {
+            $code = $this->translate('$rows = ["a" => 1]; $index = std::map<string, int>($rows); ' . $use);
+            self::assertStringContainsString('index = php::makeStdContainer<', $code);
+            self::assertStringNotContainsString('makeLocalStdMap', $code);
+        }
+    }
+
     public function testMapCapacityAndDirectStringUpdates(): void
     {
         $code = $this->translate(<<<'PHP'
@@ -99,12 +124,13 @@ foreach ($rows as $item) {
     $rewritten[$alias] = 1;
 }
 PHP);
-        self::assertStringContainsString('values_ref.reserveHint(rows.count())', $code);
+        self::assertStringContainsString('values_ref.reserveEstimate(rows.count())', $code);
         self::assertStringContainsString('indexed_ref.reserveHint(150L)', $code);
-        self::assertSame(2, substr_count($code, '.reserveHint('));
+        self::assertStringNotContainsString('fixed_ref.reserve', $code);
+        self::assertStringNotContainsString('rewritten_ref.reserve', $code);
     }
 
-    public function testMapCapacitySkipsOverwritesAndConditionalLoops(): void
+    public function testMapCapacityBoundsConditionalLoopsAndSkipsOverwrites(): void
     {
         $code = $this->translate(<<<'PHP'
 $m = std::map<int, int>();
@@ -128,7 +154,9 @@ if (isset($m[$key])) {
     $m[$key] = 1;
 }
 PHP);
-        self::assertStringNotContainsString('reserveHint(', $code);
+        self::assertStringContainsString('other_ref.reserveEstimate(1024L)', $code);
+        self::assertStringNotContainsString('m_ref.reserve', $code);
+        self::assertStringNotContainsString('huge_ref.reserve', $code);
         self::assertStringContainsString('findValue(', $code);
     }
 
@@ -146,8 +174,77 @@ for ($i = 0; $i < $n; ++$i) {
     $copy[$i] = $i;
 }
 PHP);
-        self::assertStringContainsString('index_ref.reserveHint(rows_ref.size())', $code);
+        self::assertStringContainsString('index_ref.reserveEstimate(rows_ref.size())', $code);
         self::assertStringContainsString('copy_ref.reserveHint(n)', $code);
+    }
+
+    public function testCapacityUsesOnePassForCountersAndConditionalInserts(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$input = ['a', 'b', 'a'];
+$index = std::map<string, int>();
+$seq = 0;
+foreach ($input as $raw) {
+    $id = (string)$raw;
+    $index[$id] = ++$seq;
+}
+$counts = std::map<string, int>();
+for ($pass = 0; $pass < 4; ++$pass) {
+    foreach ($input as $raw) {
+        $id = (string)$raw;
+        if (isset($counts[$id])) {
+            $counts[$id] += 1;
+        } else {
+            $counts[$id] = 1;
+        }
+    }
+}
+$mixed = std::map<string, any>();
+foreach ($input as $i => $raw) {
+    if ((int)$i > 0) {
+        $mixed[(string)$raw] = (int)$i;
+    } else {
+        $mixed[(string)$raw] = 'first';
+    }
+}
+PHP);
+        foreach (['index', 'counts', 'mixed'] as $map) {
+            self::assertSame(1, substr_count($code, $map . '_ref.reserveEstimate(input.count())'));
+        }
+        self::assertSame(1, substr_count($code, '++seq'));
+        self::assertStringContainsString('counts_ref.offsetGetForUpdate(id)', $code);
+    }
+
+    public function testCapacityDoesNotCrossInputChangesCallsOrManualReservation(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$rows = ['a', 'b'];
+$n = 4096;
+$changed = std::map<int, int>();
+$n = 16;
+for ($j = 0; $j < $n; ++$j) {
+    $changed[$j] = $j;
+}
+$manual = std::map<string, int>();
+$manual->reserve(32);
+foreach ($rows as $row) {
+    $manual[(string)$row] = 1;
+}
+$calls = std::map<string, int>();
+$len = count($rows);
+foreach ($rows as $row) {
+    $calls[(string)$row] = $len;
+}
+$skip = std::map<string, int>();
+for ($pass = 0; $pass < 0; ++$pass) {
+    foreach ($rows as $row) {
+        $skip[(string)$row] = 1;
+    }
+}
+PHP);
+        self::assertStringNotContainsString('reserveHint(', $code);
+        self::assertStringNotContainsString('reserveEstimate(', $code);
+        self::assertSame(1, substr_count($code, 'manual_ref.reserve('));
     }
 
     public function testRuntimeConstructionKeepsCopiesSeparateFromBoxRecovery(): void

@@ -89,7 +89,8 @@ trait GenericTrait
             if ($initializer === null) {
                 $hint = $call->getAttribute('aotMapCapacityHint');
                 if ($kind === 'map' && is_array($hint) && ($count = $this->loopCapacity($hint)) !== null) {
-                    return $this->stdContainerRef($var) . '.reserveHint(' . $count . ')';
+                    $method = $hint['estimate'] ? 'reserveEstimate' : 'reserveHint';
+                    return $this->stdContainerRef($var) . ".{$method}({$count})";
                 }
                 return '// ' . $info['decl'];
             }
@@ -105,6 +106,13 @@ trait GenericTrait
     {
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($call, 'Native containers cannot be constructed from an existing value');
+        }
+        if ($var !== null && $call->getAttribute('aotLocalMap') && $this->isVarExpr($source)
+            && in_array($info['type'], [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true)
+            && $this->hasLocalVar($input = $this->parseVariable($source))
+            && $this->getRawVarType($input) === Type::ARRAY) {
+            $this->registerStdStorage($var, $info + ['localMap' => true]);
+            return "[[maybe_unused]] auto {$var}_ref = php::makeLocalStdMap<{$info['keyType']}, {$info['type']}>($input)";
         }
         $result = $this->stdContainerConstructionExpr($this->addStdTypeId($info), $source);
         return $var === null ? $result : $this->bindBoxedContainer($var, $info, $result);

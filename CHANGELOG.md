@@ -32,6 +32,20 @@ AOT sources only. Files executed by Zend PHP or compiled by OPcache still requir
 - Native classes support AOT-only static properties with request cleanup. Containers of Native
   Objects can live in local variables or Native static properties and pass by typed reference.
 
+### Container operations and performance
+
+- All six container types support `clear()`. Vector, Map and OrderedMap remove every entry.
+  A fixed Array resets each element to its default value and keeps its dimensions.
+  Variables sharing these containers see the change. List and Dict become empty and retain
+  PHP array copy-on-write semantics.
+- Vector and Map support `reserve($capacity)`. Pass the expected total number of elements
+  for Vector or distinct keys for Map. The compiler also estimates Map capacity for common
+  loops, including conditional writes and repeated passes over the same input.
+- Map now uses Swiss Tables by default. Array imports validate keys and values and skip
+  redundant key lookups. Map iteration order is unspecified. To use `std::unordered_map`,
+  pass `-D PHPX_USE_SWISS_MAP=0` to `tpc`. Rebuild all code and extensions that share a
+  Map with matching PHPX headers and the same setting.
+
 ### Asynchronous programs
 
 Embed SAPI binaries support `$result = async call();` and `await $result;`. Waiting replaces
@@ -77,6 +91,16 @@ OPcache 编译的文件仍须使用 PHP 语法。
   更新编译器时请同步更新 PHPX 头文件。
 - Native Class 支持仅供 AOT 代码访问的静态属性，请求结束时清理。包含 Native Object 的容器可由局部变量或
   Native Class 静态属性持有，支持按强类型引用传参。
+
+### 容器操作与性能
+
+- 六种容器均支持 `clear()`。Vector、Map 和 OrderedMap 会清空所有元素。定长 Array 保留各维长度，
+  将每个元素重置为默认值。共享这些容器的其他变量也会看到变化。List 和 Dict 清空后仍遵循 PHP 数组的写时复制规则。
+- Vector 和 Map 支持 `reserve($capacity)` 预留容量。Vector 传入预计的元素总数，Map 传入预计的不同键总数。
+  编译器也能为常见循环自动估算 Map 容量，包括按条件写入和多次遍历同一份数据的场景。
+- Map 默认使用 Swiss Tables。从 PHP 数组导入时保留键和值的类型检查，省去重复查找。Map 的遍历顺序不固定。
+  给 `tpc` 传入 `-D PHPX_USE_SWISS_MAP=0` 可切换到 `std::unordered_map`。
+  共享 Map 的代码和扩展须使用相同版本的 PHPX 头文件和相同配置一起重新编译。
 
 ### 异步程序
 

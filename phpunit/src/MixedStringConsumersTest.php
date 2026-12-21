@@ -26,7 +26,7 @@ final class MixedStringConsumersTest extends BaseTest
         self::assertSame(3, substr_count($code, 'typephp_array_key_exists('));
         self::assertStringContainsString('typephp_isset_dim(map, typephp_copy_property(', $code);
         self::assertStringContainsString('typephp_int_dim_or(0L, map, typephp_copy_property(', $code);
-        self::assertSame(1, substr_count($code, 'typephp_property_is_string('));
+        self::assertSame(1, substr_count($code, 'typephp_field_is<(1U << IS_STRING)>('));
         self::assertSame(2, substr_count($code, 'typephp_count_field('));
         self::assertStringContainsString('typephp_append_property(text, ', $code);
         self::assertSame(1, substr_count($code, 'typephp_compare_property<true>'));

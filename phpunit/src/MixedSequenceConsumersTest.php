@@ -24,7 +24,11 @@ final class MixedSequenceConsumersTest extends BaseTest
             self::assertStringContainsString('out.appendValue(typephp_transform_string<TypePhpStringTransform::' . $op, $match[1]);
         }
         self::assertStringContainsString('typephp_test_string<TypePhpStringTest::EndsWith>', $match[1]);
-        self::assertStringContainsString('typephp_dim_is_string(', $match[1]);
+        foreach (['IS_STRING', 'IS_ARRAY', 'IS_NULL'] as $tag) {
+            self::assertStringContainsString('typephp_field_is<(1U << ' . $tag . ')>(', $match[1]);
+        }
+        self::assertStringContainsString('php::fn::is_numeric_value', $match[1]);
+        self::assertSame(4, substr_count($match[1], 'typephp_apply_string('));
         self::assertSame(2, substr_count($match[1], 'out.appendValue(typephp_field_or('));
         self::assertSame(1, preg_match('/php_sequencefallbacks\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         // A postincrement must stay after explode validation, even if the
@@ -33,6 +37,7 @@ final class MixedSequenceConsumersTest extends BaseTest
             self::assertStringNotContainsString('typephp_mixed_' . $name . '(', $match[1]);
         }
         self::assertStringNotContainsString('typephp_field_or(', $match[1]);
+        self::assertStringNotContainsString('typephp_apply_string(', $match[1]);
         self::assertStringNotContainsString('TypePhpStringTest::EndsWith', $match[1]);
     }
 }

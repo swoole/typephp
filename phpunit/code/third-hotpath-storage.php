@@ -9,6 +9,7 @@ final class ThirdHotpathRoot {
     public function __construct(ThirdHotpathBox $box) { $this->box = $box; }
     public function concatMethod(string $name): string { return $this->box->path() . '/' . $name . '.php'; }
 }
+function concatPair(mixed $value): string { return '?q=' . urlencode($value); }
 function concatProven(string $left, string $right): string { return $left . ':' . $right; }
 function concatNativeResult(string $left, string $right): string { return substr($left, 1) . ':' . $right; }
 function concatMixed(mixed $left, string $right): string { return $left . ':' . $right; }
@@ -20,4 +21,3 @@ function literalString(mixed $value, string $left, string $right): bool { return
 function literalStringDirect(mixed $value): bool { return $value === "a\0b"; }
 function reverseLiteralString(mixed $value): bool { return "a\0b" !== $value; }
 function main(): void { global $word; $word = 'global'; }
-

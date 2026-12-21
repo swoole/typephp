@@ -108,6 +108,10 @@ trait FuncCallOptimizer
             'array_slice' => ['handler' => 'genArrayRange'],
             'array_reverse' => ['handler' => 'genArrayRange'],
             'array_is_list' => ['mixedUnaryType' => Type::BOOL],
+            'urlencode' => ['handler' => 'genUnaryStringTransform'],
+            'rawurlencode' => ['handler' => 'genUnaryStringTransform'],
+            'base64_encode' => ['handler' => 'genUnaryStringTransform'],
+            'basename' => ['handler' => 'genUnaryStringTransform'],
             'min' => ['handler' => 'genIntegerMinMax'],
             'max' => ['handler' => 'genIntegerMinMax'],
             'dirname' => ['handler' => 'genDirnameContext'],
@@ -329,9 +333,12 @@ trait FuncCallOptimizer
             'is_float'  => ['constFold' => self::FOLD_SSA_TYPE, 'constFoldExtra' => Type::FLOAT],
             'is_bool'   => ['constFold' => self::FOLD_SSA_TYPE, 'constFoldExtra' => Type::BOOL],
 
-            // Exact zval predicates; metadata is consumed by count-only fusion.
-            'is_string' => ['handler' => 'genIsString', 'predicateType' => Type::STR],
+            // Exact zval predicates shared by field reads and count-only fusion.
+            'is_string' => ['predicateType' => Type::STR],
             'is_array' => ['predicateType' => Type::ARRAY],
+            'is_numeric' => ['fieldTest' => 'php::fn::is_numeric_value'],
+            'is_object' => ['fieldTest' => '(1U << IS_OBJECT)'],
+            'is_scalar' => ['fieldTest' => 'MAY_BE_BOOL | MAY_BE_LONG | MAY_BE_DOUBLE | MAY_BE_STRING'],
 
             // Custom handlers
             'is_null'            => ['handler' => 'genIsNull', 'nativeReceiver' => true, 'predicateType' => 'null'],
@@ -483,6 +490,15 @@ trait FuncCallOptimizer
             $name = $targetName;
         }
 
+        $test = $config['fieldTest'] ?? $this->predicateMask($config);
+        if ($test !== null && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            $value = $expr->args[0]->value;
+            $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+            if ($args !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return 'typephp_field_is<' . $test . '>(' . $args . ')';
+            }
+        }
         if (isset($config['mixedUnaryType'])) {
             $call = $this->tryMixedUnaryCall($name, $expr, $config['mixedUnaryType']);
             if ($call !== false) {
@@ -1167,20 +1183,6 @@ trait FuncCallOptimizer
     // Custom handlers
     // =========================================================================
 
-    protected function genIsString(string $name, Node\Expr\FuncCall $expr, array $config): string|false
-    {
-        if ($this->isContextBuiltinCall($expr, $name, 1, 1)) {
-            $value = $expr->args[0]->value;
-            $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
-            if ($args !== null) {
-                $helper = $value instanceof Node\Expr\PropertyFetch ? 'typephp_property_is_string' : 'typephp_dim_is_string';
-                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-                return $helper . '(' . $args . ')';
-            }
-        }
-        return $this->dispatchFuncCall($name, $expr, $config);
-    }
-
     protected function genIsNull(string $n, Node\Expr\FuncCall $e, array $c): string
     {
         $value = $e->args[0]->value;
@@ -1343,40 +1345,54 @@ trait FuncCallOptimizer
 
     protected function genInArray(string $name, Node\Expr\FuncCall $expr, array $config): string|false
     {
-        $positional = count($expr->args) === 3;
-        foreach ($expr->args as $argument) {
-            $positional = $positional && $argument instanceof Node\Arg && $argument->name === null && !$argument->unpack && !$argument->byRef;
-        }
-        $strictLiteral = $expr->args[2]->value ?? null;
-        $constant = $positional && $this->isScalarBool($strictLiteral) && strtolower($strictLiteral->name->toString()) === 'true'
-            ? $this->membershipConstantLiteral($expr->args[1]->value) : null;
-        if ($constant !== null) {
-            $expr = clone $expr;
-            $expr->args[1] = clone $expr->args[1];
-            $expr->args[1]->value = $constant;
-        }
-        $haystack = $expr->args[1]->value ?? null;
-        $strict = $expr->args[2]->value ?? null;
-        if (count($expr->args) !== 3 || !$this->isScalarBool($strict)
-            || strtolower($strict->name->toString()) !== 'true'
-            || !$haystack instanceof Node\Expr\Array_
-            || count($haystack->items) === 0 || count($haystack->items) > 8) {
+        $flag = $expr->args[2]->value ?? null;
+        if (!$this->isContextBuiltinCall($expr, $name, 2, 3) || ($flag !== null && !$this->isScalarBool($flag))) {
             return $this->dispatchFuncCall($name, $expr, $config);
         }
-        // The direct comparisons below embed each string as a single C++ token.
-        // Leave oversized values to the ordinary array and string generators.
+        $strict = $flag !== null && strtolower($flag->name->toString()) === 'true';
+        if (!$strict && ($this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes)) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        $haystack = $expr->args[1]->value;
+        $haystack = $this->membershipConstantLiteral($haystack) ?? $haystack;
+        if (!$haystack instanceof Node\Expr\Array_ || !$haystack->items || count($haystack->items) > 8) {
+            return $this->dispatchFuncCall($name, $expr, $config);
+        }
+        $looseType = null;
         foreach ($haystack->items as $item) {
-            if ($item === null || $item->byRef || $item->unpack || $item->key !== null
-                || !($item->value instanceof Node\Scalar\String_ || $item->value instanceof Node\Scalar\Int_)
-                || ($item->value instanceof Node\Scalar\String_ && !StringLiteralGenerator::fitsLiteral($item->value->value))
-                || ($this->bigintTypes && $item->value instanceof Node\Scalar\Int_)) {
+            if ($item === null || $item->byRef || $item->unpack || $item->key !== null) {
                 return $this->dispatchFuncCall($name, $expr, $config);
+            }
+            $literal = $item->value;
+            // Each direct string comparison embeds one C++ token. PHP also
+            // compares numeric strings by value unless strict mode is set.
+            if ($literal instanceof Node\Scalar\String_ && StringLiteralGenerator::fitsLiteral($literal->value)
+                && ($strict || !is_numeric($literal->value))) {
+                $type = Type::STR;
+            } elseif ($literal instanceof Node\Scalar\Int_ && !$this->bigintTypes) {
+                $type = Type::INT;
+            } else {
+                return $this->dispatchFuncCall($name, $expr, $config);
+            }
+            if (!$strict) {
+                $looseType ??= $type;
+                if ($type !== $looseType) {
+                    return $this->dispatchFuncCall($name, $expr, $config);
+                }
+            }
+        }
+
+        $needle = $expr->args[0]->value;
+        if ($looseType !== null) {
+            $field = $this->propertyProbeArguments($needle) ?? $this->dimensionReadArguments($needle);
+            if ($field !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $this->guardedLiteralMembership($field, $haystack, $looseType);
             }
         }
 
         // Preserve the emitted type and evaluate the needle once, without
         // coercing a mixed/reference result to its inferred PHP scalar type.
-        $needle = $expr->args[0]->value;
         [$value, $before, $after] = $this->parseExprWithCapturedStmts($needle);
         $this->appendCapturedStmtLinesToContext($before);
         $type = $this->getLoweredExpressionType($needle);
@@ -1393,6 +1409,12 @@ trait FuncCallOptimizer
             $this->materializeStatementTemporary(
                 $temporary, $type === Type::VAR ? 'php::copyValue(' . $value . ')' : $value, $after,
             );
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+        if ($looseType !== null && $type !== $looseType) {
+            return $type === Type::VAR
+                ? $this->guardedLiteralMembership($temporary, $haystack, $looseType)
+                : 'php::fn::in_array(' . $temporary . ', ' . $this->parseArray($haystack) . ')';
         }
         $comparisons = [];
         foreach ($haystack->items as $item) {
@@ -1411,8 +1433,20 @@ trait FuncCallOptimizer
                     : '(' . $temporary . '.isString() && zend_string_equals_literal(Z_STR_P(' . $temporary . '.unwrap_ptr()), ' . $literal . '))',
             };
         }
-        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
         return $comparisons ? '(' . implode(' || ', $comparisons) . ')' : 'false';
+    }
+
+    private function guardedLiteralMembership(string $args, Node\Expr\Array_ $haystack, string $type): string
+    {
+        $tag = $type === Type::STR ? 'IS_STRING' : 'IS_LONG';
+        $tests = [];
+        foreach ($haystack->items as $item) {
+            $tests[] = $type === Type::STR
+                ? 'zend_string_equals_literal(value, ' . $this->genCharPtr($item->value->value, true) . ')'
+                : 'value == ' . $this->parseIdentifier($item->value);
+        }
+        return 'typephp_literal_contains<' . $tag . '>([](auto value) { return ' . implode(' || ', $tests)
+            . '; }, [] { return ' . $this->parseArray($haystack) . '; }, ' . $args . ')';
     }
 
     protected function genArrayKeyExists(string $n, Node\Expr\FuncCall $e, array $c): string|false

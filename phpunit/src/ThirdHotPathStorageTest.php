@@ -34,6 +34,13 @@ final class ThirdHotPathStorageTest extends BaseTest
         }
     }
 
+    public function testPairBorrowsTheMaterializedResultOfAStringCall(): void
+    {
+        $body = $this->body($this->generate(), 'concatPair');
+        self::assertSame(1, substr_count($body, 'typephp_apply_string('));
+        self::assertMatchesRegularExpression('/php::concat\(get_str\(\d+\), tmp_var_\d+\)/', $body);
+    }
+
     public function testInlineLiteralTemporariesKeepTheOwningConcatPath(): void
     {
         $code = $this->generate(true);

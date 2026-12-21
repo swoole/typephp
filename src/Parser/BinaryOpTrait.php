@@ -1261,7 +1261,7 @@ trait BinaryOpTrait
         if ($allStringValues && count($argList) === 2 && $expr instanceof Expr\BinaryOp\Concat) {
             $expr->setAttribute(self::ATTR_CONCAT_STRING_PAIR, $argList);
         }
-        if ($useTwoOperandOverload && count($argList) === 2) {
+        if (($useTwoOperandOverload || $allStringValues) && count($argList) === 2) {
             return Symbol::concat() . '(' . $argList[0] . ', ' . $argList[1] . ')';
         }
 

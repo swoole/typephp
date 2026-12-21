@@ -33,3 +33,11 @@ function dynamicExpression(callable $rows): int {
     foreach ($rows() as $value) { $sum += (int)$value; }
     return $sum;
 }
+
+function looseString(string $value): bool { return in_array($value, ['tag', 'page']); }
+function looseInt(int $value): bool { return in_array($value, [200, 404], false); }
+function looseField(mixed $row): bool { return in_array($row['type'], ['tag', 'page']); }
+function looseProperty(mixed $row): bool { return in_array($row->status, [200, 404]); }
+function looseNumeric(mixed $value): bool { return in_array($value, ['0e123', '01']); }
+function looseHeterogeneous(mixed $value): bool { return in_array($value, ['tag', 1]); }
+function looseLower(mixed $value): bool { return in_array(strtolower($value), ['tag', 'page']); }

@@ -816,6 +816,27 @@ trait BuiltinContextOptimizer
         return $mask;
     }
 
+    protected function genUnaryStringTransform(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            $source = $expr->args[0]->value;
+            $args = $this->propertyProbeArguments($source) ?? $this->dimensionReadArguments($source)
+                ?? $this->mixedReadValue($source);
+            // A replacement can return an array. Test the actual result
+            // before passing it to a string-only PHPX implementation.
+            if ($args === null && $this->isContextBuiltinCall($source, 'str_replace', 3, 3)) {
+                $args = $this->parseExprAsValue($source);
+            }
+            if ($args !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+                return 'typephp_apply_string(' . $this->builtinResolver($name)
+                    . ', [](const php::Str &s) { return php::fn::' . $name . '(s); }, ' . $args . ')';
+            }
+        }
+        return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
     protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $replace = $name === 'str_replace';
@@ -995,6 +1016,11 @@ trait BuiltinContextOptimizer
             || !$this->isInternalFunction($callback) || $this->findNativeFunction('\\' . $callback)) {
             return null;
         }
+        return $this->predicateMask($metadata);
+    }
+
+    private function predicateMask(array $metadata): ?string
+    {
         return match ($metadata['predicateType'] ?? $metadata['constFoldExtra'] ?? '') {
             Type::INT => '(1U << IS_LONG)',
             Type::FLOAT => '(1U << IS_DOUBLE)',

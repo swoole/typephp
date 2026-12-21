@@ -43,6 +43,24 @@ final class HotPathValueStorageTest extends BaseTest
         self::assertStringNotContainsString('.equals(', $this->body('setNamed'));
     }
 
+    public function testLooseMembershipOnlyUsesExactComparisonsForCompatibleValues(): void
+    {
+        foreach (['looseString', 'looseInt', 'looseLower'] as $name) {
+            $body = $this->body($name);
+            self::assertStringNotContainsString('get_literal_array(', $body);
+            self::assertStringNotContainsString('php::fn::in_array(', $body);
+        }
+        self::assertSame(1, substr_count($this->body('looseLower'), 'typephp_transform_string<'));
+        foreach (['looseField' => 'IS_STRING', 'looseProperty' => 'IS_LONG'] as $name => $tag) {
+            $body = $this->body($name);
+            self::assertStringContainsString('typephp_literal_contains<' . $tag . '>', $body);
+            self::assertStringNotContainsString('typephp_read_', $body);
+        }
+        foreach (['looseNumeric', 'looseHeterogeneous'] as $name) {
+            self::assertStringContainsString('php::fn::in_array(', $this->body($name));
+        }
+    }
+
     public function testStringMembershipUsesBytesWithoutConstructingLiteralStrings(): void
     {
         global $translator;

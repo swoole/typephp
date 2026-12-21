@@ -297,10 +297,29 @@ trait FunctionCallTrait
         return null;
     }
 
+    /** Only a fixed, by-value argument list can double as the handler's argument slots. */
+    private function canCallBuiltinDirectly(string $name, array $args): bool
+    {
+        // Zend's quick argument flags cover the first 12 slots (MAX_ARG_FLAG_NUM).
+        if ($this->isNanoMode() || $this->isWasiTarget() || count($args) > 12) {
+            return false;
+        }
+        foreach ($args as $index => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack || $arg->name !== null
+                || $this->isReferenceArgument($name, '', $index)
+                || $this->isReferenceWrapperCall($arg->value)
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected function parseFuncCall(Expr\FuncCall $expr): string
     {
         $runtimeCallScope = null;
         $runtimeResultType = null;
+        $directBuiltin = false;
         $this->validateImmutableCall($expr);
         $normalized = $this->parseNormalizedBuiltinSyntax($expr);
         if ($normalized !== false) {
@@ -521,6 +540,7 @@ trait FunctionCallTrait
                 strtolower($globalName),
             );
             if ($functionTarget['definitelyGlobal'] && $this->isInternalFunction($globalName)) {
+                $directBuiltin = $runtimeCallScope === null && $this->canCallBuiltinDirectly($globalName, $expr->args);
                 $returnType = Reflection::getFunction($globalName)?->getReturnType();
                 if ($returnType instanceof \ReflectionNamedType && !$returnType->allowsNull()) {
                     $runtimeResultType = $this->detectFuncCallReturnType($globalName);
@@ -541,43 +561,33 @@ trait FunctionCallTrait
             $placeHolder = $fn = $tmpVar;
             $name = '';
         }
-        // Capture a proven array result directly, without a Variant conversion.
-        if ($runtimeResultType === Type::ARRAY && $runtimeCallScope === null) {
-            try {
-                $args = $expr->args === [] ? '' : ', ' . $this->parseCallArgs($expr->args, $name);
-                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
-                return 'php::callArray(' . $fn . $args . ')';
-            } catch (PlaceHolder) {
-                return $this->genPlaceHolder($placeHolder);
-            }
-        }
-        if (empty($expr->args)) {
-            if ($name === '' && $runtimeCallScope === null) {
-                return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ')';
-            }
-            $scopeArg = $runtimeCallScope === null ? '' : $runtimeCallScope . ', ';
-            return $this->convertRuntimeCallResult(
-                $runtimeResultType,
-                'php::call(' . $scopeArg . $fn . ')',
-            );
-        }
         try {
             if ($name === '' && $runtimeCallScope === null) {
+                if ($expr->args === []) {
+                    return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ')';
+                }
                 if ($this->isVarExpr($expr->name) && $this->callArgumentsMayRebindTarget($expr->args, $expr->name)) {
                     $fn = $this->snapshotCallOperand($fn);
                 }
                 return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ', '
                     . $this->parseCallArgs($expr->args) . ')';
             }
-            return $this->convertRuntimeCallResult(
-                $runtimeResultType,
-                $this->genRuntimeFunctionCall(
-                    $fn,
-                    $expr->args,
-                    $name,
-                    scope: $runtimeCallScope ?? '',
-                ),
-            );
+            $args = '';
+            if ($directBuiltin) {
+                $args = ', php::BuiltinArgs{{}, ' . $this->parseCallArgs($expr->args, $name) . '}';
+                if ($runtimeResultType === Type::STR) {
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                    return 'php::callString(' . $fn . $args . ')';
+                }
+            } elseif ($expr->args !== []) {
+                $args = ', ' . $this->parseCallArgs($expr->args, $name);
+            }
+            if ($runtimeResultType === Type::ARRAY && $runtimeCallScope === null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+                return 'php::callArray(' . $fn . $args . ')';
+            }
+            $scopeArg = $runtimeCallScope === null ? '' : $runtimeCallScope . ', ';
+            return $this->convertRuntimeCallResult($runtimeResultType, 'php::call(' . $scopeArg . $fn . $args . ')');
         } catch (PlaceHolder) {
             return $this->genPlaceHolder($placeHolder);
         }

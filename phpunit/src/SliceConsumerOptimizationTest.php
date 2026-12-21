@@ -41,7 +41,7 @@ final class SliceConsumerOptimizationTest extends BaseTest
             self::assertStringContainsString('php::binary::Reader', $body);
         }
         foreach (['sliceUnpackBoundedStar', 'sliceUnpackShortBound', 'sliceUnpackZeroSeek', 'sliceUnpackDynamic', 'sliceUnpackEffect', 'sliceUnpackOuterOffset'] as $name) {
-            self::assertMatchesRegularExpression('/php::(?:fn::substr|call)\(/', $this->body($code, $name));
+            self::assertMatchesRegularExpression('/php::(?:fn::substr|callString)\(/', $this->body($code, $name));
         }
     }
 

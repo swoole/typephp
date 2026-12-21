@@ -816,6 +816,60 @@ trait BuiltinContextOptimizer
         return $mask;
     }
 
+    protected function genStringOperation(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isContextBuiltinCall($expr, $name, 1, 4)) {
+            $call = $this->stringOperation($name, $expr->args[0]->value, array_slice($expr->args, 1), $config);
+            if ($call !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+                return $call;
+            }
+        }
+        return !empty($config['typedFallback']) ? $this->dispatchFuncCall($name, $expr, $config) : false;
+    }
+
+    /** @param list<Node\Arg> $options */
+    private function stringOperation(string $name, Expr $source, array $options, array $config, ?string $receiver = null): ?string
+    {
+        $types = $config['stringOptions'];
+        if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || count($options) < $config['requiredOptions'] || count($options) > count($types)) {
+            return null;
+        }
+        // A field read can invoke a getter. Only pair it with fixed literals,
+        // never with a CV whose value could change during that read.
+        $local = $source instanceof Expr\Variable || $source instanceof Node\Scalar\String_;
+        foreach ($options as $index => $arg) {
+            $option = $arg->value;
+            if ($arg->unpack || $arg->byRef || $arg->name !== null
+                || $this->context->getMaterializedExpression($option) !== null
+                || ($option instanceof Expr\Variable && !$local)
+                || ($option instanceof Expr\ConstFetch && !$this->isHoistSafeConstFetch($option))) {
+                return null;
+            }
+            $valid = match ($types[$index]) {
+                Type::INT => $this->isSimpleIntegerOperand($option)
+                    || ($name === 'str_repeat' && $option instanceof Expr\Variable
+                        && $this->isPlainMixedLocal($option, $this->parseIdentifier($option))),
+                Type::STR => $this->isPureCompositionValue($option, Type::STR),
+                Type::BOOL => $this->nativeBoolLiteral($option) !== null,
+            };
+            if (!$valid) {
+                return null;
+            }
+        }
+        $input = $receiver ?? $this->stringBuiltinOperand($source, true);
+        if ($input === null) {
+            return null;
+        }
+        $args = [$this->builtinResolver($name), $input];
+        foreach ($options as $arg) {
+            $args[] = $this->parseExpr($arg->value);
+        }
+        return 'typephp_mixed_' . $name . '(' . implode(', ', $args) . ')';
+    }
+
     protected function genUnaryStringTransform(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
@@ -889,7 +943,7 @@ trait BuiltinContextOptimizer
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
             || !$this->isContextBuiltinCall($expr, $name, $replace ? 3 : 1, $replace ? 3 : ($case ? 1 : 2))
             || !$slice instanceof Expr || !$this->isContextBuiltinCall($slice, 'substr', 2, 3)
-            || !$this->isPureCompositionValue($slice->args[0]->value, Type::STR)
+            || (($case || $replace) && !$this->isPureCompositionValue($slice->args[0]->value, Type::STR))
             || !$this->isPureCompositionValue($slice->args[1]->value, Type::INT)
             || (isset($slice->args[2]) && !$this->isNull($slice->args[2]->value)
                 && !$this->isPureCompositionValue($slice->args[2]->value, Type::INT))) {
@@ -905,6 +959,27 @@ trait BuiltinContextOptimizer
         if ($replace && (!$this->isPureCompositionValue($expr->args[0]->value, Type::STR)
                 || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR))) {
             return false;
+        }
+        $source = $slice->args[0]->value;
+        $mode = match ($name) {
+            'ltrim' => '1', 'rtrim' => '2', default => '3',
+        };
+        if (!$this->isPureCompositionValue($source, Type::STR)) {
+            $offset = $slice->args[1]->value;
+            $length = $slice->args[2]->value ?? null;
+            if (!$this->isStableStringOffset($offset, $source)
+                || ($length !== null && !$this->isStableStringOffset($length, $source))
+                || ($input = $this->mixedReadValue($source)) === null) {
+                return false;
+            }
+            $args = [$this->builtinResolver('substr'), $input, $mode,
+                $mask === null ? 'nullptr' : '&' . $this->compositionMask($mask), $this->parseExpr($offset)];
+            if ($length !== null) {
+                $args[] = $this->parseExpr($length);
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_mixed_substr_trim(' . implode(', ', $args) . ')';
         }
         $arguments = [
             $this->parseExpr($slice->args[0]->value),
@@ -922,9 +997,7 @@ trait BuiltinContextOptimizer
             $arguments[] = $name === 'strtoupper' ? 'true' : 'false';
             return 'php::fn::substrCase(' . implode(', ', $arguments) . ')';
         }
-        $arguments[] = match ($name) {
-            'ltrim' => '1', 'rtrim' => '2', default => '3',
-        };
+        $arguments[] = $mode;
         if ($mask !== null) {
             $arguments[] = '&' . $this->compositionMask($mask);
         }

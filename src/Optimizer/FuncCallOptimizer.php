@@ -269,7 +269,11 @@ trait FuncCallOptimizer
             'strstr'            => ['handler' => 'genStringSearch'],
             'substr_count'      => ['handler' => 'genStringSearch'],
             'substr'            => ['handler' => 'genSubstr'],
-            'str_repeat'        => [],
+            // Types and required count after the source string.
+            'str_repeat' => ['requiredOptions' => 1, 'stringOptions' => [Type::INT], 'typedFallback' => true],
+            'str_pad' => ['requiredOptions' => 1, 'stringOptions' => [Type::INT, Type::STR, Type::INT]],
+            'strtr' => ['requiredOptions' => 2, 'stringOptions' => [Type::STR, Type::STR]],
+            'htmlspecialchars' => ['requiredOptions' => 0, 'stringOptions' => [Type::INT, Type::STR, Type::BOOL]],
             'array_fill'        => [],
 
             // Variadic
@@ -498,6 +502,9 @@ trait FuncCallOptimizer
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
                 return 'typephp_field_is<' . $test . '>(' . $args . ')';
             }
+        }
+        if (isset($config['stringOptions'])) {
+            return $this->genStringOperation($name, $expr, $config);
         }
         if (isset($config['mixedUnaryType'])) {
             $call = $this->tryMixedUnaryCall($name, $expr, $config['mixedUnaryType']);

@@ -38,6 +38,7 @@ final class BinaryFormatOptimizationTest extends BaseTest
         foreach (['wirePack', 'wireConstant', 'wireClassConstant', 'wirePacket'] as $name) {
             $body = $this->body($code, $name);
             self::assertStringNotContainsString('php::call(', $body);
+            self::assertStringNotContainsString('php::callString(', $body);
             self::assertSame(2, substr_count($body, 'writeInteger<uint32_t, php::binary::Order::Big>'));
             self::assertStringContainsString($name === 'wirePacket' ? 'php::binary::allocateSegments({8,' : 'php::binary::allocate(8)', $body);
             self::assertStringNotContainsString('checkedSize', $body);
@@ -50,6 +51,7 @@ final class BinaryFormatOptimizationTest extends BaseTest
         self::assertSame(3, substr_count($segments, 'php::binary::writeInteger<'));
         self::assertSame(2, substr_count($segments, 'memcpy(output + cursor,'));
         self::assertStringNotContainsString('php::call(', $segments);
+        self::assertStringNotContainsString('php::callString(', $segments);
         self::assertStringNotContainsString('php::binary::allocateSegments(', $this->body($code, 'wireOtherFunction'));
     }
 
@@ -58,7 +60,7 @@ final class BinaryFormatOptimizationTest extends BaseTest
         $code = $this->generate();
         foreach (['wireDynamic', 'wireExpression', 'wireUnpackDynamic'] as $name) {
             $body = $this->body($code, $name);
-            self::assertStringContainsString('php::call(', $body);
+            self::assertStringContainsString($name === 'wireUnpackDynamic' ? 'php::call(' : 'php::callString(', $body);
             self::assertStringNotContainsString('php::binary::', $body);
         }
         self::assertStringContainsString('.isInt()', $this->body($code, 'wireMixed'));

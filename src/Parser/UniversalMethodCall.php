@@ -761,6 +761,17 @@ trait UniversalMethodCall
             }
         }
 
+        if ($def['handler'] === 'php_fn' && $args === $expr->args && $expr->var instanceof Expr\Variable) {
+            $config = $this->getFuncCallConfig()[$def['fn']] ?? null;
+            if (isset($config['stringOptions'])) {
+                $call = $this->stringOperation($def['fn'], $expr->var, $args, $config, $receiver);
+                if ($call !== null) {
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                    $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+                    return $call;
+                }
+            }
+        }
         if ($def['handler'] === 'php_fn_ref' && $isVar && $expr->var instanceof Expr\Variable && $args === $expr->args
             && in_array($def['fn'], ['array_push', 'array_pop', 'array_shift', 'array_unshift', 'array_splice'], true)) {
             $builtin = new Expr\FuncCall(new Node\Name\FullyQualified($def['fn']), [new Node\Arg($expr->var), ...$args]);
@@ -1132,7 +1143,8 @@ trait UniversalMethodCall
         }
 
         // Skip entries that need FuncCall AST nodes
-        if (isset($config['handler']) || isset($config['bigDispatch']) || isset($config['conversion'])) {
+        if (isset($config['handler']) || isset($config['bigDispatch']) || isset($config['conversion'])
+            || (isset($config['stringOptions']) && empty($config['typedFallback']))) {
             return null;
         }
 

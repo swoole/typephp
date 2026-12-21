@@ -1145,14 +1145,22 @@ trait BinaryOpTrait
         return $constant === null ? $code : $this->getLiteralString($constant);
     }
 
+    /**
+     * @param list<Node|string>|null $appendParts Pass an empty list to collect
+     *     RHS operands for a mixed .=, including the names of ordered temporaries.
+     */
     protected function parseFlattenedConcat(
         NodeAbstract $expr,
         array $prefixExpressions = [],
         bool $foldParts = false,
         bool $forAppend = false,
+        ?array &$appendParts = null,
     ): string {
         $items = [];
         $this->flattenConcatExpr($expr, $items, $foldParts);
+        if ($appendParts !== null) {
+            $appendParts = $items;
+        }
         if ($prefixExpressions === [] && ($packed = $this->tryPackConcat($items)) !== null) {
             return $packed;
         }
@@ -1234,6 +1242,12 @@ trait BinaryOpTrait
                         : !($item instanceof Node\Scalar\String_ || $item instanceof Node\Scalar\Int_
                             || $item instanceof Node\Scalar\Float_));
                 $parsed = $this->parseOrderedOperand($item, false, $snapshotEarlierRead);
+                // Both paths of a mixed .= must read the same snapshot. Never
+                // replay a call or a field access after a failed append guard.
+                if ($appendParts !== null && $this->hasLocalVar($parsed)
+                    && ($snapshotEarlierRead || $this->shouldMaterializeOrderedOperand($item))) {
+                    $appendParts[$index] = $parsed;
+                }
                 $stringStorage = $this->isConcatStringStorage($item, $parsed);
                 $allStringValues = $allStringValues && $stringStorage;
                 // Lowering a call can reveal String storage after the initial
@@ -1247,12 +1261,21 @@ trait BinaryOpTrait
                 // effects, and keep its leading position in the operand list.
                 $firstType = $this->detectTypeOfExpr($items[0]);
                 $firstParsed = $this->parseOrderedOperand($items[0], false, true);
+                if ($appendParts !== null) {
+                    $appendParts[0] = $firstParsed;
+                }
                 $firstStringStorage = $this->isConcatStringStorage($items[0], $firstParsed);
                 $allStringValues = $allStringValues && $firstStringStorage;
                 array_splice($argList, $entryPosition, 0, [
                     $firstStringStorage ? $firstParsed : $this->prepareConcatOperand($firstParsed, $firstType),
                 ]);
             }
+        }
+
+        // A pure interpolation can append its individual parts. A getter or
+        // call inside it has already produced one complete string temporary.
+        if ($appendParts !== null && $expr instanceof Node\Scalar\InterpolatedString && $appendParts[0] === $expr) {
+            $appendParts = $expr->parts;
         }
 
         if ($allStringValues && count($argList) >= 3) {
@@ -1277,7 +1300,7 @@ trait BinaryOpTrait
         return !$forAppend && $prefixExpressions === [] ? $this->concatLocalValues($items, $fallback) : $fallback;
     }
 
-    /** Only side-effect-free reads may be replayed when a mixed operand needs conversion. */
+    /** @param list<Node|string> $parts Pure reads or the names of already evaluated temporaries. */
     private function borrowedConcatParts(array $parts, ?string $target): ?string
     {
         if ($this->isWasiTarget() || $this->noLiteralStrings || count($parts) > 32) {
@@ -1286,18 +1309,19 @@ trait BinaryOpTrait
         $mixed = false;
         $args = [];
         foreach ($parts as $part) {
-            if ($this->context->getMaterializedExpression($part) !== null) {
+            if (is_string($part)) {
+                $name = $part;
+            } elseif ($this->context->getMaterializedExpression($part) !== null) {
                 return null;
-            }
-            if ($part instanceof Node\InterpolatedStringPart
+            } elseif ($part instanceof Node\InterpolatedStringPart
                 || ($part instanceof Node\Scalar\String_ && !$part->hasAttribute('noLiteralString'))) {
                 $args[] = '&(' . $this->getLiteralString($part->value) . ')';
                 continue;
-            }
-            if (!$part instanceof Expr\Variable || !is_string($part->name) || $this->isSuperGlobal($part->name)) {
+            } elseif ($part instanceof Expr\Variable && is_string($part->name) && !$this->isSuperGlobal($part->name)) {
+                $name = $this->parseIdentifier($part);
+            } else {
                 return null;
             }
-            $name = $this->parseIdentifier($part);
             if ($name === $target || !$this->hasLocalVar($name) || $this->hasScopeGlobalVar($name)
                 || $this->hasStaticVar($name) || $this->isNativeObjectVar($name) || $this->isStdContainer($name)) {
                 return null;

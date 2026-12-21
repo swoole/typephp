@@ -22,9 +22,13 @@ final class StringConcatAssignTest extends \BaseTest
         self::assertStringContainsString('value.append(php::concat(', $code);
         self::assertStringNotContainsString('value = php::concat({value,', $code);
 
-        self::assertSame(3, substr_count($code, 'php::tryAppendParts(buffer,'));
+        self::assertSame(4, substr_count($code, 'php::tryAppendParts(buffer,'));
         self::assertStringContainsString('php::tryAppendParts(buffer, {&part})', $code);
         self::assertStringContainsString('buffer = php::concat({php::toString(buffer), php::toString(part)})', $code);
         self::assertStringNotContainsString('buffer.append(', $code);
+
+        self::assertSame(2, substr_count($code, 'typephp_append_field(out, row,'));
+        self::assertStringContainsString('typephp_append_field(out, row, index)', $code);
+        self::assertSame(1, substr_count($code, 'php::tryAppendParts(out,'));
     }
 }

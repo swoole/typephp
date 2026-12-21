@@ -1302,21 +1302,7 @@ trait AssignOpTrait
                 if ($this->isArrayVar($node->var)) {
                     $this->fatalError($node->var, 'Cannot concat string to array');
                 }
-                if ($type === Type::STR) {
-                    return $this->parseInPlaceStringConcatAssign($node, $var);
-                }
-                $assignment = $var . ' = ' . $this->parseFlattenedConcat($node->expr, [
-                    $this->prepareConcatOperand($var, $type),
-                ]);
-                if ($type === Type::VAR && $this->isPlainMixedLocal($node->var, $var)) {
-                    // A mixed accumulator can already own a string. Keep the original
-                    // conversion and assignment for non-strings and aliased operands.
-                    $parts = $this->localAppendOperands($node->expr);
-                    if ($parts && ($borrowed = $this->borrowedConcatParts($parts, $var)) !== null) {
-                        return $this->guardedStringAppend($var, $borrowed, $assignment);
-                    }
-                }
-                return $assignment;
+                return $this->parseLocalConcatAssign($node, $var, $type);
             }
             if ($this->hasDynamicScalarOperand($type, $rightType)
                 && !in_array($rightType, [Type::BIGINT, Type::DECIMAL, Type::BIGFLOAT], true)
@@ -1539,36 +1525,61 @@ trait AssignOpTrait
         return $stableProperty;
     }
 
-    /**
-     * Preserve PHP's concat-assignment operation for statically typed strings.
-     * String::append() calls concat_function() with the target as both the
-     * result and left operand, allowing Zend to extend an unshared string in
-     * place. Rebuilding `target = concat(target, rhs)` would copy the complete
-     * prefix on every iteration and turn repeated `.=` into O(n^2) work.
-     *
-     * A compound RHS is still evaluated completely before the target changes.
-     * The comma expression keeps `.=` usable as a value expression.
-     */
-    private function parseInPlaceStringConcatAssign(Expr\AssignOp\Concat $node, string $var): string
+    private function parseLocalConcatAssign(Expr\AssignOp\Concat $node, string $var, string $type): string
     {
-        $parts = $this->hasLocalVar($var) && $this->getRawVarType($var) === Type::STR
-            && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
-            ? $this->localAppendOperands($node->expr) : [];
-        if ($parts && ($args = $this->propertyProbeArguments($node->expr)) !== null) {
-            return '(typephp_append_property(' . $var . ', ' . $args . '), ' . $var . ')';
+        $rhs = $node->expr;
+        $local = match ($type) {
+            Type::VAR => $this->isPlainMixedLocal($node->var, $var),
+            Type::STR => $this->hasLocalVar($var) && $this->getRawVarType($var) === Type::STR
+                && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var),
+            default => false,
+        };
+        $canBorrow = $local && !$this->isWasiTarget() && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($rhs) === null;
+        if ($canBorrow) {
+            $args = $rhs instanceof Expr\ArrayDimFetch
+                ? $this->mixedDimensionReadArguments($rhs)
+                : $this->propertyProbeArguments($rhs);
+            if ($args !== null) {
+                return '(typephp_append_field(' . $var . ', ' . $args . '), ' . $var . ')';
+            }
         }
-        if ($parts && ($fields = $this->tryFieldConcat($node->expr, $parts, $var)) !== null) {
+
+        if ($type !== Type::STR) {
+            // Preserve the original coercions on a miss. Variant::append()
+            // would treat an array or object as an offset assignment.
+            $parts = $canBorrow ? [] : null;
+            $assignment = $var . ' = ' . $this->parseFlattenedConcat($rhs, [
+                $this->prepareConcatOperand($var, $type),
+            ], appendParts: $parts);
+            if ($parts && ($borrowed = $this->borrowedConcatParts($parts, $var)) !== null) {
+                return $this->guardedStringAppend($var, $borrowed, $assignment);
+            }
+            return $assignment;
+        }
+
+        // String::append() can extend an unshared string in place even
+        // when the RHS needs conversion. Evaluate it before the mutation.
+        $parts = [];
+        if ($canBorrow) {
+            if ($rhs instanceof Expr\BinaryOp\Concat) {
+                $this->flattenConcatExpr($rhs, $parts);
+            } else {
+                $parts = $rhs instanceof Node\Scalar\InterpolatedString ? $rhs->parts : [$rhs];
+            }
+        }
+        if ($parts && ($fields = $this->tryFieldConcat($rhs, $parts, $var)) !== null) {
             return $fields;
         }
         // The append guard already probes all parts. Its fallback must not
         // repeat that work when a value needs an actual PHP conversion.
         $borrowed = $parts ? $this->borrowedConcatParts($parts, $var) : null;
         $right = match (true) {
-            $node->expr instanceof Expr\BinaryOp\Concat =>
-                $this->parseFlattenedConcat($node->expr, forAppend: $borrowed !== null),
-            $borrowed !== null && $node->expr instanceof Node\Scalar\InterpolatedString =>
-                $this->parseInterpolatedString($node->expr, forAppend: true),
-            default => $this->parseExprAsValue($node->expr),
+            $rhs instanceof Expr\BinaryOp\Concat =>
+                $this->parseFlattenedConcat($rhs, forAppend: $borrowed !== null),
+            $borrowed !== null && $rhs instanceof Node\Scalar\InterpolatedString =>
+                $this->parseInterpolatedString($rhs, forAppend: true),
+            default => $this->parseExprAsValue($rhs),
         };
 
         $append = $var . '.append(' . $right . ')';
@@ -1582,19 +1593,6 @@ trait AssignOpTrait
     {
         return '([&]() { if (!php::tryAppendParts(' . $var . ', {' . $borrowed . '})) { '
             . $fallback . '; } }(), ' . $var . ')';
-    }
-
-    private function localAppendOperands(Expr $rhs): array
-    {
-        if ($this->isWasiTarget() || $this->noLiteralStrings || $this->context->getMaterializedExpression($rhs) !== null) {
-            return [];
-        }
-        if ($rhs instanceof Expr\BinaryOp\Concat) {
-            $parts = [];
-            $this->flattenConcatExpr($rhs, $parts);
-            return $parts;
-        }
-        return $rhs instanceof Node\Scalar\InterpolatedString ? $rhs->parts : [$rhs];
     }
 
     protected function parseNativePropertyAssignOp(Expr\AssignOp $node, string $op): ?string

@@ -6,6 +6,6 @@ function repeatedCoalesceClosure(string $text): string
         if (($m[1] ?? '') !== '') {
             return '[' . $m[1] . ']';
         }
-        return '<' . $m[2] . $m[3] . '>';
+        return '<' . ($m[2] ?? $m[3]) . $m[3] . '>';
     }, $text) ?? $text;
 }

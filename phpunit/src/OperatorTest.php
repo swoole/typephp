@@ -21,7 +21,7 @@ class OperatorTest extends \BaseTest
         $this->assertStringNotContainsString('(php::false_) == (pjax)', $cpp);
         $this->assertStringNotContainsString('(pjax) == (php::true_)', $cpp);
         $this->assertStringNotContainsString('(pjax) == (php::false_)', $cpp);
-        $this->assertStringContainsString('php::same(php::true_, value)', $cpp);
+        $this->assertStringContainsString('typephp_field_is<(1U << IS_TRUE)>(value)', $cpp);
     }
 
     public function testNativeStrictComparisonPreservesNestedAstOperands(): void

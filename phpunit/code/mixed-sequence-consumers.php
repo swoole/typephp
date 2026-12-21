@@ -47,3 +47,26 @@ function sequenceFallbacks(mixed $value, int $n, string $sep): array
     $out[] = $value->name ?? $sep;
     return $out;
 }
+
+function coalesceConsumers(mixed $row, int $index): array
+{
+    $out = [];
+    $out[] = $row['key'] ?? null;
+    $out[] = $row['0'] ?? [];
+    $out[] = $row[$index] ?? 42;
+    $out[] = (string) ($row->text ?? '');
+    if ($row->enabled ?? true) {
+        $out[] = is_null($row['key'] ?? null);
+    }
+    return $out;
+}
+
+function coalesceFallbacks(mixed $row, int $index, string $name): array
+{
+    return [
+        $row[$index++] ?? null,
+        $row->$name ?? false,
+        $row->text ?? $name,
+        $row['key'] ?? strlen($name),
+    ];
+}

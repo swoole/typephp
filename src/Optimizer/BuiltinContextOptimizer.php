@@ -45,14 +45,24 @@ trait BuiltinContextOptimizer
                     return $this->parseExpr(new Expr\BooleanNot($contains));
                 }
             }
+            if ($this->context->getMaterializedExpression($call) !== null) {
+                continue;
+            }
+            if ($call instanceof Expr\MethodCall && $call->name instanceof Node\Identifier
+                && $this->canonicalUniversalMethodName($call->name->toString()) === 'iIndexOf') {
+                $call = $this->normalizeBuiltinSyntax($call);
+            }
             if (!$call instanceof Expr\FuncCall) { continue; }
             $zero = $literal instanceof Node\Scalar\Int_ && $literal->value === 0;
-            if (($zero || $this->nativeBoolLiteral($literal) === 'false')
-                && $this->isContextBuiltinCall($call, 'strpos', 2, 2)
-                && ($test = $this->mixedStringTest($call, 'strpos', $zero ? 'PositionZero' : 'PositionFalse')) !== null
-            ) {
-                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-                return $test;
+            if ($zero || $this->nativeBoolLiteral($literal) === 'false') {
+                foreach (['strpos' => 'Position', 'stripos' => 'InsensitivePosition'] as $name => $test) {
+                    if ($this->isContextBuiltinCall($call, $name, 2, 2)
+                        && ($code = $this->mixedStringTest($call, $name, $test . ($zero ? 'Zero' : 'False'))) !== null
+                    ) {
+                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                        return $code;
+                    }
+                }
             }
             $target = null;
             $arguments = [];
@@ -101,6 +111,54 @@ trait BuiltinContextOptimizer
             }
         }
         return false;
+    }
+
+    /** The caller has ruled out numeric literals for loose comparison. */
+    protected function compareStringResult(Expr $call, string $literal): ?string
+    {
+        if ($this->isWasiTarget() || !StringLiteralGenerator::fitsLiteral($literal)
+            || $this->context->getMaterializedExpression($call) !== null) {
+            return null;
+        }
+        if ($call instanceof Expr\MethodCall && $call->name instanceof Node\Identifier
+            && in_array($this->canonicalUniversalMethodName($call->name->toString()), ['substr', 'trim', 'lower', 'upper'], true)) {
+            $call = $this->normalizeBuiltinSyntax($call);
+        }
+        if (!$call instanceof Expr\FuncCall || !$call->name instanceof Node\Name) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($call->name)['lower'];
+        $slice = $name === 'substr';
+        if (!in_array($name, ['substr', 'trim', 'strtolower', 'strtoupper'], true)
+            || !$this->isContextBuiltinCall($call, $name, $slice ? 2 : 1, $slice ? 3 : 1)) {
+            return null;
+        }
+        $source = $call->args[0]->value;
+        if ($slice) {
+            if (!$this->usesNativeScalarStorage(Type::INT)
+                || !$this->isStableStringOffset($call->args[1]->value, $source)
+                || (isset($call->args[2]) && !$this->isStableStringOffset($call->args[2]->value, $source))) {
+                return null;
+            }
+        } elseif (($name === 'strtolower' && strtolower($literal) !== $literal)
+            || ($name === 'strtoupper' && strtoupper($literal) !== $literal)) {
+            // A case-insensitive comparison is equivalent only for a normalized literal.
+            return null;
+        }
+        $input = $this->stringBuiltinOperand($source, true);
+        if ($input === null) {
+            return null;
+        }
+        $args = [$this->builtinResolver($name), $input, 'std::string_view{' . $this->genCharPtr($literal, true)
+            . ', ' . strlen($literal) . '}'];
+        if ($slice) {
+            $args[] = $this->parseExpr($call->args[1]->value);
+            if (isset($call->args[2])) {
+                $args[] = $this->parseExpr($call->args[2]->value);
+            }
+        }
+        $operation = $slice || $name === 'trim' ? $name : 'case';
+        return 'typephp_' . $operation . '_equals(' . implode(', ', $args) . ')';
     }
 
     /** A single field read can invoke user code. Sibling operands must all be pure. */
@@ -176,7 +234,12 @@ trait BuiltinContextOptimizer
     private function mixedStringTest(Expr\FuncCall $call, string $name, string $test): ?string
     {
         $needle = $call->args[1]->value;
-        if (!$needle instanceof Node\Scalar\String_ || ($value = $this->mixedReadValue($call->args[0]->value)) === null) {
+        if (!$needle instanceof Node\Scalar\String_) {
+            return null;
+        }
+        $source = $call->args[0]->value;
+        $value = $name === 'stripos' ? $this->stringBuiltinOperand($source, true) : $this->mixedReadValue($source);
+        if ($value === null) {
             return null;
         }
         return 'typephp_test_string<TypePhpStringTest::' . $test . '>(' . $this->builtinResolver($name)

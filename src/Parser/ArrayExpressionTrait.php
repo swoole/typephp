@@ -86,7 +86,7 @@ trait ArrayExpressionTrait
     }
 
     /** Only local reads and scalar literals can be passed without changing evaluation order. */
-    private function mixedDimensionReadArguments(Expr\ArrayDimFetch $expr): ?string
+    private function mixedDimensionReadArguments(Expr\ArrayDimFetch $expr, bool $exactStringKey = false): ?string
     {
         $dim = $expr->dim;
         if ($dim instanceof Expr\Variable) {
@@ -113,6 +113,9 @@ trait ArrayExpressionTrait
         $key = $this->parseIdentifier($dim);
         if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
             return null;
+        }
+        if ($exactStringKey && $this->isExactStringKey($dim)) {
+            $key = '(' . $key . ').str()';
         }
         return $base . ', ' . $key;
     }

@@ -16,6 +16,31 @@ use PhpParser\NodeAbstract;
 
 trait TypeConversionTrait
 {
+    /** Only the conversion owns its result. A truth test must leave the field's type intact. */
+    protected function tryFieldCast(NodeAbstract $field, string $type, ?NodeAbstract $result = null): ?string
+    {
+        if ($this->getNativeType($type) !== $type) {
+            return null;
+        }
+        if ($field instanceof Node\Expr\BinaryOp\Coalesce) {
+            $cast = $this->tryLiteralCoalesce($field, $type);
+        } elseif (($field instanceof Node\Expr\ArrayDimFetch || $field instanceof Node\Expr\PropertyFetch)
+            && $this->detectTypeOfExpr($field) === Type::VAR) {
+            $args = $field instanceof Node\Expr\ArrayDimFetch
+                ? $this->mixedDimensionReadArguments($field)
+                : $this->propertyProbeArguments($field);
+            $cast = $args === null ? null : 'typephp_cast_field<' . $type . '>(' . $args . ')';
+        } else {
+            return null;
+        }
+        if ($cast === null) {
+            return null;
+        }
+        $result?->setAttribute(self::ATTR_LOWERED_TYPE, $type);
+        $result?->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return $cast;
+    }
+
     protected function parseExprToString(NodeAbstract $node): string
     {
         $class = $this->detectClassOfExpr($node);

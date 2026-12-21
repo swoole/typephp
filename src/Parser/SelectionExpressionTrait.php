@@ -159,8 +159,61 @@ trait SelectionExpressionTrait
         return '(' . $receiver . '.isObject() ? ' . $value . ' : php::Var{})';
     }
 
+    /** Only stable local receivers and keys may be passed to a single BP_VAR_IS read. */
+    private function coalesceReadArguments(Expr\BinaryOp\Coalesce $expr): ?string
+    {
+        if ($this->isWasiTarget() || $this->context->getMaterializedExpression($expr) !== null
+            || $this->getCoalesceResultType($expr) !== Type::VAR) {
+            return null;
+        }
+        $left = $expr->left;
+        if ($left instanceof Expr\ArrayDimFetch) {
+            return $this->mixedDimensionReadArguments($left, exactStringKey: true);
+        }
+        if ($left instanceof Expr\Variable && is_string($left->name) && !$this->isSuperGlobal($left->name)) {
+            $name = $this->parseIdentifier($left);
+            return $this->isPlainMixedLocal($left, $name) && $this->detectTypeOfExpr($left) === Type::VAR
+                ? $name : null;
+        }
+        return $this->propertyProbeArguments($left);
+    }
+
+    private function tryLiteralCoalesce(Expr\BinaryOp\Coalesce $expr, string $type = Type::VAR): ?string
+    {
+        $right = $expr->right;
+        // A fused cast requires a default already in the destination type.
+        // The value form must preserve the type of either selected operand.
+        $literal = match (true) {
+            $right instanceof Node\Scalar\String_ => Type::STR,
+            $this->isScalarBool($right) => Type::BOOL,
+            $this->isNull($right) => Type::VAR,
+            $right instanceof Expr\Array_ && !$right->items => Type::ARRAY,
+            $right instanceof Node\Scalar\Int_ && $this->getNativeType(Type::INT) === Type::INT
+                && $this->detectTypeOfExpr($right) === Type::INT => Type::INT,
+            default => null,
+        };
+        if ($literal === null || $this->context->getMaterializedExpression($right) !== null
+            || ($type !== Type::VAR && $type !== $literal)
+            || ($args = $this->coalesceReadArguments($expr)) === null) {
+            return null;
+        }
+        $fallback = match ($literal) {
+            Type::VAR => 'nullptr',
+            Type::BOOL => $this->nativeBoolLiteral($right),
+            Type::ARRAY => 'php::Array::emptyValue()',
+            default => $this->parseExpr($right),
+        };
+        $target = $type === Type::VAR ? 'typephp_field_or' : 'typephp_field_or<' . $type . '>';
+        return $target . '(' . $fallback . ', ' . $args . ')';
+    }
+
     protected function parseCoalesceSelection(Expr\BinaryOp\Coalesce $expr, string $type): string
     {
+        if ($type === Type::VAR && ($value = $this->tryLiteralCoalesce($expr)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return $value;
+        }
         $result = $this->addTmpVar($type);
         $objectClass = $type === Type::OBJECT ? $this->getCoalesceObjectClass($expr) : '';
         if ($objectClass !== '') {
@@ -264,7 +317,9 @@ trait SelectionExpressionTrait
         $nativeClass = $this->detectClassOfExpr($expr);
         $nativeSelection = $this->isNativeObjectClass($nativeClass);
         $typeChanged = !$nativeSelection && $ifType !== $elseType;
-        [$cond, $condBeforeStmts, $condAfterStmts] = $this->parseExprWithCapturedStmts($expr->cond);
+        [$cond, $condBeforeStmts, $condAfterStmts] = $this->captureStmtLines(
+            fn() => $this->tryFieldCast($expr->cond, Type::BOOL) ?? $this->parseExprAsValue($expr->cond),
+        );
         [$if, $ifBeforeStmts, $ifAfterStmts] = $this->parseExprWithCapturedStmts($expr->if);
         [$else, $elseBeforeStmts, $elseAfterStmts] = $this->parseExprWithCapturedStmts($expr->else);
 
@@ -326,6 +381,13 @@ trait SelectionExpressionTrait
             $this->indentLevel--;
             $code .= $this->getIndent() . '}()';
             return $code;
+        }
+        // A native scalar selected by value can be appended without a
+        // Variant temporary. PHP type declarations alone cannot prove this.
+        if (!$typeChanged && $this->isNativeType($ifType)
+            && $this->getNativeScalarOperandType($expr->if, $if) === $ifType
+            && $this->getNativeScalarOperandType($expr->else, $else) === $ifType) {
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
         }
         $cond = $this->convertConditionExpr($expr->cond, $cond);
         return '(' . $cond . ') ? (' . $if . ') : (' . $else . ')';

@@ -39,5 +39,16 @@ final class MixedSequenceConsumersTest extends BaseTest
         self::assertStringNotContainsString('typephp_field_or(', $match[1]);
         self::assertStringNotContainsString('typephp_apply_string(', $match[1]);
         self::assertStringNotContainsString('TypePhpStringTest::EndsWith', $match[1]);
+
+        self::assertSame(1, preg_match('/php_coalesceconsumers\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertMatchesRegularExpression('/typephp_field_or\(nullptr, row, \(get_str\(\d+\)\)\.str\(\)\)/', $match[1]);
+        self::assertStringContainsString('typephp_field_or(php::Array::emptyValue(), row, get_str(', $match[1]);
+        self::assertMatchesRegularExpression('/typephp_field_or\(42L+, row, index\)/', $match[1]);
+        self::assertStringContainsString('typephp_field_or<php::Str>(php::empty_string, row, ', $match[1]);
+        self::assertStringContainsString('typephp_field_or<php::Bool>(true, row, ', $match[1]);
+        self::assertStringContainsString('typephp_field_is<(1U << IS_NULL), BP_VAR_IS>(', $match[1]);
+
+        self::assertSame(1, preg_match('/php_coalescefallbacks\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringNotContainsString('typephp_field_or', $match[1]);
     }
 }

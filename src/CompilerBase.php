@@ -2468,8 +2468,8 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function genConditionWithCapturedStmts(NodeAbstract $cond, string $openPrefix): string
     {
         $this->assertExprCanBeUsedAsCondition($cond);
-        if (($args = $this->propertyProbeArguments($cond)) !== null) {
-            return $this->getIndent() . $openPrefix . '(typephp_property_bool(' . $args . ')) {' . PHP_EOL;
+        if (($test = $this->tryFieldCast($cond, Type::BOOL)) !== null) {
+            return $this->getIndent() . $openPrefix . '(' . $test . ') {' . PHP_EOL;
         }
         [$condExpr, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($cond);
         $code = '';
@@ -5277,7 +5277,7 @@ abstract class CompilerBase implements PropertyAccessContext
         return $this->getClassEntryPtr($className);
     }
 
-    protected function parseInterpolatedString(Node\Scalar\InterpolatedString $expr): string
+    protected function parseInterpolatedString(Node\Scalar\InterpolatedString $expr, bool $forAppend = false): string
     {
         $parts = $expr->parts;
         if (($typed = $this->tryIntegerConcat($parts)) !== null) {
@@ -5307,8 +5307,11 @@ abstract class CompilerBase implements PropertyAccessContext
         }
 
         $constant = $this->context->localStrings?->constant($expr);
-        return $constant !== null ? $this->getLiteralString($constant)
-            : 'php::concat({' . implode(', ', $list) . '})';
+        if ($constant !== null) {
+            return $this->getLiteralString($constant);
+        }
+        $fallback = 'php::concat({' . implode(', ', $list) . '})';
+        return $forAppend ? $fallback : $this->concatLocalValues($parts, $fallback);
     }
 
     protected function parseInterpolatedStringPart(Node\InterpolatedStringPart $expr): string
@@ -5914,6 +5917,9 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function parseCastDouble(Expr\Cast\Double $expr): string
     {
         $this->assertExprCanBeUsedAsValue($expr->expr, 'cast operand');
+        if (($cast = $this->tryFieldCast($expr->expr, Type::FLOAT, $expr)) !== null) {
+            return $cast;
+        }
         $native = $this->parseNativeObjectExplicitConversion($expr->expr, 'toFloat');
         if ($native !== null) {
             return $native;

@@ -79,12 +79,6 @@ trait AssignOpTrait
                 && $this->getTypedArrayAccessDefinition($left) === null;
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
         }
-        if ($resultUnused && $left->dim === null && $right instanceof Expr\BinaryOp\Coalesce
-            && $right->right instanceof Node\Scalar\String_ && $this->getCoalesceResultType($right) === Type::VAR
-            && $this->context->getMaterializedExpression($right) === null
-            && ($args = $this->propertyProbeArguments($right->left) ?? $this->dimensionReadArguments($right->left)) !== null) {
-            return $array . '.appendValue(typephp_field_or(' . $this->parseExpr($right->right) . ', ' . $args . '))';
-        }
         $value = $this->parseExprAsValue($right);
 
         if ($left->dim === null) {
@@ -1530,12 +1524,19 @@ trait AssignOpTrait
         if ($parts && ($fields = $this->tryFieldConcat($node->expr, $parts, $var)) !== null) {
             return $fields;
         }
-        $right = $node->expr instanceof Expr\BinaryOp\Concat
-            ? $this->parseFlattenedConcat($node->expr)
-            : $this->parseExprAsValue($node->expr);
+        // The append guard already probes all parts. Its fallback must not
+        // repeat that work when a value needs an actual PHP conversion.
+        $borrowed = $parts ? $this->borrowedConcatParts($parts, $var) : null;
+        $right = match (true) {
+            $node->expr instanceof Expr\BinaryOp\Concat =>
+                $this->parseFlattenedConcat($node->expr, forAppend: $borrowed !== null),
+            $borrowed !== null && $node->expr instanceof Node\Scalar\InterpolatedString =>
+                $this->parseInterpolatedString($node->expr, forAppend: true),
+            default => $this->parseExprAsValue($node->expr),
+        };
 
         $append = $var . '.append(' . $right . ')';
-        if ($parts && ($borrowed = $this->borrowedAppendParts($parts, $var)) !== null) {
+        if ($borrowed !== null) {
             $append = 'if (!php::tryAppendParts(' . $var . ', {' . $borrowed . '})) { ' . $append . '; }';
             return '([&]() { ' . $append . ' }(), ' . $var . ')';
         }
@@ -1552,44 +1553,9 @@ trait AssignOpTrait
         if ($rhs instanceof Expr\BinaryOp\Concat) {
             $parts = [];
             $this->flattenConcatExpr($rhs, $parts);
-        } elseif ($rhs instanceof Node\Scalar\InterpolatedString) {
-            $parts = $rhs->parts;
-        } else {
-            $parts = [$rhs];
+            return $parts;
         }
-        return count($parts) <= 32 ? $parts : [];
-    }
-
-    /** Only side-effect-free reads may be replayed when a mixed operand needs conversion. */
-    private function borrowedAppendParts(array $parts, string $target): ?string
-    {
-        $args = [];
-        foreach ($parts as $part) {
-            if ($this->context->getMaterializedExpression($part) !== null) {
-                return null;
-            }
-            if ($part instanceof Node\InterpolatedStringPart
-                || ($part instanceof Node\Scalar\String_ && !$part->hasAttribute('noLiteralString'))) {
-                $args[] = '&(' . $this->getLiteralString($part->value) . ')';
-                continue;
-            }
-            if (!$part instanceof Variable || !is_string($part->name) || $this->isSuperGlobal($part->name)) {
-                return null;
-            }
-            $name = $this->parseIdentifier($part);
-            if ($name === $target || !$this->hasLocalVar($name) || $this->hasScopeGlobalVar($name)
-                || $this->hasStaticVar($name) || $this->isNativeObjectVar($name) || $this->isStdContainer($name)) {
-                return null;
-            }
-            if ($this->getRawVarType($name) === Type::INT && $this->usesNativeScalarStorage(Type::INT)) {
-                $args[] = $name;
-            } elseif (in_array($this->getRawVarType($name), [Type::STR, Type::VAR], true)) {
-                $args[] = '&' . $name;
-            } else {
-                return null;
-            }
-        }
-        return implode(', ', $args);
+        return $rhs instanceof Node\Scalar\InterpolatedString ? $rhs->parts : [$rhs];
     }
 
     protected function parseNativePropertyAssignOp(Expr\AssignOp $node, string $op): ?string

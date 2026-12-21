@@ -497,7 +497,12 @@ trait FuncCallOptimizer
         $test = $config['fieldTest'] ?? $this->predicateMask($config);
         if ($test !== null && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
             $value = $expr->args[0]->value;
-            $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+            if ($value instanceof Node\Expr\BinaryOp\Coalesce && $this->isNull($value->right)) {
+                $args = $this->coalesceReadArguments($value);
+                $test .= ', BP_VAR_IS';
+            } else {
+                $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+            }
             if ($args !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
                 return 'typephp_field_is<' . $test . '>(' . $args . ')';
@@ -799,18 +804,23 @@ trait FuncCallOptimizer
             return $this->convertStdContainerArrayExpr($expr, $index, $raw);
         }
 
-        $exactType = match ($base) {
+        $exactType = $this->scalarConversionType($base);
+        if ($exactType !== null && $this->argumentAlreadyHasExactType($arg, $exactType)) {
+            return $raw;
+        }
+
+        return $this->applyArgConversion($raw, $type);
+    }
+
+    private function scalarConversionType(string $base): ?string
+    {
+        return match ($base) {
             self::ARG_TYPE_STR => Type::STR,
             self::ARG_TYPE_INT => Type::INT,
             self::ARG_TYPE_FLOAT => Type::FLOAT,
             self::ARG_TYPE_BOOL => Type::BOOL,
             default => null,
         };
-        if ($exactType !== null && $this->argumentAlreadyHasExactType($arg, $exactType)) {
-            return $raw;
-        }
-
-        return $this->applyArgConversion($raw, $type);
     }
 
     protected function argumentAlreadyHasExactType(Node\Expr $arg, string $type): bool
@@ -954,6 +964,10 @@ trait FuncCallOptimizer
                     new Node\Identifier($method),
                 ));
             }
+        }
+        $target = $this->scalarConversionType($convType);
+        if ($target !== null && ($cast = $this->tryFieldCast($arg, $target, $expr)) !== null) {
+            return $cast;
         }
         $parsed = $this->parseExpr($arg);
 

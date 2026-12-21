@@ -13,6 +13,16 @@ function concatPair(mixed $value): string { return '?q=' . urlencode($value); }
 function concatProven(string $left, string $right): string { return $left . ':' . $right; }
 function concatNativeResult(string $left, string $right): string { return substr($left, 1) . ':' . $right; }
 function concatMixed(mixed $left, string $right): string { return $left . ':' . $right; }
+function concatAffix(mixed $value): string { return 'a' . "b\0" . $value . '.php'; }
+function interpolateAffix(mixed $value): string { return "[$value]"; }
+function interpolateMixed(mixed $left, mixed $right): string { return "$left/$right"; }
+function concatEffect(mixed $value): string { return $value . '/' . ($value = 'changed'); }
+function appendMixed(mixed $value): string {
+    $out = '';
+    $out .= '<' . $value . '>';
+    $out .= "[$value]";
+    return $out;
+}
 function concatProperty(ThirdHotpathBox $box, string $right): string { return $box->word . ':' . $right; }
 function concatGlobal(string $right): string { global $word; return $word . ':' . $right; }
 function concatStatic(string $right): string { static $word = 'static'; return $word . ':' . $right; }

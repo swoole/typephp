@@ -128,6 +128,9 @@ trait UnaryExpressionTrait
             return $pythonOperator;
         }
         $this->assertExprCanBeUsedAsCondition($expr->expr, 'boolean operand');
+        if (($test = $this->tryFieldCast($expr->expr, Type::BOOL)) !== null) {
+            return '!' . $test;
+        }
         return '!(' . $this->convertBoolExpr(
             $this->parseExprAsValue($expr->expr),
             $this->detectTypeOfExpr($expr->expr)
@@ -149,6 +152,7 @@ trait UnaryExpressionTrait
                     $key = '(' . $key . ').str()';
                 }
                 $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                $node->setAttribute(self::ATTR_OWNED_RESULT, true);
                 return $array . '.' . ($exactStringKey ? 'getIntegerStringKey' : 'getInteger')
                     . '(' . $key . ', ' . $fallback . ')';
             }
@@ -162,13 +166,13 @@ trait UnaryExpressionTrait
                 }
                 if ($args !== null) {
                     $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                    $node->setAttribute(self::ATTR_OWNED_RESULT, true);
                     return $helper . '(' . $fallback . ', ' . $args . ')';
                 }
             }
         }
-        if ($this->usesNativeScalarStorage(Type::INT) && ($args = $this->propertyProbeArguments($node->expr)) !== null) {
-            $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_property_int(' . $args . ')';
+        if (($cast = $this->tryFieldCast($node->expr, Type::INT, $node)) !== null) {
+            return $cast;
         }
         $native = $this->parseNativeObjectExplicitConversion($node->expr, 'toInt');
         if ($native !== null) {
@@ -183,12 +187,15 @@ trait UnaryExpressionTrait
     protected function parseCastString(Expr\Cast\String_ $node): string
     {
         $this->assertExprCanBeUsedAsValue($node->expr, 'cast operand');
-        return $this->parseExprToString($node->expr);
+        return $this->tryFieldCast($node->expr, Type::STR, $node) ?? $this->parseExprToString($node->expr);
     }
 
     protected function parseCastBool(Expr\Cast\Bool_ $node): string
     {
         $this->assertExprCanBeUsedAsValue($node->expr, 'cast operand');
+        if (($cast = $this->tryFieldCast($node->expr, Type::BOOL, $node)) !== null) {
+            return $cast;
+        }
         $native = $this->parseNativeObjectExplicitConversion($node->expr, 'toBool');
         if ($native !== null) {
             return $native;

@@ -34,6 +34,26 @@ final class ThirdHotPathStorageTest extends BaseTest
         }
     }
 
+    public function testMixedConcatenationOnlyBorrowsPureLocals(): void
+    {
+        $code = $this->generate();
+        self::assertStringContainsString('php::concatAffixes("ab\000", value, ".php")', $this->body($code, 'concatAffix'));
+        self::assertStringContainsString('php::concatAffixes("[", value, "]")', $this->body($code, 'interpolateAffix'));
+        foreach (['concatMixed', 'interpolateMixed'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('php::concatLocalParts(', $body);
+            self::assertStringContainsString('return php::concat({', $body);
+        }
+        self::assertSame(2, substr_count($this->body($code, 'appendMixed'), 'php::tryAppendParts('));
+        foreach (['appendMixed', 'concatEffect', 'concatProperty', 'concatGlobal', 'concatStatic', 'concatProven'] as $name) {
+            self::assertStringNotContainsString('php::concatLocalParts(', $this->body($code, $name));
+            self::assertStringNotContainsString('php::concatAffixes(', $this->body($code, $name));
+        }
+        $inline = $this->generate(true);
+        self::assertStringNotContainsString('php::concatAffixes(', $inline);
+        self::assertStringNotContainsString('php::concatLocalParts(', $inline);
+    }
+
     public function testPairBorrowsTheMaterializedResultOfAStringCall(): void
     {
         $body = $this->body($this->generate(), 'concatPair');

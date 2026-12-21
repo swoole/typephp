@@ -1,0 +1,31 @@
+<?php
+
+use TypePhp\CompilerTest;
+
+final class MixedValueComparisonTest extends BaseTest
+{
+    public function testOnlyOneOperandMayReadAField(): void
+    {
+        global $translator;
+        $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $translator = $compiler;
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/mixed-value-comparisons.php';
+        $compiler->addFiles([$source]);
+        $compiler->prepareFile($source);
+        $code = file_get_contents($compiler->convertFile($source));
+
+        self::assertSame(1, preg_match('/php_compareread\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringContainsString('typephp_compare_value<false, false>(get_str(', $match[1]);
+        self::assertMatchesRegularExpression('/typephp_compare_value<false, true>\(7L+, v\)/', $match[1]);
+        self::assertStringContainsString('typephp_compare_value<true, false>(id, v, get_str(', $match[1]);
+        self::assertStringContainsString('typephp_compare_value<false, true>(needle, v, get_str(', $match[1]);
+        self::assertStringContainsString('typephp_compare_value<false, false>(id, v, get_str(', $match[1]);
+        foreach (['IS_NULL', 'IS_FALSE', 'IS_TRUE'] as $tag) {
+            self::assertStringContainsString('typephp_field_is<(1U << ' . $tag . ')>(', $match[1]);
+        }
+
+        self::assertSame(1, preg_match('/php_comparewitheffects\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringNotContainsString('typephp_compare_value<', $match[1]);
+        self::assertStringNotContainsString('typephp_field_is<', $match[1]);
+    }
+}

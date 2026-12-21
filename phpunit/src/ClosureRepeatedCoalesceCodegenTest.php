@@ -9,7 +9,7 @@ use TypePhp\CompilerTest;
  * were discarded, and with them the materialized `tmp = php::exists(...)`
  * statement of the inner `??` guard, leaving the live copy reading an
  * uninitialized temporary (guard always true). Every emitted closure must
- * materialize its own `??` guard, regardless of the number of generations.
+ * emit its own `??` reads, including both inline and materialized guards.
  */
 final class ClosureRepeatedCoalesceCodegenTest extends \BaseTest
 {
@@ -17,14 +17,19 @@ final class ClosureRepeatedCoalesceCodegenTest extends \BaseTest
     {
         $code = $this->compileFixture();
 
-        // Repeated parsing may emit several closures. Their number is an
-        // implementation detail; every emitted body needs its own assignment.
+        // The literal default can be consumed inline. The second fallback
+        // reads a different offset and must remain lazy in every generation.
         $generations = substr_count($code, 'static const php::CompiledClosureSignature');
         self::assertGreaterThan(0, $generations);
 
         self::assertSame(
             $generations,
-            preg_match_all('~typephp_fetch_dim[(]tmp_var_[0-9]+, m, 1L*[)]~', $code),
+            preg_match_all('~typephp_field_or[(]php::empty_string, m, 1L*[)]~', $code),
+            'every generation of the closure must perform the inline ?? read',
+        );
+        self::assertSame(
+            $generations,
+            preg_match_all('~typephp_fetch_dim[(]tmp_var_[0-9]+, m, 2L*[)]~', $code),
             'every generation of the closure must materialize its ?? guard in its own context',
         );
     }

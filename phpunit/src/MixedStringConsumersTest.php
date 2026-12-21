@@ -31,7 +31,8 @@ final class MixedStringConsumersTest extends BaseTest
         self::assertStringContainsString('typephp_append_property(text, ', $code);
         self::assertSame(1, substr_count($code, 'typephp_compare_property<true>'));
         self::assertSame(1, substr_count($code, 'typephp_compare_property<false>'));
-        self::assertSame(1, substr_count($code, 'typephp_equals_literal('));
+        self::assertSame(3, substr_count($code, 'typephp_compare_value<false, false>('));
+        self::assertStringNotContainsString('typephp_equals_literal(typephp_copy_dim(', $code);
         self::assertSame(2, substr_count($code, 'typephp_property_string('));
         self::assertSame(1, substr_count($code, 'typephp_dim_string('));
         self::assertStringContainsString('php::tryAppendParts(text,', $code);

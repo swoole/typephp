@@ -499,6 +499,7 @@ trait ArrayExpressionTrait
         }
 
         $captureStringValues = $hasStrKey && !$hasIntKey && !$this->loweringLiteralArrayTemplate;
+        $exactKeys = true;
         $keys = [];
         foreach ($items as $item) {
             if (!$item->key instanceof Node\Scalar\String_ || isset($keys[$item->key->value])) {
@@ -506,22 +507,11 @@ trait ArrayExpressionTrait
                 break;
             }
             $keys[$item->key->value] = true;
+            $exactKeys = $exactKeys && $this->isExactStringKey($item->key);
         }
-        // A braced list sequences simple dimension reads and owns each
-        // snapshot before the next read (including overloaded offsets).
-        $dimensions = [];
-        if ($captureStringValues) {
-            foreach ($items as $item) {
-                $copy = $this->copyDimensionValue($item->value);
-                if ($copy === null) {
-                    $dimensions = [];
-                    break;
-                }
-                $dimensions[] = $copy;
-            }
-        }
+        $reads = $captureStringValues ? $this->arrayLiteralFieldReads($items) : [];
         $keyBindings = [];
-        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $dimensions, $lastEffect, &$keyBindings): array {
+        $list = $this->withIndentedBlock(function () use ($items, $captureStringValues, $reads, $lastEffect, &$keyBindings): array {
             $list = [];
             foreach ($items as $index => $item) {
                 $this->assertExprCanBeUsedAsValue($item->value, 'array value');
@@ -534,7 +524,7 @@ trait ArrayExpressionTrait
                 // A later item may emit a pre-statement that changes an earlier
                 // read (including an async receiver, method name or argument).
                 $snapshot = $index < $lastEffect && !$this->isHoistSafeDeclarationInitializer($item->value);
-                $value = $dimensions[$index] ?? $this->materializeRefReturnAsValue(
+                $value = $reads[$index] ?? $this->materializeRefReturnAsValue(
                     $item->value,
                     $this->parseOrderedOperand($item->value, false, $snapshot),
                 );
@@ -557,7 +547,9 @@ trait ArrayExpressionTrait
         });
 
         if ($captureStringValues) {
-            return $this->formatCapturedStringArray($keyBindings, $list);
+            $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $node->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return $this->formatCapturedStringArray($keyBindings, $list, $exactKeys);
         }
         return Type::ARRAY . '{' . PHP_EOL .
             implode(', ' . PHP_EOL, $list) . PHP_EOL .
@@ -566,14 +558,46 @@ trait ArrayExpressionTrait
     }
 
     /**
+     * A braced initializer snapshots each field before the next getter or
+     * offsetGet runs. A sibling with pre-statements would break that order.
+     *
+     * @param list<Node\ArrayItem> $items
+     * @return array<int, string>
+     */
+    private function arrayLiteralFieldReads(array $items): array
+    {
+        $reads = [];
+        $properties = [];
+        foreach ($items as $index => $item) {
+            $value = $item->value;
+            if ($value instanceof Node\Scalar\String_ || $value instanceof Node\Scalar\Int_
+                || $value instanceof Node\Scalar\Float_ || $this->isScalarBool($value) || $this->isNull($value)) {
+                continue;
+            }
+            if ($this->propertyProbeReceiver($value) !== null) {
+                $properties[$index] = $value;
+            } elseif (($copy = $this->copyDimensionValue($value)) !== null) {
+                $reads[$index] = $copy;
+            } else {
+                return [];
+            }
+        }
+        // Allocate cache slots only after all siblings have qualified.
+        foreach ($properties as $index => $property) {
+            $reads[$index] = 'typephp_copy_property(' . $this->propertyProbeArguments($property) . ')';
+        }
+        return $reads;
+    }
+
+    /**
      * @param list<string> $keys
      * @param list<string> $entries
      */
-    private function formatCapturedStringArray(array $keys, array $entries): string
+    private function formatCapturedStringArray(array $keys, array $entries, bool $exactKeys): string
     {
         $name = $this->newArrayLiteralStorageName();
         return '([&]() -> php::Array {' . PHP_EOL
-            . $this->withIndentedBlock(function () use ($keys, $entries, $name): string {
+            . $this->withIndentedBlock(function () use ($keys, $entries, $name, $exactKeys): string {
                 $code = '';
                 // Reference binding extends inline/Nano String-key temporaries
                 // while pool literals stay borrowed without refcount churn.
@@ -586,8 +610,9 @@ trait ArrayExpressionTrait
                 $code .= $this->withIndentedBlock(fn(): string => implode(', ' . PHP_EOL,
                     array_map(fn(string $entry): string => $this->getIndent() . ltrim($entry), $entries)) . PHP_EOL);
                 $code .= $this->getIndent() . '};' . PHP_EOL;
-                return $code . $this->getIndent() . 'return php::detail::arrayFromStringEntries('
-                    . $name . ', ' . count($entries) . ');' . PHP_EOL;
+                $builder = $exactKeys ? 'arrayFromUniqueStringEntries(' . $name . ')'
+                    : 'arrayFromStringEntries(' . $name . ', ' . count($entries) . ')';
+                return $code . $this->getIndent() . 'return php::detail::' . $builder . ';' . PHP_EOL;
             }) . $this->getIndent() . '}())';
     }
 

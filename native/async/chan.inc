@@ -3,13 +3,14 @@
 namespace Std;
 
 use Swoole\Coroutine\Channel as SwooleChannel;
-
-final class TimeoutException extends \RuntimeException
-{
-}
+use TypePhp\Async\AsyncHandle;
+use TypePhp\Async\WaitTimeout;
 
 final class Channel
 {
+    use AsyncHandle;
+    use WaitTimeout;
+
     private object $handle;
     private bool $closed = false;
 
@@ -24,13 +25,6 @@ final class Channel
     public static function create(int $capacity): self
     {
         return new self($capacity);
-    }
-
-    private function checkTimeout(float $timeout): void
-    {
-        if (!\is_finite($timeout) || ($timeout < 0 && $timeout !== -1.0)) {
-            throw new \ValueError('Expected a timeout in seconds or -1');
-        }
     }
 
     private function fail(): void

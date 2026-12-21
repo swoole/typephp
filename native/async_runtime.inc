@@ -4,11 +4,49 @@ namespace TypePhp\Async;
 
 use Swoole\Coroutine;
 use Swoole\Coroutine\Channel as SwooleChannel;
+use Std\TimeoutException;
+
+// A shallow clone would share driver handles and wakeup channels but copy
+// their bookkeeping. Ordinary assignment already shares the entire object.
+trait AsyncHandle
+{
+    private function handleName(): string
+    {
+        return \substr(\get_class($this), \strlen('Std\\'));
+    }
+
+    public function __clone(): void
+    {
+        throw new \Error('Cannot clone a ' . $this->handleName());
+    }
+
+    public function __serialize(): array
+    {
+        throw new \LogicException('Cannot serialize a ' . $this->handleName());
+    }
+
+    public function __unserialize(array $data): void
+    {
+        throw new \LogicException('Cannot unserialize a ' . $this->handleName());
+    }
+}
+
+trait WaitTimeout
+{
+    private function checkTimeout(float $timeout): void
+    {
+        if (!\is_finite($timeout) || ($timeout < 0 && $timeout !== -1.0)) {
+            throw new \ValueError('Expected a timeout in seconds or -1');
+        }
+    }
+}
 
 // Each suspended coroutine owns its wakeup channel. Publish the result before
 // waking anyone: a push can immediately transfer control to a waiting task.
 trait Completion
 {
+    use WaitTimeout;
+
     private bool $completed = false;
     private array $waiters = [];
 
@@ -22,16 +60,26 @@ trait Completion
         }
     }
 
-    private function waitForCompletion(): void
+    private function waitForCompletion(float $timeout): void
     {
+        if ($timeout !== -1.0) {
+            $this->checkTimeout($timeout);
+        }
         if ($this->completed) {
             return;
+        }
+        // The driver treats zero as an unbounded wait.
+        if ($timeout === 0.0) {
+            throw new TimeoutException('Async wait timed out');
         }
         $waiter = new SwooleChannel(1);
         $id = Coroutine::getCid();
         $this->waiters[$id] = $waiter;
         try {
-            if (!$waiter->pop()) {
+            if (!$waiter->pop($timeout)) {
+                if ($waiter->errCode === \SWOOLE_CHANNEL_TIMEOUT) {
+                    throw new TimeoutException('Async wait timed out');
+                }
                 throw new \RuntimeException('Async wait interrupted');
             }
         } finally {
@@ -46,33 +94,25 @@ trait Completion
 namespace Std;
 
 use Swoole\Coroutine;
+use TypePhp\Async\AsyncHandle;
 use TypePhp\Async\Completion;
 use TypePhp\Async\Driver;
 
+final class TimeoutException extends \RuntimeException
+{
+}
+
 final class Promise
 {
+    use AsyncHandle;
     use Completion;
 
     private mixed $value = null;
     private int $taskId = -1;
+    private bool $cancelRequested = false;
 
     private function __construct()
     {
-    }
-
-    public function __clone(): void
-    {
-        throw new \Error('Cannot clone a Promise');
-    }
-
-    public function __serialize(): array
-    {
-        throw new \LogicException('Cannot serialize a Promise');
-    }
-
-    public function __unserialize(array $data): void
-    {
-        throw new \LogicException('Cannot unserialize a Promise');
     }
 
     // For methods the compiler supplies two literals or operand indexes.
@@ -120,7 +160,8 @@ final class Promise
                 $promise->value = $value;
                 $promise->finish();
             } catch (\Throwable $error) {
-                \error_log('Uncaught exception in async task: ' . $error->getMessage());
+                $message = $error->getMessage();
+                \error_log('Uncaught exception in async task: ' . ($message === '' ? \get_class($error) : $message));
                 exit(255);
             }
         });
@@ -132,16 +173,36 @@ final class Promise
         return $this->completed;
     }
 
+    public function cancel(): bool
+    {
+        if ($this->completed || $this->cancelRequested) {
+            return false;
+        }
+        // Interrupting I/O may resume the task and its waiters inline.
+        // Publish the request first, even if the task catches the signal.
+        $this->cancelRequested = true;
+        if (!Coroutine::cancel($this->taskId, true)) {
+            $this->cancelRequested = false;
+            return false;
+        }
+        return true;
+    }
+
+    public function wait(float $timeout = -1.0): mixed
+    {
+        if (!$this->completed && $this->taskId === Coroutine::getCid()) {
+            throw new \LogicException('An async task cannot await itself');
+        }
+        $this->waitForCompletion($timeout);
+        return $this->value;
+    }
+
     public static function result(mixed $promise): mixed
     {
         if (!$promise instanceof self) {
             throw new \TypeError('await expects a Std\\Promise');
         }
-        if (!$promise->completed && $promise->taskId === Coroutine::getCid()) {
-            throw new \LogicException('An async task cannot await itself');
-        }
-        $promise->waitForCompletion();
-        return $promise->value;
+        return $promise->wait();
     }
 }
 
@@ -168,6 +229,12 @@ final class Driver
         }
         if (!Runtime::enableCoroutine()) {
             throw new \RuntimeException('Cannot enable Swoole coroutine hooks');
+        }
+        // The engine injects its final exception directly at the suspended
+        // call, including hooked PHP functions. An alias lets task code catch
+        // it there without wrapping every possible suspension point.
+        if (!\class_alias(Coroutine\CanceledException::class, 'Std\\CanceledException')) {
+            throw new \RuntimeException('Cannot register Std\\CanceledException');
         }
         self::launch($main, $args);
         Event::wait();

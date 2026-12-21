@@ -2,10 +2,12 @@
 
 namespace Std;
 
+use TypePhp\Async\AsyncHandle;
 use TypePhp\Async\Completion;
 
 final class Latch
 {
+    use AsyncHandle;
     use Completion;
 
     private int $remaining;
@@ -40,9 +42,9 @@ final class Latch
         }
     }
 
-    public function wait(): array
+    public function wait(float $timeout = -1.0): array
     {
-        $this->waitForCompletion();
+        $this->waitForCompletion($timeout);
         return $this->results;
     }
 }

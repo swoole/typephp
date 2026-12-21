@@ -22,6 +22,7 @@ final class RouteDataGenerator extends GroupCountBased
 
 namespace Std;
 
+use TypePhp\Async\AsyncHandle;
 use TypePhp\Async\FastRoute\Dispatcher\GroupCountBased as RouteDispatcher;
 use TypePhp\Async\FastRoute\RouteParser\Std as RouteParser;
 use TypePhp\Async\HttpListener;
@@ -30,6 +31,8 @@ use TypePhp\Async\RouteNext;
 
 final class Router
 {
+    use AsyncHandle;
+
     private int $chunkSize = 10;
     private ?HttpListener $listener = null;
     private array $routes = [];

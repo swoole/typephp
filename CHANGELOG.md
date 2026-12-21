@@ -40,8 +40,12 @@ for keyed results and `std::socket()` for coroutine I/O. The compiler adds a run
 Swoole 6.3.0 or later and manages the event loop. An uncaught exception in a task terminates the process.
 Use `async { ... }` for a task with its own scope and by-value captures. Launch tasks as statements
 or assign them directly to simple variables. Calls snapshot operands in source order and reject
-reference arguments. Multiple coroutines may await one Promise. Cloning, serialization and
-waiting on the current task itself are rejected.
+reference arguments. Multiple coroutines may await one Promise. Tasks cannot wait on themselves.
+`Promise::wait()` returns the result without replacing the Promise. Promise and Latch waits
+accept a timeout in seconds and throw `Std\TimeoutException` without canceling work.
+`Promise::cancel()` interrupts cancellable I/O and raises `Std\CanceledException` inside the
+target task. The task must handle it or the process exits. Promise, Channel, Latch, Socket
+and Router reject cloning, serialization and unserialization.
 `std::router()` creates a router with bundled FastRoute. Register routes first, then call
 `$app->listen($address, $options)` to bind the HTTP server and run the event loop. Handlers and
 middleware share `Std\Http\Request` and `Std\Http\Response`. Use `raw()` for driver-specific features.
@@ -80,7 +84,10 @@ OPcache 编译的文件仍须使用 PHP 语法。
 `std::chan()` 用于收发消息，`std::latch()` 按键收集结果，`std::socket()` 提供协程 I/O。
 编译器自动声明 Swoole 扩展依赖并管理事件循环，运行时要求 Swoole 6.3.0 或更高版本。异步任务中未捕获的异常会终止进程。
 `async { ... }` 代码块拥有独立作用域，按值捕获外部变量。可以单独启动任务，也可以直接赋给简单变量。
-异步调用按书写顺序保存各操作数，不支持引用参数。多个协程可以等待同一个 Promise。禁止克隆和序列化 Promise，任务不能等待自身。
+异步调用按书写顺序保存各操作数，不支持引用参数。多个协程可以等待同一个 Promise。任务不能等待自身。
+`Promise::wait()` 直接返回结果并保留 Promise。Promise 和 Latch 的 `wait()` 均可指定超时秒数，超时抛出 `Std\TimeoutException`，任务继续运行。
+`Promise::cancel()` 中断可取消的 I/O 等待，并在目标任务中抛出 `Std\CanceledException`。任务未捕获时进程退出。
+Promise、Channel、Latch、Socket 和 Router 均禁止克隆、序列化及反序列化。
 `std::router()` 创建使用内置 FastRoute 的路由器。先注册路由，再调用 `$app->listen($address, $options)` 绑定端口并运行 HTTP 服务。
 中间件与处理器共享 `Std\Http\Request` 和
 `Std\Http\Response`，通过 `raw()` 可获取驱动原始对象。

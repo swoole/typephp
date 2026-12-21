@@ -71,20 +71,19 @@ trait AssignOpTrait
         if ($arrayType !== Type::ARRAY) {
             return $this->parseArrayDimAssignment($left, $right);
         }
-        // A computed key executes before the RHS and must own its value
-        // across casts/callbacks. Reuse the sequenced value-capture path.
-        if ($left->dim !== null && $this->shouldMaterializeOrderedOperand($left->dim)) {
-            $consume = $resultUnused && !$this->isWasiTarget()
-                && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
-                && $this->getTypedArrayAccessDefinition($left) === null;
+        // A computed key must survive RHS callbacks. A discarded field write
+        // can also transfer its snapshot directly, keeping CV keys late.
+        $consume = $resultUnused && !$this->isWasiTarget()
+            && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
+            && $this->getTypedArrayAccessDefinition($left) === null;
+        $computedKey = $left->dim !== null && $this->shouldMaterializeOrderedOperand($left->dim);
+        if ($computedKey || ($consume && $this->isMixedFieldRead($right))) {
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
         }
         $value = $this->parseExprAsValue($right);
 
         if ($left->dim === null) {
-            if ($resultUnused && !$this->isWasiTarget()
-                && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
-                && $this->getTypedArrayAccessDefinition($left) === null
+            if ($consume
                 && ($right->getAttribute('aotLiteralArrayCache', false)
                     || ($right->getAttribute(self::ATTR_OWNED_RESULT, false)
                         && $right->getAttribute(self::ATTR_LOWERED_TYPE) === Type::ARRAY))) {
@@ -118,6 +117,12 @@ trait AssignOpTrait
 
         $tmp = $this->addTmpVar(Type::VAR);
         return '((' . $tmp . ' = ' . $value . ', ' . "{$array}.item({$dim}, true) = {$tmp}" . '), ' . $tmp . ')';
+    }
+
+    private function isMixedFieldRead(NodeAbstract $expr): bool
+    {
+        return $this->propertyProbeReceiver($expr) !== null
+            || ($expr instanceof Expr\ArrayDimFetch && $this->mixedDimensionReadArguments($expr) !== null);
     }
 
     /**

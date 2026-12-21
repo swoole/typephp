@@ -83,8 +83,15 @@ final class ArrayCapacityAnalyzer
             $stmt = $loop->stmts[0] ?? null;
             if (count($loop->stmts) !== 1 || !$stmt instanceof Stmt\Expression
                 || !$stmt->expr instanceof Expr\Assign || !$stmt->expr->var instanceof Expr\ArrayDimFetch
-                || $stmt->expr->var->dim !== null || $this->variable($stmt->expr->var->var) !== $target
+                || $this->variable($stmt->expr->var->var) !== $target
                 || !$this->readOnlyValue($stmt->expr->expr, $target, isset($hint['source']))) {
+                return null;
+            }
+            // A projection retaining the foreach key has one slot per input
+            // entry, even when keys are strings or sparse integers.
+            $dim = $stmt->expr->var->dim;
+            if ($dim !== null && (!$loop instanceof Stmt\Foreach_ || $key === $value
+                || $this->variable($dim) !== $key)) {
                 return null;
             }
             return $hint;

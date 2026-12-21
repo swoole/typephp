@@ -8,3 +8,13 @@ function stringConcatAssignCodegen(string $suffix): string
     $result = ($value .= $value);
     return $result;
 }
+
+function mixedConcatAssignCodegen(mixed $buffer, mixed $part): mixed
+{
+    $buffer .= $part;
+    $buffer .= '[' . $part . ']';
+    $buffer .= "$part!";
+    $buffer .= $buffer;
+    $buffer .= trim($part);
+    return $buffer;
+}

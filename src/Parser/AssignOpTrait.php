@@ -1305,9 +1305,18 @@ trait AssignOpTrait
                 if ($type === Type::STR) {
                     return $this->parseInPlaceStringConcatAssign($node, $var);
                 }
-                return $var . ' = ' . $this->parseFlattenedConcat($node->expr, [
+                $assignment = $var . ' = ' . $this->parseFlattenedConcat($node->expr, [
                     $this->prepareConcatOperand($var, $type),
                 ]);
+                if ($type === Type::VAR && $this->isPlainMixedLocal($node->var, $var)) {
+                    // A mixed accumulator can already own a string. Keep the original
+                    // conversion and assignment for non-strings and aliased operands.
+                    $parts = $this->localAppendOperands($node->expr);
+                    if ($parts && ($borrowed = $this->borrowedConcatParts($parts, $var)) !== null) {
+                        return $this->guardedStringAppend($var, $borrowed, $assignment);
+                    }
+                }
+                return $assignment;
             }
             if ($this->hasDynamicScalarOperand($type, $rightType)
                 && !in_array($rightType, [Type::BIGINT, Type::DECIMAL, Type::BIGFLOAT], true)
@@ -1542,7 +1551,9 @@ trait AssignOpTrait
      */
     private function parseInPlaceStringConcatAssign(Expr\AssignOp\Concat $node, string $var): string
     {
-        $parts = $this->localAppendOperands($node->expr, $var);
+        $parts = $this->hasLocalVar($var) && $this->getRawVarType($var) === Type::STR
+            && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
+            ? $this->localAppendOperands($node->expr) : [];
         if ($parts && ($args = $this->propertyProbeArguments($node->expr)) !== null) {
             return '(typephp_append_property(' . $var . ', ' . $args . '), ' . $var . ')';
         }
@@ -1562,17 +1573,20 @@ trait AssignOpTrait
 
         $append = $var . '.append(' . $right . ')';
         if ($borrowed !== null) {
-            $append = 'if (!php::tryAppendParts(' . $var . ', {' . $borrowed . '})) { ' . $append . '; }';
-            return '([&]() { ' . $append . ' }(), ' . $var . ')';
+            return $this->guardedStringAppend($var, $borrowed, $append);
         }
         return '(' . $append . ', ' . $var . ')';
     }
 
-    private function localAppendOperands(Expr $rhs, string $target): array
+    private function guardedStringAppend(string $var, string $borrowed, string $fallback): string
     {
-        if ($this->isWasiTarget() || $this->noLiteralStrings || !$this->hasLocalVar($target)
-            || $this->getRawVarType($target) !== Type::STR || $this->hasScopeGlobalVar($target)
-            || $this->hasStaticVar($target) || $this->context->getMaterializedExpression($rhs) !== null) {
+        return '([&]() { if (!php::tryAppendParts(' . $var . ', {' . $borrowed . '})) { '
+            . $fallback . '; } }(), ' . $var . ')';
+    }
+
+    private function localAppendOperands(Expr $rhs): array
+    {
+        if ($this->isWasiTarget() || $this->noLiteralStrings || $this->context->getMaterializedExpression($rhs) !== null) {
             return [];
         }
         if ($rhs instanceof Expr\BinaryOp\Concat) {

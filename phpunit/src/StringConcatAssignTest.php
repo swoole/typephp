@@ -4,7 +4,7 @@ use TypePhp\CompilerTest;
 
 final class StringConcatAssignTest extends \BaseTest
 {
-    public function testTypedStringConcatAssignmentUsesInPlaceAppend(): void
+    public function testLocalStringConcatAssignmentUsesInPlaceAppend(): void
     {
         global $translator;
 
@@ -21,5 +21,10 @@ final class StringConcatAssignTest extends \BaseTest
         self::assertGreaterThanOrEqual(3, substr_count($code, 'value.append('));
         self::assertStringContainsString('value.append(php::concat(', $code);
         self::assertStringNotContainsString('value = php::concat({value,', $code);
+
+        self::assertSame(3, substr_count($code, 'php::tryAppendParts(buffer,'));
+        self::assertStringContainsString('php::tryAppendParts(buffer, {&part})', $code);
+        self::assertStringContainsString('buffer = php::concat({php::toString(buffer), php::toString(part)})', $code);
+        self::assertStringNotContainsString('buffer.append(', $code);
     }
 }

@@ -4,7 +4,20 @@ use TypePhp\CompilerTest;
 
 final class ArrayFieldWriteTest extends BaseTest
 {
-    public function testOnlyDiscardedFieldWritesConsumeTheirSnapshots(): void
+    public function testLocalReadsRequireASimpleReceiverAndDiscardedResult(): void
+    {
+        $code = $this->compileFields();
+        self::assertSame(1, preg_match('/php_readlocalfields\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringContainsString('typephp_assign_field(name, typephp_copy_property(row, ', $match[1]);
+        self::assertStringContainsString('typephp_read_dim_into(value, row, key)', $match[1]);
+        self::assertStringContainsString('typephp_read_dim_into(item, items, key)', $match[1]);
+
+        self::assertSame(1, preg_match('/php_localfieldfallbacks\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringNotContainsString('typephp_assign_field(', $match[1]);
+        self::assertStringNotContainsString('typephp_read_dim_into(', $match[1]);
+    }
+
+    private function compileFields(): string
     {
         global $translator;
         $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
@@ -12,8 +25,12 @@ final class ArrayFieldWriteTest extends BaseTest
         $source = TYPEPHP_ROOT_PATH . '/phpunit/code/array-field-write.php';
         $compiler->addFiles([$source]);
         $compiler->prepareFile($source);
-        $code = file_get_contents($compiler->convertFile($source));
+        return file_get_contents($compiler->convertFile($source));
+    }
 
+    public function testOnlyDiscardedFieldWritesConsumeTheirSnapshots(): void
+    {
+        $code = $this->compileFields();
         self::assertSame(1, preg_match('/php_collectmixedfields\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertSame(2, substr_count($match[1], 'typephp_append_dim('));
         self::assertStringContainsString('typephp_copy_property(row, ', $match[1]);

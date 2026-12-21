@@ -33,3 +33,18 @@ function nestedFieldFallbacks(mixed $row, string $key): array
     $result = ($out[] = $row->team->id);
     return [$out, $result];
 }
+
+function readLocalFields(mixed $row, array $items, mixed $key): array
+{
+    $name = $row->name;
+    $value = $row[$key];
+    $item = $items[$key];
+    return [$name, $value, $item];
+}
+
+function localFieldFallbacks(mixed $row, mixed $key, string $field): array
+{
+    $dynamic = $row->$field;
+    $computed = $row[strtolower($field)];
+    return [$dynamic, $computed, $name = $row->name, $item = $row[$key]];
+}

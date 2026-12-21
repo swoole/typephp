@@ -936,13 +936,17 @@ trait AssignOpTrait
 
         $var = $this->parseWritableIdentifier($left);
         if ($resultUnused && !$foldIntoDeclaration && $finalVarType === Type::VAR
-            && $this->isPlainMixedLocal($left, $var) && $this->isNestedFieldRead($right)) {
-            return 'typephp_assign_field(' . $var . ', ' . $this->copyNestedField($right) . ')';
-        }
-        if ($resultUnused && !$foldIntoDeclaration && $right instanceof Expr\ArrayDimFetch
-            && $finalVarType === Type::VAR && $this->isPlainMixedLocal($left, $var)
-            && ($args = $this->mixedDimensionReadArguments($right)) !== null) {
-            return 'typephp_read_dim_into(' . $var . ', ' . $args . ')';
+            && $this->isPlainMixedLocal($left, $var)) {
+            if ($this->isNestedFieldRead($right)) {
+                return 'typephp_assign_field(' . $var . ', ' . $this->copyNestedField($right) . ')';
+            }
+            if (($args = $this->propertyProbeArguments($right)) !== null) {
+                return 'typephp_assign_field(' . $var . ', typephp_copy_property(' . $args . '))';
+            }
+            if ($right instanceof Expr\ArrayDimFetch
+                && ($args = $this->mixedDimensionReadArguments($right, assignToLocal: true)) !== null) {
+                return 'typephp_read_dim_into(' . $var . ', ' . $args . ')';
+            }
         }
         if ($right instanceof Expr\BinaryOp\Concat) {
             // An AST can be lowered repeatedly, or already be materialized.

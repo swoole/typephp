@@ -86,8 +86,11 @@ trait ArrayExpressionTrait
     }
 
     /** Only local reads and scalar literals can be passed without changing evaluation order. */
-    private function mixedDimensionReadArguments(Expr\ArrayDimFetch $expr, bool $exactStringKey = false): ?string
-    {
+    private function mixedDimensionReadArguments(
+        Expr\ArrayDimFetch $expr,
+        bool $exactStringKey = false,
+        bool $assignToLocal = false,
+    ): ?string {
         $dim = $expr->dim;
         if ($dim instanceof Expr\Variable) {
             if (!is_string($dim->name) || $this->isSuperGlobal($dim->name)
@@ -106,12 +109,18 @@ trait ArrayExpressionTrait
             return null;
         }
         $base = $this->parseIdentifier($expr->var);
-        if (!$this->isPlainMixedLocal($expr->var, $base) || $this->detectTypeOfExpr($expr->var) !== Type::VAR
-            || $this->context->getConstantLiteral($base) !== null) {
+        if ($this->context->getConstantLiteral($base) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null) {
             return null;
         }
         $key = $this->parseIdentifier($dim);
-        if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
+        // Only read_dim_into can fall back to item() with the original mixed offset.
+        $mixedKey = $assignToLocal && $this->isPlainMixedLocal($dim, $key);
+        $mixedBase = $this->isPlainMixedLocal($expr->var, $base) && $this->detectTypeOfExpr($expr->var) === Type::VAR;
+        if (!$mixedBase && !($mixedKey && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
+            return null;
+        }
+        if (!$mixedKey && !in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
             return null;
         }
         if ($exactStringKey && $this->isExactStringKey($dim)) {

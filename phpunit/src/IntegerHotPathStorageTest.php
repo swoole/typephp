@@ -41,4 +41,17 @@ final class IntegerHotPathStorageTest extends BaseTest
         self::assertStringContainsString('typephp_read_integer_property(object,', $typed);
         self::assertStringContainsString('php::Var tmp_var_', $this->body($code, 'nullablepropertymath'));
     }
+
+    public function testMixedAdditionUsesTheAccumulatorStorageType(): void
+    {
+        [$code] = $this->generate();
+        $float = $this->body($code, 'accumulatemixed');
+        self::assertSame(3, substr_count($float, 'typephp_float_add('));
+        self::assertStringContainsString('typephp_float_add(sum, value)', $float);
+        self::assertStringContainsString('typephp_copy_property(row,', $float);
+        $integer = $this->body($code, 'accumulatecount');
+        self::assertStringContainsString('typephp_copy_property(row,', $integer);
+        self::assertStringNotContainsString('typephp_float_add(', $integer);
+        self::assertStringNotContainsString('typephp_float_add(', $this->body($code, 'accumulatedynamic'));
+    }
 }

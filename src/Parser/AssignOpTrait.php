@@ -1261,6 +1261,13 @@ trait AssignOpTrait
         $var          = $arrayDimFetch ? '' : $this->parseWritableIdentifier($node->var);
         $operand = $node->var instanceof Expr\Variable && in_array($op, ['+=', '-=', '*=', '/='], true)
             ? $this->copyStdElementProperty($node->expr) : null;
+        $addType = $op === '+=' && $node->var instanceof Expr\Variable
+            ? $this->getNativeScalarOperandType($node->var, $var) : null;
+        if ($operand === null && in_array($addType, [Type::INT, Type::FLOAT], true)
+            && $node->expr instanceof Expr\PropertyFetch
+            && $this->detectTypeOfExpr($node->expr) === Type::VAR) {
+            $operand = $this->mixedReadValue($node->expr);
+        }
         $expr = $this->isAssignOpConcat($op) ? '' : ($operand ?? (string) $this->parseIdentifier($node->expr));
 
         if ($this->isVarExpr($node->var)) {
@@ -1310,9 +1317,17 @@ trait AssignOpTrait
                         ? $var . '.addAssign(php::Var(' . $expr . '))'
                         : $var . ' ' . $op . ' php::Var(' . $expr . ')';
                 }
-                if ($op === '+=' && $this->getNativeScalarOperandType($node->var, $var) === Type::INT) {
+                if ($addType === Type::INT) {
                     $sum = $this->emitIntegerLeftAdd($var, $expr);
                     return $var . ' = php::toInt(' . $this->captureDynamicOperand($sum) . ')';
+                }
+                if ($addType === Type::FLOAT && $rightType === Type::VAR && !$this->isWasiTarget()) {
+                    if ($this->isPlainMixedLocal($node->expr, $expr)) {
+                        return $var . ' = typephp_float_add(' . $var . ', ' . $expr . ')';
+                    }
+                    if ($node->expr instanceof Expr\ArrayDimFetch || $node->expr instanceof Expr\PropertyFetch) {
+                        return $var . ' = typephp_float_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';
+                    }
                 }
                 $value = $this->emitDynamicBinaryOp($var, $expr, $this->removeAssignOp($op));
                 return $var . ' = ' . $this->convertExprFromType($type, $value);

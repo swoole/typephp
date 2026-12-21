@@ -12,6 +12,7 @@ use TypePhp\Async\HttpHandler;
 use TypePhp\Async\HttpListener;
 
 // Exercise the exact runtime sources even on machines without Swoole.
+require_once __DIR__ . '/../../native/async_runtime.inc';
 require_once __DIR__ . '/../../native/async/fast_route.inc';
 require_once __DIR__ . '/../../native/async/http_message.inc';
 require_once __DIR__ . '/../../native/async/http.inc';

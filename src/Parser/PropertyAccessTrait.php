@@ -49,9 +49,13 @@ trait PropertyAccessTrait
         if ($receiver === null) {
             return null;
         }
+        return $receiver . ', ' . $this->propertyProbeMember($expr->name);
+    }
+
+    private function propertyProbeMember(Node\Identifier $name): string
+    {
         $cache = $this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache();
-        $scope = $this->getLexicalPropertyScope();
-        return $receiver . ', ' . $this->getLiteralString($expr->name->toString()) . ', ' . $scope . ', ' . $cache;
+        return $this->getLiteralString($name->toString()) . ', ' . $this->getLexicalPropertyScope() . ', ' . $cache;
     }
 
     private function emitDeclaredScalarPropertyWrite(Expr $left, Expr $right, string $value, PropertyDef $property): ?string

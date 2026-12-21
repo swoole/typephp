@@ -22,5 +22,12 @@ final class ArrayFieldWriteTest extends BaseTest
 
         self::assertSame(1, preg_match('/php_returnedfieldwrite\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_append_dim(', $match[1]);
+
+        self::assertSame(1, preg_match('/php_collectnestedfields\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertSame(2, substr_count($match[1], 'typephp_copy_nested_property('));
+        self::assertSame(2, substr_count($match[1], 'typephp_copy_nested_dim('));
+        self::assertSame(2, substr_count($match[1], 'typephp_assign_field('));
+        self::assertSame(1, preg_match('/php_nestedfieldfallbacks\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringNotContainsString('typephp_copy_nested_', $match[1]);
     }
 }

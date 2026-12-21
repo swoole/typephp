@@ -77,7 +77,7 @@ trait AssignOpTrait
             && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
             && $this->getTypedArrayAccessDefinition($left) === null;
         $computedKey = $left->dim !== null && $this->shouldMaterializeOrderedOperand($left->dim);
-        if ($computedKey || ($consume && $this->isMixedFieldRead($right))) {
+        if ($computedKey || ($consume && ($this->isMixedFieldRead($right) || $this->isNestedFieldRead($right)))) {
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
         }
         $value = $this->parseExprAsValue($right);
@@ -123,6 +123,40 @@ trait AssignOpTrait
     {
         return $this->propertyProbeReceiver($expr) !== null
             || ($expr instanceof Expr\ArrayDimFetch && $this->mixedDimensionReadArguments($expr) !== null);
+    }
+
+    // Either read can invoke PHP. Keep the second key literal so no
+    // expression can run ahead of the first getter or offsetGet().
+    private function isNestedFieldRead(NodeAbstract $expr): bool
+    {
+        if ($expr instanceof Expr\ArrayDimFetch) {
+            $key = $expr->dim;
+            if (!$key instanceof Node\Scalar\String_ && !($key instanceof Node\Scalar\Int_
+                && $this->usesNativeScalarStorage(Type::INT) && $this->detectTypeOfExpr($key) === Type::INT)) {
+                return false;
+            }
+        } elseif (!$expr instanceof Expr\PropertyFetch || !$expr->name instanceof Node\Identifier
+            || $this->classDef?->trait || $this->classDef?->nativeObject) {
+            return false;
+        }
+        return ($expr->var instanceof Expr\PropertyFetch || $expr->var instanceof Expr\ArrayDimFetch)
+            && $this->context->getMaterializedExpression($expr) === null
+            && $this->isMixedFieldRead($expr->var)
+            && $this->getTypedArrayReadDefinition($expr) === null
+            && $this->detectTypeOfExpr($expr->var) === Type::VAR
+            && $this->detectDeclaredClassOfExpr($expr->var) === ''
+            && $this->detectTypeOfExpr($expr) === Type::VAR;
+    }
+
+    private function copyNestedField(Expr\PropertyFetch|Expr\ArrayDimFetch $expr): string
+    {
+        $parent = $expr->var instanceof Expr\ArrayDimFetch
+            ? $this->mixedDimensionReadArguments($expr->var)
+            : $this->propertyProbeArguments($expr->var);
+        if ($expr instanceof Expr\ArrayDimFetch) {
+            return 'typephp_copy_nested_dim(' . $this->parseIdentifier($expr->dim) . ', ' . $parent . ')';
+        }
+        return 'typephp_copy_nested_property(' . $this->propertyProbeMember($expr->name) . ', ' . $parent . ')';
     }
 
     /**
@@ -901,6 +935,10 @@ trait AssignOpTrait
         }
 
         $var = $this->parseWritableIdentifier($left);
+        if ($resultUnused && !$foldIntoDeclaration && $finalVarType === Type::VAR
+            && $this->isPlainMixedLocal($left, $var) && $this->isNestedFieldRead($right)) {
+            return 'typephp_assign_field(' . $var . ', ' . $this->copyNestedField($right) . ')';
+        }
         if ($resultUnused && !$foldIntoDeclaration && $right instanceof Expr\ArrayDimFetch
             && $finalVarType === Type::VAR && $this->isPlainMixedLocal($left, $var)
             && ($args = $this->mixedDimensionReadArguments($right)) !== null) {
@@ -2013,6 +2051,9 @@ trait AssignOpTrait
     /** @return array{string, list<string>, list<string>} */
     private function captureArrayOperand(Expr $expr, bool $consume): array
     {
+        if ($consume && $this->isNestedFieldRead($expr)) {
+            return [$this->copyNestedField($expr), [], []];
+        }
         if ($consume && ($args = $this->propertyProbeArguments($expr)) !== null) {
             return ['typephp_copy_property(' . $args . ')', [], []];
         }

@@ -4,6 +4,17 @@ use TypePhp\CompilerTest;
 
 final class HotPathCodegenTest extends \BaseTest
 {
+    public function testOnlyDiscardedArrayConcatenationsUpdateSlotsDirectly(): void
+    {
+        $code = $this->compileFixture();
+        self::assertSame(1, preg_match('/php_hotpatharrayconcat\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        $body = $match[1];
+        self::assertSame(1, substr_count($body, 'typephp_concat_dim<true>('));
+        self::assertSame(2, substr_count($body, 'typephp_concat_dim('));
+        self::assertSame(2, substr_count($body, 'php::concat('));
+        self::assertMatchesRegularExpression('/php::copyValue\(suffix\).*?php::copyValue\(key\).*?typephp_concat_dim\(/s', $body);
+    }
+
     public function testKnownArrayStatementWritesAvoidResultTemporaries(): void
     {
         $code = $this->compileFixture();

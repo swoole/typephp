@@ -1254,7 +1254,12 @@ trait AssignOpTrait
             && !($this->isVarExpr($node->var->var) && $node->var->var->name === 'GLOBALS')
             && !$this->canUpdateKnownArraySlotInPlace($node, $op)
         ) {
-            return $this->parseArrayDimAssignment($node->var, $node->expr, $this->removeAssignOp($op));
+            $base = $node->var->var;
+            $consume = $op === '.=' && $node->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                && !$this->isWasiTarget() && $base instanceof Variable && is_string($base->name)
+                && !$this->isSuperGlobal($base->name)
+                && $this->getDirectArrayOperandType($base, $this->parseIdentifier($base)) === Type::ARRAY;
+            return $this->parseArrayDimAssignment($node->var, $node->expr, $this->removeAssignOp($op), $consume);
         }
 
         $arrayDimFetch = $this->isArrayDimFetch($node->var);
@@ -2069,7 +2074,10 @@ trait AssignOpTrait
             if ($target->dim === null) {
                 $store = 'typephp_append_dim(' . $stableContainer;
             } else {
-                $helper = $this->isExactStringKey($target->dim) ? 'typephp_store_dim<true>' : 'typephp_store_dim';
+                $helper = $operator === '.' ? 'typephp_concat_dim' : 'typephp_store_dim';
+                if ($this->isExactStringKey($target->dim)) {
+                    $helper .= '<true>';
+                }
                 $store = $helper . '(' . $stableContainer . ', ' . $stableKey . '.get()';
             }
             return $code . $this->getIndent() . $store . ', ' . $stableValue . '.value);' . PHP_EOL

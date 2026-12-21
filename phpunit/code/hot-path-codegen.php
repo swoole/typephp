@@ -5,6 +5,15 @@ function hotPathTrace(string $value): string
     return $value;
 }
 
+function hotPathArrayConcat(array $values, mixed $key, mixed $suffix, mixed $other): void
+{
+    $values['body'] .= $suffix;
+    $values[$key] .= $suffix;
+    $values['0'] .= $suffix;
+    $result = ($values['body'] .= $suffix);
+    $other['body'] .= $suffix;
+}
+
 function hotPathCodegen(int $limit): int
 {
     $items = [];

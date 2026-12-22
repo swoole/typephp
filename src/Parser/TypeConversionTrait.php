@@ -26,9 +26,7 @@ trait TypeConversionTrait
             $cast = $this->tryLiteralCoalesce($field, $type);
         } elseif (($field instanceof Node\Expr\ArrayDimFetch || $field instanceof Node\Expr\PropertyFetch)
             && $this->detectTypeOfExpr($field) === Type::VAR) {
-            $args = $field instanceof Node\Expr\ArrayDimFetch
-                ? $this->mixedDimensionReadArguments($field)
-                : $this->propertyProbeArguments($field);
+            $args = $this->fieldReadArguments($field);
             $cast = $args === null ? null : 'typephp_cast_field<' . $type . '>(' . $args . ')';
         } else {
             return null;

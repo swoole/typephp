@@ -23,3 +23,29 @@ function compareWithEffects(mixed $v, mixed $other, int $i): array
         $v->key == strlen($other),
     ];
 }
+
+function compareNestedRead(mixed $row, mixed $key, string $expected): array
+{
+    return [
+        $row->child->value == $expected,
+        $row['data']->status == 'ready',
+        $row['data']->status == '01',
+        $row['data']['status'] === 'ok',
+        $row[$key]->name !== null,
+        is_array($row->data['values']),
+        is_string($row[$key]),
+        (bool) $row[$key]['enabled'],
+        (int) $row[$key],
+    ];
+}
+
+function compareNestedEffects(mixed $row, string $key, int $index): array
+{
+    return [
+        $row->data[$key] == 7,
+        $row[$index++]['status'] === 'ok',
+        $row->child->$key === null,
+        is_array($row[strtolower($key)]->values),
+        $row->child->value === $row['data']['value'],
+    ];
+}

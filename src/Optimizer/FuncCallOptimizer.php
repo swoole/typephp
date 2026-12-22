@@ -501,7 +501,7 @@ trait FuncCallOptimizer
                 $args = $this->coalesceReadArguments($value);
                 $test .= ', BP_VAR_IS';
             } else {
-                $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+                $args = $this->fieldReadArguments($value);
             }
             if ($args !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);

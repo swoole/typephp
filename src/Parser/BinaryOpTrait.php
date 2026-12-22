@@ -1694,7 +1694,11 @@ trait BinaryOpTrait
                 return 'typephp_compare_property<' . $this->escapeBool($strict) . '>('
                     . $this->parseCompareExpr($other) . ', ' . $args . ')';
             }
-            if (!$reverse && $strict && $value instanceof Expr\ArrayDimFetch) {
+            if (!$strict && !$reverse && $this->isNestedFieldRead($value, allowMixedKey: true)) {
+                return 'typephp_equals_literal(' . $this->copyNestedField($value) . ', '
+                    . $this->parseCompareExpr($other) . ')';
+            }
+            if (!$reverse && $strict && $value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\Variable) {
                 return null; // The existing sameString path already consumes this offset.
             }
         }
@@ -1724,7 +1728,7 @@ trait BinaryOpTrait
             }
             $this->assertExprCanBeUsedAsValue($value, 'comparison operand');
         } else {
-            $args = $this->propertyProbeArguments($value) ?? $this->dimensionReadArguments($value);
+            $args = $this->fieldReadArguments($value);
             if ($args === null) {
                 return null;
             }

@@ -119,15 +119,16 @@ trait AssignOpTrait
         return '((' . $tmp . ' = ' . $value . ', ' . "{$array}.item({$dim}, true) = {$tmp}" . '), ' . $tmp . ')';
     }
 
-    private function isMixedFieldRead(NodeAbstract $expr): bool
+    private function isMixedFieldRead(NodeAbstract $expr, bool $allowMixedKey = false): bool
     {
         return $this->propertyProbeReceiver($expr) !== null
-            || ($expr instanceof Expr\ArrayDimFetch && $this->mixedDimensionReadArguments($expr) !== null);
+            || ($expr instanceof Expr\ArrayDimFetch
+                && $this->mixedDimensionReadArguments($expr, allowMixedKey: $allowMixedKey) !== null);
     }
 
     // Either read can invoke PHP. Keep the second key literal so no
     // expression can run ahead of the first getter or offsetGet().
-    private function isNestedFieldRead(NodeAbstract $expr): bool
+    private function isNestedFieldRead(NodeAbstract $expr, bool $allowMixedKey = false): bool
     {
         if ($expr instanceof Expr\ArrayDimFetch) {
             $key = $expr->dim;
@@ -141,7 +142,7 @@ trait AssignOpTrait
         }
         return ($expr->var instanceof Expr\PropertyFetch || $expr->var instanceof Expr\ArrayDimFetch)
             && $this->context->getMaterializedExpression($expr) === null
-            && $this->isMixedFieldRead($expr->var)
+            && $this->isMixedFieldRead($expr->var, $allowMixedKey)
             && $this->getTypedArrayReadDefinition($expr) === null
             && $this->detectTypeOfExpr($expr->var) === Type::VAR
             && $this->detectDeclaredClassOfExpr($expr->var) === ''
@@ -151,12 +152,25 @@ trait AssignOpTrait
     private function copyNestedField(Expr\PropertyFetch|Expr\ArrayDimFetch $expr): string
     {
         $parent = $expr->var instanceof Expr\ArrayDimFetch
-            ? $this->mixedDimensionReadArguments($expr->var)
+            ? $this->mixedDimensionReadArguments($expr->var, allowMixedKey: true)
             : $this->propertyProbeArguments($expr->var);
         if ($expr instanceof Expr\ArrayDimFetch) {
             return 'typephp_copy_nested_dim(' . $this->parseIdentifier($expr->dim) . ', ' . $parent . ')';
         }
         return 'typephp_copy_nested_property(' . $this->propertyProbeMember($expr->name) . ', ' . $parent . ')';
+    }
+
+    /** Only for immediate consumers that never retain a borrowed field. */
+    protected function fieldReadArguments(NodeAbstract $expr): ?string
+    {
+        if ($this->isNestedFieldRead($expr, allowMixedKey: true)) {
+            // The intermediate receiver may be a temporary whose destructor
+            // changes the other operand before the comparison or conversion.
+            return $this->copyNestedField($expr);
+        }
+        return $expr instanceof Expr\ArrayDimFetch
+            ? $this->mixedDimensionReadArguments($expr, allowMixedKey: true)
+            : $this->propertyProbeArguments($expr);
     }
 
     /**
@@ -944,7 +958,7 @@ trait AssignOpTrait
                 return 'typephp_assign_field(' . $var . ', typephp_copy_property(' . $args . '))';
             }
             if ($right instanceof Expr\ArrayDimFetch
-                && ($args = $this->mixedDimensionReadArguments($right, assignToLocal: true)) !== null) {
+                && ($args = $this->mixedDimensionReadArguments($right, allowMixedKey: true)) !== null) {
                 return 'typephp_read_dim_into(' . $var . ', ' . $args . ')';
             }
         }

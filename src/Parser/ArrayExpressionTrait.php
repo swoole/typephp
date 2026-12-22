@@ -89,7 +89,7 @@ trait ArrayExpressionTrait
     private function mixedDimensionReadArguments(
         Expr\ArrayDimFetch $expr,
         bool $exactStringKey = false,
-        bool $assignToLocal = false,
+        bool $allowMixedKey = false,
     ): ?string {
         $dim = $expr->dim;
         if ($dim instanceof Expr\Variable) {
@@ -114,8 +114,8 @@ trait ArrayExpressionTrait
             return null;
         }
         $key = $this->parseIdentifier($dim);
-        // Only read_dim_into can fall back to item() with the original mixed offset.
-        $mixedKey = $assignToLocal && $this->isPlainMixedLocal($dim, $key);
+        // Only consumers with an item() fallback can accept the original mixed offset.
+        $mixedKey = $allowMixedKey && $this->isPlainMixedLocal($dim, $key);
         $mixedBase = $this->isPlainMixedLocal($expr->var, $base) && $this->detectTypeOfExpr($expr->var) === Type::VAR;
         if (!$mixedBase && !($mixedKey && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
             return null;

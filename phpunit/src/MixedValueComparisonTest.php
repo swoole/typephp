@@ -27,5 +27,17 @@ final class MixedValueComparisonTest extends BaseTest
         self::assertSame(1, preg_match('/php_comparewitheffects\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_compare_value<', $match[1]);
         self::assertStringNotContainsString('typephp_field_is<', $match[1]);
+
+        self::assertSame(1, preg_match('/php_comparenestedread\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringContainsString('typephp_compare_value<false, false>(expected, typephp_copy_nested_property(', $match[1]);
+        self::assertSame(1, substr_count($match[1], 'typephp_equals_literal(typephp_copy_nested_property('));
+        self::assertStringContainsString('typephp_compare_value<false, false>(get_str(', $match[1]);
+        self::assertStringContainsString('typephp_copy_nested_dim(', $match[1]);
+        self::assertStringContainsString('typephp_field_is<(1U << IS_ARRAY)>(typephp_copy_nested_dim(', $match[1]);
+        self::assertStringContainsString('typephp_field_is<(1U << IS_STRING)>(row, key)', $match[1]);
+        self::assertStringContainsString('typephp_cast_field<php::Int>(row, key)', $match[1]);
+
+        self::assertSame(1, preg_match('/php_comparenestedeffects\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertStringNotContainsString('typephp_copy_nested_', $match[1]);
     }
 }

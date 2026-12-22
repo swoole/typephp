@@ -8,6 +8,23 @@ use TypePhp\Exception\TestError;
 
 class FiberGeneratorTest extends TestCase
 {
+    public function testOnlySafeStatementYieldsUseStacklessFrames(): void
+    {
+        $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $file = __DIR__ . '/../../code/stackless-generators.php';
+        $compiler->addFiles([$file]);
+        $compiler->prepareFile($file);
+        $code = file_get_contents($compiler->convertFile($file));
+
+        $this->assertSame(2, substr_count($code, 'php::newStacklessGenerator<'));
+        $this->assertSame(3, substr_count($code, 'return this->yieldAt('));
+        $this->assertStringContainsString('case 2: goto typephp_resume_2;', $code);
+        $this->assertStringContainsString('php::GeneratorArrayCursor', $code);
+        $this->assertSame(6, substr_count($code, 'typephp_new_fiber_generator('));
+        $this->assertStringContainsString('typephp_fiber_suspend(', $code);
+        $this->assertStringContainsString('typephp_fiber_yield_from(', $code);
+    }
+
     public function testWasiTargetRejectsGeneratorDuringPreparation(): void
     {
         $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);

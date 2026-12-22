@@ -8,8 +8,6 @@
 
 namespace TypePhp\Generator;
 
-use TypePhp\Type;
-
 use PhpParser\Node;
 use PhpParser\Node\Expr\Yield_;
 use PhpParser\Node\Expr\YieldFrom;
@@ -18,9 +16,11 @@ use PhpParser\Node\Stmt\Function_;
 use PhpParser\Node\IntersectionType;
 use PhpParser\Node\NullableType;
 use PhpParser\Node\UnionType;
+use TypePhp\Analysis\StacklessGeneratorPlan;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Transform\FinallyLowering;
+use TypePhp\Type;
 
 trait FiberGenerator
 {
@@ -145,6 +145,17 @@ trait FiberGenerator
 
     protected function parseYieldStmt(Yield_ $expr): string
     {
+        if ($plan = $this->context->stacklessGenerator) {
+            $position = $plan->positions[spl_object_id($expr)];
+            // Reading two frame fields has no side effects. For expressions,
+            // snapshot the key before evaluating the value, just as in Fiber.
+            $ordered = $expr->key !== null
+                && !($expr->key instanceof Node\Expr\Variable && $expr->value instanceof Node\Expr\Variable);
+            $key = $expr->key ? $this->materializeYieldOperand($expr->key, $ordered) : null;
+            $value = $expr->value ? $this->materializeYieldOperand($expr->value, $ordered) : self::VALUE_NULL;
+            return 'return this->yieldAt(' . $position . ', ' . $value . ($key !== null ? ', ' . $key : '') . ');'
+                . PHP_EOL . $this->getIndent() . 'typephp_resume_' . $position . ':;';
+        }
         $closeExit = $this->genYieldCloseExit($expr);
         $payload = $this->genYieldPayload($expr);
         $closed = $this->genTmpVarName();
@@ -270,6 +281,18 @@ trait FiberGenerator
             }
         }
 
+        if ($v instanceof Function_ && !$this->class && !$this->bigintTypes && !$this->decimalTypes
+            && !$this->varIntTypes && !$this->functionUsesNativeObject($functionDef)
+            && ($plan = StacklessGeneratorPlan::analyze($v, $functionDef, $this->superGlobalVars)) !== null
+        ) {
+            $code .= $this->withFunctionContext(
+                new FunctionContext(),
+                fn() => $this->genStacklessGeneratorBody($v, $functionDef, $plan),
+            );
+            $this->indentLevel--;
+            return $code . '}' . PHP_EOL;
+        }
+
         $closureVar = $this->genTmpVarName();
         $code .= $this->getIndent() . 'php::ClosureFn ' . $closureVar . ' = []('
             . 'INTERNAL_FUNCTION_PARAMETERS, '
@@ -282,30 +305,10 @@ trait FiberGenerator
             $this->inGeneratorBody = true;
             $this->indentLevel++;
 
-            $this->prepareReferenceCaptureDegradations($v->stmts);
-
-            $this->prepareLiteralArrayShapes($v->stmts);
-
-            $this->prepareObjectBindingFacts($v->stmts);
-
+            $this->prepareGeneratorBody($v, $functionDef);
             foreach ($functionDef->argInfoList as $i => $argInfo) {
                 $code .= $this->getIndent() . Type::VAR . ' ' . $argInfo->name . ' = vars_.get(' . $i . ');' . PHP_EOL;
-                $this->addArgument($argInfo->name, Type::VAR);
-                $argumentClass = $argInfo->declaredClass ?: $argInfo->class;
-                if ($argumentClass !== '') {
-                    if ($argInfo->byRef && $argInfo->type === Type::REF) {
-                        $this->context->declareObjectClass($argInfo->name, $argumentClass);
-                    } else {
-                        $this->addObject($argInfo->name, $argumentClass);
-                    }
-                }
             }
-            if ($this->class) {
-                $this->addArgument('this_', Type::OBJECT);
-            }
-            // The Fiber body has its own FunctionContext. Reapply compile-time
-            // effect metadata so suspension does not erase Immutable guarantees.
-            $this->initializeImmutableFunctionContext();
 
             $body = '';
             $this->indentLevel++;
@@ -343,5 +346,88 @@ trait FiberGenerator
         $code .= '}' . PHP_EOL;
 
         return $code;
+    }
+
+    private function prepareGeneratorBody(Function_|ClassMethod $v, FunctionDef $functionDef): void
+    {
+        $this->prepareReferenceCaptureDegradations($v->stmts);
+
+        $this->prepareLiteralArrayShapes($v->stmts);
+
+        $this->prepareObjectBindingFacts($v->stmts);
+
+        foreach ($functionDef->argInfoList as $argInfo) {
+            $this->addArgument($argInfo->name, Type::VAR);
+            $argumentClass = $argInfo->declaredClass ?: $argInfo->class;
+            if ($argumentClass !== '') {
+                if ($argInfo->byRef && $argInfo->type === Type::REF) {
+                    $this->context->declareObjectClass($argInfo->name, $argumentClass);
+                } else {
+                    $this->addObject($argInfo->name, $argumentClass);
+                }
+            }
+        }
+        if ($this->class) {
+            $this->addArgument('this_', Type::OBJECT);
+        }
+        // The generator body has its own FunctionContext. Reapply compile-time
+        // effect metadata so suspension does not erase Immutable guarantees.
+        $this->initializeImmutableFunctionContext();
+    }
+
+    private function genStacklessGeneratorBody(Function_ $node, FunctionDef $function, StacklessGeneratorPlan $plan): string
+    {
+        $this->context->stacklessGenerator = $plan;
+        $this->context->inClosure = true;
+        $this->inGeneratorBody = true;
+        $this->prepareGeneratorBody($node, $function);
+
+        $indent = $this->getIndent();
+        $this->indentLevel += 2;
+        $body = $this->parseStmts($node->stmts);
+        $inner = $this->getIndent();
+
+        // Source variables survive suspension. Compiler temporaries only live
+        // for one invocation, before the switch so no jump crosses a lifetime.
+        $fields = [];
+        foreach ($plan->locals as $name => $_) {
+            $fields[$this->escapeVarName($name)] = true;
+        }
+        $temps = array_diff_key($this->context->localVars, $fields);
+        $code = $indent . 'struct typephp_generator_frame final : php::GeneratorFrame {' . PHP_EOL;
+        $trace = '';
+        foreach (array_intersect_key($this->context->localVars, $fields) as $name => $type) {
+            $code .= $indent . '    ' . $type . ' ' . $name . '{};' . PHP_EOL;
+            if (!in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true)) {
+                $trace .= $inner . 'zend_get_gc_buffer_add_zval(typephp_gc, ' . $name . '.ptr());' . PHP_EOL;
+            }
+        }
+        foreach ($plan->cursors as $cursor) {
+            $code .= $indent . '    php::GeneratorArrayCursor ' . $cursor . ';' . PHP_EOL;
+            $trace .= $inner . $cursor . '.trace(typephp_gc);' . PHP_EOL;
+        }
+        $code .= $indent . '    void trace(zend_get_gc_buffer *typephp_gc) noexcept override {' . PHP_EOL
+            . $trace . $indent . '    }' . PHP_EOL
+            . $indent . '    php::Var resume() override {' . PHP_EOL
+            . $this->genLocalVarDecl($temps)
+            . $inner . 'switch (std::exchange(this->position, 0u)) {' . PHP_EOL;
+        foreach ($plan->positions as $position) {
+            $code .= $inner . '    case ' . $position . ': goto typephp_resume_' . $position . ';' . PHP_EOL;
+        }
+        $code .= $inner . '}' . PHP_EOL . $body
+            . $inner . 'return ' . self::VALUE_NULL . ';' . PHP_EOL
+            . $indent . '    }' . PHP_EOL
+            . $indent . '};' . PHP_EOL;
+        $this->indentLevel -= 2;
+
+        $code .= $indent . 'return php::newStacklessGenerator<typephp_generator_frame>(';
+        if (!$function->argInfoList) {
+            return $code . '[](typephp_generator_frame &) {});' . PHP_EOL;
+        }
+        $code .= '[&](typephp_generator_frame &typephp_frame) {' . PHP_EOL;
+        foreach ($function->argInfoList as $arg) {
+            $code .= $indent . '    typephp_frame.' . $arg->name . ' = php::copyValue(' . $arg->name . ');' . PHP_EOL;
+        }
+        return $code . $indent . '});' . PHP_EOL;
     }
 }

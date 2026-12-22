@@ -290,6 +290,24 @@ trait ForeachTrait
         return null;
     }
 
+    private function parseStacklessArrayForeach(Foreach_ $node, string $cursor): string
+    {
+        $source = $this->parseIdentifier($node->expr);
+        $value = $this->parseIdentifier($node->valueVar);
+        $this->checkVar($node, $value);
+        $args = $value;
+        if ($node->keyVar) {
+            $key = $this->parseIdentifier($node->keyVar);
+            $this->checkVar($node, $key);
+            $args .= ', &' . $key;
+        }
+        return $cursor . '.begin(' . $source . ');' . PHP_EOL
+            . $this->getIndent() . 'while (' . $cursor . '.next(' . $args . ')) {' . PHP_EOL
+            . $this->parseBlockStmts($node->stmts)
+            . $this->getIndent() . '}' . PHP_EOL
+            . $this->getIndent() . $cursor . '.reset();';
+    }
+
     protected function parseForeach(Foreach_ $node): string
     {
         foreach ([$node->keyVar, $node->valueVar] as $target) {
@@ -302,6 +320,9 @@ trait ForeachTrait
             if ($this->context->callbackSignatures) {
                 $this->assertImmutableMutationTarget($target);
             }
+        }
+        if ($this->context->stacklessGenerator) {
+            return $this->parseStacklessArrayForeach($node, $this->context->stacklessGenerator->cursors[spl_object_id($node)]);
         }
         if (($access = $this->temporaryContainerAccess($node->expr)) !== null && !$access[2]) {
             return $this->withTemporaryContainer($access, fn(string $ref) => $this->parseForeachStdContainer($node, $ref), true);

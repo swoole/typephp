@@ -388,7 +388,8 @@ trait AssignOpTrait
      */
     private function canFoldLocalInitializerIntoDeclaration(Expr\Assign $assign): bool
     {
-        if (!$assign->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+        if ($this->context->stacklessGenerator !== null
+            || !$assign->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
             || $this->context->scopeLevel !== 1
             || !$this->isVarExpr($assign->var)
             || !is_string($assign->var->name)

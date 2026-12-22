@@ -13,10 +13,13 @@ use PhpParser\Node\Expr;
 use SplObjectStorage;
 use TypePhp\Analysis\LocalStringFacts;
 use TypePhp\Analysis\SsaBuilder;
+use TypePhp\Analysis\StacklessGeneratorPlan;
 use TypePhp\Type;
 
 class FunctionContext
 {
+    public ?StacklessGeneratorPlan $stacklessGenerator = null;
+
     /** SSA builder for the current function. Built once per function, discarded with the context. */
     public ?SsaBuilder $ssaBuilder = null;
 

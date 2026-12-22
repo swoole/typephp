@@ -1,8 +1,8 @@
 # yield / Generator
 
-TypePHP 将包含 `yield` 或 `yield from` 的函数、方法、匿名函数和箭头函数编译为 Fiber generator。调用时不会立即执行 generator 函数体，而是返回一个全局 `\FiberGenerator` 对象；第一次迭代、调用 `current()`、`valid()`、`send()` 或 `throw()` 时才创建并启动 Fiber。
+调用含有 `yield` 或 `yield from` 的函数、方法或闭包时，TypePHP 返回全局 `\FiberGenerator` 对象。第一次迭代或调用 `rewind()`、`current()`、`key()`、`valid()`、`next()`、`send()`、`throw()` 时才开始执行函数体。
 
-生成的 C++ 函数体运行在 Fiber 中。每次 `yield` 都通过 `Fiber::suspend()` 将 key/value 交给迭代驱动方，并在 `next()`、`send()` 或 `throw()` 时恢复原来的 C++ 调用栈。运行时使用 `NEW`、`RUNNING`、`SUSPENDED`、`CLOSED_RETURNED` 和 `CLOSED_FAILED` 区分未启动、执行中、挂起、正常返回和异常关闭。
+编译器为整个函数选择一种执行方式。独立的 `yield` 语句、条件分支、循环和对只读数组参数的按值遍历可以使用无栈状态机。遇到 `yield from`、`$x = yield $v`、异常处理、函数调用或无法证明安全的变量生命周期时，整个函数继续使用 Fiber。方法和闭包也保留 Fiber 实现。两种方式使用相同的迭代接口。
 
 ## 迭代互操作
 
@@ -43,7 +43,7 @@ $generator instanceof Generator; // false
 
 因此存在以下差异：
 
-- generator 函数不能声明精确返回类型 `Generator`。
+- 生成器函数可以声明返回类型 `Generator`，实际对象仍是 `\FiberGenerator`。
 - 可以使用 `Iterator`、`Traversable`、`iterable`、`object`、`mixed`，或包含这些兼容类型的联合类型。
 - `ReflectionGenerator` 只接受 Zend `Generator`，不能用于 `\FiberGenerator`。
 - `get_class()`、Reflection class 信息和异常栈中的类名与 Zend `Generator` 不同。
@@ -98,7 +98,7 @@ TypePHP generator 暂不支持以下参数声明：
 
 ### Fiber 可观察差异
 
-Zend `Generator` 是 ZendVM 的专用执行对象；TypePHP generator 使用 PHP Fiber 保存完整 C/C++ 栈，因此：
+以下差异主要适用于需要 Fiber 保存完整 C/C++ 栈的生成器。
 
 - 运行环境必须提供 PHP Fiber。
 - 异常栈中可能出现 `Fiber`、内部 closure 或 TypePHP runtime frame。
@@ -116,17 +116,9 @@ Zend `Generator` 是 ZendVM 的专用执行对象；TypePHP generator 使用 PHP
 
 ## 性能差异
 
-Fiber generator 不会改变普通数组或普通容器 `foreach` 的生成代码。只有实际创建并驱动 generator 时才产生额外成本。
+无栈生成器将恢复位置、参数和局部变量保存在生成器对象中。`yield` 直接交出键值并返回。恢复时，普通 C++ 函数根据位置编号跳到对应的语句后继续运行。数组遍历只保存按值持有的数组和下一个位置。运行时将持有的值报告给 Zend GC，并在正常返回、异常关闭或对象销毁时释放执行帧。
 
-每个 yield 目前需要：
-
-- Fiber suspend/resume。
-- `Iterator` 方法调用。
-- generator 状态和对象属性读写。
-- key/value payload 数组的创建与释放。
-- `yield from` 场景中的额外委托调用。
-
-因此 TypePHP Fiber generator 通常比 Native C++ 数组 `foreach` 慢，也可能比 Zend 专用 Generator opcode 慢。高频、短元素迭代应优先使用数组或 Native 容器；generator 更适合延迟计算、流式处理和需要保存完整 Native 调用栈的场景。
+Fiber 路径在首次执行时创建 Fiber。每次 `yield` 会打包键值、挂起并恢复调用栈，`yield from` 还需要委托迭代。这些开销在频繁创建的短生成器中尤其明显。普通数组和容器的 `foreach` 不受后端选择影响。
 
 ## 不兼容清单
 
@@ -134,7 +126,6 @@ Fiber generator 不会改变普通数组或普通容器 `foreach` 的生成代�
 
 - 返回对象是 Zend `Generator`。
 - `instanceof Generator`。
-- 返回类型声明为精确的 `Generator`。
 - `ReflectionGenerator`。
 - generator 按引用返回、by-reference yield 或按引用 foreach。
 - generator 的按引用参数或可变参数。

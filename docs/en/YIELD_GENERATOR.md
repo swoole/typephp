@@ -1,8 +1,8 @@
 # yield / Generator
 
-TypePHP compiles functions, methods, anonymous functions, and arrow functions that contain `yield` or `yield from` into Fiber generators. Calling them does not immediately execute the generator function body; instead it returns a global `\FiberGenerator` object. The Fiber is created and started only on the first iteration, or when `current()`, `valid()`, `send()`, or `throw()` is called.
+Calling a function, method or closure containing `yield` or `yield from` returns a global `\FiberGenerator` object. Execution begins on the first iteration or the first call to `rewind()`, `current()`, `key()`, `valid()`, `next()`, `send()` or `throw()`.
 
-The generated C++ function body runs inside the Fiber. Each `yield` hands its key/value to the iteration driver via `Fiber::suspend()`, and resumes the original C++ call stack on `next()`, `send()`, or `throw()`. The runtime distinguishes not-started, running, suspended, normally-returned, and exceptionally-closed states via `NEW`, `RUNNING`, `SUSPENDED`, `CLOSED_RETURNED`, and `CLOSED_FAILED`.
+The compiler selects one implementation for the entire generator. Standalone `yield` statements, branches, loops and by-value iteration over read-only array parameters can use a stackless state machine. Generators with `yield from`, `$x = yield $v`, exception handlers, calls or uncertain variable lifetimes keep the Fiber implementation. Methods and closures also use Fibers. Both implementations expose the same iterator interface.
 
 ## Iteration interop
 
@@ -43,7 +43,7 @@ $generator instanceof Generator; // false
 
 Therefore the following differences exist:
 
-- A generator function cannot declare the precise return type `Generator`.
+- A generator function may declare a `Generator` return type. The runtime object remains a `\FiberGenerator`.
 - `Iterator`, `Traversable`, `iterable`, `object`, `mixed`, or union types containing these compatible types can be used.
 - `ReflectionGenerator` only accepts Zend `Generator` and cannot be used with `\FiberGenerator`.
 - `get_class()`, Reflection class info, and the class name in exception stacks differ from Zend `Generator`.
@@ -98,7 +98,7 @@ This means:
 
 ### Fiber observable differences
 
-Zend `Generator` is a dedicated ZendVM execution object; TypePHP generators use PHP Fibers to save the full C/C++ stack, so:
+The following differences apply primarily to generators that use a Fiber to preserve the C/C++ stack.
 
 - the runtime environment must provide PHP Fibers.
 - `Fiber`, internal closures, or TypePHP runtime frames may appear in exception stacks.
@@ -116,17 +116,9 @@ Key/value forwarding for arrays, ordinary Iterators, and generators, generator r
 
 ## Performance differences
 
-Fiber generators do not change the generated code for ordinary array or ordinary container `foreach`. Extra cost arises only when a generator is actually created and driven.
+A stackless generator stores the resume position, arguments and locals in the generator object. Each `yield` delivers a key and value and returns. On the next call, the generated C++ function resumes at the corresponding label. Array iteration retains an owned array snapshot and the next index. Zend GC can see the retained values. Completion, failure and destruction all release the frame.
 
-Each yield currently requires:
-
-- Fiber suspend/resume.
-- `Iterator` method calls.
-- generator state and object property reads/writes.
-- creation and release of the key/value payload array.
-- additional delegation calls in the `yield from` scenario.
-
-Therefore TypePHP Fiber generators are usually slower than Native C++ array `foreach`, and may also be slower than Zend's dedicated Generator opcode. High-frequency, short-element iteration should prefer arrays or Native containers; generators are more suited to lazy computation, streaming, and scenarios that need to preserve the full Native call stack.
+The Fiber implementation creates a Fiber on first use. Each `yield` packages the key and value and suspends the call stack until the next resume. Delegation through `yield from` adds further calls. These costs are especially visible for short-lived generators. Backend selection does not affect ordinary array or container `foreach`.
 
 ## Incompatibility checklist
 
@@ -134,7 +126,6 @@ The following PHP behaviors currently cannot be relied upon:
 
 - the returned object being a Zend `Generator`.
 - `instanceof Generator`.
-- declaring the precise `Generator` return type.
 - `ReflectionGenerator`.
 - by-reference generator returns, by-reference yield, or by-reference foreach.
 - by-reference or variadic generator parameters.

@@ -46,6 +46,8 @@ class ArgInfo
      * not be used for typed-object native-call dispatch.
      */
     public string $declaredClass = '';
+    /** @var list<string>|null Fields read from a borrowed Native argument. Null means it may escape. */
+    public ?array $borrowedNativeFields = null;
     public bool $byRef = false;
     public bool $variadic = false;
     public bool $nullable = false;

@@ -133,3 +133,98 @@ function mixedLoopStorage(array $rows): int
     }
     return $sum;
 }
+
+function readField(int $field): int
+{
+    return $field;
+}
+
+function borrowPoint(NativeStackPromotionFixture $point): int
+{
+    return $point->value + 2;
+}
+
+function keepPoint(NativeStackPromotionFixture $point): NativeStackPromotionFixture
+{
+    return $point;
+}
+
+function updateField(int &$value): void
+{
+    $value++;
+}
+
+function consumeTemporaryPoints(int $n): int
+{
+    $sum = 0;
+    while ($n > 0) {
+        $sum += (new NativeStackPromotionFixture($n))->read();
+        $sum += (new NativeStackPromotionFixture($n))->value;
+        $original = new NativeStackPromotionFixture($n);
+        $alias = $original;
+        $sum += $alias->read();
+        $sum += readField($original->value);
+        $readOnly = new NativeStackPromotionFixture($n);
+        $sum += borrowPoint($readOnly);
+        $n--;
+    }
+    return $sum;
+}
+
+function returnNativeScalar(): int
+{
+    $item = new NativeStackPromotionFixture(42);
+    return $item->value;
+}
+
+function retainedArguments(int $n): int
+{
+    $sum = 0;
+    while ($n > 0) {
+        $kept = new NativeStackPromotionFixture($n);
+        $saved = keepPoint($kept);
+        $updated = new NativeStackPromotionFixture($n);
+        updateField($updated->value);
+        $sum += $updated->value + $saved->value;
+        $n--;
+    }
+    return $sum;
+}
+
+#[Native]
+class NativePromotedScalars
+{
+    public float $weight = 1.5;
+    public bool $enabled = false;
+
+    public function __construct(public int $id, bool $enabled)
+    {
+        $this->enabled = $enabled;
+        $this->weight = $id;
+    }
+}
+
+#[Native]
+class NativeCheckedScalar
+{
+    public int $id;
+
+    public function __construct(int $id)
+    {
+        if ($id < 0) {
+            throw new RuntimeException('negative');
+        }
+        $this->id = $id;
+    }
+}
+
+#[Native]
+class NativeComputedScalar
+{
+    public int $id;
+
+    public function __construct(int $id)
+    {
+        $this->id = abs($id);
+    }
+}

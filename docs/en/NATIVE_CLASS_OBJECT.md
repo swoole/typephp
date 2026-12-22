@@ -545,6 +545,18 @@ foreach ($rows as $row) {
 - The compiler keeps heap storage if a loop needs an earlier iteration's object, a caller reads it after the loop, a closure captures it, an unknown function receives it, or a handler needs the previous object after construction fails. Destructors, property hooks and inheritance from another Native Class also prevent promotion.
 - The compiler can omit null checks independently of stack allocation. This also applies to heap objects when one successful assignment precedes every member access and the local cannot be rebound.
 
+Temporary receivers such as `(new Point($x, $y))->sum()` share the same 1 KiB stack budget as loop-local objects. A local alias must be assigned after successful construction in the same iteration. All uses of the alias must stay inside the scope of that assignment. If any alias can escape, the object stays on the heap.
+
+Returning a scalar field by value or passing it to a known scalar value parameter does not expose the object address. A free function in the same file can also borrow the object as its last positional argument when the compiler proves that it only reads scalar fields. Reference parameters, calls that may retain the object and unresolved calls keep the heap allocation.
+
+#### Constructing simple objects
+
+When all instance fields are integers, floats or booleans, the compiler can omit the constructor guard if the class has no constructor or only assigns scalar parameters and literals to fields. Constructor property promotion also qualifies. Field defaults and the existing argument evaluation rules still apply. Exceptions from argument expressions propagate normally.
+
+The compiler must prove that construction cannot throw, trigger GC or publish `$this`. Inheritance, property hooks, destructors, reference parameters and function calls in the constructor retain the full safeguards. PHPX requires the compiler to mark the exact type. A C++ `noexcept` declaration alone cannot establish GC safety.
+
+Stack objects containing only scalars have no outgoing references to trace and can skip root registration. Escaping objects still use the Native Heap and skip only the temporary root and guard during construction. Heap allocation can still trigger collection and propagate finalizer exceptions.
+
 ### 8.7 Request Shutdown
 
 Request Shutdown is the final safety net, not the normal object reclamation timing. It must stop GC, remove root frames, and destroy all remaining objects in the Native Heap before the PHP memory pool is destroyed.
@@ -714,20 +726,13 @@ The first version deterministically adopts the Wren-style precise, non-moving, s
 - Circular objects and ordinary unreachable objects are reclaimed with the same algorithm.
 - After collection completes, the live byte count is used to compute the next threshold.
 
-The first version adopts the following fixed defaults:
+Before an allocation would take the Native Heap over 1 MiB for the first time, the runtime performs a full collection and compares live bytes with the previous heap size.
 
-- First collection threshold: 16 MiB.
-- Minimum post-collection threshold: 1 MiB.
-- Live-heap growth ratio: 50%.
-- Next collection threshold: `max(1 MiB, liveBytes + liveBytes * 50%)`.
+- If at most 1/16 of the bytes survive, the next threshold follows the usual rule of `max(1 MiB, liveBytes + liveBytes * 50%)`.
+- If more than 1/16 survive, the next threshold alone is raised to at least 16 MiB to avoid repeatedly scanning a growing graph during startup.
+- All subsequent collections use the usual rule. Live bytes include protected objects allocated by finalizers.
 
-The adaptive growth strategy follows Wren's mature design; TypePHP sets the first threshold to a rounder 16 MiB.
-The threshold automatically scales with the actual live byte count after each collection cycle,
-but does not read PHP `memory_limit`, host physical memory, or container memory. PHP `memory_limit` targets
-Zend request memory, and the common 128 MiB default cannot represent the Native Heap budget of a long-running TypePHP program;
-scaling the threshold proportionally to host memory would also make the same program behave unstably on different machines.
-
-16 MiB only represents the cumulative Native allocation allowed before the first full collection is triggered, and is not a reservation or an immediate request for 16 MiB. The 1 MiB lower bound prevents a small live set from repeatedly triggering stop-the-world collections; the 50% headroom is a more conservative compromise between scan CPU and extra memory than Go's default 100%, because the first-version collector is a single-threaded stop-the-world collector, not a concurrent collector. These internal constants can only be adjusted later based on TypePHP's real allocation rate, survival rate, pause time, and peak-memory benchmarks; no language-level GC tuning interface is exposed.
+Thresholds trigger collection without reserving memory. They are independent of PHP's `memory_limit` and host memory size. Applications should not rely on a specific collection count or finalization time.
 
 The main reason for choosing stop-the-world over incremental GC is that object passing, field assignment, and reference updates in TypePHP programs can be extremely dense. Incremental tri-color GC must maintain the color invariant during marking, adding a write barrier to the Native pointer field write path. Even if the barrier's normal path is only one branch, it still affects the most important high-frequency path.
 
@@ -1163,14 +1168,9 @@ A Native Class containing non-copyable fields must explicitly forbid clone; usin
 
 ### 15.1 Construction
 
-`new` creates the structure in the Native Heap, then directly calls the `php_*` free function corresponding to the constructor:
+The compiler first checks the lifetime of the object. It uses `NativeStackSlot::constructObject()` for eligible local objects and `php::nativeConstructObject<T>()` for Native Heap allocations. Both paths call the generated C++ constructor, which initializes the fields before running the PHP `__construct()` method. Section 8.6 describes when the compiler can omit constructor safeguards.
 
-```cpp
-auto *object = native_heap.make<php_app__user>();
-php_app__user____construct(*object, args...);
-```
-
-When the constructor throws an exception, the already-initialized fields must be destroyed, and the object must be removed from the Native Heap's active object set.
+When construction fails, the runtime rethrows the original exception. It immediately releases an unpublished object. If the constructor published `$this` before throwing, the runtime keeps the reachable object alive and suppresses its PHP destructor.
 
 Consistent with other TypePHP classes, `__construct()` can only be triggered by `new`. Explicitly calling `$object->__construct()` reports an error at compile time, to avoid re-initializing an already-alive Native Object.
 
@@ -1450,6 +1450,6 @@ Every implemented capability has corresponding PHPT, PHPUnit, or PHPX C++ tests;
 
 - Native Object can never be converted or assigned to an Interface type; `implements` only provides compile-time contract
   validation, and the first version provides no call-site specialization, fat pointers, or interface tables.
-- The Native Heap uses a 16 MiB first threshold, 1 MiB minimum threshold, and 50% live-heap headroom.
+- The Native Heap samples survival at 1 MiB and adjusts thresholds as described in section 8.9.
 
 These conventions are already fixed. Later benchmarks may adjust the GC's internal values, but must not change the basic design that Native Object has no Interface type erasure, no Zend representation, and a raw-pointer Native Call hot path.

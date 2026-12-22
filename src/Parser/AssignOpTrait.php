@@ -1049,6 +1049,9 @@ trait AssignOpTrait
         $assignedExpr = $finalVarType === Type::VAR
             ? $rightExpr
             : $this->convertExprType($rightExpr, $finalVarType, $rightExprType);
+        if ($right instanceof Expr\Variable && isset($this->context->nativeStackAliases[$var])) {
+            return 'auto *const ' . $var . ' = ' . $assignedExpr;
+        }
         if ($right instanceof Expr\New_ && !empty($this->context->nativeStackPromotions[$var]['repeated'])) {
             // Keep both the one-shot slot and its pointer inside this
             // execution of the block. No stale pointer survives an unwind.

@@ -67,6 +67,12 @@ class FunctionContext
      */
     public array $nativeStackPromotions = [];
 
+    /** @var array<int, string> Temporary new-expression receiver sites charged to the stack budget. */
+    public array $nativeTemporaryReceivers = [];
+
+    /** @var array<string, true> Local aliases and temporary pointers into block-scoped stack slots. */
+    public array $nativeStackAliases = [];
+
     /**
      * Declared object constraints that are not used for native-call dispatch.
      *
@@ -223,6 +229,8 @@ class FunctionContext
         $this->nativeObjects = [];
         $this->nonNullNativeObjects = [];
         $this->nativeStackPromotions = [];
+        $this->nativeTemporaryReceivers = [];
+        $this->nativeStackAliases = [];
         $this->declaredObjects = [];
         $this->stdStorage = [];
         $this->stdContainerIterationDepths = [];
@@ -901,6 +909,8 @@ class FunctionContext
         $this->typedRefAliases = [];
         $this->typedRefBridgeScopes = [];
         $this->nativeStackPromotions = [];
+        $this->nativeTemporaryReceivers = [];
+        $this->nativeStackAliases = [];
         $this->statements->clear();
         $this->materializedExpressions = new SplObjectStorage();
         $this->objectProps = [];

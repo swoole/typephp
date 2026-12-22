@@ -9,6 +9,7 @@
 namespace TypePhp\NativeClass;
 
 use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
+use TypePhp\Analysis\NativeScalarConstructor;
 use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\ClassDef;
 use TypePhp\Entity\FunctionDef;
@@ -45,6 +46,9 @@ trait NativeClassSupportTrait
                 $class,
                 $method,
             ),
+            $this->nativeArgumentIsBorrowed(...),
+            $this->nativePropertyIsScalar(...),
+            $this->functionDef->returnsByRef,
         );
         $promotions = $nativeLocals->analyze($statements);
         foreach ($nativeLocals->nonNullReceivers() as $varName => $_) {
@@ -56,10 +60,15 @@ trait NativeClassSupportTrait
         $remainingLoopStackBytes = self::NATIVE_LOOP_STACK_BUDGET;
         foreach ($promotions as $varName => $promotion) {
             $escapedName = $this->escapeVarName($varName);
-            if ($this->hasVar($escapedName)
+            $aliases = array_map($this->escapeVarName(...), $nativeLocals->aliasesOf($varName));
+            if ($this->hasVar($escapedName) || array_filter($aliases, $this->hasVar(...))
                 || ($promotion['repeated'] && !$this->reserveNativeLoopSlot($promotion['class'], $remainingLoopStackBytes))
             ) {
                 continue;
+            }
+            foreach ($aliases as $alias) {
+                $this->context->nativeStackAliases[$alias] = true;
+                $this->markNativeObjectNonNull($alias);
             }
             $this->context->nativeStackPromotions[$escapedName] = [
                 'class' => $promotion['class'],
@@ -68,6 +77,67 @@ trait NativeClassSupportTrait
                 'repeated' => $promotion['repeated'],
             ];
         }
+        foreach ($nativeLocals->temporaryReceivers() as $site => $class) {
+            if ($this->reserveNativeLoopSlot($class, $remainingLoopStackBytes)) {
+                $this->context->nativeTemporaryReceivers[$site] = $class;
+            }
+        }
+    }
+
+    private function nativePropertyIsScalar(string $class, string $name): bool
+    {
+        $property = $this->getClass($class)->properties[$name] ?? null;
+        return $property && !$property->isStatic() && !$property->nullable
+            && $property->getter === null && $property->setter === null
+            && in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true);
+    }
+
+    private function nativeArgumentIsBorrowed(string $class, ?Node $call, Node\Arg $argument, bool $object): bool
+    {
+        if (!$call instanceof Node\Expr\FuncCall || !$call->name instanceof Node\Name || $call->isFirstClassCallable()) {
+            return false;
+        }
+        $target = $this->resolveStaticFunctionCallTarget($call->name);
+        $native = $this->findNativeFunction($target['nativeLookup']);
+        if (!$native || $this->shouldUseDynamicCallForNativeArgs($native, $call->args)) {
+            return false;
+        }
+        $function = $this->getFunction($native);
+        if ($function->stub || $function->generator || $function->returnsByRef || $function->hasVariadicArg()) {
+            return false;
+        }
+        foreach ($call->args as $index => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name || $arg->byRef || $arg->unpack) {
+                return false;
+            }
+            if ($arg !== $argument) {
+                continue;
+            }
+            $param = $function->argInfoList[$index] ?? null;
+            if (!$param || $param->byRef) {
+                return false;
+            }
+            if (!$object) {
+                return in_array($param->type, [Type::INT, Type::FLOAT, Type::BOOL], true);
+            }
+            // A body-only change in a different file must never invalidate a
+            // caller that was cached independently of the callee signature.
+            // A later argument can force the call emitter to save this pointer
+            // in a GC root temporary. A stack address must never enter it.
+            if ($function->sourceFile !== $this->file || $index !== array_key_last($call->args)
+                || !$param->borrowedNativeFields
+                || strcasecmp(ltrim($param->declaredClass, '\\'), ltrim($class, '\\')) !== 0
+            ) {
+                return false;
+            }
+            foreach ($param->borrowedNativeFields as $field) {
+                if (!$this->nativePropertyIsScalar($class, $field)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     protected function nativeStackSlotDeclaration(array $promotion): string
@@ -1586,6 +1656,32 @@ trait NativeClassSupportTrait
      */
     protected function materializeNativeObjectReceiver(NodeAbstract $expr, string $class): string
     {
+        $site = spl_object_id($expr);
+        if ($expr instanceof Node\Expr\New_ && ($this->context->nativeTemporaryReceivers[$site] ?? null) === $class) {
+            $object = $this->addObjectTmpVar($class);
+            $promotion = [
+                'class' => $class,
+                'slot' => $object . '__native_stack_slot',
+                'allocationId' => $site,
+                'repeated' => true,
+            ];
+            // The slot is declared at this evaluation point. A second
+            // lowering of the same AST node cannot reuse that declaration.
+            unset($this->context->nativeTemporaryReceivers[$site]);
+            $this->context->nativeStackPromotions[$object] = $promotion;
+            try {
+                [$receiver, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr);
+            } finally {
+                unset($this->context->nativeStackPromotions[$object]);
+            }
+            $this->context->nativeStackAliases[$object] = true;
+            $this->appendCapturedStmtLinesToContext($beforeStmts);
+            $this->addBeforeStmtLine($this->nativeStackSlotDeclaration($promotion));
+            $this->addBeforeStmtLine('auto *const ' . $object . ' = ' . $receiver . ';');
+            $this->appendCapturedStmtLinesToContext($afterStmts);
+            $this->markNativeObjectNonNull($object);
+            return $object;
+        }
         [$receiver, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr);
         $this->appendCapturedStmtLinesToContext($beforeStmts);
         // Keep the temporary in the precise root frame while the complete PHP
@@ -2098,6 +2194,12 @@ trait NativeClassSupportTrait
         $ordered[] = $class;
     }
 
+    private function hasNativeScalarConstructor(ClassDef $class): bool
+    {
+        return !$this->debug && !$this->varIntTypes && !$this->bigintTypes && !$this->decimalTypes
+            && NativeScalarConstructor::supports($class);
+    }
+
     protected function genNativeObjectDeclarations(?string $sourceFile = null): string
     {
         $this->validateNativeObjectMemberNames();
@@ -2132,11 +2234,12 @@ trait NativeClassSupportTrait
             $code .= 'public:' . PHP_EOL;
             $code .= '    explicit ' . $name . '(typephp_native_storage_constructor_t) noexcept;' . PHP_EOL;
             $constructor = $this->findNativeObjectMethod($class->getNamespacedName(false), '__construct');
+            $scalar = $this->hasNativeScalarConstructor($class);
             $code .= '    ' . $name . '(';
             if ($constructor !== null && $constructor->functionDef !== null) {
                 $code .= $this->getNativeMethodParameterDeclarations($constructor->functionDef);
             }
-            $code .= ');' . PHP_EOL;
+            $code .= ($scalar ? ') noexcept;' : ');') . PHP_EOL;
             // The concrete type descriptor invokes the exact destructor, so
             // destruction alone must not add a vptr to an otherwise flat class.
             $code .= '    ' . ($usesVtable ? 'virtual ' : '') . '~' . $name . '() '
@@ -2213,6 +2316,11 @@ trait NativeClassSupportTrait
                 $code .= ';' . PHP_EOL;
             }
             $code .= '};' . PHP_EOL;
+            if ($scalar) {
+                // Keep the proof on the defining header. All callers, including
+                // other translation units, instantiate the same PHPX templates.
+                $code .= 'template <> struct php::NativeScalarObject<' . $name . '> : std::true_type {};' . PHP_EOL;
+            }
             $code .= 'void ' . $this->getNativeObjectInitializerName($class)
                 . '(' . $name . ' &object);' . PHP_EOL;
             $code .= 'void ' . $name . '__gc_trace(void *object, php::NativeMarker &marker);' . PHP_EOL;
@@ -2311,16 +2419,22 @@ trait NativeClassSupportTrait
         if ($constructorFunction !== null) {
             $code .= $this->getNativeMethodParameterDeclarations($constructorFunction);
         }
-        $code .= ')' . $baseConstructor . ' {' . PHP_EOL;
-        $code .= '    PHPX_TRY {' . PHP_EOL;
-        $code .= '        ' . $this->getNativeObjectInitializerName($class) . '(*this);' . PHP_EOL;
+        $scalar = $this->hasNativeScalarConstructor($class);
+        $code .= ($scalar ? ') noexcept' : ')') . $baseConstructor . ' {' . PHP_EOL;
+        $indent = $scalar ? '    ' : '        ';
+        if (!$scalar) {
+            $code .= '    PHPX_TRY {' . PHP_EOL;
+        }
+        $code .= $indent . $this->getNativeObjectInitializerName($class) . '(*this);' . PHP_EOL;
         if ($constructorFunction !== null) {
-            $code .= '        this->' . $this->getNativeObjectMethodCppName('__construct') . '('
+            $code .= $indent . 'this->' . $this->getNativeObjectMethodCppName('__construct') . '('
                 . implode(', ', $this->getNativeMethodArgumentNames($constructorFunction)) . ');' . PHP_EOL;
         }
-        $code .= '    } PHPX_CATCH_ALL {' . PHP_EOL;
-        $code .= '        php::nativeConstructorFailed();' . PHP_EOL;
-        $code .= '    }' . PHP_EOL;
+        if (!$scalar) {
+            $code .= '    } PHPX_CATCH_ALL {' . PHP_EOL;
+            $code .= '        php::nativeConstructorFailed();' . PHP_EOL;
+            $code .= '    }' . PHP_EOL;
+        }
         $code .= '}' . PHP_EOL . PHP_EOL;
 
         $code .= $cpp . '::~' . $cpp . '() '

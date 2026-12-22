@@ -8,6 +8,7 @@
 
 namespace TypePhp;
 
+use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
 use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\ArrayInitPlan;
 use TypePhp\Entity\ClassDef;
@@ -1762,6 +1763,16 @@ abstract class Preprocessor extends CompilerBase
                 };
                 if ($operation) {
                     $functionDef->integerReferenceUpdate = [$operation, $update->expr->value];
+                }
+            }
+        }
+        if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
+            foreach ($functionDef->argInfoList as $argument) {
+                if (!$argument->byRef && !$argument->variadic && $argument->declaredClass !== '' && $argument->phpName !== '') {
+                    $argument->borrowedNativeFields = NativeObjectStackPromotionAnalyzer::borrowedFields(
+                        $v->stmts,
+                        $argument->phpName,
+                    );
                 }
             }
         }

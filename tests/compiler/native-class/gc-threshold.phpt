@@ -17,8 +17,8 @@ function main(): void
 {
     global $nativeGcFinalized;
     $nativeGcFinalized = 0;
-    // Allocate enough compact objects to cross the default 16 MiB threshold.
-    for ($i = 0; $i < 1100000; $i++) {
+    // Cross the 1 MiB probe threshold, but stay well below the previous 16 MiB budget.
+    for ($i = 0; $i < 100000; $i++) {
         $value = new NativeGcThresholdValue();
     }
     var_dump($nativeGcFinalized > 0);

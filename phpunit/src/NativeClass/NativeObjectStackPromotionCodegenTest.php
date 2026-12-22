@@ -26,7 +26,7 @@ final class NativeObjectStackPromotionCodegenTest extends TestCase
         self::assertIsString($header);
         self::assertStringContainsString('class php_nativestackpromotionfixture {', $header);
         self::assertStringContainsString(
-            'php_nativestackpromotionfixture(php::Int value);',
+            'php_nativestackpromotionfixture(php::Int value) noexcept;',
             $header,
         );
         self::assertStringContainsString(
@@ -61,6 +61,21 @@ final class NativeObjectStackPromotionCodegenTest extends TestCase
         self::assertStringContainsString('int8_t tag = 0;', $header);
         self::assertStringContainsString('uint16_t flags = 0;', $header);
         self::assertStringContainsString('float ratio = 0;', $header);
+        foreach (['nativestackpromotionfixture', 'nativecompactscalarfixture', 'nativepromotedscalars'] as $name) {
+            self::assertStringContainsString('php::NativeScalarObject<php_' . $name . '>', $header);
+            self::assertMatchesRegularExpression(
+                '/php_' . $name . '::php_' . $name . '\([^)]*\) noexcept \{\n    typephp_native_initialize_fields__/',
+                $code,
+            );
+        }
+        foreach (['nativecheckedscalar', 'nativecomputedscalar', 'nativestackfinalizerfixture',
+                  'nativestackpromotionchild', 'nativeloopowner'] as $name) {
+            self::assertStringNotContainsString('php::NativeScalarObject<php_' . $name . '>', $header);
+            self::assertMatchesRegularExpression(
+                '/php_' . $name . '::php_' . $name . '\([^)]*\)[^\n]* \{\n    PHPX_TRY \{/',
+                $code,
+            );
+        }
         self::assertStringContainsString(
             'virtual php::Int __typephp_virtual_php_nativestackpromotionbase__readfrombase() override;',
             $header,
@@ -132,6 +147,18 @@ final class NativeObjectStackPromotionCodegenTest extends TestCase
         $carried = $this->functionBody($code, 'loopcarriedreceiver');
         self::assertStringContainsString('php::nativeConstructObject<', $carried);
         self::assertStringContainsString('php::nativeRequireObject(entry,', $carried);
+
+        $borrowed = $this->functionBody($code, 'consumetemporarypoints');
+        self::assertSame(4, substr_count($borrowed, 'php::NativeStackSlot<'));
+        self::assertStringContainsString('auto *const alias = original;', $borrowed);
+        self::assertStringNotContainsString('php::nativeConstructObject<', $borrowed);
+        self::assertStringNotContainsString('php::NativeRootSlot', $borrowed);
+        self::assertStringNotContainsString('nativeRequireObject(', $borrowed);
+        self::assertStringContainsString('php::NativeStackSlot<', $this->functionBody($code, 'returnnativescalar'));
+
+        $retained = $this->functionBody($code, 'retainedarguments');
+        self::assertSame(2, substr_count($retained, 'php::nativeConstructObject<'));
+        self::assertStringNotContainsString('php::NativeStackSlot<', $retained);
 
         $mixed = $this->functionBody($code, 'mixedloopstorage');
         self::assertStringContainsString('php::NativeStackSlot<php_nativecompactscalarfixture>', $mixed);

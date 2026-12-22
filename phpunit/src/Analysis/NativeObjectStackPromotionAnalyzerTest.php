@@ -100,6 +100,37 @@ PHP);
         }
     }
 
+    public function testAliasMustStayInsideTheOwnerLifetime(): void
+    {
+        $result = $this->analyze('while ($run) { $x = new NativeX(); $y = $x; echo $y->id; }');
+        self::assertSame(['x'], array_keys($result));
+        foreach ([
+            'while ($run) { $x = new NativeX(); $y = $x; } echo $y->id;',
+            'while ($run) { echo $y->id; $x = new NativeX(); $y = $x; }',
+            'while ($run) { $x = new NativeX(); $y = $x; $y = null; }',
+            'while ($run) { $x = new NativeX(); $y = $x; $store[] = $y; }',
+            'while ($run) { $x = new NativeX(); $y = $x; $fn = fn() => $y->id; }',
+            'while ($run) { if ($c) { $x = new NativeX(); } $y = $x; echo $y->id; }',
+            'while ($run) { $x = new NativeX(); $y = $x; $z = $y; echo $z->id; }',
+        ] as $body) {
+            self::assertSame([], $this->analyze($body), $body);
+        }
+    }
+
+    public function testBorrowSummaryRejectsPublishingAndIndirectUses(): void
+    {
+        $parser = (new ParserFactory())->createForNewestSupportedVersion();
+        $fields = static fn (string $body) => NativeObjectStackPromotionAnalyzer::borrowedFields(
+            $parser->parse("<?php function read(\$p) { {$body} }")[0]->stmts,
+            'p',
+        );
+        self::assertSame(['a', 'b'], $fields('return $p->a + $p->b;'));
+        foreach (['return $p;', 'return $p->$name;', 'return $p->read();', '$this->saved = $p;',
+                  'return fn() => $p->a;', 'return modify($p->a);', 'return $p->a + consume($p);'] as $body) {
+            self::assertNull($fields($body), $body);
+        }
+    }
+
     public function testRejectsPropertyAddressEscape(): void
     {
         self::assertSame([], $this->analyze('$value = new NativeValue(); consume($value->field);'));

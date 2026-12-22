@@ -6484,6 +6484,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 continue;
             }
             if ($this->context->isNativeLocalClosure($name)
+                || isset($this->context->nativeStackAliases[$name])
                 || !empty($this->context->nativeStackPromotions[$name]['repeated'])
                 || isset($this->context->getStdStorageInfo($name)['localMap'])) {
                 continue;
@@ -6571,7 +6572,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 // nativeClone do the same for lifecycle callbacks). Only
                 // function-owned pointer slots must be registered here.
                 if ($name !== 'this_' && !$this->hasArgument($name) && $this->hasLocalVar($name)) {
-                    if (isset($this->context->nativeStackPromotions[$name])) {
+                    if (isset($this->context->nativeStackPromotions[$name]) || isset($this->context->nativeStackAliases[$name])) {
                         continue;
                     }
                     $rootSlots[] = '&' . $name;

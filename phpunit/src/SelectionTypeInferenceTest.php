@@ -4,6 +4,23 @@ use TypePhp\CompilerTest;
 
 final class SelectionTypeInferenceTest extends BaseTest
 {
+    public function testNestedPresenceUsesTheCorrectLeafOperation(): void
+    {
+        $body = $this->body('selectionnestedpresence');
+        foreach (['property', 'dim'] as $leaf) {
+            self::assertStringContainsString('typephp_has_nested_' . $leaf . '(php::PROP_ISSET, ', $body);
+            self::assertStringContainsString('!typephp_has_nested_' . $leaf . '(php::PROP_EMPTY, ', $body);
+            self::assertStringContainsString('typephp_fetch_nested_' . $leaf . '(', $body);
+        }
+        self::assertStringContainsString('typephp_field_or<php::Bool>(false, ', $body);
+        self::assertStringContainsString('typephp_field_or<php::Bool>(true, ', $body);
+        self::assertStringNotContainsString('php::PropertyFetch', $body);
+
+        $body = $this->body('selectioncomputedpresence');
+        self::assertStringNotContainsString('typephp_has_nested_', $body);
+        self::assertStringNotContainsString('typephp_fetch_nested_', $body);
+    }
+
     public function testObjectCoalesceKeepsItsDispatchClass(): void
     {
         $body = $this->body('selectionproperty');

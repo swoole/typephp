@@ -144,6 +144,21 @@ trait ArrayExpressionTrait
             && $property->setter === null && !$property->isReadonly();
     }
 
+    private function arrayProbeKey(?Expr $dim): ?string
+    {
+        if (!($dim instanceof Node\Scalar\String_ || $dim instanceof Node\Scalar\Int_
+            || ($dim instanceof Expr\Variable && is_string($dim->name) && !$this->isSuperGlobal($dim->name)))
+            || $this->context->getMaterializedExpression($dim) !== null) {
+            return null;
+        }
+        $key = $this->parseIdentifier($dim);
+        if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)
+            && !$this->isPlainMixedLocal($dim, $key)) {
+            return null;
+        }
+        return $this->isExactStringKey($dim) ? '(' . $key . ').str()' : $key;
+    }
+
     /**
      * A non-array at any depth must be able to replay the entire operation
      * chain without evaluating a key twice.
@@ -172,19 +187,11 @@ trait ArrayExpressionTrait
             if (count($keys) >= 16 || $this->context->getMaterializedExpression($expr) !== null) {
                 return null;
             }
-            $dim = $expr->dim;
-            if (!($dim instanceof Node\Scalar\String_ || $dim instanceof Node\Scalar\Int_
-                || ($dim instanceof Expr\Variable && is_string($dim->name)))
-                || $this->getTypedArrayAccessDefinition($expr) !== null
-            ) {
+            if ($this->getTypedArrayAccessDefinition($expr) !== null
+                || ($key = $this->arrayProbeKey($expr->dim)) === null) {
                 return null;
             }
-            $key = $this->parseIdentifier($dim);
-            if (!in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)
-                && !$this->isPlainMixedLocal($dim, $key)) {
-                return null;
-            }
-            $keys[] = $this->isExactStringKey($dim) ? '(' . $key . ').str()' : $key;
+            $keys[] = $key;
             $expr = $expr->var;
         }
         if ($this->isPlainArrayProperty($expr)) {

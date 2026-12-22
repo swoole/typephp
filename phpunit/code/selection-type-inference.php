@@ -64,3 +64,22 @@ function selectionReferences(?SelectionTypeRoot $root, array &$events): int { re
 function selectionStatic(): int { $object = SelectionTypeRoot::$shared ?? new SelectionTypeValue(); return $object->value(); }
 function selectionResetRoot(?SelectionTypeRoot &$root): int { $root = null; return 2; }
 function selectionArguments(mixed $root): int { return $root?->accept(selectionResetRoot($root)) ?? 0; }
+
+function selectionNestedPresence(mixed $row, mixed $key, array $items): array
+{
+    $out = [];
+    $out[] = isset($row->child->name);
+    $out[] = empty($items[$key]->name);
+    $out[] = isset($row->data[$key]);
+    $out[] = empty($row->data['name']);
+    $out[] = $row->data[0] ?? 'fallback';
+    $out[] = $row['child']->name ?? $key;
+    $out[] = (bool) ($row->child->name ?? '0');
+    $out[] = (bool) ($row->child->name ?? 'default');
+    return $out;
+}
+
+function selectionComputedPresence(mixed $row, string $name): array
+{
+    return [isset($row->data[strtolower($name)]), empty($row->child->$name), $row?->child->name ?? null];
+}

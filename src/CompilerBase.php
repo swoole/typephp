@@ -5588,6 +5588,10 @@ abstract class CompilerBase implements PropertyAccessContext
                 ? '!typephp_has_property(' . $args . ', php::PROP_EMPTY)'
                 : 'typephp_has_property(' . $args . ', php::PROP_ISSET)';
         }
+        if (!$getValue && ($op === self::OP_ISSET || $op === self::OP_EMPTY)
+            && ($presence = $this->parseNestedFieldPresence($node, $op === self::OP_EMPTY)) !== null) {
+            return $presence;
+        }
         if ($op === self::OP_ISSET
             && $node instanceof Expr\ArrayDimFetch
             && $node->dim !== null

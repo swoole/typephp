@@ -159,6 +159,63 @@ trait SelectionExpressionTrait
         return '(' . $receiver . '.isObject() ? ' . $value . ' : php::Var{})';
     }
 
+    /** @return array{string, string, string}|null Leaf kind, key and intermediate BP_VAR_IS arguments. */
+    private function nestedPresenceArguments(NodeAbstract $expr): ?array
+    {
+        if ((!$expr instanceof Expr\PropertyFetch && !$expr instanceof Expr\ArrayDimFetch)
+            || (!$expr->var instanceof Expr\PropertyFetch && !$expr->var instanceof Expr\ArrayDimFetch)
+            || $this->classDef?->trait || $this->classDef?->nativeObject || $this->isWasiTarget()
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null
+            || $this->getTypedArrayReadDefinition($expr) !== null
+            || $this->detectTypeOfExpr($expr->var) !== Type::VAR
+            || $this->detectDeclaredClassOfExpr($expr->var) !== '') {
+            return null;
+        }
+        $parent = $expr->var;
+        if ($expr instanceof Expr\ArrayDimFetch) {
+            if (!$parent instanceof Expr\PropertyFetch || ($key = $this->arrayProbeKey($expr->dim)) === null
+                || ($source = $this->propertyProbeArguments($parent)) === null) {
+                return null;
+            }
+            $kind = 'dim';
+        } else {
+            if (!$expr->name instanceof Node\Identifier) {
+                return null;
+            }
+            if ($parent instanceof Expr\ArrayDimFetch) {
+                if (!$parent->var instanceof Expr\Variable || $parent->dim instanceof Expr\PropertyFetch
+                    || $this->context->getMaterializedExpression($parent->var) !== null) {
+                    return null;
+                }
+                $source = $this->getArrayProbeArguments($parent);
+            } else {
+                $source = $this->propertyProbeArguments($parent);
+            }
+            if ($source === null) {
+                return null;
+            }
+            $key = $this->propertyProbeMember($expr->name);
+            $kind = 'property';
+        }
+        return [$kind, $key, $source];
+    }
+
+    protected function parseNestedFieldPresence(NodeAbstract $expr, bool $empty, ?string $result = null): ?string
+    {
+        $operands = $this->nestedPresenceArguments($expr);
+        if ($operands === null) {
+            return null;
+        }
+        [$kind, $key, $source] = $operands;
+        $args = $key . ', ' . $source;
+        if ($result !== null) {
+            return 'typephp_fetch_nested_' . $kind . '(' . $result . ', ' . $args . ')';
+        }
+        $op = $empty ? 'php::PROP_EMPTY' : 'php::PROP_ISSET';
+        return ($empty ? '!' : '') . 'typephp_has_nested_' . $kind . '(' . $op . ', ' . $args . ')';
+    }
+
     /** Only stable local receivers and keys may be passed to a single BP_VAR_IS read. */
     private function coalesceReadArguments(Expr\BinaryOp\Coalesce $expr): ?string
     {
@@ -175,13 +232,18 @@ trait SelectionExpressionTrait
             return $this->isPlainMixedLocal($left, $name) && $this->detectTypeOfExpr($left) === Type::VAR
                 ? $name : null;
         }
+        if ($left instanceof Expr\PropertyFetch
+            && ($nested = $this->nestedPresenceArguments($left)) !== null) {
+            [, $member, $source] = $nested;
+            return $member . ', ' . $source;
+        }
         return $this->propertyProbeArguments($left);
     }
 
     private function tryLiteralCoalesce(Expr\BinaryOp\Coalesce $expr, string $type = Type::VAR): ?string
     {
         $right = $expr->right;
-        // A fused cast requires a default already in the destination type.
+        // A truth test can fold a literal default without converting the selected value twice.
         // The value form must preserve the type of either selected operand.
         $literal = match (true) {
             $right instanceof Node\Scalar\String_ => Type::STR,
@@ -193,9 +255,17 @@ trait SelectionExpressionTrait
             default => null,
         };
         if ($literal === null || $this->context->getMaterializedExpression($right) !== null
-            || ($type !== Type::VAR && $type !== $literal)
+            || ($type !== Type::VAR && $type !== Type::BOOL && $type !== $literal)
             || ($args = $this->coalesceReadArguments($expr)) === null) {
             return null;
+        }
+        if ($type === Type::BOOL) {
+            $fallback = match ($literal) {
+                Type::BOOL => $this->nativeBoolLiteral($right),
+                Type::STR, Type::INT => $this->escapeBool((bool) $right->value),
+                default => 'false', // null or []
+            };
+            return 'typephp_field_or<php::Bool>(' . $fallback . ', ' . $args . ')';
         }
         $fallback = match ($literal) {
             Type::VAR => 'nullptr',
@@ -227,6 +297,9 @@ trait SelectionExpressionTrait
             }
             if ($type === Type::VAR && ($args = $this->propertyProbeArguments($left)) !== null) {
                 $presence = 'typephp_fetch_property(' . $result . ', ' . $args . ')';
+                return $result;
+            }
+            if ($type === Type::VAR && ($presence = $this->parseNestedFieldPresence($left, false, $result)) !== null) {
                 return $result;
             }
             if ($left instanceof Expr\ArrayDimFetch

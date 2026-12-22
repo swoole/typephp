@@ -28,6 +28,18 @@ trait BinaryOpTrait
 
         $this->demoteAutoDecimalLiteralAgainstFloat($left, $right);
 
+        if (in_array($op, ['<', '<=', '>', '>='], true)
+            && ($right instanceof Node\Scalar\Int_ || ($right instanceof Expr\Variable && is_string($right->name)))
+            && $this->context->getMaterializedExpression($right) === null
+            && $this->canSnapshotField($left)) {
+            $other = $this->parseIdentifier($right);
+            if ($this->getDirectArrayOperandType($right, $other) === Type::INT
+                || $this->isPlainMixedLocal($right, $other)) {
+                return 'typephp_order_field(' . $this->fieldOperation($op) . ', ' . $other . ', '
+                    . $this->fieldReadArguments($left) . ')';
+            }
+        }
+
         // Preserve string operands; their conversion belongs to Zend at runtime.
         $leftExpr  = $this->parseOrderedBinaryOperand($left, $right);
         $rightExpr = $this->parseOrderedBinaryOperand($right);
@@ -343,6 +355,16 @@ trait BinaryOpTrait
             : '((' . $left . ') ' . $op . ' (' . $right . '))';
     }
 
+    private function fieldOperation(string $op): ?string
+    {
+        return match ($op) {
+            '+' => 'std::plus<>{}', '-' => 'std::minus<>{}', '*' => 'std::multiplies<>{}',
+            '<' => 'std::less<>{}', '>' => 'std::greater<>{}',
+            '<=' => 'std::less_equal<>{}', '>=' => 'std::greater_equal<>{}',
+            default => null,
+        };
+    }
+
     private function emitDynamicNumericBinaryOp(
         string $left,
         string $right,
@@ -352,9 +374,13 @@ trait BinaryOpTrait
     ): string {
         $storage = $this->getNativeScalarOperandType($rightNode, $right);
         $comparison = in_array($op, ['<', '<=', '>', '>='], true);
+        // Ordered field temporaries already own a dereferenced value through
+        // the operator. Other dynamic operands may still be aliases.
+        $leftField = $this->canSnapshotField($leftNode);
+        $lhs = $leftField ? $left : $this->captureDynamicOperand($left);
         if (($comparison && in_array($storage, [Type::INT, Type::FLOAT], true))
             || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
-            $captured = '((' . $this->captureDynamicOperand($left) . ') ' . $op . ' (' . $right . '))';
+            $captured = '((' . $lhs . ') ' . $op . ' (' . $right . '))';
             // Numeric locals cannot invoke a conversion handler. Keep the full
             // snapshot lifetime for strings, objects and other dynamic values.
             if (!$comparison && $leftNode instanceof Expr\Variable && $this->isPlainMixedLocal($leftNode, $left)
@@ -365,7 +391,13 @@ trait BinaryOpTrait
             }
             return $captured;
         }
-        return $this->emitDynamicBinaryOp($left, $right, $op);
+        $rightField = $this->canSnapshotField($rightNode);
+        $rhs = $rightField ? $right : $this->captureDynamicOperand($right);
+        if ($leftField && ($rightField || $this->isPlainMixedLocal($rightNode, $right))
+            && ($operation = $this->fieldOperation($op)) !== null) {
+            return 'typephp_numeric_field(' . $lhs . ', ' . $rhs . ', ' . $operation . ')';
+        }
+        return '((' . $lhs . ') ' . $op . ' (' . $rhs . '))';
     }
 
     protected function emitIntegerLeftAdd(string $left, string $right): string
@@ -844,6 +876,20 @@ trait BinaryOpTrait
         return $this->parseOrderedOperand($expr, true, inlineValue: $inline);
     }
 
+    private function canSnapshotField(NodeAbstract $expr): bool
+    {
+        if ($expr instanceof Expr\ArrayDimFetch) {
+            if ($this->isArrayDimFetchUpdate($expr)) {
+                return false;
+            }
+        } elseif (!$expr instanceof Expr\PropertyFetch || $this->isPropertyFetchUpdate($expr)) {
+            return false;
+        }
+        return $this->detectTypeOfExpr($expr) === Type::VAR
+            && ($this->isMixedFieldRead($expr, allowMixedKey: true)
+                || $this->isNestedFieldRead($expr, allowMixedKey: true));
+    }
+
     protected function parseOrderedOperand(
         NodeAbstract $expr,
         bool $numeric,
@@ -858,13 +904,12 @@ trait BinaryOpTrait
             return $this->normalizeNativeObjectValueExpr($expr, $value);
         }
 
-        // Snapshot the bucket directly into the ordered operand. A later
-        // operand may replace the array or modify a referenced element.
-        if ($numeric && !$preserveReference && $expr instanceof Expr\ArrayDimFetch
-            && ($args = $this->mixedDimensionReadArguments($expr)) !== null) {
+        // A later operand can change the field or replace its receiver. Read
+        // directly into the existing ordered temporary at the same sequence point.
+        if (!$preserveReference && $this->canSnapshotField($expr)) {
             $tmpVar = $this->addTmpVar(Type::VAR);
-            $this->addBeforeStmtLine('typephp_read_dim_into(' . $tmpVar . ', ' . $args . ');');
-            $this->scheduleTemporaryCleanup($tmpVar);
+            $this->addBeforeStmtLine('typephp_snapshot_field(' . $tmpVar . ', ' . $this->fieldReadArguments($expr) . ');');
+            $this->addAfterStmtLine('typephp_release_field(' . $tmpVar . ');');
             return $tmpVar;
         }
 
@@ -1670,7 +1715,7 @@ trait BinaryOpTrait
         return $this->parseOrderedOperand($expr, false);
     }
 
-    /** Read a single field at the comparison, without first boxing its result. */
+    /** Keep both snapshots alive in source order when either read can execute PHP. */
     private function compareSimpleValue(Expr\BinaryOp $expr, bool $strict): ?string
     {
         if ($this->isWasiTarget()) {
@@ -1678,6 +1723,11 @@ trait BinaryOpTrait
         }
         $value = $expr->left;
         $other = $expr->right;
+        if ($this->canSnapshotField($value) && $this->canSnapshotField($other)) {
+            $left = $this->parseCompareExpr($value);
+            $right = $this->parseCompareExpr($other);
+            return 'typephp_compare_value<' . $this->escapeBool($strict) . ', true>(' . $left . ', ' . $right . ')';
+        }
         $reverse = $value instanceof Node\Scalar || $value instanceof Expr\ConstFetch
             || ($value instanceof Expr\Variable && ($other instanceof Expr\PropertyFetch || $other instanceof Expr\ArrayDimFetch));
         if ($reverse) {

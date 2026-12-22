@@ -22,7 +22,11 @@ final class MixedStringConsumersTest extends BaseTest
         }
         self::assertSame(1, substr_count($code, 'typephp_mixed_strlen('));
         self::assertSame(3, substr_count($code, 'typephp_dim_strlen('));
-        self::assertSame(2, substr_count($code, 'typephp_read_dim_into('));
+        self::assertMatchesRegularExpression(
+            '/typephp_snapshot_field\((tmp_var_\d+), v, get_str\(.*?typephp_snapshot_field\((tmp_var_\d+), v, key\)'
+            . '.*?typephp_numeric_field\(\1, \2, std::multiplies<>\{\}\)/s',
+            $code,
+        );
         self::assertSame(3, substr_count($code, 'typephp_array_key_exists('));
         self::assertStringContainsString('typephp_isset_dim(map, typephp_copy_property(', $code);
         self::assertStringContainsString('typephp_int_dim_or(0L, map, typephp_copy_property(', $code);

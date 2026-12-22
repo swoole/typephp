@@ -253,10 +253,19 @@ trait BuiltinContextOptimizer
             'str_starts_with' => 'StartsWith',
             'str_ends_with' => 'EndsWith',
         };
-        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)
-            && ($code = $this->mixedStringTest($expr, $name, $test)) !== null) {
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-            return $code;
+        if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)) {
+            $code = $this->mixedStringTest($expr, $name, $test);
+            if ($code === null && $this->canSnapshotField($expr->args[0]->value)
+                && $this->canSnapshotField($expr->args[1]->value)) {
+                $source = $this->parseOrderedArg($expr->args[0]);
+                $needle = $this->parseOrderedArg($expr->args[1]);
+                $code = 'typephp_test_string<TypePhpStringTest::' . $test . '>(' . $this->builtinResolver($name)
+                    . ', ' . $source . ', ' . $needle . ')';
+            }
+            if ($code !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $code;
+            }
         }
         return $this->dispatchFuncCall($name, $expr, $config);
     }
@@ -954,6 +963,14 @@ trait BuiltinContextOptimizer
         return $this->dispatchFuncCall($name, $expr, $config);
     }
 
+    private function unaryStringOperand(Expr $source): ?string
+    {
+        if ($this->isNestedFieldRead($source, allowMixedKey: true)) {
+            return $this->copyNestedField($source);
+        }
+        return $this->propertyProbeArguments($source) ?? $this->mixedReadValue($source);
+    }
+
     protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $replace = $name === 'str_replace';
@@ -972,8 +989,7 @@ trait BuiltinContextOptimizer
                 . ', ' . $subject . ')';
         }
         if (($case || $first || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
-            && ($value = $this->propertyProbeArguments($expr->args[0]->value)
-                ?? $this->mixedReadValue($expr->args[0]->value)) !== null) {
+            && ($value = $this->unaryStringOperand($expr->args[0]->value)) !== null) {
             $op = match ($name) {
                 'trim' => 'Trim',
                 'strtolower' => 'Lower',

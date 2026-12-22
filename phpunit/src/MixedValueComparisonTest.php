@@ -4,7 +4,7 @@ use TypePhp\CompilerTest;
 
 final class MixedValueComparisonTest extends BaseTest
 {
-    public function testOnlyOneOperandMayReadAField(): void
+    public function testFieldComparisonsPreserveOperandOrder(): void
     {
         global $translator;
         $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
@@ -39,5 +39,19 @@ final class MixedValueComparisonTest extends BaseTest
 
         self::assertSame(1, preg_match('/php_comparenestedeffects\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_copy_nested_', $match[1]);
+
+        self::assertSame(1, preg_match('/php_pairedfields\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
+        self::assertMatchesRegularExpression(
+            '/typephp_snapshot_field\((tmp_var_\d+), row, .*?typephp_snapshot_field\((tmp_var_\d+), other, '
+            . '.*?typephp_compare_value<true, true>\(\1, \2\)/s',
+            $match[1],
+        );
+        self::assertSame(10, substr_count($match[1], 'typephp_snapshot_field('));
+        self::assertSame(10, substr_count($match[1], 'typephp_release_field('));
+        self::assertStringContainsString('std::minus<>{}', $match[1]);
+        self::assertStringContainsString('std::greater_equal<>{}', $match[1]);
+        self::assertStringContainsString('typephp_test_string<TypePhpStringTest::StartsWith>', $match[1]);
+        self::assertStringContainsString('typephp_transform_string<TypePhpStringTransform::Lower>', $match[1]);
+        self::assertStringContainsString('typephp_count_field(php::fn::count, typephp_copy_nested_dim(', $match[1]);
     }
 }

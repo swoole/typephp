@@ -18,7 +18,7 @@ function compareWithEffects(mixed $v, mixed $other, int $i): array
 {
     return [
         $v[$i++] == 1,
-        $v->key === $other->key,
+        $v->key === $other->read(),
         $v['key'] != ($other = 'changed'),
         $v->key == strlen($other),
     ];
@@ -46,6 +46,19 @@ function compareNestedEffects(mixed $row, string $key, int $index): array
         $row[$index++]['status'] === 'ok',
         $row->child->$key === null,
         is_array($row[strtolower($key)]->values),
-        $row->child->value === $row['data']['value'],
+        $row->child->$key === $row['data'][$key],
+    ];
+}
+
+function pairedFields(mixed $row, mixed $other, mixed $key): array
+{
+    return [
+        $row->key === $other->key,
+        $row->child->value == $row['data']['value'],
+        $row[$key] - $other->price,
+        $row->id >= $other['id'],
+        str_starts_with($row->name, $other['prefix']),
+        strtolower($row->info['name']),
+        count($row[$key]['items']),
     ];
 }

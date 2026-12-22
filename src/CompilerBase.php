@@ -2477,12 +2477,18 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($afterStmts) {
             // Boolean results own no zval resources and can survive operand
             // cleanup in native storage without changing evaluation order.
-            $type = $this->detectTypeOfExpr($cond) === Type::BOOL ? Type::BOOL : Type::VAR;
+            $conditionType = $this->detectTypeOfExpr($cond);
+            $type = $conditionType === Type::BOOL ? Type::BOOL : Type::VAR;
             $tmpVar = $this->addTmpVar($type);
-            if ($type === Type::BOOL) {
-                $condExpr = $this->convertBoolExpr($condExpr);
+            if ($conditionType === Type::VAR && $this->isArithmeticValue($cond) && !$this->isWasiTarget()) {
+                // Keep the result alive until both operands have been released.
+                $code .= $this->getIndent() . 'typephp_assign_field(' . $tmpVar . ', ' . $condExpr . ');' . PHP_EOL;
+            } else {
+                if ($type === Type::BOOL) {
+                    $condExpr = $this->convertBoolExpr($condExpr);
+                }
+                $code .= $this->getIndent() . $tmpVar . ' = ' . $condExpr . ';' . PHP_EOL;
             }
-            $code .= $this->getIndent() . $tmpVar . ' = ' . $condExpr . ';' . PHP_EOL;
             $code .= $this->formatCapturedStmtLines($afterStmts);
             $condExpr = $tmpVar;
         }

@@ -1676,7 +1676,7 @@ trait FuncCallOptimizer
         $folded = $this->doFoldCountLiteral($e);
         if ($folded !== false) return $folded;
         if ($this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 1, 1)) {
-            $args = $this->propertyProbeArguments($receiver->value) ?? $this->dimensionReadArguments($receiver->value);
+            $args = $this->fieldReadArguments($receiver->value);
             if ($args !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_count_field(php::fn::count, ' . $args . ')';

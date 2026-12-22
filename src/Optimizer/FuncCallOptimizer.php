@@ -104,6 +104,7 @@ trait FuncCallOptimizer
 
         $extra = [
             'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
+            'array_replace' => ['handler' => 'genArrayMergeContext'],
             'array_pad' => ['handler' => 'genArrayPad'],
             'array_slice' => ['handler' => 'genArrayTransform'],
             'array_reverse' => ['handler' => 'genArrayTransform'],
@@ -282,10 +283,14 @@ trait FuncCallOptimizer
             'array_merge'        => ['variadic' => true, 'handler' => 'genArrayMergeContext'],
 
             // Compile-time fold with defaults
-            'class_exists'       => ['constFold' => self::FOLD_KNOWN_CLASS, 'defaults' => [1 => 'true']],
-            'interface_exists'   => ['defaults' => [1 => 'true']],
-            'trait_exists'       => ['defaults' => [1 => 'true']],
-            'enum_exists'        => ['defaults' => [1 => 'true']],
+            'class_exists' => [
+                'constFold' => self::FOLD_KNOWN_CLASS,
+                'existenceFlags' => 'ZEND_ACC_LINKED, ZEND_ACC_INTERFACE | ZEND_ACC_TRAIT',
+                'defaults' => [1 => 'true'],
+            ],
+            'interface_exists' => ['existenceFlags' => 'ZEND_ACC_LINKED | ZEND_ACC_INTERFACE, 0', 'defaults' => [1 => 'true']],
+            'trait_exists' => ['existenceFlags' => 'ZEND_ACC_TRAIT, 0', 'defaults' => [1 => 'true']],
+            'enum_exists' => ['existenceFlags' => 'ZEND_ACC_ENUM, 0', 'defaults' => [1 => 'true']],
             'defined'            => ['constFold' => self::FOLD_KNOWN_CONSTANT],
 
             // Big* dispatch
@@ -610,6 +615,17 @@ trait FuncCallOptimizer
                 }
                 return $folded;
             }
+        }
+
+        // A single class name needs no ordered temporary. The helper owns
+        // the name during autoload and checks the runtime representation.
+        if (isset($config['existenceFlags']) && count($expr->args) === 1 && !$this->isWasiTarget()
+            && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::BOOL)) {
+            $slot = $this->localLoopCallCache('TypePhpClassNameCache');
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'typephp_class_exists(' . $this->builtinResolver($name) . ', '
+                . $this->parseExprAsValue($expr->args[0]->value) . ', ' . $config['existenceFlags']
+                . ($slot ? ', &' . $slot : '') . ')';
         }
 
         if ($target === 'php::fn::implode' && count($expr->args) === 1) {

@@ -699,21 +699,22 @@ trait BuiltinContextOptimizer
 
     protected function genArrayMergeContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        $merge = $name === 'array_merge';
         $target = $expr->getAttribute('aotMergeTarget');
-        if (!$this->isWasiTarget() && is_string($target)) {
+        if ($merge && !$this->isWasiTarget() && is_string($target)) {
             $other = $this->parseExpr($expr->args[1]->value);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
         }
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)) {
-            return $this->dispatchFuncCall($name, $expr, $config);
+            return $merge ? $this->dispatchFuncCall($name, $expr, $config) : false;
         }
-        $result = $this->foldArrayMerge($expr);
+        $result = $merge ? $this->foldArrayMerge($expr) : null;
         if ($result === null) {
             $left = $this->arrayBuiltinOperand($expr->args[0]->value);
             $right = $this->arrayBuiltinOperand($expr->args[1]->value);
             if ($left === null || $right === null) {
-                return $this->dispatchFuncCall($name, $expr, $config);
+                return $merge ? $this->dispatchFuncCall($name, $expr, $config) : false;
             }
             // Braced initialization orders both reads. Snapshot an earlier
             // variable before the second read can invoke __get or offsetGet.
@@ -722,7 +723,7 @@ trait BuiltinContextOptimizer
                 && ($second instanceof Expr\PropertyFetch || $second instanceof Expr\ArrayDimFetch)) {
                 $left = 'php::copyValue(' . $left . ')';
             }
-            $result = 'typephp_array_merge(' . $this->builtinResolver($name) . ', {' . $left . ', ' . $right . '})';
+            $result = 'typephp_' . $name . '(' . $this->builtinResolver($name) . ', {' . $left . ', ' . $right . '})';
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
@@ -1547,6 +1548,21 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        // With scalar literals of equal byte length every replacement preserves
+        // strlen, regardless of matches. A fourth (count) argument is observable.
+        if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
+            && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
+            && ($this->isContextBuiltinCall($value, 'str_replace', 3, 3)
+                || $this->isContextBuiltinCall($value, 'str_ireplace', 3, 3))
+            && ($search = $value->args[0]->value) instanceof Node\Scalar\String_
+            && ($replace = $value->args[1]->value) instanceof Node\Scalar\String_
+            && strlen($search->value) === strlen($replace->value)
+            && $this->context->getMaterializedExpression($subject = $value->args[2]->value) === null
+            && ($subject instanceof Expr\BinaryOp\Concat || $this->isPureCompositionValue($subject, Type::STR))) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'static_cast<php::Int>((' . $this->parseExprAsValue($subject) . ').length())';
+        }
         if ($value instanceof Expr\PropertyFetch && $value->var instanceof Expr\StaticCall
             && $value->var->class instanceof Node\Name && $value->name instanceof Node\Identifier
             && $value->name->name === 'value' && $this->usesNativeScalarStorage(Type::INT)

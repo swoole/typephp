@@ -5190,6 +5190,17 @@ abstract class CompilerBase implements PropertyAccessContext
             && ($promoted = $this->promotedConstructor($ctorClassName, $args)) !== null) {
             return 'typephp_new_promoted_object(' . $cePtr . ', ' . $promoted . ', ' . $arguments . ')';
         }
+        $builtin = strtolower(ltrim($ctorClassName, '\\'));
+        if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget() && $expr->class instanceof Node\Name
+            && in_array($builtin, ['reflectionclass', 'exception', 'error'], true) && $this->isInternalClass($ctorClassName)
+            && count($args) <= ($builtin === 'reflectionclass' ? 1 : 3)
+            && !array_filter($args, fn(Node\Arg $arg) => $arg->unpack || $arg->name || $arg->byRef)) {
+            if ($builtin === 'reflectionclass') {
+                $slot = $this->localLoopCallCache('TypePhpClassNameCache');
+                return 'typephp_reflect_class(' . $cePtr . ', ' . $arguments . ($slot ? ', &' . $slot : '') . ')';
+            }
+            $arguments = 'php::BuiltinArgs{{}, ' . $arguments . '}';
+        }
         return 'php::newObject(' . $cePtr . ', ' . $arguments . ')';
     }
 

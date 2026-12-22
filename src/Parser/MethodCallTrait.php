@@ -1170,6 +1170,13 @@ trait MethodCallTrait
                 }
                 return $this->genVirtualCall($expr, $object, $class, $funcName, $methodPtr);
             }
+            if (!$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
+                && $expr->var instanceof Expr\Variable && is_string($expr->var->name)
+                && $this->isPureCompositionValue($expr->var, Type::OBJECT)
+                && in_array(strtolower(ltrim($class, '\\') . '::' . $funcName),
+                    ['reflectionclass::getattributes', 'exception::getmessage', 'error::getmessage'], true)) {
+                return 'php::callBuiltinMethod(' . $object . ', ' . $this->loopMethodPtr($class, $funcName) . ')';
+            }
             return $object . '.call(' . $methodPtr . ')';
         }
         try {

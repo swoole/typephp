@@ -28,6 +28,16 @@ final class BuiltinDispatchTest extends BaseTest
         self::assertStringContainsString('appendUnpacked(', $other);
         self::assertStringContainsString('typephp_call_cached(', $other);
         self::assertStringContainsString('php::RefWrap<', $other);
+
+        $lookups = $this->body($code, 'directclasslookups');
+        self::assertSame(2, substr_count($lookups, 'typephp_class_exists('));
+        self::assertStringContainsString('TypePhpClassNameCache ', $lookups);
+        $ordinary = $this->body($code, 'ordinaryclasslookups');
+        foreach (['typephp_reflect_class(', 'php::callBuiltinMethod(', 'typephp_array_replace(', '.length()'] as $op) {
+            self::assertStringContainsString($op, $lookups);
+            self::assertStringNotContainsString($op, $ordinary);
+        }
+        self::assertStringNotContainsString('.length()', $this->body($code, 'dispatch__shadowable'));
     }
 
     private function body(string $code, string $name): string

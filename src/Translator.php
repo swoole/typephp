@@ -25,6 +25,7 @@ use TypePhp\Analysis\CompilationStatistics;
 use TypePhp\Analysis\LocalClosureAnalyzer;
 use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
 use TypePhp\Analysis\SsaBuilder;
+use TypePhp\Optimizer\IntegerRecursion;
 use TypePhp\Backend\CompilerFactory;
 use TypePhp\Build\CompileOptions;
 use TypePhp\Build\CompilerRuntime;
@@ -7843,6 +7844,11 @@ CODE;
             $code .= $this->genUserCodeCallableScopeGuard();
         }
 
+        if (!$this->debug && !$this->varIntTypes && !$this->bigintTypes && !$this->decimalTypes
+            && !$this->isWasiTarget() && $v instanceof Node\Stmt\Function_ && $v->stmts) {
+            $recursion = new IntegerRecursion($name, $this->getPlatform()->getIntegerLiteralSuffix(), $this->indentStr);
+            $code .= $recursion->generate($this->functionDef, $v->stmts, $this->genTmpVarName(), $this->genTmpVarName());
+        }
         $code .= $stmts;
         $code .= "}\n";
 

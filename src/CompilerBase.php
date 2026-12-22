@@ -5021,6 +5021,17 @@ abstract class CompilerBase implements PropertyAccessContext
         if (!$expr->class instanceof Node\Stmt\Class_ && !$this->isNameExpr($expr->class)) {
             $this->assertNotNativeObjectDynamicClassTarget($expr->class, $expr);
         }
+        if ($expr->class instanceof Expr\Variable && !$expr->args
+            && ($name = $this->knownCallName($expr->class)) !== null
+            && $name !== '' && $this->hasClass($name)) {
+            $class = $this->getClass($name);
+            if (!$class->nativeObject && !$class->enum && !$class->trait && !$class->isAbstract()
+                && !$class->extends && !$class->hasMethod('__construct')
+                && strcasecmp($class->getNamespacedName(false), $name) === 0) {
+                $expr = clone $expr;
+                $expr->class = new Node\Name\FullyQualified($name);
+            }
+        }
         $ctorClassName = '';
         // Anonymous class.
         if ($expr->class instanceof Node\Stmt\Class_) {

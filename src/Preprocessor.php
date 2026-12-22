@@ -37,6 +37,7 @@ use TypePhp\NativeClass\NativeGlobalTypeResolver;
 use PhpParser\Modifiers;
 use PhpParser\ConstExprEvaluator;
 use PhpParser\Node;
+use PhpParser\Node\Expr;
 use PhpParser\Node\IntersectionType;
 use PhpParser\Node\NullableType;
 use PhpParser\Node\UnionType;
@@ -1745,6 +1746,25 @@ abstract class Preprocessor extends CompilerBase
         }
 
         $this->parseParams($v->params, $functionDef);
+        if ($v instanceof Node\Stmt\Function_ && !$this->bigintTypes && !$this->decimalTypes
+            && !$functionDef->stub && $functionDef->returnType === Type::VOID
+            && count($v->params) === 1 && $v->params[0]->byRef && !$v->params[0]->type
+            && !$v->params[0]->variadic && count($v->stmts) === 1 && $v->stmts[0] instanceof Node\Stmt\Expression) {
+            $update = $v->stmts[0]->expr;
+            if ($update instanceof Expr\AssignOp && $update->var instanceof Expr\Variable
+                && $update->var->name === $v->params[0]->var->name && $update->expr instanceof Node\Scalar\Int_
+                && $update->expr->value >= 0 && $update->expr->value <= 0x7fffffff) {
+                $operation = match (true) {
+                    $update instanceof Expr\AssignOp\Plus => 'intAddOverflow',
+                    $update instanceof Expr\AssignOp\Minus => 'intSubOverflow',
+                    $update instanceof Expr\AssignOp\Mul => 'intMulOverflow',
+                    default => null,
+                };
+                if ($operation) {
+                    $functionDef->integerReferenceUpdate = [$operation, $update->expr->value];
+                }
+            }
+        }
         $this->assertNativeObjectFunctionSignature($v, $functionDef);
         if ($functionDef->generator
             && ($this->classDef?->nativeObject || $this->functionUsesNativeObject($functionDef))

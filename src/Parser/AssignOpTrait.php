@@ -498,10 +498,30 @@ trait AssignOpTrait
                     $this->unsupportedSyntax($item);
                 }
             }
+            // Don't leave the source pinned until the next destructuring.
+            // In particular, the next write would separate the entire array.
+            $code .= $this->getIndent() . $tmpVar . '.unset();' . PHP_EOL;
             return $code;
         });
 
-        return $code . $this->getIndent() . '}';
+        $code .= $this->getIndent() . '}';
+        if (!$this->isWasiTarget() && $right instanceof Variable && is_string($right->name)
+            && !$this->isSuperGlobal($right->name) && count($items) >= 2 && count($items) <= 16) {
+            $source = $this->parseIdentifier($right);
+            if ($this->hasLocalVar($source) && $this->getRawVarType($source) === Type::ARRAY) {
+                $targets = [];
+                foreach ($items as $item) {
+                    if (!$item || $item->key || $item->byRef || !$item->value instanceof Variable
+                        || !is_string($item->value->name)
+                        || !$this->isPlainMixedLocal($item->value, $name = $this->parseIdentifier($item->value))) {
+                        return $code;
+                    }
+                    $targets[] = $name;
+                }
+                return 'if (!typephp_unpack_scalars(' . $source . ', ' . implode(', ', $targets) . ')) ' . $code;
+            }
+        }
+        return $code;
     }
 
     /** List assignment and foreach share indirect-write checks and conversions. */
@@ -1178,6 +1198,32 @@ trait AssignOpTrait
         return str_replace('=', '', $op);
     }
 
+    /** Preserve the original dynamic operation for non-integers and overflow. */
+    private function guardIntegerSum(Expr $right, string $left, string $fallback): string
+    {
+        if (!$right instanceof Expr\BinaryOp\Plus || $this->isWasiTarget()) {
+            return $fallback;
+        }
+        $terms = [];
+        while ($right instanceof Expr\BinaryOp\Plus) {
+            $terms[] = $right->right;
+            $right = $right->left;
+        }
+        $terms[] = $right;
+        $locals = [];
+        foreach (array_reverse($terms) as $term) {
+            if (!$term instanceof Variable || !is_string($term->name)
+                || !$this->isPlainMixedLocal($term, $name = $this->parseIdentifier($term))) {
+                return $fallback;
+            }
+            $locals[] = $name;
+        }
+        $partial = $this->addTmpVar(Type::INT);
+        return '(typephp_try_int_sum(' . $partial . ', ' . implode(', ', $locals) . ')'
+            . ' && !php::detail::intAddOverflow(' . $left . ', ' . $partial . ', &' . $partial . ')'
+            . ' ? ' . $partial . ' : ' . $fallback . ')';
+    }
+
     protected function parseAssignOp(Expr\AssignOp $node, string $op): string
     {
         $this->assertImmutableMutationTarget($node->var);
@@ -1374,8 +1420,18 @@ trait AssignOpTrait
                         : $var . ' ' . $op . ' php::Var(' . $expr . ')';
                 }
                 if ($addType === Type::INT) {
+                    if (!$this->isWasiTarget() && $node->expr instanceof Variable
+                        && ($this->isPlainMixedLocal($node->expr, $expr)
+                            || ($this->hasLocalVar($expr) && $this->getRawVarType($expr) === Type::REF))) {
+                        return $var . ' = typephp_int_add(' . $var . ', ' . $expr . ')';
+                    }
+                    if (!$this->isWasiTarget() && $operand !== null && $rightType === Type::VAR
+                        && $node->expr instanceof Expr\PropertyFetch) {
+                        return $var . ' = typephp_int_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';
+                    }
                     $sum = $this->emitIntegerLeftAdd($var, $expr);
-                    return $var . ' = php::toInt(' . $this->captureDynamicOperand($sum) . ')';
+                    $fallback = 'php::toInt(' . $this->captureDynamicOperand($sum) . ')';
+                    return $var . ' = ' . $this->guardIntegerSum($node->expr, $var, $fallback);
                 }
                 if ($addType === Type::FLOAT && $rightType === Type::VAR && !$this->isWasiTarget()) {
                     if ($this->isPlainMixedLocal($node->expr, $expr)) {

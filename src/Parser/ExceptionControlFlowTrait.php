@@ -46,6 +46,9 @@ trait ExceptionControlFlowTrait
         }
         if ($this->isNewExpr($expr->expr)
             || ($this->isVarExpr($expr->expr) && $type === Type::OBJECT)) {
+            if (($target = $expr->getAttribute('localThrowTarget')) !== null) {
+                return $target . ' = typephp_throw_to_catch(' . $ex . ')';
+            }
             return 'php::throwException(' . $ex . ')';
         }
         return 'php::throwValue(' . $ex . ')';
@@ -63,36 +66,51 @@ trait ExceptionControlFlowTrait
         $code = $this->parseBeforeStmtLines();
         $exVar = $this->genTmpVarName();
         $this->addLocalVar($exVar, Type::VAR);
-        // A protected region may be re-entered after an enclosing catch
-        // handles its exception. Do not rethrow a previous iteration's value.
-        $code .= $exVar . ' = php::null;' . PHP_EOL . 'try {';
-        $catches = $v->catches;
+        $stmts = $v->stmts;
+        $last = array_key_last($stmts);
+        $tail = $stmts[$last] ?? null;
+        // A terminal throw always transfers to this dispatch, including when
+        // evaluating its operand throws. No cleanup or finally may be skipped.
+        $direct = !$this->debug && !$this->isWasiTarget() && !$this->inGeneratorBody
+            && $tail instanceof Node\Stmt\Expression && $tail->expr instanceof Expr\Throw_
+            && $tail->expr->expr instanceof Expr\New_;
+        if ($direct) {
+            $stmts[$last] = clone $tail;
+            $stmts[$last]->expr = clone $tail->expr;
+            $stmts[$last]->expr->setAttribute('localThrowTarget', $exVar);
+        }
 
-        $code .= PHP_EOL;
-        $code .= $this->parseBlockStmts($v->stmts);
-        $code .= $this->getIndent() . '}';
-
-        $code .= ' catch (zend_object *_ex) {' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($exVar, $catches): string {
+        $code .= 'try {' . PHP_EOL . $this->parseBlockStmts($stmts);
+        $code .= $this->getIndent() . '} catch (zend_object *) {' . PHP_EOL;
+        $code .= $this->withIndentedBlock(function () use ($exVar, $v, $direct): string {
             $code = $this->getIndent() . $exVar . ' = php::catchException();' . PHP_EOL;
-            if ($catches) {
-                $catchMatched = $this->genTmpVarName();
-                $code .= $this->getIndent() . 'bool ' . $catchMatched . ' = false;' . PHP_EOL;
-                foreach ($catches as $catch) {
-                    $code .= $this->parseCatch($catch, $exVar, $catchMatched) . PHP_EOL;
-                }
-            }
-            return $code;
+            return $direct ? $code : $code . $this->parseCatchDispatch($v->catches, $exVar);
         });
-        $code .= $this->getIndent() . '}' . PHP_EOL;
+        $code .= $this->getIndent() . '}';
+        if ($direct) {
+            $code .= PHP_EOL . $this->getIndent() . '{' . PHP_EOL;
+            $code .= $this->withIndentedBlock(fn() => $this->parseCatchDispatch($v->catches, $exVar));
+            $code .= $this->getIndent() . '}';
+        }
+        return $code;
+    }
 
+    private function parseCatchDispatch(array $catches, string $exVar): string
+    {
+        $code = '';
+        if ($catches) {
+            $catchMatched = $this->genTmpVarName();
+            $code .= $this->getIndent() . 'bool ' . $catchMatched . ' = false;' . PHP_EOL;
+            foreach ($catches as $catch) {
+                $code .= $this->parseCatch($catch, $exVar, $catchMatched) . PHP_EOL;
+            }
+        }
         $rethrow = $this->inGeneratorBody
             ? 'typephp_fiber_rethrow(' . $exVar . ');'
             : 'php::throwException(php::Object(' . $exVar . '));';
-        $code .= 'if (' . $exVar . ') {' . PHP_EOL;
+        $code .= $this->getIndent() . 'if (' . $exVar . ') {' . PHP_EOL;
         $code .= $this->withIndentedBlock(fn() => $this->getIndent() . $rethrow . PHP_EOL);
-        $code .= $this->getIndent() . '}';
-
+        $code .= $this->getIndent() . '}' . PHP_EOL;
         return $code;
     }
 

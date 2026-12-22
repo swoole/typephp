@@ -50,6 +50,75 @@ trait LocalStringConstantOptimizer
         return 'if (' . $local . '.str() != ' . $this->getLiteralString($constant) . '.str()) { ' . $statement . ' }';
     }
 
+    private function knownCallName(Expr $expr): ?string
+    {
+        if ($expr instanceof Node\Scalar\String_) {
+            return $expr->value;
+        }
+        return $expr instanceof Expr\Variable && is_string($expr->name)
+            ? $this->context->localStrings?->constant($expr) : null;
+    }
+
+    /** Resolve only exact by-value scalar calls already handled by the builtin optimizer. */
+    protected function constantBuiltinCall(Expr\FuncCall $call): ?Expr\FuncCall
+    {
+        $args = $call->args;
+        if ($call->name instanceof Expr) {
+            $name = $this->knownCallName($call->name);
+        } elseif (count($args) > 0 && strcasecmp($call->name->getLast(), 'call_user_func') === 0
+            && $this->isContextBuiltinCall($call, 'call_user_func', 1, PHP_INT_MAX)) {
+            $name = $this->knownCallName(array_shift($args)->value);
+        } else {
+            return null;
+        }
+        if (!$name || !$args || $call->isFirstClassCallable() || $this->isWasiTarget()
+            || $this->bigintTypes || $this->decimalTypes || $this->varIntTypes) {
+            return null;
+        }
+        $name = strtolower(str_starts_with($name, '\\') ? substr($name, 1) : $name);
+        if (!isset($this->getFuncCallConfig()[$name]) || !$this->isInternalFunction($name)
+            || $this->findNativeFunction('\\' . $name) !== false) {
+            return null;
+        }
+        $function = Reflection::getFunction($name);
+        if (!$function?->isInternal() || $function->returnsReference() || $function->isVariadic()
+            || count($args) < $function->getNumberOfRequiredParameters()
+            || count($args) > $function->getNumberOfParameters()) {
+            return null;
+        }
+        $parameters = $function->getParameters();
+        foreach ($args as $i => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name !== null || $arg->byRef || $arg->unpack
+                || $parameters[$i]->isPassedByReference()) {
+                return null;
+            }
+            $type = $parameters[$i]->getType();
+            if (!$type instanceof \ReflectionNamedType || !$this->matchesScalarArgument($arg->value, $type->getName())) {
+                return null;
+            }
+        }
+        return new Expr\FuncCall(new Node\Name\FullyQualified($name), $args, $call->getAttributes());
+    }
+
+    private function matchesScalarArgument(Expr $expr, string $type): bool
+    {
+        $storage = match (true) {
+            $expr instanceof Node\Scalar\String_ => Type::STR,
+            $expr instanceof Node\Scalar\Int_ => Type::INT,
+            $expr instanceof Node\Scalar\Float_ => Type::FLOAT,
+            $expr instanceof Expr\Variable && is_string($expr->name)
+                && $this->hasLocalVar($local = $this->parseIdentifier($expr)) => $this->getRawVarType($local),
+            default => null,
+        };
+        return $storage !== null && $storage === match ($type) {
+            'string' => Type::STR,
+            'int' => Type::INT,
+            'float' => Type::FLOAT,
+            'bool' => Type::BOOL,
+            default => null,
+        };
+    }
+
     private function constantStringFoldableCall(Expr\FuncCall $call): ?string
     {
         if (!$call->name instanceof Node\Name || $call->isFirstClassCallable()

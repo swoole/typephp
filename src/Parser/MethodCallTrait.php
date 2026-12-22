@@ -594,6 +594,25 @@ trait MethodCallTrait
         return $this->parseChainedExpr($expr->var, self::OP_REFVAL);
     }
 
+    private function canBindConstantMethod(Expr\MethodCall $call, string $class, string $name): bool
+    {
+        $method = $this->getClass($class)->getMethod($name);
+        $function = $method->functionDef;
+        if (($method->flags & (Modifiers::STATIC | Modifiers::PROTECTED | Modifiers::PRIVATE))
+            || !$function || $function->returnsByRef || $function->stub || !$function->returnTypeUndeclared
+            || count($function->argInfoList) !== count($call->args)) {
+            return false;
+        }
+        foreach ($function->argInfoList as $i => $parameter) {
+            $arg = $call->args[$i];
+            if (!$parameter->undeclared || $parameter->byRef || $parameter->variadic
+                || !$arg instanceof Node\Arg || $arg->name || $arg->byRef || $arg->unpack) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected function parseMethodCall(Expr\MethodCall $expr): string
     {
         if ($expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
@@ -767,6 +786,17 @@ trait MethodCallTrait
             && !$this->isNativeObjectClass($class);
         $typedPropertyReceiver = $typedPropertyReceiver || $typedObjectReceiver;
 
+        // A constant name alone never proves the receiver. Only use a real
+        // public declaration on an exact object, after keyword resolution.
+        if ($typedObjectReceiver && isset($this->context->exactObjects[$object])
+            && $expr->name instanceof Expr\Variable && !$expr->isFirstClassCallable()
+            && ($name = $this->knownCallName($expr->name)) !== null
+            && !isset(self::KEYWORD_METHOD_MAP[$name]) && !str_starts_with($name, '__')
+            && $this->hasClass($class) && $this->getClass($class)->hasMethod($name)
+            && $this->canBindConstantMethod($expr, $class, $name)) {
+            $expr = clone $expr;
+            $expr->name = new Node\Identifier($name, $expr->name->getAttributes());
+        }
         $magicMethod = false;
         $method = $this->methodNameToStr($expr->name, literal: true);
         // Keep the statically named method available to every later branch.

@@ -44,6 +44,8 @@ class FunctionDef
     public bool $returnTypeUndeclared = false;
     public bool $returnsByRef = false;
     public bool $generator = false;
+    /** @var array{string, int}|null Sole operation of a non-escaping integer reference update. */
+    public ?array $integerReferenceUpdate = null;
     /** The call result must not be discarded as a statement expression. */
     public bool $mustUse = false;
     /** This instance method may not mutate its receiver. */

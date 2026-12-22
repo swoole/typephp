@@ -315,12 +315,40 @@ trait FunctionCallTrait
         return true;
     }
 
+    /** On overflow the ordinary bridge must still diagnose a float write-back. */
+    private function inlineReferenceUpdate(Expr\FuncCall $call, string $native, array $update): ?string
+    {
+        if ($this->debug || $this->isWasiTarget() || !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION)
+            || count($call->args) !== 1 || !$call->args[0] instanceof Node\Arg
+            || $call->args[0]->name || $call->args[0]->unpack || $call->args[0]->byRef) {
+            return null;
+        }
+        $value = $call->args[0]->value;
+        if (!$value instanceof Variable || !is_string($value->name)
+            || !$this->hasLocalVar($local = $this->parseIdentifier($value))
+            || $this->getNativeScalarOperandType($value, $local) !== Type::INT) {
+            return null;
+        }
+        [$operation, $literal] = $update;
+        [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
+        $result = $this->addTmpVar(Type::INT);
+        return 'if (UNEXPECTED(php::detail::' . $operation . '(' . $local . ', '
+            . $literal . $this->getPlatform()->getIntegerLiteralSuffix() . ', &' . $result . '))) {' . PHP_EOL
+            . $this->withIndentedBlock(fn() => $this->formatCapturedStmtLines($before)
+                . $this->getIndent() . self::PREFIX . $native . '(' . $args . ');' . PHP_EOL
+                . $this->formatCapturedStmtLines($after))
+            . $this->getIndent() . '} else { ' . $local . ' = ' . $result . '; }';
+    }
+
     protected function parseFuncCall(Expr\FuncCall $expr): string
     {
         $runtimeCallScope = null;
         $runtimeResultType = null;
         $directBuiltin = false;
         $this->validateImmutableCall($expr);
+        if (($builtin = $this->constantBuiltinCall($expr)) !== null) {
+            $expr = $builtin;
+        }
         $normalized = $this->parseNormalizedBuiltinSyntax($expr);
         if ($normalized !== false) {
             return $normalized;
@@ -426,6 +454,10 @@ trait FunctionCallTrait
                     $callee = $expr->getAttribute(self::ATTR_MULTI_RETURN_IMPL, false)
                         ? $this->getMultiReturnImplName($nativeFn)
                         : self::PREFIX . $nativeFn;
+                    if ($functionDef->integerReferenceUpdate !== null
+                        && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
+                        return $update;
+                    }
                     $call = $callee . '(' . $this->parseNativeCallArgs($expr->args, $nativeFn) . ')';
                     if (!$expr->getAttribute(self::ATTR_MULTI_RETURN_IMPL, false)) {
                         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getNativeCallResultStorageType($functionDef));

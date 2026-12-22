@@ -250,6 +250,28 @@ trait CallArgumentGenerator
                 return $deferTrailingDefaults ? '' : '{}';
             }
 
+            // A positional literal tail is an ordinary PHP array value. Reuse
+            // the request-local template and let writes detach via array COW.
+            if ($variadicArgCount && $variadicArgIndex !== null
+                && $functionDef->argInfoList[$variadicArgIndex]->undeclared
+                && !$functionDef->argInfoList[$variadicArgIndex]->byRef
+                && !$this->bigintTypes && !$this->decimalTypes) {
+                $items = [];
+                foreach (array_slice($sourceArgs, -$variadicArgCount) as [$index, $key, $arg]) {
+                    if ($index !== $variadicArgIndex || $key !== null || $arg->unpack || $arg->byRef
+                        || !($arg->value instanceof Node\Scalar\Int_ || $arg->value instanceof Node\Scalar\String_
+                            || $arg->value instanceof Node\Scalar\Float_)) {
+                        $items = [];
+                        break;
+                    }
+                    $items[] = new Node\ArrayItem($arg->value);
+                }
+                if ($items) {
+                    array_splice($sourceArgs, -$variadicArgCount);
+                    $defaultArgs[$variadicArgIndex] = $this->parseArray(new Expr\Array_($items));
+                }
+            }
+
             $resolvedArgs = [];
             $variadicVar = null;
             $callableName = $functionDef->displayName ?: $functionDef->getNamespacedName();

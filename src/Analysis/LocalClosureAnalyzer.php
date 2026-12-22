@@ -29,6 +29,10 @@ final class LocalClosureAnalyzer
     /** @var array<string, true> */
     private array $defined = [];
 
+    /** @var array<string, Stmt> Block containing a loop-local lambda declaration. */
+    private array $loopOwners = [];
+    private array $activeBodies = [];
+
     /** @var list<string> */
     private array $nameReaders = [];
 
@@ -51,39 +55,13 @@ final class LocalClosureAnalyzer
         $this->candidates = [];
         $this->invalid = [];
         $this->defined = [];
+        $this->loopOwners = [];
+        $this->activeBodies = [];
         $this->nameReaders = array_map('strtolower', $nameReaders);
         $excluded = array_fill_keys($excludedNames, true);
 
         $duplicateNames = [];
-        foreach ($statements as $statement) {
-            if (!$statement instanceof Stmt\Expression
-                || !$statement->expr instanceof Expr\Assign
-                || !$statement->expr->var instanceof Expr\Variable
-                || !is_string($statement->expr->var->name)
-                || (!$statement->expr->expr instanceof Expr\Closure
-                    && !$statement->expr->expr instanceof Expr\ArrowFunction)
-            ) {
-                continue;
-            }
-
-            $name = $statement->expr->var->name;
-            if (isset($excluded[$name])) {
-                continue;
-            }
-            if (isset($this->candidates[$name])) {
-                $duplicateNames[$name] = true;
-                continue;
-            }
-            if (!$this->isSupportedClosure($statement->expr->expr)) {
-                continue;
-            }
-            $this->candidates[$name] = [
-                'assignment' => $statement->expr,
-                'closure' => $statement->expr->expr,
-                'calls' => 0,
-            ];
-        }
-
+        $this->collectCandidates($statements, $excluded, $duplicateNames);
         foreach ($duplicateNames as $name => $_) {
             unset($this->candidates[$name]);
         }
@@ -101,6 +79,52 @@ final class LocalClosureAnalyzer
             }
         }
         return $this->candidates;
+    }
+
+    private function collectCandidates(array $statements, array $excluded, array &$duplicateNames, ?Stmt $owner = null): void
+    {
+        foreach ($statements as $statement) {
+            if ($statement instanceof Stmt\For_ || $statement instanceof Stmt\While_
+                || $statement instanceof Stmt\Do_ || $statement instanceof Stmt\Foreach_) {
+                $this->collectCandidates($statement->stmts, $excluded, $duplicateNames, $statement);
+                continue;
+            }
+            if (!$statement instanceof Stmt\Expression
+                || !$statement->expr instanceof Expr\Assign
+                || !$statement->expr->var instanceof Expr\Variable
+                || !is_string($statement->expr->var->name)
+                || (!$statement->expr->expr instanceof Expr\Closure
+                    && !$statement->expr->expr instanceof Expr\ArrowFunction)
+            ) {
+                continue;
+            }
+
+            $name = $statement->expr->var->name;
+            if ($owner !== null && (!$statement->expr->expr instanceof Expr\Closure
+                || $statement->expr->expr->uses !== [])) {
+                // Captured objects could otherwise be released at the loop
+                // boundary instead of the PHP variable's next assignment.
+                continue;
+            }
+            if (isset($excluded[$name])) {
+                continue;
+            }
+            if (isset($this->candidates[$name])) {
+                $duplicateNames[$name] = true;
+                continue;
+            }
+            if (!$this->isSupportedClosure($statement->expr->expr)) {
+                continue;
+            }
+            if ($owner !== null) {
+                $this->loopOwners[$name] = $owner;
+            }
+            $this->candidates[$name] = [
+                'assignment' => $statement->expr,
+                'closure' => $statement->expr->expr,
+                'calls' => 0,
+            ];
+        }
     }
 
     private function isSupportedClosure(Expr\Closure|Expr\ArrowFunction $closure): bool
@@ -199,7 +223,13 @@ final class LocalClosureAnalyzer
 
             $childFunctionDepth = $functionDepth + ($node instanceof FunctionLike ? 1 : 0);
             foreach ($node->getSubNodeNames() as $field) {
+                if ($field === 'stmts') {
+                    $this->activeBodies[spl_object_id($node)] = true;
+                }
                 $this->scanNode($node->{$field}, $node, $field, $childFunctionDepth);
+                if ($field === 'stmts') {
+                    unset($this->activeBodies[spl_object_id($node)]);
+                }
             }
         }
     }
@@ -246,7 +276,8 @@ final class LocalClosureAnalyzer
             return;
         }
 
-        if ($functionDepth !== 0
+        if ((isset($this->loopOwners[$name]) && !isset($this->activeBodies[spl_object_id($this->loopOwners[$name])]))
+            || $functionDepth !== 0
             || !$parent instanceof Expr\FuncCall
             || $parentField !== 'name'
             || $parent->isFirstClassCallable()

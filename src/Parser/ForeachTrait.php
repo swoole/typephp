@@ -12,6 +12,7 @@ namespace TypePhp\Parser;
 use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Scalar\Int_;
+use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Foreach_;
 use TypePhp\Type;
 
@@ -172,6 +173,12 @@ trait ForeachTrait
         [$key, $keyWrite] = $this->parseForeachKeyBinding($node, $iterator);
         [$value, $valueWrite] = $this->parseForeachValueBinding($node, $iterator);
 
+        if ($node->byRef && !$node->keyVar && $node->valueVar instanceof Expr\Variable
+            && is_string($node->valueVar->name) && !$this->isWasiTarget()) {
+            $target = $this->parseIdentifier($node->valueVar);
+            return ["{$iterator}.nextValueRef({$target})", ''];
+        }
+
         // A key conversion can run user code or throw. Never fetch the value
         // ahead of such a write.
         if ($direct && $keyWrite === '' && $value !== null) {
@@ -197,6 +204,34 @@ trait ForeachTrait
         return ["{$iterator}.next()", $assignments . $valueWrite];
     }
 
+    /** Consume a packed integer prefix, then resume the original loop at the first slow element. */
+    private function packedIntegerReduction(Foreach_ $node, string $iterator): string
+    {
+        if ($this->debug || $this->isWasiTarget() || count($node->stmts) !== 1
+            || !$node->stmts[0] instanceof Expression || !$node->stmts[0]->expr instanceof Expr\AssignOp\Plus) {
+            return '';
+        }
+        $add = $node->stmts[0]->expr;
+        if (!$add->var instanceof Expr\Variable || !is_string($add->var->name)
+            || !$add->expr instanceof Expr\Variable || !$node->valueVar instanceof Expr\Variable
+            || $node->valueVar->name !== $add->expr->name
+            || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
+            return '';
+        }
+        $args = [$sum];
+        foreach ([$node->valueVar, $node->keyVar] as $target) {
+            if ($target === null) {
+                continue;
+            }
+            if (!$target instanceof Expr\Variable || !is_string($target->name)
+                || !$this->isPlainMixedLocal($target, $name = $this->parseIdentifier($target))) {
+                return '';
+            }
+            $args[] = ($target === $node->keyVar ? '&' : '') . $name;
+        }
+        return $this->getIndent() . $iterator . '.accumulatePackedIntegers(' . implode(', ', $args) . ');' . PHP_EOL;
+    }
+
     protected function parseForeachIterable(
         Foreach_ $node,
         string $iterable,
@@ -219,6 +254,9 @@ trait ForeachTrait
             });
 
             $code = $this->getIndent() . $declaration . PHP_EOL;
+            if ($snapshotType === Type::ARRAY && $assignments === '') {
+                $code .= $this->packedIntegerReduction($node, $iterator);
+            }
             $code .= $this->getIndent() . "while ({$next}) {" . PHP_EOL;
             $code .= $assignments;
             $code .= $this->parseBeforeStmtLines();

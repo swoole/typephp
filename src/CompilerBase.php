@@ -5192,7 +5192,7 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         $builtin = strtolower(ltrim($ctorClassName, '\\'));
         if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget() && $expr->class instanceof Node\Name
-            && in_array($builtin, ['reflectionclass', 'exception', 'error'], true) && $this->isInternalClass($ctorClassName)
+            && in_array($builtin, ['reflectionclass', 'exception', 'error', 'arrayobject'], true) && $this->isInternalClass($ctorClassName)
             && count($args) <= ($builtin === 'reflectionclass' ? 1 : 3)
             && !array_filter($args, fn(Node\Arg $arg) => $arg->unpack || $arg->name || $arg->byRef)) {
             if ($builtin === 'reflectionclass') {
@@ -5717,6 +5717,10 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if ($op === self::OP_EMPTY && !$getValue && ($args = $this->getArrayProbeArguments($node)) !== null) {
             return 'typephp_empty_dim(' . $args . ')';
+        }
+        if (!$getValue && $op === self::OP_ISSET && $node instanceof Expr\PropertyFetch
+            && ($magic = $this->directMagicIsset($node)) !== null) {
+            return $magic;
         }
         if (!$getValue && ($op === self::OP_ISSET || $op === self::OP_EMPTY)
             && ($args = $this->propertyProbeArguments($node)) !== null) {

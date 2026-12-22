@@ -182,7 +182,7 @@ trait PropertyAccessTrait
 
         $method = $classDef->getMethod($magicMethod);
         if ($method->functionDef === null
-            || ($magicMethod === '__get' && $method->functionDef->returnsByRef)
+            || $method->functionDef->returnsByRef
         ) {
             return null;
         }
@@ -199,6 +199,28 @@ trait PropertyAccessTrait
             'function' => self::PREFIX . $nativeFunction,
             'classEntry' => $this->getLocalClassEntryPtr($exactClass),
         ];
+    }
+
+    private function directMagicIsset(Expr\PropertyFetch $expr): ?string
+    {
+        if ($this->isWasiTarget() || $this->classDef?->trait || !$expr->var instanceof Expr\Variable
+            || !is_string($expr->var->name) || $this->isSuperGlobal($expr->var->name)
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null) {
+            return null;
+        }
+        $object = $this->parseIdentifier($expr->var);
+        if (!$this->hasVar($object) || $this->isNativeObjectVar($object)) {
+            return null;
+        }
+        $direct = $this->resolveDirectMagicPropertyAccess($expr, $object, '__isset');
+        if ($direct === null) {
+            return null;
+        }
+        $cache = $this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache();
+        return 'typephp_isset_magic_property_direct(' . $object . ', ' . $this->getLiteralString($expr->name->name)
+            . ', ' . $direct['classEntry'] . ', ' . $this->getLexicalPropertyScope() . ', ' . $cache
+            . ', ' . $direct['function'] . ')';
     }
 
     protected function usesTraitPropertyScope(string $object): bool

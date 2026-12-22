@@ -105,6 +105,7 @@ trait FuncCallOptimizer
         $extra = [
             'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
             'array_replace' => ['handler' => 'genArrayMergeContext'],
+            'array_intersect_key' => ['handler' => 'genArrayMergeContext'],
             'array_pad' => ['handler' => 'genArrayPad'],
             'array_slice' => ['handler' => 'genArrayTransform'],
             'array_reverse' => ['handler' => 'genArrayTransform'],

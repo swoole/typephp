@@ -1557,6 +1557,7 @@ trait AssignOpTrait
                     }
                     if (!$this->isWasiTarget() && $rightType === Type::VAR
                         && ($node->expr instanceof Expr\FuncCall || $node->expr instanceof Expr\ArrayDimFetch
+                            || ($node->expr instanceof Expr\BinaryOp\Coalesce && $node->expr->getAttribute(self::ATTR_OWNED_RESULT))
                             || $node->expr instanceof Expr\ClassConstFetch
                             || ($operand !== null && $node->expr instanceof Expr\PropertyFetch))) {
                         return $var . ' = typephp_int_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';

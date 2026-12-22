@@ -216,6 +216,35 @@ trait SelectionExpressionTrait
         return ($empty ? '!' : '') . 'typephp_has_nested_' . $kind . '(' . $op . ', ' . $args . ')';
     }
 
+    /** In a coalesce probe, a non-object stops a literal property chain without evaluating user code. */
+    private function nullsafeProbeArguments(NodeAbstract $leaf): ?string
+    {
+        $nodes = [];
+        $base = $leaf;
+        while ($base instanceof Expr\PropertyFetch || $base instanceof Expr\NullsafePropertyFetch) {
+            if (count($nodes) === 2 || !$base->name instanceof Node\Identifier
+                || $this->context->getMaterializedExpression($base) !== null) {
+                return null;
+            }
+            $nodes[] = $base;
+            $base = $base->var;
+        }
+        if (!$base instanceof Expr\Variable || !is_string($base->name) || $this->isSuperGlobal($base->name)
+            || $this->classDef?->trait || $this->classDef?->isNative()
+            || $this->context->getMaterializedExpression($base) !== null) {
+            return null;
+        }
+        $receiver = $this->parseIdentifier($base);
+        $class = $this->detectDeclaredClassOfExpr($base);
+        if (!($class === '' && $this->isPlainMixedLocal($base, $receiver))
+            && !(strcasecmp(ltrim($class, '\\'), 'stdClass') === 0 && $this->isPureCompositionValue($base, Type::OBJECT))) {
+            return null;
+        }
+        $this->checkNullsafePropertyAccesses($base, array_reverse($nodes));
+        $source = $receiver . ', ' . $this->propertyProbeMember(array_pop($nodes)->name);
+        return $nodes ? $this->propertyProbeMember($leaf->name) . ', ' . $source : $source;
+    }
+
     /** Only stable local receivers and keys may be passed to a single BP_VAR_IS read. */
     private function coalesceReadArguments(Expr\BinaryOp\Coalesce $expr): ?string
     {
@@ -224,6 +253,10 @@ trait SelectionExpressionTrait
             return null;
         }
         $left = $expr->left;
+        if (($left instanceof Expr\PropertyFetch || $left instanceof Expr\NullsafePropertyFetch)
+            && $this->containsNullsafeChain($left)) {
+            return $this->nullsafeProbeArguments($left);
+        }
         if ($left instanceof Expr\ArrayDimFetch) {
             return $this->mixedDimensionReadArguments($left, exactStringKey: true);
         }

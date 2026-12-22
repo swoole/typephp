@@ -5251,6 +5251,16 @@ abstract class CompilerBase implements PropertyAccessContext
             $value = $this->parseExprAsValue($expr->expr);
             $classPtr = $this->resolveInstanceofClassPtr($expr->class);
             return 'php::instanceOf(' . $value . ', ' . $classPtr . ')';
+        } elseif (!$this->isWasiTarget() && $expr->expr instanceof Expr\Variable && is_string($expr->expr->name)
+            && $expr->class instanceof Expr\Variable && is_string($expr->class->name)
+            && $this->context->getMaterializedExpression($expr->expr) === null
+            && $this->context->getMaterializedExpression($expr->class) === null
+            && $this->isPureCompositionValue($expr->class, Type::STR)
+            && ($this->isPureCompositionValue($expr->expr, Type::OBJECT)
+                || $this->isPlainMixedLocal($expr->expr, $this->escapeVarName($expr->expr->name)))) {
+            $cache = $this->localLoopCallCache('TypePhpClassNameCache');
+            return 'typephp_instanceof_name(' . $this->parseIdentifier($expr->expr) . ', '
+                . $this->parseIdentifier($expr->class) . ($cache ? ', &' . $cache : '') . ')';
         } else {
             [$value, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($expr->expr);
             $tmpVar = $this->addTmpVar(Type::VAR);

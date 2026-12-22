@@ -387,7 +387,11 @@ trait FunctionCallTrait
             || $this->getTypedArrayDefinition($expr->args[1]->value) !== null) {
             return null;
         }
-        $name = $expr->args[0]->value->value;
+        return $this->literalIntegerLeaf($expr->args[0]->value->value);
+    }
+
+    private function literalIntegerLeaf(string $name): ?string
+    {
         if ($name === '' || str_contains($name, "\0") || str_contains($name, '::')) {
             return null;
         }
@@ -408,7 +412,9 @@ trait FunctionCallTrait
         // Keep the original Closure creation. Only bypass invocation for a
         // proven arithmetic leaf with the exact target resolved at assignment.
         $reference = $this->context->localFunctionReference($name);
-        $native = $reference?->getAttribute('nativeCall');
+        $native = $reference instanceof Expr\StaticCall
+            ? $reference->getAttribute('literalClosureTarget')
+            : $reference?->getAttribute('nativeCall');
         if (!$native || $this->debug || $this->isWasiTarget() || !$this->hasFunction($native)) {
             return null;
         }

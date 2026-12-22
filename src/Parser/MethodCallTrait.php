@@ -1653,6 +1653,14 @@ trait MethodCallTrait
 
             _do_call:
             $method = $this->parseIdentifier($expr->name);
+            if ($canUseDirectCallScope && !$this->classDef && !$this->debug && !$this->isWasiTarget()
+                && strcasecmp(ltrim($class, '\\'), 'Closure') === 0 && strcasecmp($method, 'fromCallable') === 0
+                && count($expr->args) === 1 && ($arg = $expr->args[0]) instanceof Node\Arg
+                && !$arg->name && !$arg->unpack && !$arg->byRef && $arg->value instanceof Node\Scalar\String_
+                && ($target = $this->literalIntegerLeaf($arg->value->value)) !== null) {
+                $expr->setAttribute('literalClosureTarget', $target);
+                return 'typephp_function_closure(' . $this->getFuncPtr($this->getFunction($target)->getNamespacedName()) . ')';
+            }
             $rtFunc = $method;
             $rtClass = $class;
             if ($this->debug) {

@@ -216,7 +216,7 @@ trait AssignOpTrait
             return $array . '.assignInteger(' . $key . ', ' . $value . ')';
         }
         if ($literal) {
-            $key = '(' . $key . ').str()';
+            $key = $this->literalDimensionKey($key);
             if ($right instanceof Node\Scalar\String_) {
                 $value = '(' . $value . ').str()';
             }
@@ -518,6 +518,9 @@ trait AssignOpTrait
             && !$this->isSuperGlobal($right->name) && count($items) >= 2 && count($items) <= 16) {
             $source = $this->parseIdentifier($right);
             if ($this->hasLocalVar($source) && $this->getRawVarType($source) === Type::ARRAY) {
+                if (($keys = $this->keyedListTargets($left)) !== null) {
+                    return 'if (!typephp_unpack_keys(' . $source . ', {' . $keys . '})) ' . $code;
+                }
                 $budget = 16;
                 $targets = $this->packedListTargets($left, $budget);
                 if ($targets !== null) {
@@ -526,6 +529,45 @@ trait AssignOpTrait
             }
         }
         return $code;
+    }
+
+    /**
+     * Only the immutable table lookup moves out of the loop. Key and RHS
+     * snapshots are still taken at the original assignment site.
+     */
+    private function literalDimensionKey(string $literal): string
+    {
+        $key = '(' . $literal . ').str()';
+        if (!$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
+            || $this->noLiteralStrings || !str_starts_with($literal, self::LITERAL_STRING_GETTER . '(')) {
+            return $key;
+        }
+        if (isset($this->context->loopLiteralKeys[$key])) {
+            return $this->context->loopLiteralKeys[$key];
+        }
+        if (count($this->context->loopLiteralKeys) >= 16) {
+            return $key;
+        }
+        $slot = $this->addTmpVar('zend_string *const');
+        $this->context->localVarInitializers[$slot] = $key;
+        return $this->context->loopLiteralKeys[$key] = $slot;
+    }
+
+    private function keyedListTargets(Expr\List_ $list): ?string
+    {
+        if ($this->noLiteralStrings) {
+            return null;
+        }
+        $targets = [];
+        foreach ($list->items as $item) {
+            if (!$item || $item->byRef || !$item->key || !$this->isExactStringKey($item->key)
+                || !$item->value instanceof Variable || !is_string($item->value->name)
+                || !$this->isPlainMixedLocal($item->value, $name = $this->parseIdentifier($item->value))) {
+                return null;
+            }
+            $targets[] = '{' . $this->literalDimensionKey($this->parseIdentifier($item->key)) . ', ' . $name . '}';
+        }
+        return implode(', ', $targets);
     }
 
     private function packedListTargets(Expr\List_ $list, int &$budget): ?string
@@ -1480,8 +1522,9 @@ trait AssignOpTrait
                             || ($this->hasLocalVar($expr) && $this->getRawVarType($expr) === Type::REF))) {
                         return $var . ' = typephp_int_add(' . $var . ', ' . $expr . ')';
                     }
-                    if (!$this->isWasiTarget() && $operand !== null && $rightType === Type::VAR
-                        && $node->expr instanceof Expr\PropertyFetch) {
+                    if (!$this->isWasiTarget() && $rightType === Type::VAR
+                        && ($node->expr instanceof Expr\FuncCall || $node->expr instanceof Expr\ArrayDimFetch
+                            || ($operand !== null && $node->expr instanceof Expr\PropertyFetch))) {
                         return $var . ' = typephp_int_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';
                     }
                     $sum = $this->emitIntegerLeftAdd($var, $expr);
@@ -2141,7 +2184,8 @@ trait AssignOpTrait
     private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
     {
         if (!$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
-            || !$expr->expr instanceof Expr\BinaryOp\Plus || !$expr->var instanceof Variable
+            || (!$expr->expr instanceof Expr\BinaryOp\Plus && !$expr->expr instanceof Expr\ArrayDimFetch)
+            || !$expr->var instanceof Variable
             || !is_string($expr->var->name) || $this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes
             || $this->getNativeScalarOperandType($expr->var, $local = $this->parseIdentifier($expr->var)) !== Type::INT) {
             return null;

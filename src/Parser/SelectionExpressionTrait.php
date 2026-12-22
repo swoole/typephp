@@ -379,6 +379,14 @@ trait SelectionExpressionTrait
 
     protected function parseTernary(Expr\Ternary $expr): string
     {
+        // Boxing a Native pointer as a Zend value can silently select the
+        // C++ bool constructor. Require a common pointer type before lowering.
+        $nativeClass = $this->detectClassOfExpr($expr);
+        $nativeSelection = $this->isNativeObjectClass($nativeClass);
+        if (!$nativeSelection && ($this->isNativeObjectClass($this->detectClassOfExpr($expr->if ?? $expr->cond))
+            || $this->isNativeObjectClass($this->detectClassOfExpr($expr->else)))) {
+            $this->fatalError($expr, 'Native object ternary branches require a common Native class or null');
+        }
         if ($expr->if === null) {
             return $this->parseValueSelection($expr, $expr->cond, $expr->else, self::OP_NOT_EMPTY);
         }
@@ -387,8 +395,6 @@ trait SelectionExpressionTrait
         $this->assertExprCanBeUsedAsValue($expr->else, 'ternary branch');
         $ifType = $this->detectTypeOfExpr($expr->if);
         $elseType = $this->detectTypeOfExpr($expr->else);
-        $nativeClass = $this->detectClassOfExpr($expr);
-        $nativeSelection = $this->isNativeObjectClass($nativeClass);
         $typeChanged = !$nativeSelection && $ifType !== $elseType;
         [$cond, $condBeforeStmts, $condAfterStmts] = $this->captureStmtLines(
             fn() => $this->tryFieldCast($expr->cond, Type::BOOL) ?? $this->parseExprAsValue($expr->cond),

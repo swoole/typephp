@@ -102,7 +102,7 @@ class FunctionContext
      * plans only. Keep them after lowering so repeated parses of the same AST
      * still select the local lambda path; emitted bindings are tracked below.
      *
-     * @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}>
+     * @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall|Expr\StaticCall, calls: int}>
      */
     private array $localClosureCandidates = [];
     /** @var array<string, array{type: string, class: string}> Result contracts of emitted C++ lambdas. */
@@ -136,6 +136,8 @@ class FunctionContext
     private array $classEntryPtrs = [];
     /** @var array<string, string> Per-invocation cache variables for calls inside loops. */
     public array $localCallCaches = [];
+    /** @var array<string, string> Immutable literal lookup => local string pointer. */
+    public array $loopLiteralKeys = [];
     /** Reusable php::CallableScope local, created only when this function performs scoped calls. */
     private ?string $callableScopeVar = null;
     /** This function reads the late-static-bound class entry. */
@@ -244,6 +246,7 @@ class FunctionContext
         $this->ceWrappers = [];
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
+        $this->loopLiteralKeys = [];
         $this->callableScopeVar = null;
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
@@ -387,7 +390,7 @@ class FunctionContext
      * Install analysis plans before body lowering begins. Keys are PHP source
      * names, whereas emitted bindings use the caller's escaped C++ names.
      *
-     * @param array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}> $candidates
+     * @param array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall|Expr\StaticCall, calls: int}> $candidates
      */
     public function setLocalClosureCandidates(array $candidates): void
     {
@@ -405,13 +408,13 @@ class FunctionContext
         }
         $candidate = $this->localClosureCandidates[$assignment->var->name] ?? null;
         return $candidate !== null && $candidate['assignment'] === $assignment
-            && !$candidate['closure'] instanceof Expr\FuncCall ? $candidate : null;
+            && !$candidate['closure'] instanceof Expr\CallLike ? $candidate : null;
     }
 
-    public function localFunctionReference(string $name): ?Expr\FuncCall
+    public function localFunctionReference(string $name): ?Expr\CallLike
     {
         $target = $this->localClosureCandidates[$name]['closure'] ?? null;
-        return $target instanceof Expr\FuncCall ? $target : null;
+        return $target instanceof Expr\CallLike ? $target : null;
     }
 
     /** Commit storage only after the matched candidate has lowered successfully. */
@@ -925,6 +928,7 @@ class FunctionContext
         $this->staticPropRefs = [];
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
+        $this->loopLiteralKeys = [];
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
         $this->scopeLayouts = [];

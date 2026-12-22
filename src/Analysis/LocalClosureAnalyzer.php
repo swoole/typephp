@@ -20,7 +20,7 @@ use PhpParser\Node\Stmt;
  */
 final class LocalClosureAnalyzer
 {
-    /** @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}> */
+    /** @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall|Expr\StaticCall, calls: int}> */
     private array $candidates = [];
 
     /** @var array<string, true> */
@@ -45,7 +45,7 @@ final class LocalClosureAnalyzer
      * @param list<Stmt> $statements
      * @param list<string> $excludedNames
      * @param list<string> $nameReaders
-     * @return array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}>
+     * @return array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall|Expr\StaticCall, calls: int}>
      */
     public function analyze(
         array $statements,
@@ -98,8 +98,9 @@ final class LocalClosureAnalyzer
             }
 
             $name = $statement->expr->var->name;
-            if ($owner !== null && (!$statement->expr->expr instanceof Expr\Closure
-                || $statement->expr->expr->uses !== [])) {
+            $value = $statement->expr->expr;
+            if ($owner !== null && !$value instanceof Expr\CallLike
+                && (!$value instanceof Expr\Closure || $value->uses !== [])) {
                 // Captured objects could otherwise be released at the loop
                 // boundary instead of the PHP variable's next assignment.
                 continue;
@@ -111,8 +112,13 @@ final class LocalClosureAnalyzer
                 $duplicateNames[$name] = true;
                 continue;
             }
-            $value = $statement->expr->expr;
-            if ($value instanceof Expr\FuncCall) {
+            if ($value instanceof Expr\StaticCall) {
+                // Resolve the class and literal target at code generation.
+                if (!$value->class instanceof Node\Name || !$value->name instanceof Node\Identifier
+                    || strtolower($value->name->toString()) !== 'fromcallable') {
+                    continue;
+                }
+            } elseif ($value instanceof Expr\FuncCall) {
                 if (!$value->name instanceof Node\Name || !$value->isFirstClassCallable()) {
                     continue;
                 }
@@ -302,7 +308,7 @@ final class LocalClosureAnalyzer
     private function isSupportedDirectCall(Expr\FuncCall $call, Expr $target): bool
     {
         // A named target's signature is available only after name resolution.
-        if (!$target instanceof Expr\FuncCall && count($call->args) !== count($target->params)) {
+        if (!$target instanceof Expr\CallLike && count($call->args) !== count($target->params)) {
             return false;
         }
         foreach ($call->args as $argument) {

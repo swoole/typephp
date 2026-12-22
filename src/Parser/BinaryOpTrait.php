@@ -402,7 +402,11 @@ trait BinaryOpTrait
         }
         $rightField = $this->canSnapshotField($rightNode);
         $rhs = $rightField ? $right : $this->captureDynamicOperand($right);
-        if ($leftField && ($rightField || $this->isPlainMixedLocal($rightNode, $right))
+        // Both captures own their values. An integer RHS can use PHPX's
+        // checked native overload even when the PHP argument type is mixed.
+        $localPair = !$this->isWasiTarget() && !$comparison
+            && $this->isPlainMixedLocal($leftNode, $left) && $this->isPlainMixedLocal($rightNode, $right);
+        if (($localPair || ($leftField && ($rightField || $this->isPlainMixedLocal($rightNode, $right))))
             && ($operation = $this->fieldOperation($op)) !== null) {
             return 'typephp_numeric_field(' . $lhs . ', ' . $rhs . ', ' . $operation . ')';
         }

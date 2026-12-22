@@ -1244,7 +1244,12 @@ trait PropertyAccessTrait
                 } else {
                     $array = $this->parseIdentifier($var->var);
                     $dim = $this->parseIdentifier($var->dim);
-                    $lines[] = $array . '.offsetUnset(' . $dim . ');';
+                    if (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
+                        && $this->getDirectArrayOperandType($var->dim, $dim) === Type::INT) {
+                        $lines[] = 'typephp_unset_index(' . $array . ', ' . $dim . ');';
+                    } else {
+                        $lines[] = $array . '.offsetUnset(' . $dim . ');';
+                    }
                 }
             } elseif ($this->isPropertyFetch($var)) {
                 if ($this->isVarExpr($var->var)) {

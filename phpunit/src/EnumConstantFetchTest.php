@@ -32,6 +32,30 @@ final class EnumConstantFetchTest extends BaseTest
     /** @dataProvider undefinedCaseProvider */
     public function testUndefinedCaseIsRejectedAtCompileTime(string $source, string $constant): void
     {
+        $this->assertRejected($source, "Class constant `{$constant}` not found");
+    }
+
+    /** @dataProvider enumCloneProvider */
+    public function testRejectsCloningKnownEnumCases(string $source): void
+    {
+        $this->assertRejected($source, 'Cannot clone an enum case');
+    }
+
+    public static function enumCloneProvider(): iterable
+    {
+        $enum = 'enum Code: int { case Ok = 1; const GOOD = self::Ok; } ';
+        yield 'case' => ['enum Suit { case Hearts; } function main(): void { clone Suit::Hearts; }'];
+        yield 'alias' => [$enum . 'function main(): void { clone Code::GOOD; }'];
+        yield 'local' => [$enum . 'function main(): void { $v = Code::Ok; clone $v; }'];
+        yield 'typed' => [$enum . 'function copyCode(Code $v): void { clone $v; } function main(): void {}'];
+        yield 'from' => [$enum . 'function main(): void { clone Code::from(1); }'];
+        yield 'selection' => [$enum . 'function main(): void { clone (true ? Code::Ok : Code::from(1)); }'];
+        yield 'clone with' => [$enum . 'function main(): void { clone(Code::Ok, []); }'];
+        yield 'named clone' => [$enum . 'function main(): void { clone(withProperties: [], object: Code::Ok); }'];
+    }
+
+    private function assertRejected(string $source, string $message): void
+    {
         global $translator;
 
         $root = sys_get_temp_dir() . '/typephp-missing-enum-case-' . bin2hex(random_bytes(8));
@@ -44,7 +68,7 @@ final class EnumConstantFetchTest extends BaseTest
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $this->expectException(TestError::class);
-            $this->expectExceptionMessage("Class constant `{$constant}` not found in {$file}:");
+            $this->expectExceptionMessage("{$message} in {$file}:");
             $compiler->convertFile($file);
         } finally {
             self::assertFileDoesNotExist($compiler->getCppFile($file));

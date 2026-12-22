@@ -251,6 +251,11 @@ trait ClosureGenerator
             return null;
         }
         $uses = $this->collectClosureUses($expr);
+        if ($expr instanceof Expr\ArrowFunction && $uses
+            && ($this->context->inContinuableLoop || $expr->expr instanceof Expr\ArrowFunction)) {
+            // A loop-local C++ lambda must not shorten the lifetime of captures.
+            return null;
+        }
         $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
         if ($capturePlan === null) {
             return null;

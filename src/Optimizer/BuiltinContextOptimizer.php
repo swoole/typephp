@@ -621,6 +621,18 @@ trait BuiltinContextOptimizer
         return 'typephp_array_op<TypePhpArrayOp::' . $op . '>(' . $this->builtinResolver($name) . ', ' . $local . ')';
     }
 
+    protected function genArrayPad(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->isContextBuiltinCall($expr, $name, 3, 3)
+            || !$this->canCallBuiltinDirectly($name, $expr->args)
+            || !$this->isPureCompositionValue($expr->args[0]->value, Type::ARRAY)) {
+            return false;
+        }
+        $args = $this->parseCallArgs($expr->args, $name);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        return 'typephp_array_pad(' . $this->builtinResolver($name) . ', ' . $args . ')';
+    }
+
     protected function genArrayTransform(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $slice = $name === 'array_slice';
@@ -1535,11 +1547,24 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\PropertyFetch && $value->var instanceof Expr\StaticCall
+            && $value->var->class instanceof Node\Name && $value->name instanceof Node\Identifier
+            && $value->name->name === 'value' && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, $name, 1, 1)
+            && $this->context->getMaterializedExpression($value) === null
+            && $this->context->getMaterializedExpression($value->var) === null
+            && !$value->var->getAttribute('typephpAsync')
+            && $this->hasClass($class = $this->getNamespacedClassName($this->parseIdentifier($value->var->class)))
+            && $this->getClass($class)->enumBackingType === 'string'
+            && ($call = $this->directEnumFrom($value->var, $class)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_enum_value_length(' . $call . ')';
+        }
         if ($value instanceof Expr\PropertyFetch && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($args = $this->propertyProbeArguments($value)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_property_strlen(' . $this->getFuncPtr($name) . ', ' . $args . ')';
+            return 'typephp_property_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
         }
         if ($value instanceof Expr\BinaryOp\Coalesce
             && $value->right instanceof Node\Scalar\String_

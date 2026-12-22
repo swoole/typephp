@@ -171,6 +171,11 @@ trait ClassConstantFetchTrait
                 // Unit enum cases have null values, so isset() is insufficient.
                 if ($classDef->enum && array_key_exists($const, $classDef->enumCases)) {
                     $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+                    if (!$this->isWasiTarget() && !$this->debug && !$this->noLiteralStrings
+                        && ($slot = $this->localLoopCallCache('TypePhpEnumCaseCache')) !== null) {
+                        return $slot . '.read(' . $this->getLocalClassEntryPtr($class) . ', '
+                            . '[]() -> const php::Str & { return ' . $this->getLiteralString($const) . '; })';
+                    }
                     $ce = $this->getClassEntryPtr($class);
                     return 'php::getEnumCase(' . $ce . ', ' . $this->getLiteralString($const) . ')';
                 }
@@ -267,15 +272,22 @@ trait ClassConstantFetchTrait
             }
         }
 
-        $target = $this->materializeDynamicClassConstTarget($expr->class);
-
         if ($const === 'class') {
-            return 'php::fn::get_class(' . $target . ')';
+            return 'php::fn::get_class(' . $this->materializeDynamicClassConstTarget($expr->class) . ')';
         }
 
         $scope = $this->methodDef && $this->classDef
             ? $this->getClassEntryPtr($this->getFullClassName())
             : 'nullptr';
+        if (!$this->isWasiTarget() && !$this->debug && strcasecmp($const, 'class') !== 0
+            && $expr->class instanceof Expr\Variable && is_string($expr->class->name)
+            && $this->getDirectArrayOperandType($expr->class, $this->parseVariable($expr->class)) === Type::STR
+            && $this->context->getMaterializedExpression($expr->class) === null
+            && ($slot = $this->localLoopCallCache('TypePhpConstantCache')) !== null) {
+            return $slot . '.read(' . $this->parseExprAsValue($expr->class) . ', '
+                . $this->getLiteralString($const) . ', ' . $scope . ')';
+        }
+        $target = $this->materializeDynamicClassConstTarget($expr->class);
         return 'php::classConstant('
             . $target . ', '
             . $this->getLiteralString($const) . ', '

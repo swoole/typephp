@@ -33,6 +33,30 @@ trait ClassConstantValueTrait
         return $this->internalConstants;
     }
 
+    /** Resolve aliases in the declaring class's namespace, never by executing PHP. */
+    protected function isEnumCaseConstant(NodeAbstract $origin, string $class, string $name): bool
+    {
+        if (Reflection::isInternalClass($class)) {
+            $constant = Reflection::getClass($class)?->getReflectionConstant($name);
+            return $constant && $constant->isEnumCase();
+        }
+        $owner = $this->getClassDef($class);
+        if (!$owner || !$owner->hasConstant($name)) {
+            return false;
+        }
+        $constant = $owner->getConstant($name);
+        if (!$constant->valueExpr instanceof Node\Expr\ClassConstFetch) {
+            return false;
+        }
+        try {
+            return $this->evaluateCompileTimeClassConstant($origin, $owner, $constant, $name, $owner) instanceof EnumCaseRef;
+        } catch (TestError $error) {
+            throw $error;
+        } catch (\RuntimeException) {
+            return false;
+        }
+    }
+
     public function getClassConstValue(NodeAbstract $expr, string $_class, string $name, string $currentClass = ''): mixed
     {
         $namespace = $this->namespace;

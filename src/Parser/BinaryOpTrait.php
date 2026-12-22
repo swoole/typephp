@@ -1783,6 +1783,17 @@ trait BinaryOpTrait
         }
         $boolean = $this->nativeBoolLiteral($other);
         $null = $this->isNull($other);
+        // A literal null cannot rebind the receiver. Consume the owned result
+        // before branching, including its destructor on either outcome.
+        if ($strict && $null && $value instanceof Expr\MethodCall && !$value->args
+            && $value->var instanceof Expr\Variable && is_string($value->var->name)
+            && $this->isPlainMixedLocal($value->var, $this->parseIdentifier($value->var))
+            && $value->name instanceof Node\Identifier && $this->detectTypeOfExpr($value) === Type::VAR
+            && $this->context->getMaterializedExpression($value) === null
+            && !$this->isNativeObjectClass($this->detectClassOfExpr($value))) {
+            $this->assertExprCanBeUsedAsValue($value, 'comparison operand');
+            return '[&]() { return php::Var(' . $this->parseExprAsValue($value) . ').isNull(); }()';
+        }
         if ($other instanceof Expr\Variable && is_string($other->name)) {
             $name = $this->parseIdentifier($other);
             if (!$this->isPlainMixedLocal($other, $name)

@@ -512,6 +512,14 @@ trait FunctionCallTrait
             if ($namedExit !== null) {
                 return $namedExit;
             }
+            if ($functionTarget['definitelyGlobal'] && $globalName === 'clone' && !$expr->isFirstClassCallable()) {
+                foreach ($expr->args as $index => $arg) {
+                    if (!$arg->unpack && ($arg->name?->name === 'object' || ($index === 0 && !$arg->name))) {
+                        $this->assertCloneableOperand($arg->value);
+                        break;
+                    }
+                }
+            }
             if ($functionTarget['definitelyGlobal']
                 && $globalName === 'clone'
                 && !$expr->isFirstClassCallable()
@@ -692,14 +700,18 @@ trait FunctionCallTrait
         }
         try {
             if ($name === '' && $runtimeCallScope === null) {
-                if ($expr->args === []) {
-                    return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ')';
-                }
                 if ($this->isVarExpr($expr->name) && $this->callArgumentsMayRebindTarget($expr->args, $expr->name)) {
                     $fn = $this->snapshotCallOperand($fn);
                 }
-                return 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache() . ', '
-                    . $this->parseCallArgs($expr->args) . ')';
+                $fallback = 'typephp_call_cached(' . $fn . ', ' . $this->getFunctionCallCache();
+                $arguments = $expr->args ? $this->parseCallArgs($expr->args) : '';
+                if (!$this->isWasiTarget() && !$this->debug && $this->isVarExpr($expr->name)
+                    && $callableClass !== '' && $this->hasClass($callableClass)
+                    && !$expr->isFirstClassCallable()
+                    && ($targets = $this->guardedMethodTargets($callableClass, '__invoke', $expr->args))) {
+                    return $this->emitGuardedCall($fn, $targets, $fallback, $arguments);
+                }
+                return $fallback . ($arguments === '' ? '' : ', ' . $arguments) . ')';
             }
             $args = '';
             if ($directBuiltin) {

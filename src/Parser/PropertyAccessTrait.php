@@ -26,7 +26,7 @@ use TypePhp\Generator\Symbol;
 trait PropertyAccessTrait
 {
     /** @return array{string, string, string}|null */
-    private function integerPropertySite(Expr\PropertyFetch $expr): ?array
+    private function integerPropertySite(Expr\PropertyFetch $expr, bool $read = false): ?array
     {
         if ($this->class || $this->isWasiTarget() || !$this->context->inContinuableLoop || $this->debug
             || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
@@ -37,9 +37,14 @@ trait PropertyAccessTrait
         }
         if ($expr->name instanceof Node\Identifier) {
             $field = $this->getNativePropertyDef($expr);
-            if (!$field || !$field->isPublic() || $field->isStatic() || $field->nullable || $field->type !== Type::INT
-                || $field->getter !== null || $field->setter !== null || $field->virtual || $field->isReadonly()
-                || $this->getNativePropertyVar($expr) !== null || $this->noLiteralStrings) {
+            if ($this->noLiteralStrings || (!$field && $this->propertyProbeReceiver($expr) === null)) {
+                return null;
+            }
+            // Unknown receivers use the same checked offset lookup. A readonly
+            // slot may be read after initialization, never written directly.
+            if ($field && (!$field->isPublic() || $field->isStatic() || $field->nullable
+                || $field->type !== Type::INT || $field->getter !== null || $field->setter !== null
+                || $field->virtual || ($field->isReadonly() ? !$read : $this->getNativePropertyVar($expr) !== null))) {
                 return null;
             }
             $member = $this->getLiteralString($expr->name->toString());

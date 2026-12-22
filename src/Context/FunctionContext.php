@@ -138,6 +138,8 @@ class FunctionContext
     public array $localCallCaches = [];
     /** @var array<string, string> Immutable literal lookup => local string pointer. */
     public array $loopLiteralKeys = [];
+    /** @var array<string, true> Hints only. Always guard the runtime class. */
+    public array $weakReferenceLocals = [];
     /** Reusable php::CallableScope local, created only when this function performs scoped calls. */
     private ?string $callableScopeVar = null;
     /** This function reads the late-static-bound class entry. */
@@ -150,7 +152,7 @@ class FunctionContext
     public array $arguments = [];
     /** @var array<string, array{params: list<string>, result: string}> */
     public array $callbackSignatures = [];
-    public array $callbackStatements = [];
+    public array $functionStatements = [];
     /** @var array<string, \TypePhp\Analysis\NativeCallbackInitialization> */
     public array $callbackInitialization = [];
     public string $nativeCallbackReturnClass = '';
@@ -220,7 +222,7 @@ class FunctionContext
         $this->staticVars = [];
         $this->arguments = [];
         $this->callbackSignatures = [];
-        $this->callbackStatements = [];
+        $this->functionStatements = [];
         $this->callbackInitialization = [];
         $this->nativeCallbackReturnClass = '';
         $this->unboundBranchLocals = [];
@@ -247,6 +249,7 @@ class FunctionContext
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
+        $this->weakReferenceLocals = [];
         $this->callableScopeVar = null;
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
@@ -929,6 +932,7 @@ class FunctionContext
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
+        $this->weakReferenceLocals = [];
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;
         $this->scopeLayouts = [];

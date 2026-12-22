@@ -125,7 +125,7 @@ trait NativeCallbackTrait
             $name = $this->parseVariable($value);
             if (!$this->hasArgument($name)) {
                 $flow = $this->context->callbackInitialization[$name]
-                    ??= new NativeCallbackInitialization($value->name, $this->context->callbackStatements);
+                    ??= new NativeCallbackInitialization($value->name, $this->context->functionStatements);
                 if (!$flow->canRead($value)) {
                     $this->fatalError($value, 'Native callback may be uninitialized');
                 }

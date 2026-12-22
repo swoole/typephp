@@ -24,10 +24,15 @@ final class Holder
     public UnitEnum $case = Suit::Hearts;
 }
 
+function cloneUnknown(mixed $value): void
+{
+    clone $value;
+}
+
 function main(): void
 {
     try {
-        clone Suit::Hearts;
+        cloneUnknown(Suit::Hearts);
     } catch (Error $error) {
         echo $error->getMessage(), "\n";
     }

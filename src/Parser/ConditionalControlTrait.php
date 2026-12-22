@@ -17,7 +17,7 @@ trait ConditionalControlTrait
 {
     protected function prepareObjectBindingFacts(NodeAbstract|array|null $body): void
     {
-        $this->context->callbackStatements = is_array($body) ? $body : [];
+        $this->context->functionStatements = is_array($body) ? $body : [];
         $unsafe = [];
         foreach ((new ObjectBindingAnalyzer())->analyze($body) as $name => $_) {
             $unsafe[$name === '*' ? '*' : $this->escapeVarName($name)] = true;

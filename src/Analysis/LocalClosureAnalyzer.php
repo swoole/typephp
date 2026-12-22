@@ -99,7 +99,7 @@ final class LocalClosureAnalyzer
 
             $name = $statement->expr->var->name;
             $value = $statement->expr->expr;
-            if ($owner !== null && !$value instanceof Expr\CallLike
+            if ($owner !== null && !$value instanceof Expr\CallLike && !$value instanceof Expr\ArrowFunction
                 && (!$value instanceof Expr\Closure || $value->uses !== [])) {
                 // Captured objects could otherwise be released at the loop
                 // boundary instead of the PHP variable's next assignment.
@@ -153,6 +153,11 @@ final class LocalClosureAnalyzer
             }
         }
         $body = $closure instanceof Expr\ArrowFunction ? $closure->expr : $closure->stmts;
+        // A returned arrow is still a real Zend closure. Only its enclosing
+        // factory is local, with no captured state or reference parameters.
+        if ($closure instanceof Expr\ArrowFunction && $body instanceof Expr\ArrowFunction) {
+            return !$this->containsUnsupportedClosureNode($body->expr, false);
+        }
         return !$this->containsUnsupportedClosureNode($body, false);
     }
 

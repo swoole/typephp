@@ -574,8 +574,12 @@ trait AssignOpTrait
     {
         $targets = [];
         foreach ($list->items as $item) {
-            if (--$budget < 0 || !$item || $item->key || $item->byRef) {
+            if (--$budget < 0 || $item?->key || $item?->byRef) {
                 return null;
+            }
+            if (!$item) {
+                $targets[] = 'nullptr';
+                continue;
             }
             $value = $item->value;
             if ($value instanceof Expr\List_) {
@@ -1101,6 +1105,27 @@ trait AssignOpTrait
             return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
         }
         $rawAssignedType = $this->getRawVarType($var);
+        if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->context->inContinuableLoop
+            && $left instanceof Variable && $rawAssignedType === Type::ARRAY && $this->hasLocalVar($var)
+            && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
+            && $right instanceof Expr\FuncCall && $this->getLoweredExpressionType($right) === Type::ARRAY
+            && $this->getTypedArrayDefinition($left) === null) {
+            return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
+        }
+        if ($right instanceof Expr\StaticCall && $right->getAttribute('weakReferenceFactory')
+            && $this->isPlainMixedLocal($left, $var)) {
+            $this->context->weakReferenceLocals[$var] = true;
+            if ($resultUnused && !$foldIntoDeclaration) {
+                return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
+            }
+        }
+        if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
+            && $right instanceof Expr\Ternary && $right->if instanceof Expr\ClassConstFetch
+            && $right->else instanceof Expr\ClassConstFetch
+            && $right->if->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT
+            && $right->else->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT) {
+            return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
+        }
         if ($resultUnused && $rawAssignedType === Type::OBJECT && $left instanceof Expr\Variable
             && $right instanceof Expr\Clone_ && !$this->isWasiTarget() && !$this->isNativeObjectVar($var)
             && $this->hasLocalVar($var) && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
@@ -1468,8 +1493,9 @@ trait AssignOpTrait
             $operand = $this->mixedReadValue($node->expr);
         }
         $expr = $this->isAssignOpConcat($op) ? '' : ($operand ?? (string) $this->parseIdentifier($node->expr));
-        if ($addType === Type::INT && $operand === null && $node->expr instanceof Expr\PropertyFetch
-            && ($site = $this->integerPropertySite($node->expr)) !== null) {
+        // Lowering attaches the declared property and its visibility to the AST.
+        if ($addType === Type::INT && $node->expr instanceof Expr\PropertyFetch
+            && ($site = $this->integerPropertySite($node->expr, true)) !== null) {
             [$cache, $object, $member] = $site;
             return $var . ' = ' . $cache . '.add(' . $var . ', ' . $object . ', ' . $member . ')';
         }
@@ -1524,6 +1550,7 @@ trait AssignOpTrait
                     }
                     if (!$this->isWasiTarget() && $rightType === Type::VAR
                         && ($node->expr instanceof Expr\FuncCall || $node->expr instanceof Expr\ArrayDimFetch
+                            || $node->expr instanceof Expr\ClassConstFetch
                             || ($operand !== null && $node->expr instanceof Expr\PropertyFetch))) {
                         return $var . ' = typephp_int_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';
                     }
@@ -2329,7 +2356,9 @@ trait AssignOpTrait
             $this->assertNotNativeObjectArrayKey($target->dim);
         }
         $type = $this->detectTypeOfExpr($target->var);
-        [$container, $containerBefore, $containerAfter, $containerResolve] = $this->parseArrayDimWriteContainer($target->var, $consume);
+        $nested = null;
+        [$container, $containerBefore, $containerAfter, $containerResolve] =
+            $this->parseArrayDimWriteContainer($target->var, $consume, $nested);
         if ($target->dim === null) {
             $key = self::VALUE_NULL;
             $keyBefore = $keyAfter = [];
@@ -2361,6 +2390,12 @@ trait AssignOpTrait
         // Computed keys/receivers already own their results. Borrow slots
         // afterwards: the RHS may unset them, rehash their parent or throw.
         $code .= $this->formatCapturedStmtLines($containerResolve);
+        if ($consume && $operator === null && $nested !== null && $target->dim instanceof Node\Scalar\Int_) {
+            [$base, $index] = $nested;
+            $code .= $this->getIndent() . "typephp_store_nested_index({$base}, {$index}.get(), "
+                . "{$stableKey}.get(), {$stableValue}.value);" . PHP_EOL;
+            return $code . $this->formatCapturedStmtLines($containerAfter) . $this->getIndent() . '}()';
+        }
         $code .= $this->getIndent() . 'auto&& ' . $stableContainer . ' = ' . $container . ';' . PHP_EOL;
         if ($lateKey) {
             // Zend reads a CV operand at ASSIGN_DIM, after FETCH_DIM_W has
@@ -2414,9 +2449,10 @@ trait AssignOpTrait
      * No borrowed bucket may span a call which can remove it. Retain temporary
      * property receivers throughout the write.
      *
+     * @param array{string, string}|null $nested Resolved base and captured first key of a nested index write.
      * @return array{string, list<string>, list<string>, list<string>}
      */
-    private function parseArrayDimWriteContainer(Expr $receiver, bool $direct = false): array
+    private function parseArrayDimWriteContainer(Expr $receiver, bool $direct = false, ?array &$nested = null): array
     {
         if ($receiver instanceof Expr\ArrayDimFetch) {
             if ($this->isStdContainerExpr($receiver)
@@ -2485,6 +2521,9 @@ trait AssignOpTrait
                 } else {
                     $before[] = $line;
                 }
+            }
+            if ($direct && $receiver->dim instanceof Node\Scalar\Int_) {
+                $nested = [$container, $stableKey];
             }
             $slot = $direct ? 'typephp_writable_dim(' . $container . ', ' . $stableKey . '.get())'
                 : $container . '.item(' . $stableKey . ', true)';

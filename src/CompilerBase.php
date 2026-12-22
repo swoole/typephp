@@ -5064,8 +5064,14 @@ abstract class CompilerBase implements PropertyAccessContext
                     && $this->canEmbedAnonymousClassOpcode()) {
                     $opcodePath = $this->embedAnonymousClassCode($className, $classCode);
                     $this->localHeaders[] = 'typephp_opcode_table.h';
-                    $this->addBeforeStmtLine('typephp_opcode_table_require("'
-                        . $this->escapeString($opcodePath) . '");');
+                    $require = 'typephp_opcode_table_require("' . $this->escapeString($opcodePath) . '");';
+                    $cachedClass = $this->localLoopCallCache('zend_class_entry *');
+                    if ($cachedClass !== null) {
+                        $this->addBeforeStmtLine('if (UNEXPECTED(!' . $cachedClass . ')) { ' . $require
+                            . ' ' . $cachedClass . ' = ' . $this->getClassEntryPtr('\\' . $className) . '; }');
+                    } else {
+                        $this->addBeforeStmtLine($require);
+                    }
                 } else {
                     $this->addBeforeStmtLine('static THREAD_LOCAL bool ' . $className . '_defined = false;');
                     $this->addConstData($className . '_code', $classCode);
@@ -5073,7 +5079,7 @@ abstract class CompilerBase implements PropertyAccessContext
                         . $className . '_defined = true; php::eval((const char *)' . $className . '_code);}');
                 }
                 $className = '\\' . $className;
-                $cePtr     = $this->getClassEntryPtr($className);
+                $cePtr = $cachedClass ?? $this->getClassEntryPtr($className);
                 $ctorClassName = $className;
             } else {
                 $this->fatalError($expr, 'must be anonymous class');
@@ -5169,9 +5175,80 @@ abstract class CompilerBase implements PropertyAccessContext
         return 'php::newObject(' . $cePtr . ', ' . $arguments . ')';
     }
 
+    /**
+     * Only follow a preceding, single-write local. A reference or a
+     * possible rebind leaves the check to the runtime object's handlers.
+     */
+    private function enumCloneOperand(Expr $value): bool
+    {
+        if ($value instanceof CallLike && $value->isFirstClassCallable()) {
+            return false;
+        }
+        if ($value instanceof Expr\ErrorSuppress) {
+            return $this->enumCloneOperand($value->expr);
+        }
+        if ($value instanceof Expr\Ternary) {
+            return $this->enumCloneOperand($value->if ?? $value->cond) && $this->enumCloneOperand($value->else);
+        }
+        if ($value instanceof Expr\Match_) {
+            foreach ($value->arms as $arm) {
+                if (!$this->enumCloneOperand($arm->body)) {
+                    return false;
+                }
+            }
+            return $value->arms !== [];
+        }
+        if (($value instanceof Expr\ClassConstFetch || $value instanceof Expr\StaticCall)
+            && $value->class instanceof Node\Name && $value->name instanceof Node\Identifier) {
+            $name = $this->parseIdentifier($value->class);
+            $class = match (strtolower($name)) {
+                'self', 'static' => $this->classDef ? $this->getFullClassName() : '',
+                'parent' => $this->classDef?->extends ?? '',
+                default => $this->getNamespacedClassName($name),
+            };
+            $member = $value->name->toString();
+            if ($value instanceof Expr\ClassConstFetch) {
+                return $this->isDeclaredEnumCase($class, $member)
+                    || $this->isEnumCaseConstant($value, $class, $member);
+            }
+            if ($this->getClassDef($class)?->enumBackingType !== null
+                && in_array(strtolower($member), ['from', 'tryfrom'], true)) {
+                return true;
+            }
+        }
+        $class = $this->detectDeclaredClassOfExpr($value);
+        if ($class !== '' && ($this->getClassDef($class)?->enum
+            || in_array(strtolower(ltrim($class, '\\')), ['unitenum', 'backedenum'], true)
+            || (Reflection::isInternalClass($class) && Reflection::getClass($class)?->isEnum()))) {
+            return true;
+        }
+        if (!$value instanceof Variable || !is_string($value->name)
+            || $this->hasArgument($local = $this->parseVariable($value))
+            || !$this->hasLocalVar($local) || $this->context->getObjectBindingWriteCount($local) !== 1
+            || !$this->context->canRefineObjectBinding($local)) {
+            return false;
+        }
+        foreach ($this->context->functionStatements as $statement) {
+            if ($statement instanceof Node\Stmt\Expression && $statement->expr instanceof Expr\Assign
+                && $statement->expr->var instanceof Variable && $statement->expr->var->name === $value->name
+                && $statement->getEndFilePos() >= 0 && $statement->getEndFilePos() < $value->getStartFilePos()) {
+                return $this->enumCloneOperand($statement->expr->expr);
+            }
+        }
+        return false;
+    }
+
+    private function assertCloneableOperand(Expr $operand): void
+    {
+        if ($this->enumCloneOperand($operand)) {
+            $this->fatalError($operand, 'Cannot clone an enum case');
+        }
+    }
+
     protected function parseClone(Expr\Clone_ $expr): string
     {
         $this->assertExprCanBeUsedAsValue($expr->expr, 'clone operand');
+        $this->assertCloneableOperand($expr->expr);
         $class = $this->detectClassOfExpr($expr->expr);
         if ($this->isNativeObjectClass($class)) {
             $source = $this->isVarExpr($expr->expr)

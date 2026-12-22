@@ -17,6 +17,7 @@
 - 不支持可变变量 `$$var`。
 - 暂不支持 PHP 8.5 `#[NoDiscard]`。
 - 支持 PHP 8.5 `(void)` 显式丢弃语句；操作数仍会求值并保留副作用，不能在赋值、返回、参数或条件等值上下文中使用。
+- 枚举项是单例，不能克隆。编译器能确定目标是枚举项时，直接报编译错误。例如 `clone Suit::Hearts`。如果目标的具体类型只能在运行时确定，克隆枚举项会抛出 `Error`。
 - PHP 8.5 `clone()` / clone-with 依赖实际链接的 `libphp` 版本不低于 8.5。公开、动态、private/protected/readonly 和 property hook 属性，以及调用顺序、错误传播和 callable 路径均有 PHPT 覆盖。
 - PHP 8.4 property hooks 会编译为 AOT getter/setter，并注册对应的 Zend hook 元数据；直接属性读写、Reflection 和对象遍历均受支持。当前不支持对 hook 属性取引用。
 - Interface property hook 暂不支持为 `set` 显式声明参数；应使用隐式的 setter value 参数。

@@ -45,8 +45,10 @@ trait PropertyPromotion
                 return null;
             }
             $property = $def->getProperty($name);
-            if (!$property->isPublic() || $property->isReadonly() || $property->isPrivateSet()
-                || $property->isProtectedSet() || $property->getter !== null || $property->setter !== null
+            // Readonly promotion still runs the generated constructor and
+            // Zend's scoped write handler, including one-time initialization.
+            if (!$property->isPublic() || $property->isPrivateSet()
+                || ($property->isProtectedSet() && !$property->isReadonly()) || $property->getter !== null || $property->setter !== null
                 || $property->virtual || $property->type !== $param->type) {
                 return null;
             }

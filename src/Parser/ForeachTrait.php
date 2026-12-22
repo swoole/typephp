@@ -115,7 +115,13 @@ trait ForeachTrait
                 $this->fatalError($node, 'Foreach by reference cannot use list destructuring');
             }
             $slot = $this->addTmpVar(Type::VAR);
-            return [$slot, $this->parseForeachItemAsList($slot, $node->valueVar->items)];
+            $write = $this->parseForeachItemAsList($slot, $node->valueVar->items);
+            $budget = 16;
+            if (!$this->isWasiTarget() && ($targets = $this->packedListTargets($node->valueVar, $budget)) !== null) {
+                $write = $this->getIndent() . "if (!typephp_unpack_scalars({$slot}, {$targets})) {" . PHP_EOL
+                    . $write . $this->getIndent() . '}' . PHP_EOL;
+            }
+            return [$slot, $write];
         }
 
         if ($node->byRef && !$this->isVarExpr($node->valueVar)) {

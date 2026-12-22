@@ -1159,6 +1159,12 @@ trait MethodCallTrait
                 return 'php::callScoped(' . $object . ', ' . $method . ', ' . $this->getCallableScopeExpr() . ')';
             }
             if (!$resolvedMethodPtr) {
+                if (isset($this->context->weakReferenceLocals[$object]) && strcasecmp($funcName, 'get') === 0) {
+                    $fallback = $this->genVirtualCall($expr, $object, $class, $funcName, $methodPtr);
+                    return '(' . $object . '.isObject() && ' . $object . '.ce() == zend_ce_weakref'
+                        . ' ? php::getWeakReference(' . $this->loopMethodPtr('WeakReference', 'get')
+                        . ', ' . $object . ') : ' . $fallback . ')';
+                }
                 return $this->genVirtualCall($expr, $object, $class, $funcName, $methodPtr);
             }
             return $object . '.call(' . $methodPtr . ')';
@@ -1248,7 +1254,7 @@ trait MethodCallTrait
     /** @return array<string, string> Exact receiver class => native method symbol. */
     private function guardedMethodTargets(string $class, string $method, array $args): array
     {
-        if ($method === '' || str_starts_with($method, '__')) {
+        if ($method === '' || (str_starts_with($method, '__') && $method !== '__invoke')) {
             return [];
         }
         foreach ($args as $arg) {
@@ -1324,6 +1330,11 @@ trait MethodCallTrait
             return $fallback . ($callArgs === '' ? '' : ', ' . $callArgs) . ')';
         }
 
+        return $this->emitGuardedCall($object, $targets, $fallback, $callArgs);
+    }
+
+    private function emitGuardedCall(string $object, array $targets, string $fallback, string $callArgs): string
+    {
         $list = $callArgs === '' ? '' : $this->genTmpVarName();
         $receiver = $this->genTmpVarName();
         $code = '[&](' . ($list === '' ? '' : 'auto &&' . $list) . ') -> php::Var { ';
@@ -1518,6 +1529,35 @@ trait MethodCallTrait
             . implode(' ', $after) . ' return ' . $result . '; }()';
     }
 
+    private function loopMethodPtr(string $class, string $method): string
+    {
+        $target = $this->getMethodPtr($class, $method);
+        $slot = $this->localLoopCallCache('zend_function *');
+        return $slot === null ? $target : "({$slot} ? {$slot} : ({$slot} = {$target}))";
+    }
+
+    /** Preserve Zend argument coercion for any non-exact backing type. */
+    private function directEnumFrom(Expr\StaticCall $call, string $class): ?string
+    {
+        if ($this->debug || $this->isWasiTarget() || !$call->name instanceof Node\Identifier
+            || strcasecmp($call->name->name, 'from') !== 0 || count($call->args) !== 1
+            || !($arg = $call->args[0]) instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
+            || !$this->hasClass($class) || !($enum = $this->getClass($class))->enum || !$enum->enumBackingType) {
+            return null;
+        }
+        $string = $enum->enumBackingType === 'string';
+        if ((!$arg->value instanceof Expr\Variable && !$arg->value instanceof Node\Scalar\Int_
+                && !$arg->value instanceof Node\Scalar\String_)
+            || (!$string && !$this->usesNativeScalarStorage(Type::INT))
+            || !$this->isPureCompositionValue($arg->value, $string ? Type::STR : Type::INT)
+            || $this->context->getMaterializedExpression($arg->value) !== null) {
+            return null;
+        }
+        $value = $this->parseExprAsValue($arg->value);
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+        return 'typephp_enum_from(' . $this->getLocalClassEntryPtr($class) . ', ' . $value . ')';
+    }
+
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
         if ($expr->getAttribute('typephpAsync') === 'async') {
@@ -1653,6 +1693,19 @@ trait MethodCallTrait
 
             _do_call:
             $method = $this->parseIdentifier($expr->name);
+            if ($canUseDirectCallScope && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
+                && strcasecmp(ltrim($class, '\\'), 'WeakReference') === 0 && strcasecmp($method, 'create') === 0
+                && count($expr->args) === 1 && ($arg = $expr->args[0]) instanceof Node\Arg
+                && !$arg->name && !$arg->unpack && !$arg->byRef && $arg->value instanceof Expr\Variable
+                && $this->isPureCompositionValue($arg->value, Type::OBJECT)
+                && !$this->isNativeObjectVar($this->parseIdentifier($arg->value))) {
+                $expr->setAttribute('weakReferenceFactory', true);
+                return 'php::createWeakReference(' . $this->loopMethodPtr('WeakReference', 'create')
+                    . ', ' . $this->parseExprAsValue($arg->value) . ')';
+            }
+            if ($canUseDirectCallScope && ($direct = $this->directEnumFrom($expr, $class)) !== null) {
+                return $direct;
+            }
             if ($canUseDirectCallScope && !$this->classDef && !$this->debug && !$this->isWasiTarget()
                 && strcasecmp(ltrim($class, '\\'), 'Closure') === 0 && strcasecmp($method, 'fromCallable') === 0
                 && count($expr->args) === 1 && ($arg = $expr->args[0]) instanceof Node\Arg

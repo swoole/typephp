@@ -4303,13 +4303,11 @@ class ClassInfo {
             $backingType = $this->enumBackingType
                 ? $this->enumBackingType->toTypeCode() : "IS_UNDEF";
             $code .= "\tzend_class_entry *class_entry = zend_register_internal_enum(\"$name\", $backingType, $classMethods);\n";
-            // PHP 8.5 installs the enum handlers in
-            // zend_register_internal_enum(). PHP 8.4 does not, which would
-            // otherwise make an internal enum cloneable and give it ordinary
-            // object comparison semantics.
-            $code .= "#if PHP_VERSION_ID < 80500\n";
-            $code .= "\tclass_entry->default_object_handlers = &zend_enum_object_handlers;\n";
-            $code .= "#endif\n";
+            // PHP 8.4 and some early 8.5 builds leave the ordinary object
+            // handlers in place, allowing enum cases to be cloned and ordered.
+            $code .= "\tif (!class_entry->default_object_handlers || class_entry->default_object_handlers == zend_get_std_object_handlers()) {\n";
+            $code .= "\t\tclass_entry->default_object_handlers = &zend_enum_object_handlers;\n";
+            $code .= "\t}\n";
             if (!$flags->isEmpty()) {
                 // zend_register_internal_enum() has already installed
                 // ZEND_ACC_ENUM. Add TypePHP's implicit FINAL flag without

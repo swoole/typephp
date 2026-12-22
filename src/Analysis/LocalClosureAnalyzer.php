@@ -20,7 +20,7 @@ use PhpParser\Node\Stmt;
  */
 final class LocalClosureAnalyzer
 {
-    /** @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction, calls: int}> */
+    /** @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}> */
     private array $candidates = [];
 
     /** @var array<string, true> */
@@ -45,7 +45,7 @@ final class LocalClosureAnalyzer
      * @param list<Stmt> $statements
      * @param list<string> $excludedNames
      * @param list<string> $nameReaders
-     * @return array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction, calls: int}>
+     * @return array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}>
      */
     public function analyze(
         array $statements,
@@ -93,8 +93,6 @@ final class LocalClosureAnalyzer
                 || !$statement->expr instanceof Expr\Assign
                 || !$statement->expr->var instanceof Expr\Variable
                 || !is_string($statement->expr->var->name)
-                || (!$statement->expr->expr instanceof Expr\Closure
-                    && !$statement->expr->expr instanceof Expr\ArrowFunction)
             ) {
                 continue;
             }
@@ -113,7 +111,13 @@ final class LocalClosureAnalyzer
                 $duplicateNames[$name] = true;
                 continue;
             }
-            if (!$this->isSupportedClosure($statement->expr->expr)) {
+            $value = $statement->expr->expr;
+            if ($value instanceof Expr\FuncCall) {
+                if (!$value->name instanceof Node\Name || !$value->isFirstClassCallable()) {
+                    continue;
+                }
+            } elseif ((!$value instanceof Expr\Closure && !$value instanceof Expr\ArrowFunction)
+                || !$this->isSupportedClosure($value)) {
                 continue;
             }
             if ($owner !== null) {
@@ -217,7 +221,11 @@ final class LocalClosureAnalyzer
                 }
             }
 
-            if ($node instanceof Expr\Variable && is_string($node->name)) {
+            if ($node instanceof Expr\Variable) {
+                if (!is_string($node->name)) {
+                    $this->invalidateAll();
+                    return;
+                }
                 $this->classifyVariableUse($node->name, $parent, $parentField, $functionDepth);
             }
 
@@ -282,7 +290,7 @@ final class LocalClosureAnalyzer
             || $parentField !== 'name'
             || $parent->isFirstClassCallable()
             || !isset($this->defined[$name])
-            || !$this->isSupportedDirectCall($parent, count($candidate['closure']->params))
+            || !$this->isSupportedDirectCall($parent, $candidate['closure'])
         ) {
             $this->invalid[$name] = true;
             return;
@@ -291,13 +299,14 @@ final class LocalClosureAnalyzer
         $this->candidates[$name]['calls']++;
     }
 
-    private function isSupportedDirectCall(Expr\FuncCall $call, int $parameterCount): bool
+    private function isSupportedDirectCall(Expr\FuncCall $call, Expr $target): bool
     {
-        if (count($call->args) !== $parameterCount) {
+        // A named target's signature is available only after name resolution.
+        if (!$target instanceof Expr\FuncCall && count($call->args) !== count($target->params)) {
             return false;
         }
         foreach ($call->args as $argument) {
-            if (!$argument instanceof Node\Arg || $argument->unpack || $argument->name !== null) {
+            if (!$argument instanceof Node\Arg || $argument->byRef || $argument->unpack || $argument->name !== null) {
                 return false;
             }
         }

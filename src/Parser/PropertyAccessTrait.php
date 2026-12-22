@@ -25,6 +25,40 @@ use TypePhp\Generator\Symbol;
 
 trait PropertyAccessTrait
 {
+    /** @return array{string, string, string}|null */
+    private function integerPropertySite(Expr\PropertyFetch $expr): ?array
+    {
+        if ($this->class || $this->isWasiTarget() || !$this->context->inContinuableLoop || $this->debug
+            || !$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($expr->name) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null) {
+            return null;
+        }
+        if ($expr->name instanceof Node\Identifier) {
+            $field = $this->getNativePropertyDef($expr);
+            if (!$field || !$field->isPublic() || $field->isStatic() || $field->nullable || $field->type !== Type::INT
+                || $field->getter !== null || $field->setter !== null || $field->virtual || $field->isReadonly()
+                || $this->getNativePropertyVar($expr) !== null || $this->noLiteralStrings) {
+                return null;
+            }
+            $member = $this->getLiteralString($expr->name->toString());
+        } elseif ($expr->name instanceof Expr\Variable && $this->isPureCompositionValue($expr->name, Type::STR)
+            && $this->context->getConstantLiteral($expr->name->name) === null) {
+            $member = $this->parseIdentifier($expr->name);
+        } else {
+            return null;
+        }
+        $object = $this->parseIdentifier($expr->var);
+        if (!$this->hasLocalVar($object) || $this->isNativeObjectVar($object)
+            || $this->hasScopeGlobalVar($object) || $this->hasStaticVar($object)
+            || !in_array($this->getRawVarType($object), [Type::OBJECT, Type::VAR], true)
+            || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
+            return null;
+        }
+        return [$cache, $object, $member];
+    }
+
     private function propertyProbeReceiver(NodeAbstract $expr): ?string
     {
         if (!$expr instanceof Expr\PropertyFetch || !$expr->name instanceof Node\Identifier

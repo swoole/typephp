@@ -5197,6 +5197,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 return $this->getNativeObjectReceiver($source) . '.'
                     . self::NATIVE_VIRTUAL_CLONE_METHOD . '()';
             }
+            if ($cloneMethod === null && ($slot = $this->getNativeStackSlotForAllocation($expr)) !== null) {
+                return $slot . '.copyObject(' . $this->getNativeObjectReceiver($source) . ')';
+            }
             return 'php::nativeClone<' . $cpp . '>(' . $descriptor . ', '
                 . $this->getNativeObjectReceiver($source)
                 . ', [&](auto &this_) { ' . $initializer . '})';
@@ -5291,7 +5294,7 @@ abstract class CompilerBase implements PropertyAccessContext
         } else {
             $className = $this->getNamespacedClassName($className);
         }
-        return $this->getClassEntryPtr($className);
+        return $this->getLocalClassEntryPtr($className);
     }
 
     protected function parseInterpolatedString(Node\Scalar\InterpolatedString $expr, bool $forAppend = false): string

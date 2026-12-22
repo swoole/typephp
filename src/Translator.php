@@ -3816,6 +3816,9 @@ CODE;
                 ? Type::REF
                 : ($this->nativeCallbackType($func->callbackReturn) ?? $this->getNativeObjectReturnType($func) ?? $func->returnType);
             $code .= $functionDeclarationPrefix . $functionAttribute . $returnType . ' ' . self::PREFIX . $name . '(' . $params . ');' . PHP_EOL;
+            if ($func->throwFactory) {
+                $code .= 'php::Object typephp_exception_' . $name . '(' . $params . ');' . PHP_EOL;
+            }
             if ($func->hasMultiReturn()) {
                 $code .= 'namespace ' . self::MULTI_RETURN_NAMESPACE . ' {' . PHP_EOL;
                 $code .= $functionDeclarationPrefix . $functionAttribute . $func->getMultiReturnCppType() . ' ' . self::PREFIX . $name . '(' . $params . ');' . PHP_EOL;
@@ -7715,7 +7718,7 @@ CODE;
                 $this->context->setInferredLocalType($varName, $type);
             }
 
-            $this->prepareNativeObjectLocals($v->stmts);
+            $this->prepareNativeObjectLocals($v->stmts, $optimizedLoopVars);
         }
 
         if ($v->stmts && !$this->class && $this->methodDef === null) {
@@ -7740,7 +7743,7 @@ CODE;
             if ($v->stmts) {
                 $stmts = $this->parseStmts($v->stmts);
             }
-            if (!$this->isReturnStmtInLastLine($v->stmts ?? [])) {
+            if (!$this->functionDef->throwFactory && !$this->isReturnStmtInLastLine($v->stmts ?? [])) {
                 $returnCode = $this->genReturnCode();
                 if ($returnCode !== '') {
                     $stmts .= rtrim($returnCode, "\r\n") . PHP_EOL;
@@ -7785,6 +7788,14 @@ CODE;
         ) . ')';
 
         $code = $functionDeclCode . ' {' . PHP_EOL;
+        if ($this->functionDef->throwFactory) {
+            $factory = 'typephp_exception_' . $name;
+            $forward = implode(', ', $this->getNativeMethodArgumentNames($this->functionDef));
+            $code .= '    ' . ($cppReturnType === Type::VOID ? '' : 'return ')
+                . 'php::throwException(' . $factory . '(' . $forward . '));' . PHP_EOL . '}' . PHP_EOL;
+            $code .= 'php::Object ' . $factory . '(' . $this->getNativeMethodParameterDeclarations($this->functionDef)
+                . ') {' . PHP_EOL;
+        }
         $this->indentLevel++;
         $preamble = $nativeClassMethod
             ? $this->getIndent() . 'auto &this_ = *this;' . PHP_EOL

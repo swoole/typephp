@@ -110,6 +110,9 @@ trait AssignOpTrait
                 && $this->getDirectArrayOperandType($right, $value) === Type::INT
                 && in_array($this->getDirectArrayOperandType($left->dim, $dim), [Type::INT, Type::STR], true)
                 && $this->getTypedArrayAccessDefinition($left) === null) {
+                if (!$this->isWasiTarget() && $this->getDirectArrayOperandType($left->dim, $dim) === Type::INT) {
+                    return 'typephp_assign_integer_index(' . $array . ', ' . $dim . ', ' . $value . ')';
+                }
                 return $array . '.assignInteger(' . $dim . ', ' . $value . ')';
             }
             return $array . '.item(' . $dim . ', true) = ' . $value;
@@ -266,6 +269,11 @@ trait AssignOpTrait
             && ($this->canEmitDirectArrayWriteOperand($right) || $this->isNativeCounterUpdate($right))
             && $this->canEmitDynamicPropertyTarget($target)
         ) {
+            if ($this->getNativeScalarOperandType($right, $rightExpr) === Type::INT
+                && ($site = $this->integerPropertySite($left)) !== null) {
+                [$cache, $object, $member] = $site;
+                return $cache . '.write(' . $object . ', ' . $member . ', ' . $rightExpr . ')';
+            }
             return $this->emitDynamicPropertyFetchWrite($left, $rightExpr, $target);
         }
 
@@ -510,19 +518,38 @@ trait AssignOpTrait
             && !$this->isSuperGlobal($right->name) && count($items) >= 2 && count($items) <= 16) {
             $source = $this->parseIdentifier($right);
             if ($this->hasLocalVar($source) && $this->getRawVarType($source) === Type::ARRAY) {
-                $targets = [];
-                foreach ($items as $item) {
-                    if (!$item || $item->key || $item->byRef || !$item->value instanceof Variable
-                        || !is_string($item->value->name)
-                        || !$this->isPlainMixedLocal($item->value, $name = $this->parseIdentifier($item->value))) {
-                        return $code;
-                    }
-                    $targets[] = $name;
+                $budget = 16;
+                $targets = $this->packedListTargets($left, $budget);
+                if ($targets !== null) {
+                    return 'if (!typephp_unpack_scalars(' . $source . ', ' . $targets . ')) ' . $code;
                 }
-                return 'if (!typephp_unpack_scalars(' . $source . ', ' . implode(', ', $targets) . ')) ' . $code;
             }
         }
         return $code;
+    }
+
+    private function packedListTargets(Expr\List_ $list, int &$budget): ?string
+    {
+        $targets = [];
+        foreach ($list->items as $item) {
+            if (--$budget < 0 || !$item || $item->key || $item->byRef) {
+                return null;
+            }
+            $value = $item->value;
+            if ($value instanceof Expr\List_) {
+                $children = $this->packedListTargets($value, $budget);
+                if ($children === null) {
+                    return null;
+                }
+                $targets[] = 'std::forward_as_tuple(' . $children . ')';
+            } elseif ($value instanceof Variable && is_string($value->name)
+                && $this->isPlainMixedLocal($value, $name = $this->parseIdentifier($value))) {
+                $targets[] = $name;
+            } else {
+                return null;
+            }
+        }
+        return $targets ? implode(', ', $targets) : null;
     }
 
     /** List assignment and foreach share indirect-write checks and conversions. */
@@ -1022,10 +1049,22 @@ trait AssignOpTrait
             $effectiveRightType = $rightExprType === Type::VAR && $this->getFixedPropertyTypeCheckHelper($propertyDef) !== null
                 ? $propertyDef->type
                 : $this->resolveNativePropertyRightStorageType($right, $rightExpr, $rightExprType);
+            if ($resultUnused && $left instanceof Expr\PropertyFetch && $left->name instanceof Node\Identifier
+                && $this->getNativeScalarOperandType($right, $rightExpr) === Type::INT
+                && !$this->shouldMaterializeOrderedOperand($right) && ($site = $this->integerPropertySite($left))) {
+                [$cache, $object, $member] = $site;
+                return $cache . '.write(' . $object . ', ' . $member . ', ' . $rightExpr . ')';
+            }
             $scalarWrite = $this->emitDeclaredScalarPropertyWrite($left, $right, $rightExpr, $propertyDef);
             return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
         }
         $rawAssignedType = $this->getRawVarType($var);
+        if ($resultUnused && $rawAssignedType === Type::OBJECT && $left instanceof Expr\Variable
+            && $right instanceof Expr\Clone_ && !$this->isWasiTarget() && !$this->isNativeObjectVar($var)
+            && $this->hasLocalVar($var) && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
+            && $runtimeObjectAssignClass === '' && $this->context->getMaterializedExpression($right) === null) {
+            return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
+        }
         if ($resultUnused && $rawAssignedType === Type::STR && $left instanceof Expr\Variable
             && $right instanceof Expr\BinaryOp\Concat && !$this->isWasiTarget()
             && $this->hasLocalVar($var) && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
@@ -1052,7 +1091,8 @@ trait AssignOpTrait
         if ($right instanceof Expr\Variable && isset($this->context->nativeStackAliases[$var])) {
             return 'auto *const ' . $var . ' = ' . $assignedExpr;
         }
-        if ($right instanceof Expr\New_ && !empty($this->context->nativeStackPromotions[$var]['repeated'])) {
+        if (($right instanceof Expr\New_ || $right instanceof Expr\Clone_)
+            && !empty($this->context->nativeStackPromotions[$var]['repeated'])) {
             // Keep both the one-shot slot and its pointer inside this
             // execution of the block. No stale pointer survives an unwind.
             $this->addBeforeStmtLine($this->nativeStackSlotDeclaration($this->context->nativeStackPromotions[$var]));
@@ -1386,6 +1426,11 @@ trait AssignOpTrait
             $operand = $this->mixedReadValue($node->expr);
         }
         $expr = $this->isAssignOpConcat($op) ? '' : ($operand ?? (string) $this->parseIdentifier($node->expr));
+        if ($addType === Type::INT && $operand === null && $node->expr instanceof Expr\PropertyFetch
+            && ($site = $this->integerPropertySite($node->expr)) !== null) {
+            [$cache, $object, $member] = $site;
+            return $var . ' = ' . $cache . '.add(' . $var . ', ' . $object . ', ' . $member . ')';
+        }
 
         if ($this->isVarExpr($node->var)) {
             if (!$this->hasVar($var)) {
@@ -2065,9 +2110,83 @@ trait AssignOpTrait
         return $this->parseAssignOp($expr, '.=');
     }
 
+    /** @return array{string, string, string}|null Probe operands, operation and literal defaults. */
+    private function integerDimensionTerm(Expr $term): ?array
+    {
+        $read = $term;
+        $helper = 'typephp_integer_dim';
+        $suffix = '';
+        if ($term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Node\Scalar\Int_) {
+            $read = $term->left;
+            $suffix = ', {' . $this->parseIdentifier($term->right) . ', true}';
+        } elseif ($term instanceof Expr\Ternary && $term->cond instanceof Expr\Isset_
+            && count($term->cond->vars) === 1 && $term->if instanceof Node\Scalar\Int_
+            && $term->else instanceof Node\Scalar\Int_) {
+            $read = $term->cond->vars[0];
+            $helper = 'typephp_isset_dim_select';
+            $suffix = ', ' . $this->parseIdentifier($term->if) . ', ' . $this->parseIdentifier($term->else);
+        }
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Variable
+            || !is_string($read->var->name) || $this->isSuperGlobal($read->var->name)
+            || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($read->dim))
+            || $this->context->getMaterializedExpression($read) !== null
+            || ($args = $this->getDirectArrayDimOperands($read)) === null
+            || $this->context->getConstantLiteral($args[0]) !== null) {
+            return null;
+        }
+        [$array, $key, $literal] = $args;
+        return [$array . ', ' . ($literal ? '(' . $key . ').str()' : $key), $helper, $suffix];
+    }
+
+    private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
+    {
+        if (!$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+            || !$expr->expr instanceof Expr\BinaryOp\Plus || !$expr->var instanceof Variable
+            || !is_string($expr->var->name) || $this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes
+            || $this->getNativeScalarOperandType($expr->var, $local = $this->parseIdentifier($expr->var)) !== Type::INT) {
+            return null;
+        }
+        $terms = [];
+        $next = $expr->expr;
+        while ($next instanceof Expr\BinaryOp\Plus) {
+            $terms[] = $next->right;
+            $next = $next->left;
+        }
+        $terms[] = $next;
+        if (count($terms) > 8) {
+            return null;
+        }
+        $args = [];
+        $slots = [];
+        foreach (array_reverse($terms) as $term) {
+            $probe = $this->integerDimensionTerm($term);
+            if ($probe === null) {
+                return null;
+            }
+            [$operands, $helper, $suffix] = $probe;
+            $slot = $slots[$operands] ??= $this->genTmpVarName();
+            $args[] = $helper . '(' . $slot . $suffix . ')';
+        }
+        // Share repeated probes only within this pure expression. A failed
+        // probe reaches the ordinary expression with all operands untouched.
+        $probe = $this->withIndentedBlock(function () use ($slots, $local, $args): string {
+            $code = '';
+            foreach ($slots as $operands => $slot) {
+                $code .= $this->getIndent() . 'const auto *' . $slot . ' = typephp_probe_integer_dim(' . $operands . ');' . PHP_EOL;
+            }
+            return $code . $this->getIndent() . 'return typephp_accumulate_integers(' . $local . ', '
+                . implode(', ', $args) . ');' . PHP_EOL;
+        });
+        [$fallback, $before, $after] = $this->captureStmtLines(fn() => $this->parseAssignOp($expr, '+='));
+        return 'if (![&]() {' . PHP_EOL . $probe . $this->getIndent() . '}()) {' . PHP_EOL
+            . $this->withIndentedBlock(fn() => $this->formatCapturedStmtLines($before)
+                . $this->getIndent() . $fallback . ';' . PHP_EOL . $this->formatCapturedStmtLines($after))
+            . $this->getIndent() . '}';
+    }
+
     protected function parseAssignOpPlus(Expr\AssignOp\Plus $expr): string
     {
-        return $this->parseAssignOp($expr, '+=');
+        return $this->tryAccumulateDimensions($expr) ?? $this->parseAssignOp($expr, '+=');
     }
 
     protected function parseAssignOpMinus(Expr\AssignOp\Minus $expr): string
@@ -2328,6 +2447,12 @@ trait AssignOpTrait
             return [$slot, $before, $after, $resolve];
         }
         if ($receiver instanceof Expr\PropertyFetch) {
+            if ($this->isStackArrayProperty($receiver)) {
+                // The slot has a stable address. Never publish a stack pointer
+                // into an object temporary registered with the native GC.
+                [$container, $before, $after] = $this->parseExprWithCapturedStmts($receiver, writable: true);
+                return [$container, [], $after, $before];
+            }
             // $this is held by the current call frame. Keep its original AST
             // identity, which also selects a trait's active property scope.
             if ($receiver->var instanceof Variable && $receiver->var->name === 'this') {
@@ -2638,12 +2763,28 @@ trait AssignOpTrait
         return $left . ' = &' . $tmpVar;
     }
 
+    private function isStackArrayProperty(Expr\PropertyFetch $property): bool
+    {
+        if (!$property->var instanceof Variable || !is_string($property->var->name)
+            || !$property->name instanceof Node\Identifier) {
+            return false;
+        }
+        $promotion = $this->context->nativeStackPromotions[$this->escapeVarName($property->var->name)] ?? null;
+        if (!$promotion || !$promotion['repeated']) {
+            return false;
+        }
+        $field = $this->findNativeObjectProperty($promotion['class'], $property->name->toString());
+        return $field && $field->type === Type::ARRAY && !$field->isStatic() && !$field->typedArray;
+    }
+
     protected function parseAssignPropertyArrayDim(NodeAbstract $left, NodeAbstract $right, bool $resultUnused): string
     {
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
-            $consume = $resultUnused && !$this->isWasiTarget() && $this->isPlainArrayProperty($left->var);
+            $consume = $resultUnused && !$this->isWasiTarget()
+                && ($this->isPlainArrayProperty($left->var)
+                    || ($left->var instanceof Expr\PropertyFetch && $this->isStackArrayProperty($left->var)));
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
         }
         $code     = '';

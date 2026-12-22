@@ -34,10 +34,11 @@ final class FourthHotPathStorageTest extends BaseTest
     {
         $code = $this->generate();
         $body = $this->body($code, 'directIntegerStore');
-        self::assertStringContainsString('values.assignInteger(index, value)', $body);
+        self::assertStringContainsString('typephp_assign_integer_index(values, index, value)', $body);
         self::assertStringContainsString('values.assignInteger(key, value)', $body);
         foreach (['mixedIntegerStore', 'mixedReceiverStore', 'assignedStore'] as $name) {
             self::assertStringNotContainsString('.assignInteger(', $this->body($code, $name));
+            self::assertStringNotContainsString('typephp_assign_integer_index(', $this->body($code, $name));
         }
         self::assertStringContainsString('php::copyValue(', $this->body($code, 'mixedReceiverStore'));
     }
@@ -60,7 +61,9 @@ final class FourthHotPathStorageTest extends BaseTest
     public function testMsvcStoresUseLocalSnapshotsInPhpEvaluationOrder(): void
     {
         $code = $this->generate(backend: new Msvc(new Windows()));
-        self::assertStringNotContainsString('typephp_assign_', $code);
+        self::assertStringNotContainsString('typephp_assign_string_dim(', $code);
+        self::assertStringNotContainsString('typephp_assign_dim(', $code);
+        self::assertStringContainsString('typephp_assign_integer_index(values, index, value)', $code);
         self::assertStringContainsString('values.assignInteger(key, value)', $this->body($code, 'directIntegerStore'));
         $literal = $this->body($code, 'literalStore');
         $variable = $this->body($code, 'mixedReceiverStore');

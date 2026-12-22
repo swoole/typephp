@@ -102,7 +102,7 @@ class FunctionContext
      * plans only. Keep them after lowering so repeated parses of the same AST
      * still select the local lambda path; emitted bindings are tracked below.
      *
-     * @var array<string, array{assignment: \PhpParser\Node\Expr\Assign, closure: \PhpParser\Node\Expr\Closure|\PhpParser\Node\Expr\ArrowFunction, calls: int}>
+     * @var array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}>
      */
     private array $localClosureCandidates = [];
     /** @var array<string, array{type: string, class: string}> Result contracts of emitted C++ lambdas. */
@@ -387,7 +387,7 @@ class FunctionContext
      * Install analysis plans before body lowering begins. Keys are PHP source
      * names, whereas emitted bindings use the caller's escaped C++ names.
      *
-     * @param array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction, calls: int}> $candidates
+     * @param array<string, array{assignment: Expr\Assign, closure: Expr\Closure|Expr\ArrowFunction|Expr\FuncCall, calls: int}> $candidates
      */
     public function setLocalClosureCandidates(array $candidates): void
     {
@@ -404,7 +404,14 @@ class FunctionContext
             return null;
         }
         $candidate = $this->localClosureCandidates[$assignment->var->name] ?? null;
-        return $candidate !== null && $candidate['assignment'] === $assignment ? $candidate : null;
+        return $candidate !== null && $candidate['assignment'] === $assignment
+            && !$candidate['closure'] instanceof Expr\FuncCall ? $candidate : null;
+    }
+
+    public function localFunctionReference(string $name): ?Expr\FuncCall
+    {
+        $target = $this->localClosureCandidates[$name]['closure'] ?? null;
+        return $target instanceof Expr\FuncCall ? $target : null;
     }
 
     /** Commit storage only after the matched candidate has lowered successfully. */

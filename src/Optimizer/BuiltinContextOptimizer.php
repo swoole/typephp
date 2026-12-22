@@ -176,15 +176,31 @@ trait BuiltinContextOptimizer
 
     protected function genPregMatch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
-        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)
+        if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 3)
             || !$expr->args[0]->value instanceof Node\Scalar\String_
             || ($subject = $this->stringBuiltinOperand($expr->args[1]->value, true)) === null) {
             return false;
         }
+        $output = '';
+        if (isset($expr->args[2])) {
+            $matches = $expr->args[2]->value;
+            if (!$matches instanceof Expr\Variable || !is_string($matches->name)
+                || $this->isSuperGlobal($matches->name) || $matches->name === 'this'
+                || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR)
+                || $this->context->getMaterializedExpression($matches) !== null) {
+                return false;
+            }
+            $local = $this->parseIdentifier($matches);
+            if ($this->hasVar($local) && (!$this->hasLocalVar($local) || $this->getRawVarType($local) !== Type::REF
+                || $this->hasScopeGlobalVar($local) || $this->hasStaticVar($local))) {
+                return false;
+            }
+            $output = ', ' . $this->parseArgRefVar($expr->args[2], $local);
+        }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
         return 'typephp_preg_match(' . $this->getFuncPtr($name) . ', '
-            . $this->parseExpr($expr->args[0]->value) . ', ' . $subject . ')';
+            . $this->parseExpr($expr->args[0]->value) . ', ' . $subject . $output . ')';
     }
 
     protected function genSprintf(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -584,6 +600,10 @@ trait BuiltinContextOptimizer
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_array_push_values(' . $local . ', ' . $this->parseCallArgs($values) . ')';
             }
+            if ($typed && count($values) === 1 && $this->isPureNativeIntegerExpression($values[0]->value)) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_array_push_integer(' . $local . ', ' . $this->parseExpr($values[0]->value) . ')';
+            }
             $args = $typed ? [$local] : [$this->builtinResolver($name), $local];
             foreach ($values as $arg) {
                 $args[] = $this->parseExpr($arg->value);
@@ -601,7 +621,7 @@ trait BuiltinContextOptimizer
         return 'typephp_array_op<TypePhpArrayOp::' . $op . '>(' . $this->builtinResolver($name) . ', ' . $local . ')';
     }
 
-    protected function genArrayRange(string $name, Expr\FuncCall $expr, array $config): string|false
+    protected function genArrayTransform(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $slice = $name === 'array_slice';
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, $slice ? 2 : 1, $slice ? 3 : 1)
@@ -1489,6 +1509,29 @@ trait BuiltinContextOptimizer
         return 'php::fn::explodeJoin(' . implode(', ', $arguments) . ')';
     }
 
+    protected function genNumberFormat(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->isContextBuiltinCall($expr, $name, 1, 4)) {
+            return false;
+        }
+        // Let Zend validate dynamic precision and nullable separators.
+        // In particular null selects the default, not an empty separator.
+        $precision = $expr->args[1]->value ?? null;
+        if ($precision !== null && (!$precision instanceof Node\Scalar\Int_ || $precision->value > 2147483647)) {
+            return false;
+        }
+        foreach (array_slice($expr->args, 2) as $arg) {
+            if (!$arg->value instanceof Node\Scalar\String_) {
+                return false;
+            }
+        }
+        if ($this->usesNativeScalarStorage(Type::INT) && $this->isNativeIntegerValue($expr->args[0]->value)) {
+            $config['args'] = 'i_?i_?s_?s';
+            $config['target'] = 'number_format_integer';
+        }
+        return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
@@ -1512,7 +1555,16 @@ trait BuiltinContextOptimizer
         }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
-            if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments($value)) !== null) {
+            if ($value instanceof Expr\PropertyFetch && $value->var instanceof Expr\Variable
+                && $value->name instanceof Node\Identifier && $this->context->getMaterializedExpression($value) === null
+                && $this->isNativeObjectClass($class = $this->detectClassOfExpr($value->var))
+                && ($field = $this->findNativeObjectProperty($class, $value->name->toString())) !== null
+                && !$field->nullable && !$field->isStatic() && !$field->getter
+                && $this->getNativeObjectPropertyType($field) === Type::STR) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'static_cast<php::Int>((' . $this->parseExpr($value) . ').length())';
+            }
+            if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments($value, allowArray: true)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_dim_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
             }

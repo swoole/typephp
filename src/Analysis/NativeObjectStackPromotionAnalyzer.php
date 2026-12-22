@@ -38,7 +38,7 @@ final class NativeObjectStackPromotionAnalyzer
     /**
      * @var array<string, array{
      *     assignment: Expr\Assign,
-     *     allocation: Expr\New_,
+     *     allocation: Expr\New_|Expr\Clone_,
      *     class: string,
      *     repeated: bool
      * }>
@@ -68,6 +68,8 @@ final class NativeObjectStackPromotionAnalyzer
         ?callable $argumentIsSafe = null,
         ?callable $scalarProperty = null,
         private bool $returnsByRef = true,
+        private ?Closure $canCopyScalar = null,
+        private ?Closure $repeatedUseIsSafe = null,
     ) {
         $this->argumentIsSafe = $argumentIsSafe ? Closure::fromCallable($argumentIsSafe) : null;
         $this->scalarProperty = $scalarProperty ? Closure::fromCallable($scalarProperty) : null;
@@ -78,7 +80,7 @@ final class NativeObjectStackPromotionAnalyzer
 
     /**
      * @param list<Stmt> $statements
-     * @return array<string, array{assignment: Expr\Assign, allocation: Expr\New_, class: string, repeated: bool}>
+     * @return array<string, array{assignment: Expr\Assign, allocation: Expr\New_|Expr\Clone_, class: string, repeated: bool}>
      */
     public function analyze(array $statements): array
     {
@@ -209,9 +211,20 @@ final class NativeObjectStackPromotionAnalyzer
                 && $node->expr instanceof Expr\Assign
                 && $node->expr->var instanceof Expr\Variable
                 && is_string($node->expr->var->name)
-                && $node->expr->expr instanceof Expr\New_
+                && ($node->expr->expr instanceof Expr\New_ || $node->expr->expr instanceof Expr\Clone_)
             ) {
-                $class = ($this->resolveClass)($node->expr->expr);
+                $allocation = $node->expr->expr;
+                $class = null;
+                if ($allocation instanceof Expr\New_) {
+                    $class = ($this->resolveClass)($allocation);
+                } elseif ($this->canCopyScalar && $allocation->expr instanceof Expr\Variable
+                    && is_string($allocation->expr->name)) {
+                    $source = $this->candidates[$allocation->expr->name] ?? null;
+                    if ($source && $source['allocation'] instanceof Expr\New_
+                        && ($this->canCopyScalar)($source['class'])) {
+                        $class = $source['class'];
+                    }
+                }
                 if ($class !== null) {
                     $name = $node->expr->var->name;
                     if (isset($this->candidates[$name])) {
@@ -337,7 +350,9 @@ final class NativeObjectStackPromotionAnalyzer
         }
 
         $this->receiverProofs[$name] = $defined && $functionDepth === 0 && ($this->receiverProofs[$name] ?? true);
-        if ($functionDepth !== 0 || ($alias && !$defined)) {
+        if ($functionDepth !== 0 || ($alias && !$defined)
+            || ($candidate['repeated'] && $this->repeatedUseIsSafe
+                && !($this->repeatedUseIsSafe)($candidate['class'], $parent, $ancestors))) {
             $this->invalid[$owner] = true;
             return;
         }
@@ -346,6 +361,10 @@ final class NativeObjectStackPromotionAnalyzer
             && $parent->var instanceof Expr\Variable && is_string($parent->var->name)
             && ($this->aliases[$parent->var->name]['assignment'] ?? null) === $parent
         ) {
+            return;
+        }
+        if ($parent instanceof Expr\Clone_ && $defined && $this->canCopyScalar
+            && ($this->canCopyScalar)($candidate['class'])) {
             return;
         }
         if ($parent instanceof Node\Arg && $defined && $this->argumentIsSafe

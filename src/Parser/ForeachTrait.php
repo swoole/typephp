@@ -204,8 +204,8 @@ trait ForeachTrait
         return ["{$iterator}.next()", $assignments . $valueWrite];
     }
 
-    /** Consume a packed integer prefix, then resume the original loop at the first slow element. */
-    private function packedIntegerReduction(Foreach_ $node, string $iterator): string
+    /** Return only plain, unaliased local targets for a pure integer reduction. */
+    private function packedIntegerReductionArgs(Foreach_ $node): string
     {
         if ($this->debug || $this->isWasiTarget() || count($node->stmts) !== 1
             || !$node->stmts[0] instanceof Expression || !$node->stmts[0]->expr instanceof Expr\AssignOp\Plus) {
@@ -229,7 +229,7 @@ trait ForeachTrait
             }
             $args[] = ($target === $node->keyVar ? '&' : '') . $name;
         }
-        return $this->getIndent() . $iterator . '.accumulatePackedIntegers(' . implode(', ', $args) . ');' . PHP_EOL;
+        return implode(', ', $args);
     }
 
     protected function parseForeachIterable(
@@ -246,16 +246,21 @@ trait ForeachTrait
             Type::VAR => "auto {$iterator} = php::ForeachIterator::byValue({$iterable}, {$scope});",
             default => "php::ForeachIterator {$iterator}{{$iterable}, {$byRef}, {$scope}};",
         };
-        $code = '{' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($node, $iterator, $declaration, $snapshotType): string {
+        $guard = '';
+        $code = $this->withIndentedBlock(function () use ($node, $iterator, $declaration, $snapshotType, $iterable, &$guard): string {
             [$next, $assignments, $body] = $this->withIndentedBlock(function () use ($node, $iterator, $snapshotType): array {
                 [$next, $assignments] = $this->parseForeachStep($node, $iterator, $snapshotType);
                 return [$next, $assignments, $this->parseForeachBody($node)];
             });
 
+            $reduction = in_array($snapshotType, [Type::VAR, Type::ARRAY], true) && $assignments === ''
+                ? $this->packedIntegerReductionArgs($node) : '';
+            if ($reduction !== '' && $snapshotType === Type::VAR && $this->isPlainMixedLocal($node->expr, $iterable)) {
+                $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction . ')) ';
+            }
             $code = $this->getIndent() . $declaration . PHP_EOL;
-            if ($snapshotType === Type::ARRAY && $assignments === '') {
-                $code .= $this->packedIntegerReduction($node, $iterator);
+            if ($reduction !== '' && $snapshotType === Type::ARRAY) {
+                $code .= $this->getIndent() . $iterator . '.accumulatePackedIntegers(' . $reduction . ');' . PHP_EOL;
             }
             $code .= $this->getIndent() . "while ({$next}) {" . PHP_EOL;
             $code .= $assignments;
@@ -263,9 +268,7 @@ trait ForeachTrait
             $code .= $body;
             return $code . $this->getIndent() . '}';
         });
-        $code .= PHP_EOL . $this->getIndent() . '}';
-
-        return $code;
+        return $guard . '{' . PHP_EOL . $code . PHP_EOL . $this->getIndent() . '}';
     }
 
     protected function parseForeachIterableRef(Foreach_ $node): ?string

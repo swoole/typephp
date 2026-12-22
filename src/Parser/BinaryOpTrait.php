@@ -40,6 +40,15 @@ trait BinaryOpTrait
             }
         }
 
+        if ($op === '%' && $right instanceof Node\Scalar\Int_ && $right->value > 0
+            && $left instanceof Expr\Variable && is_string($left->name)
+            && $this->isPlainMixedLocal($left, $name = $this->parseIdentifier($left))
+            && $this->isPureNativeIntegerExpression($right) && !$this->isWasiTarget()
+            && $this->usesNativeScalarStorage(Type::INT) && !$this->bigintTypes && !$this->decimalTypes) {
+            $this->assertPhpArrayArithmeticOperands($left, $right, $op);
+            return 'typephp_mod_positive(' . $name . ', ' . $this->parseIdentifier($right) . ')';
+        }
+
         // Preserve string operands; their conversion belongs to Zend at runtime.
         $leftExpr  = $this->parseOrderedBinaryOperand($left, $right);
         $rightExpr = $this->parseOrderedBinaryOperand($right);
@@ -1465,6 +1474,12 @@ trait BinaryOpTrait
             . $target . '.append(' . $concat . '); } }(), ' . $target . ')';
     }
 
+    protected function isNativeIntegerValue(Expr $expr): bool
+    {
+        return ($expr instanceof Expr\Variable || $expr instanceof Node\Scalar\Int_)
+            && $this->isPureNativeIntegerExpression($expr);
+    }
+
     protected function isPureNativeIntegerExpression(Expr $expr): bool
     {
         if ($this->context->getMaterializedExpression($expr) !== null) {
@@ -1512,6 +1527,16 @@ trait BinaryOpTrait
                 continue;
             }
             $number = $part instanceof Expr\Cast\String_ ? $part->expr : $part;
+            // Only the first part may require a property read. Materialize
+            // it before borrowing any strings from later, pure operands.
+            if ($index === 0 && $number instanceof Expr\PropertyFetch
+                && $number->var instanceof Expr\Variable
+                && ($property = $this->findReadablePropertyDefinition($number)) !== null
+                && $property->type === Type::INT && !$property->nullable && !$property->getter && !$property->virtual
+                && $this->detectTypeOfExpr($number) === Type::INT) {
+                $integers[$index] = $number;
+                continue;
+            }
             if (!$this->isPureNativeIntegerExpression($number)) {
                 return null;
             }
@@ -2022,6 +2047,13 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpSpaceship(Expr\BinaryOp\Spaceship $expr): string
     {
+        if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isNativeIntegerValue($expr->left)
+            && $this->isNativeIntegerValue($expr->right)) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_compare_integers(' . $this->parseOrderedOperand($expr->left, false) . ', '
+                . $this->parseOrderedOperand($expr->right, false) . ')';
+        }
         return $this->genBigNumericCmp($expr)
             ?? 'php::compare(' . $this->parseOrderedOperand($expr->left, false) . ', ' . $this->parseOrderedOperand($expr->right, false) . ')';
     }

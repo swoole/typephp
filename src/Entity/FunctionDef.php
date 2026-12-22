@@ -46,6 +46,10 @@ class FunctionDef
     public bool $generator = false;
     /** @var array{string, int}|null Sole operation of a non-escaping integer reference update. */
     public ?array $integerReferenceUpdate = null;
+    /** A free function whose entire body constructs and throws an exception. */
+    public bool $throwFactory = false;
+    /** Pure scalar return expression with no user calls or observable Zend frame. */
+    public bool $integerLeafCallback = false;
     /** The call result must not be discarded as a statement expression. */
     public bool $mustUse = false;
     /** This instance method may not mutate its receiver. */

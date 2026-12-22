@@ -76,7 +76,6 @@ trait FuncCallOptimizer
     {
         $simple = [
             'method_exists', 'property_exists',
-            'number_format',
             'implode',
             'array_key_first', 'array_key_last',
             'version_compare', 'gettype',
@@ -105,8 +104,9 @@ trait FuncCallOptimizer
 
         $extra = [
             'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
-            'array_slice' => ['handler' => 'genArrayRange'],
-            'array_reverse' => ['handler' => 'genArrayRange'],
+            'array_slice' => ['handler' => 'genArrayTransform'],
+            'array_reverse' => ['handler' => 'genArrayTransform'],
+            'array_flip' => ['handler' => 'genArrayTransform'],
             'array_is_list' => ['mixedUnaryType' => Type::BOOL],
             'urlencode' => ['handler' => 'genUnaryStringTransform'],
             'rawurlencode' => ['handler' => 'genUnaryStringTransform'],
@@ -128,10 +128,11 @@ trait FuncCallOptimizer
             'join'             => ['target' => 'implode', 'handler' => 'genKeyJoinContext'],
             'stristr'          => 'stristr',
 
+            'number_format'     => ['handler' => 'genNumberFormat'],
             'strlen'            => ['handler' => 'genStrlen', 'literalTrimMask' => true, 'constFold' => self::FOLD_STRING_LEN],
             'ord'               => ['handler' => 'genOrd'],
             'sprintf'           => ['handler' => 'genSprintf'],
-            'preg_match'        => ['handler' => 'genPregMatch'],
+            'preg_match'        => ['handler' => 'genPregMatch', 'output' => 2],
             'pack'              => ['handler' => 'genPack', 'returnType' => Type::STR],
             'unpack'            => ['handler' => 'genUnpackContext'],
             'ucfirst'           => ['handler' => 'genSubstringConsumer'],
@@ -473,11 +474,10 @@ trait FuncCallOptimizer
             }
         }
 
-        // Check whether the variables used in the arguments are defined; if a variable
-        // does not exist, fall back to the dynamic call path, where parseCallArgs()
-        // produces a clear error message.
-        foreach ($expr->args as $arg) {
-            if (!$arg instanceof Node\Arg) {
+        // The handler may declare its output argument. Missing inputs still
+        // fall back to parseCallArgs() for the ordinary diagnostic.
+        foreach ($expr->args as $index => $arg) {
+            if (!$arg instanceof Node\Arg || ($config['output'] ?? null) === $index) {
                 continue;
             }
             if ($this->isVarExpr($arg->value)

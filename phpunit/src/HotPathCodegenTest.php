@@ -19,7 +19,7 @@ final class HotPathCodegenTest extends \BaseTest
     {
         $code = $this->compileFixture();
 
-        self::assertStringContainsString('items.assignInteger(0L, value);', $code);
+        self::assertStringContainsString('typephp_assign_integer_index(items, 0L, value);', $code);
         self::assertStringContainsString('items.appendValue(value);', $code);
         self::assertStringContainsString('typephp_update_dim<php::DimUpdate::Add>(items, 0L, value);', $code);
         self::assertStringContainsString('items.item(0L, true) += php::toInt(other.get(0L));', $code);

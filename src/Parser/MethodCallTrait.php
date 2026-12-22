@@ -514,6 +514,29 @@ trait MethodCallTrait
     }
 
 
+    /** Select the lexical implementation but forward the receiver for static:: inside it. */
+    private function directParentCall(Expr\StaticCall $expr, string $parent, string $method): ?string
+    {
+        if ($this->debug || $expr->args || !$this->methodDef || ($this->methodDef->flags & Modifiers::STATIC)
+            || $this->context->inClosure || $this->classDef->trait || !$this->hasClass($parent)) {
+            return null;
+        }
+        $class = $this->getClass($parent);
+        $definition = $class->methods[strtolower($method)] ?? null;
+        $function = $definition?->functionDef;
+        if (!$function || $function->stub || $definition->traitOrigin !== '' || $definition->node?->attrGroups
+            || $function->argInfoList || $function->returnsByRef || $function->generator || $function->hasMultiReturn()
+            || !in_array($function->returnType, [Type::INT, Type::BOOL, Type::FLOAT], true)) {
+            return null;
+        }
+        $native = $this->getNativeMethodName($class, $definition);
+        if (!$this->hasFunction($native)) {
+            return null;
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $function->returnType);
+        return self::PREFIX . $native . '(this_)';
+    }
+
     protected function parseParentMethodCall(Expr\StaticCall $expr): string
     {
         if (!$this->classDef->extends) {
@@ -550,6 +573,9 @@ trait MethodCallTrait
                 $this->fatalError($expr, "Cannot access private method `{$parentClass}::{$method}()` via parent::");
             }
             $staticCall = (bool) ($this->getMethodFlags($parentClass, $method) & Modifiers::STATIC);
+            if (!$staticCall && ($direct = $this->directParentCall($expr, $parentClass, $method)) !== null) {
+                return $direct;
+            }
             $methodPtr = $this->getMethodPtr($parentClass, $method);
         } else {
             $method = '';

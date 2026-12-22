@@ -33,8 +33,11 @@ trait NativeClassSupportTrait
     /** @var array<string, true> */
     private array $nativeStackMethodSafetyVisiting = [];
 
-    /** @param list<Node\Stmt> $statements */
-    protected function prepareNativeObjectLocals(array $statements): void
+    /**
+     * @param list<Node\Stmt> $statements
+     * @param array<string, string> $loopCounters Range-proven integer locals by storage name.
+     */
+    protected function prepareNativeObjectLocals(array $statements, array $loopCounters): void
     {
         $nativeLocals = new NativeObjectStackPromotionAnalyzer(
             function (Node\Expr\New_ $allocation): ?string {
@@ -49,6 +52,11 @@ trait NativeClassSupportTrait
             $this->nativeArgumentIsBorrowed(...),
             $this->nativePropertyIsScalar(...),
             $this->functionDef->returnsByRef,
+            fn (string $class): bool => $this->hasNativeScalarConstructor($this->getClass($class))
+                && !$this->nativeObjectUsesVirtualClone($class)
+                && !$this->findNativeObjectMethod($class, '__clone'),
+            fn (string $class, ?Node $parent, array $ancestors): bool =>
+                $this->nativeRepeatedUseIsSafe($class, $parent, $ancestors, $loopCounters),
         );
         $promotions = $nativeLocals->analyze($statements);
         foreach ($nativeLocals->nonNullReceivers() as $varName => $_) {
@@ -60,9 +68,18 @@ trait NativeClassSupportTrait
         $remainingLoopStackBytes = self::NATIVE_LOOP_STACK_BUDGET;
         foreach ($promotions as $varName => $promotion) {
             $escapedName = $this->escapeVarName($varName);
+            // Both the exact source and its copy must pass escape analysis.
+            // No clone hook, dynamic subclass or alternative source definition.
+            $allocation = $promotion['allocation'];
+            if ($allocation instanceof Node\Expr\Clone_) {
+                $source = $this->escapeVarName($allocation->expr->name);
+                if (!isset($this->context->nativeStackPromotions[$source])) {
+                    continue;
+                }
+            }
             $aliases = array_map($this->escapeVarName(...), $nativeLocals->aliasesOf($varName));
             if ($this->hasVar($escapedName) || array_filter($aliases, $this->hasVar(...))
-                || ($promotion['repeated'] && !$this->reserveNativeLoopSlot($promotion['class'], $remainingLoopStackBytes))
+                || ($promotion['repeated'] && !$this->reserveNativeLoopSlot($promotion['class'], $remainingLoopStackBytes, checkedUses: true))
             ) {
                 continue;
             }
@@ -84,18 +101,62 @@ trait NativeClassSupportTrait
         }
     }
 
+    /**
+     * Destroying a loop slot early must never release an object or resource.
+     * For array layouts require an empty initial state and prove every use is
+     * an element read by value or a standalone store of a scalar.
+     *
+     * @param list<Node> $ancestors
+     */
+    private function nativeRepeatedUseIsSafe(string $class, ?Node $parent, array $ancestors, array $loopCounters): bool
+    {
+        foreach ($this->getClass($class)->properties as $property) {
+            if ($property->isStatic() || $property->type !== Type::ARRAY) {
+                continue;
+            }
+            $dim = $ancestors[count($ancestors) - 2] ?? null;
+            $use = $ancestors[count($ancestors) - 3] ?? null;
+            if (!$parent instanceof Node\Expr\PropertyFetch || !$parent->name instanceof Node\Identifier
+                || !$dim instanceof Node\Expr\ArrayDimFetch || $dim->var !== $parent) {
+                return false;
+            }
+            if ($use instanceof Node\Expr\Assign && $use->var === $dim) {
+                $statement = $ancestors[count($ancestors) - 4] ?? null;
+                $value = $use->expr;
+                return $statement instanceof Node\Stmt\Expression
+                    && ($value instanceof Node\Scalar\String_ || $value instanceof Node\Scalar\Float_
+                        || $value instanceof Node\Scalar\Int_ || $this->isScalarBool($value)
+                        || ($value instanceof Node\Expr\Variable && is_string($value->name)
+                            && isset($loopCounters[$this->escapeVarName($value->name)])));
+            }
+            return $use instanceof Node\Expr\BinaryOp
+                || (($use instanceof Node\Expr\AssignOp || $use instanceof Node\Expr\Assign) && $use->expr === $dim);
+        }
+        return true;
+    }
+
+    private function isEmptyNativeArrayField(PropertyDef $field): bool
+    {
+        return $field->type === Type::ARRAY && !$field->nullable && !$field->typedArray
+            && $field->stdContainer === null && $field->defaultExpr instanceof Node\Expr\Array_
+            && !$field->defaultExpr->items;
+    }
+
     private function nativePropertyIsScalar(string $class, string $name): bool
     {
         $property = $this->getClass($class)->properties[$name] ?? null;
         return $property && !$property->isStatic() && !$property->nullable
             && $property->getter === null && $property->setter === null
-            && in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true);
+            && in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true);
     }
 
     private function nativeArgumentIsBorrowed(string $class, ?Node $call, Node\Arg $argument, bool $object): bool
     {
         if (!$call instanceof Node\Expr\FuncCall || !$call->name instanceof Node\Name || $call->isFirstClassCallable()) {
             return false;
+        }
+        if (!$object && !$argument->byRef && $this->isContextBuiltinCall($call, 'strlen', 1, 1)) {
+            return true;
         }
         $target = $this->resolveStaticFunctionCallTarget($call->name);
         $native = $this->findNativeFunction($target['nativeLookup']);
@@ -146,7 +207,7 @@ trait NativeClassSupportTrait
             . $promotion['slot'] . '(' . $this->getNativeObjectDescriptorName($promotion['class']) . ');';
     }
 
-    protected function getNativeStackSlotForAllocation(Node\Expr\New_ $allocation): ?string
+    protected function getNativeStackSlotForAllocation(Node\Expr\New_|Node\Expr\Clone_ $allocation): ?string
     {
         $allocationId = spl_object_id($allocation);
         foreach ($this->context->nativeStackPromotions as $promotion) {
@@ -160,22 +221,29 @@ trait NativeClassSupportTrait
     /**
      * Bound additional stack space across all repeated allocations, even
      * when nested. Charge for slot metadata, alignment and a possible vptr
-     * plus one machine word per scalar. Owning fields must retain their GC
+     * plus a word per scalar or 32 bytes per PHPX value. Owning fields retain GC
      * lifetime until earlier destruction can be proven unobservable.
      */
-    protected function reserveNativeLoopSlot(string $class, int &$remaining): bool
+    protected function reserveNativeLoopSlot(string $class, int &$remaining, bool $checkedUses = false): bool
     {
         $bytes = 64;
         foreach ($this->getClass($class)->properties as $property) {
             if ($property->isStatic()) {
                 continue;
             }
-            if (!in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true)
-                || $property->stdContainer !== null || $property->callbackSignature !== null
-            ) {
+            if ($property->stdContainer !== null || $property->callbackSignature !== null) {
                 return false;
             }
-            $bytes += 8;
+            if ($checkedUses && $this->isEmptyNativeArrayField($property)
+                && !$this->findNativeObjectMethod($class, '__construct')) {
+                $bytes += 32;
+            } elseif ($property->type === Type::STR && !$property->nullable) {
+                $bytes += 32;
+            } elseif (in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true)) {
+                $bytes += 8;
+            } else {
+                return false;
+            }
         }
         if ($bytes > $remaining) {
             return false;
@@ -1078,7 +1146,7 @@ trait NativeClassSupportTrait
     }
 
     /** @return list<string> */
-    private function getNativeMethodArgumentNames(FunctionDef $function): array
+    protected function getNativeMethodArgumentNames(FunctionDef $function): array
     {
         return array_map(
             static fn (ArgInfo $argument): string => $argument->name,
@@ -2260,14 +2328,14 @@ trait NativeClassSupportTrait
                     continue;
                 }
                 $type = $this->getNativeObjectPropertyType($property);
-                // PHPX value types own their storage and must be initialized by
-                // their C++ default constructor. PHP-level defaults are applied
-                // by the generated allocation/constructor path, not in this
-                // shared declaration header (which cannot reference file-local
-                // literal tables).
+                // Only storage defaults independent of file-local literal
+                // tables can be emitted in this shared declaration header.
                 $default = null;
                 if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
                     $default = 'nullptr';
+                } elseif ($this->isEmptyNativeArrayField($property)) {
+                    // Do not allocate a mutable hash table just to discard it.
+                    $default = 'php::Array::emptyValue()';
                 } elseif (in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true)) {
                     $default = '0';
                 }
@@ -2396,7 +2464,7 @@ trait NativeClassSupportTrait
                 $field = $this->getNativeObjectPropertyCppName($property, $class);
                 $code .= "    php::initializeStdContainer(this_.{$field}, {$initial});" . PHP_EOL;
             }
-            if ($property->default === null) {
+            if ($property->default === null || $this->isEmptyNativeArrayField($property)) {
                 continue;
             }
             if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {

@@ -90,6 +90,7 @@ trait ArrayExpressionTrait
         Expr\ArrayDimFetch $expr,
         bool $exactStringKey = false,
         bool $allowMixedKey = false,
+        bool $allowArray = false,
     ): ?string {
         $dim = $expr->dim;
         if ($dim instanceof Expr\Variable) {
@@ -117,7 +118,7 @@ trait ArrayExpressionTrait
         // Only consumers with an item() fallback can accept the original mixed offset.
         $mixedKey = $allowMixedKey && $this->isPlainMixedLocal($dim, $key);
         $mixedBase = $this->isPlainMixedLocal($expr->var, $base) && $this->detectTypeOfExpr($expr->var) === Type::VAR;
-        if (!$mixedBase && !($mixedKey && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
+        if (!$mixedBase && !(($mixedKey || $allowArray) && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
             return null;
         }
         if (!$mixedKey && !in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {

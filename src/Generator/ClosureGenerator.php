@@ -646,7 +646,7 @@ trait ClosureGenerator
 
     protected function isReturnStmtInLastLine(array $stmts, bool $inFinally = false): bool
     {
-        $last = $stmts[array_key_last($stmts)] ?? null;
+        $last = $stmts ? $stmts[array_key_last($stmts)] : null;
         if ($last instanceof Node\Stmt\TryCatch && $last->finally !== null) {
             return $this->isReturnStmtInLastLine($last->finally->stmts, true);
         }

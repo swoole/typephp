@@ -37,7 +37,7 @@ trait NativeCallbackTrait
     private function callbackSlotType(array $signature, int $slot): string
     {
         $class = $signature['classes'][$slot] ?? '';
-        return $this->isNativeObjectClass($class) ? $this->getNativeObjectPointerType($class) : Type::VAR;
+        return $this->isNativeObjectClass($class) ? $this->getNativeStorageType($class) : Type::VAR;
     }
 
     protected function parseNativeCallbackAssignment(Expr $left, Expr $right): ?string
@@ -172,7 +172,7 @@ trait NativeCallbackTrait
     private function requireCallbackObject(Expr $value, string $class, string $code): string
     {
         return $this->isNativeObjectExpressionKnownNonNull($value)
-            ? $code : 'php::nativeRequireObject(' . $code . ', ' . $this->genCharPtr($class, true) . ')';
+            ? $code : $this->requireNativeValue($class, $code);
     }
 
     private function emitNativeCallbackCall(Expr\FuncCall $call, string $target, array $signature): string

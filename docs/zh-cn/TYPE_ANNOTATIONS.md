@@ -44,6 +44,8 @@ function main(): void
 
 定长数组与向量不能留空洞，清除元素会重置其值。向量的 `$v[count($v)] = $x` 会越界，追加请用 `$v[] = $x`。
 
+[原生枚举](NATIVE_ENUM.md)可以作为 Vector、Array、Map 和 OrderedMap 的值类型。此时容器仅在 AOT 代码内使用，不能装箱或传入 ZendVM。枚举元素按值保存，不需要 GC 根。
+
 包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，局部变量和 Native Class 静态属性登记 GC 根，实例容器由所属对象追踪。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
 
 ### 普通局部赋值与已有目标

@@ -138,10 +138,8 @@ final class NativeClassValidationTest extends \BaseTest
         $this->compile('native-class-attribute-trait.php');
     }
 
-    public function testRejectsNativeAttributeOnEnum(): void
+    public function testAcceptsNativeAttributeOnEnum(): void
     {
-        $this->expectException(\TypePhp\Exception\SyntaxError::class);
-        $this->expectExceptionMessage('Native can only be applied to named classes');
         $this->compile('native-class-attribute-enum.php');
     }
 

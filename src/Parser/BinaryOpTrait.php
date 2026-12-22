@@ -941,7 +941,7 @@ trait BinaryOpTrait
 
         $nativeClass = $this->detectClassOfExpr($expr);
         if ($this->isNativeObjectClass($nativeClass)) {
-            $type = $this->getNativeObjectPointerType($nativeClass);
+            $type = $this->getNativeStorageType($nativeClass);
             $tmpVar = $this->addObjectTmpVar($nativeClass);
         } else {
             $type = $preserveReference ? Type::VAR : $this->getOrderedOperandTmpType($expr, (string) $value);
@@ -1887,8 +1887,20 @@ trait BinaryOpTrait
         }
         $left  = $this->parseCompareExpr($expr->left);
         $right = $this->parseCompareExpr($expr->right);
-        $leftIsNative = $this->isNativeObjectClass($this->detectClassOfExpr($expr->left));
-        $rightIsNative = $this->isNativeObjectClass($this->detectClassOfExpr($expr->right));
+        $leftIsNative = $this->isNativeObjectClass($leftClass = $this->detectClassOfExpr($expr->left));
+        $rightIsNative = $this->isNativeObjectClass($rightClass = $this->detectClassOfExpr($expr->right));
+        if ($this->isNativeEnum($leftClass) || $this->isNativeEnum($rightClass)) {
+            if ($this->isNull($expr->left)) {
+                return '(' . $right . ') == ' . $this->nativeNull($rightClass);
+            }
+            if ($this->isNull($expr->right)) {
+                return '(' . $left . ') == ' . $this->nativeNull($leftClass);
+            }
+            if (strcasecmp($leftClass, $rightClass) === 0) {
+                return '(' . $left . ') == (' . $right . ')';
+            }
+            return '(static_cast<void>(' . $left . '), static_cast<void>(' . $right . '), false)';
+        }
         if ($leftIsNative && $this->isNull($expr->right)) {
             return '(' . $left . ') == nullptr';
         }

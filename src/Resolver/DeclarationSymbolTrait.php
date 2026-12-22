@@ -38,6 +38,9 @@ trait DeclarationSymbolTrait
     protected function finalizeGlobalConstantValue(GlobalConstantDef $constant, Node\Expr $expression): void
     {
         $this->resetFunction();
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($this->detectClassOfExpr($expression))) {
+            $this->fatalError($expression, 'Native enum cases cannot be exported as Zend constants');
+        }
         $constant->value = $this->parseIdentifier($expression);
         $constant->initializationCode = $this->context->localVars ? $this->genScopeVarDecl() : '';
         $constant->initializationCode .= $this->parseBeforeStmtLines();

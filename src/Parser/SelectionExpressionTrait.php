@@ -403,14 +403,14 @@ trait SelectionExpressionTrait
         [$else, $elseBeforeStmts, $elseAfterStmts] = $this->parseExprWithCapturedStmts($expr->else);
 
         if ($nativeSelection) {
-            $pointerType = $this->getNativeObjectPointerType($nativeClass);
+            $pointerType = $this->getNativeStorageType($nativeClass);
             if ($this->isNull($expr->if)) {
-                $if = 'nullptr';
+                $if = $this->nativeNull($nativeClass);
             } else {
                 $if = 'static_cast<' . $pointerType . '>(' . $if . ')';
             }
             if ($this->isNull($expr->else)) {
-                $else = 'nullptr';
+                $else = $this->nativeNull($nativeClass);
             } else {
                 $else = 'static_cast<' . $pointerType . '>(' . $else . ')';
             }
@@ -420,7 +420,7 @@ trait SelectionExpressionTrait
         $ifStorageType = $this->getLoweredExpressionType($expr->if);
         $elseStorageType = $this->getLoweredExpressionType($expr->else);
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $nativeSelection
-            ? $this->getNativeObjectPointerType($nativeClass)
+            ? $this->getNativeStorageType($nativeClass)
             : ($typeChanged ? Type::VAR : ($ifStorageType === $elseStorageType ? $ifStorageType : null)));
         if (!$hasBranchStmts && $typeChanged) {
             $if = 'php::Var(' . $if . ')';
@@ -435,7 +435,7 @@ trait SelectionExpressionTrait
             // REF and VOID are expression implementation types, not valid
             // by-value result types for the materializing lambda.
             $ternaryType = $nativeSelection
-                ? $this->getNativeObjectPointerType($nativeClass)
+                ? $this->getNativeStorageType($nativeClass)
                 : $this->getSelectionStorageType($this->getNormalAssignType($typeChanged ? Type::VAR : $ifType));
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $ternaryType);
             $code = '[&]() -> ' . $ternaryType . ' {' . PHP_EOL;
@@ -519,10 +519,17 @@ trait SelectionExpressionTrait
         $nativeSelection = $this->isNativeObjectClass($nativeClass);
         $conditionNativeClass = $this->detectClassOfExpr($expr->cond);
         $nativeCondition = $this->isNativeObjectClass($conditionNativeClass);
+        if ($this->nativeEnumDeclarations && !$nativeSelection) {
+            foreach ($expr->arms as $arm) {
+                if ($this->isNativeEnum($this->detectClassOfExpr($arm->body))) {
+                    $this->fatalError($arm->body, 'Native enum match arms must have a common enum type or null');
+                }
+            }
+        }
         if ($callback !== null) {
             $returnType = $this->nativeCallbackType($callback);
         } elseif ($nativeSelection) {
-            $returnType = $this->getNativeObjectPointerType($nativeClass);
+            $returnType = $this->getNativeStorageType($nativeClass);
         } else {
             $inferredType = $this->detectTypeOfExpr($expr);
             $returnType = $this->getSelectionStorageType($this->getNormalAssignType($inferredType));
@@ -539,7 +546,7 @@ trait SelectionExpressionTrait
         } else {
             if ($nativeCondition) {
                 $tmpVar = $this->genTmpVarName();
-                $this->addLocalVar($tmpVar, $this->getNativeObjectPointerType($conditionNativeClass));
+                $this->addLocalVar($tmpVar, $this->getNativeStorageType($conditionNativeClass));
                 $this->addNativeObject($tmpVar, $conditionNativeClass);
             } else {
                 $tmpVar = $this->addTmpVar($conditionType);
@@ -550,6 +557,9 @@ trait SelectionExpressionTrait
         $this->appendCapturedStmtLinesToContext($subjectAfter);
         $caseValues = $conditionType === Type::INT ? $this->getNativeMatchCaseValues($expr) : null;
 
+        if ($this->isNativeEnum($conditionNativeClass)) {
+            $caseValues = $this->nativeEnumMatchCases($expr, $conditionNativeClass);
+        }
         $emitArm = fn(Expr $body) => $callback !== null
             ? $this->nativeCallbackArm($body, $callback)
             : $this->formatMatchReturn($body, $nativeClass, $returnType);
@@ -590,7 +600,7 @@ trait SelectionExpressionTrait
                             $condClass = $this->detectClassOfExpr($cond);
                             if ($nativeCondition && $this->isNativeObjectClass($condClass)) {
                                 $condTmpVar = $this->genTmpVarName();
-                                $this->addLocalVar($condTmpVar, $this->getNativeObjectPointerType($condClass));
+                                $this->addLocalVar($condTmpVar, $this->getNativeStorageType($condClass));
                                 $this->addNativeObject($condTmpVar, $condClass);
                             } else {
                                 $condTmpVar = $this->addTmpVar($armType);
@@ -602,7 +612,7 @@ trait SelectionExpressionTrait
                         if ($nativeCondition) {
                             $condClass = $this->detectClassOfExpr($cond);
                             if ($this->isNull($cond)) {
-                                $comparison = $var . ' == nullptr';
+                                $comparison = $var . ' == ' . $this->nativeNull($conditionNativeClass);
                             } elseif ($this->isNativeObjectClass($condClass)
                                 && ($this->isObjectClassStaticallyAssignableTo($condClass, $conditionNativeClass)
                                     || $this->isObjectClassStaticallyAssignableTo($conditionNativeClass, $condClass))
@@ -650,7 +660,7 @@ trait SelectionExpressionTrait
                     $code = '';
                     if ($nativeSelection) {
                         $code .= $this->getIndent() . 'php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL
-                            . $this->getIndent() . 'return nullptr;' . PHP_EOL;
+                            . $this->getIndent() . 'return {};' . PHP_EOL;
                     } elseif ($returnType === Type::VAR) {
                         $code .= $this->getIndent() . 'return php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL;
                     } else {
@@ -699,7 +709,26 @@ trait SelectionExpressionTrait
         return count($seen) >= 3 ? $values : null;
     }
 
-    /** @param array<int, list<int>> $caseValues */
+    /** @return array<int, list<string>>|null */
+    private function nativeEnumMatchCases(Expr\Match_ $expr, string $class): ?array
+    {
+        $values = $seen = [];
+        foreach ($expr->arms as $index => $arm) {
+            foreach ($arm->conds ?? [] as $condition) {
+                if (!$condition instanceof Expr\ClassConstFetch || !$condition->name instanceof Node\Identifier
+                    || strcasecmp($this->nativeEnumTarget($condition->class), $class) !== 0
+                    || !array_key_exists($name = $condition->name->name, $this->getClass($class)->enumCases)
+                    || isset($seen[$name])) {
+                    return null;
+                }
+                $values[$index][] = $this->nativeEnumCase($class, $name);
+                $seen[$name] = true;
+            }
+        }
+        return $values ?: null;
+    }
+
+    /** @param array<int, list<int|string>> $caseValues */
     private function formatNativeMatchArms(
         Expr\Match_ $expr,
         string $var,
@@ -711,7 +740,7 @@ trait SelectionExpressionTrait
             $code = '';
             foreach ($caseValues as $index => $values) {
                 foreach ($values as $value) {
-                    $code .= $this->getIndent() . 'case ' . $this->genIntegerLiteral($value) . ':' . PHP_EOL;
+                    $code .= $this->getIndent() . 'case ' . (is_int($value) ? $this->genIntegerLiteral($value) : $value) . ':' . PHP_EOL;
                 }
                 $code .= $this->getIndent() . '{' . PHP_EOL;
                 $code .= $this->withIndentedBlock(
@@ -733,7 +762,7 @@ trait SelectionExpressionTrait
             $code = $this->formatCapturedStmtLines($beforeStmts);
             if ($nativeClass !== '') {
                 $code .= $this->getIndent() . $value . ';' . PHP_EOL;
-                $code .= $this->getIndent() . 'return nullptr;' . PHP_EOL;
+                $code .= $this->getIndent() . 'return {};' . PHP_EOL;
             } elseif ($returnType === Type::VAR) {
                 $code .= $this->getIndent() . 'return ' . $value . ';' . PHP_EOL;
             } else {
@@ -744,7 +773,7 @@ trait SelectionExpressionTrait
         }
         [$value, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($body);
         if ($nativeClass !== '' && $this->isNull($body)) {
-            $value = 'nullptr';
+            $value = $this->nativeNull($nativeClass);
         } elseif ($nativeClass === '' && $returnType !== Type::VAR && $returnType !== Type::OBJECT) {
             $provenType = $this->getLoweredExpressionType($body);
             if ($provenType === null && $this->isVarExpr($body) && is_string($body->name) && $this->hasVar($body->name)) {
@@ -758,7 +787,7 @@ trait SelectionExpressionTrait
         if ($afterStmts) {
             if ($nativeClass !== '') {
                 $tmpVar = $this->genTmpVarName();
-                $this->addLocalVar($tmpVar, $this->getNativeObjectPointerType($nativeClass));
+                $this->addLocalVar($tmpVar, $this->getNativeStorageType($nativeClass));
                 $this->addNativeObject($tmpVar, $nativeClass);
             } else {
                 $tmpVar = $this->addTmpVar($returnType);
@@ -879,14 +908,14 @@ trait SelectionExpressionTrait
 
     protected function parseNativeValueSelection(Expr $left, Expr $right, string $nativeClass): string
     {
-        $pointerType = $this->getNativeObjectPointerType($nativeClass);
+        $pointerType = $this->getNativeStorageType($nativeClass);
         [$leftValue, $leftBefore, $leftAfter] = $this->parseExprWithCapturedStmts($left);
         [$rightValue, $rightBefore, $rightAfter] = $this->parseExprWithCapturedStmts($right);
         if ($this->isNull($left)) {
-            $leftValue = 'nullptr';
+            $leftValue = $this->nativeNull($nativeClass);
         }
         if ($this->isNull($right)) {
-            $rightValue = 'nullptr';
+            $rightValue = $this->nativeNull($nativeClass);
         }
 
         $leftTmp = $this->genTmpVarName();
@@ -898,7 +927,7 @@ trait SelectionExpressionTrait
         $code .= $this->formatCapturedStmtLines($leftBefore);
         $code .= $this->getIndent() . $leftTmp . ' = ' . $leftValue . ';' . PHP_EOL;
         $code .= $this->formatCapturedStmtLines($leftAfter);
-        $code .= $this->getIndent() . 'if (' . $leftTmp . ' != nullptr) {' . PHP_EOL;
+        $code .= $this->getIndent() . 'if (' . $leftTmp . ' != ' . $this->nativeNull($nativeClass) . ') {' . PHP_EOL;
         $this->indentLevel++;
         $code .= $this->getIndent() . 'return ' . $leftTmp . ';' . PHP_EOL;
         $this->indentLevel--;

@@ -253,7 +253,7 @@ trait StdContainerTrait
         }
         $info = $this->getStdContainerVarInfo($name);
         $default = $this->getStdContainerDefaultValueExpr($info['type'])
-            ?? ($this->isNativeObjectClass($info['class'] ?? '') ? 'nullptr'
+            ?? ($this->isNativeObjectClass($info['class'] ?? '') ? $this->nativeNull($info['class'])
                 : $this->getStdContainerElementType($info['type']) . '{}');
         return "php::initializeStdContainer($ref, $default)";
     }
@@ -476,6 +476,9 @@ trait StdContainerTrait
             $size = isset($info['size']) ? '(' . $info['size'] . ')' : '';
             $code = "$decl $ref$size;";
         }
+        if ($this->isNativeEnum($info['class'] ?? '')) {
+            return $code;
+        }
         return $code . $line . "php::NativeContainerRootFrame<$decl> $root($ref);";
     }
 
@@ -520,7 +523,7 @@ trait StdContainerTrait
     private function stdElementPresence(string $value, bool $native, string $op): string
     {
         if ($native) {
-            return "($value != nullptr)";
+            return "static_cast<bool>($value)";
         }
         return ($op === self::OP_ISSET ? 'php::exists' : 'php::notEmpty') . "($value)";
     }
@@ -544,7 +547,7 @@ trait StdContainerTrait
         if ($info['type'] === Type::OBJECT && $this->isNativeObjectClass($info['class'] ?? '')) {
             $this->addNativeObject($valueVar, $info['class']);
             $this->context->forgetObjectDispatchClass($valueVar);
-            return $this->getNativeObjectPointerType($info['class']);
+            return $this->getNativeStorageType($info['class']);
         }
         if ($info['type'] === Type::OBJECT and $info['class']) {
             $this->addObject($valueVar, $info['class']);
@@ -1241,7 +1244,7 @@ trait StdContainerTrait
     protected function getStdContainerElementType(string $type, ?string $class = null): string
     {
         if ($class !== null && $this->isNativeObjectClass($class)) {
-            return $this->getNativeObjectPointerType($class);
+            return $this->getNativeStorageType($class);
         }
         return match ($type) {
             Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL, Type::STREAM, Type::BOX => Type::VAR,
@@ -1356,7 +1359,7 @@ trait StdContainerTrait
         }
         if ($this->isNativeObjectClass($class)) {
             if ($this->isNull($expr)) {
-                return 'nullptr';
+                return $this->nativeNull($class);
             }
             $rightClass = $this->detectClassOfExpr($expr);
             if ($rightClass === '' || !$this->isObjectClassStaticallyAssignableTo($rightClass, $class)) {

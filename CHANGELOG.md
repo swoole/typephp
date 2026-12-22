@@ -46,6 +46,12 @@ AOT sources only. Files executed by Zend PHP or compiled by OPcache still requir
   pass `-D PHPX_USE_SWISS_MAP=0` to `tpc`. Rebuild all code and extensions that share a
   Map with matching PHPX headers and the same setting.
 
+### Native enums
+
+Apply `#[Native]` to a pure or backed enum to pass its cases by value in AOT code.
+Native enums and containers holding them cannot cross into ZendVM. Pass `->name`
+or the backing `->value` when calling PHP code. Ordinary enums keep their Zend behavior.
+
 ### Asynchronous programs
 
 Embed SAPI binaries support `$result = async call();` and `await $result;`. Waiting replaces
@@ -101,6 +107,12 @@ OPcache 编译的文件仍须使用 PHP 语法。
 - Map 默认使用 Swiss Tables。从 PHP 数组导入时保留键和值的类型检查，省去重复查找。Map 的遍历顺序不固定。
   给 `tpc` 传入 `-D PHPX_USE_SWISS_MAP=0` 可切换到 `std::unordered_map`。
   共享 Map 的代码和扩展须使用相同版本的 PHPX 头文件和相同配置一起重新编译。
+
+### 原生枚举
+
+纯枚举和关联枚举可以添加 `#[Native]`，在 AOT 代码中按值传递。
+原生枚举和保存它的容器都不能进入 ZendVM。调用 PHP 代码时，可以传递枚举的
+`->name` 或关联值 `->value`。普通枚举的行为保持不变。详见[原生枚举](docs/zh-cn/NATIVE_ENUM.md)。
 
 ### 异步程序
 

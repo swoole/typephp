@@ -1093,7 +1093,7 @@ class Translator extends Preprocessor
                 continue;
             }
             $cppType = isset($this->nativeGlobalObjects[$name])
-                ? $this->getNativeObjectPointerType($this->nativeGlobalObjects[$name])
+                ? $this->getNativeStorageType($this->nativeGlobalObjects[$name])
                 : Type::VAR;
             $lines[] = 'extern THREAD_LOCAL ' . $cppType . ' ' . $this->escapeGlobalVar($name) . ';';
         }
@@ -1354,7 +1354,7 @@ class Translator extends Preprocessor
         $nativeStatics = $this->nativeStaticProperties($this->getNativeObjectClassesInDeclarationOrder());
         $staticContainers = array_filter(
             $nativeStatics,
-            fn (PropertyDef $property): bool => $this->isNativeObjectClass($property->stdContainer['class'] ?? ''),
+            fn (PropertyDef $property): bool => $this->isNativePointerClass($property->stdContainer['class'] ?? ''),
         );
         if ($staticContainers !== []) {
             $code .= '#include <typephp_native_static.h>' . PHP_EOL;
@@ -1405,7 +1405,7 @@ class Translator extends Preprocessor
         $code .= "// global vars \n";
         foreach ($extensionGlobalVars as $name => $type) {
             $cppType = isset($this->nativeGlobalObjects[$name])
-                ? $this->getNativeObjectPointerType($this->nativeGlobalObjects[$name])
+                ? $this->getNativeStorageType($this->nativeGlobalObjects[$name])
                 : Type::VAR;
             $code .= 'THREAD_LOCAL ' . $cppType . ' ' . $this->escapeGlobalVar($name)
                 . (isset($this->nativeGlobalObjects[$name]) ? ' = nullptr' : '') . ';' . PHP_EOL;
@@ -1834,7 +1834,7 @@ CODE;
 
         foreach ($nativeStatics as $symbol => $property) {
             $slot = 'php_request_cache->' . $symbol;
-            if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
+            if ($property->type === Type::OBJECT && $this->isNativePointerClass($property->class)) {
                 $code .= 'php::nativeGcRegisterRequestRoot(&' . $slot . ');' . PHP_EOL;
             } elseif ($property->stdContainer !== null) {
                 $initial = $this->getStdContainerDefaultValueExpr($property->stdContainer['type']);
@@ -1858,7 +1858,7 @@ CODE;
             // "Accessing static trait property" deprecation when the value is read
             // through `self::` from a consuming class. Skip traits here; the
             // consuming classes still initialise their own (flattened) copies.
-            if ($classDef->trait || $classDef->nativeObject) {
+            if ($classDef->trait || $classDef->isNative()) {
                 continue;
             }
             foreach ($classDef->properties as $property) {
@@ -3764,6 +3764,9 @@ CODE;
         }
         $code .= PHP_EOL;
 
+        if ($sourceFile === null || $this->declarationHeaderFiles === []) {
+            $code .= $this->genNativeEnumDeclarations();
+        }
         $code .= $this->genNativeObjectDeclarations($sourceFile);
 
         if ($this->isBuildModeLib()) {
@@ -3785,7 +3788,7 @@ CODE;
             if ($func->abstractMethod) {
                 continue;
             }
-            if ($func->method && $this->isNativeObjectClass($func->declaringClass)) {
+            if ($func->method && $this->isNativePointerClass($func->declaringClass)) {
                 // Native methods are declared directly in their generated C++
                 // class. They deliberately have no php_* free-function ABI.
                 continue;
@@ -4071,6 +4074,7 @@ CODE;
         $runtimeHeader = $this->getIncludeDir() . '/' . $this->getRuntimeDeclarationHeaderName();
         $this->writeFile($runtimeHeader, '#pragma once' . PHP_EOL . PHP_EOL
             . $this->renderDataDeclarations(null, true, false)
+            . $this->genNativeEnumDeclarations()
             . $this->genNativeObjectForwardDeclarations());
         $functionsBySource = null;
         foreach ($this->declarationHeaderFiles as $file => $header) {
@@ -4287,7 +4291,7 @@ CODE;
         $lines = [];
         foreach ($this->globalVarsInFile[$sourceFile] ?? [] as $name => $_) {
             $cppType = isset($this->nativeGlobalObjects[$name])
-                ? $this->getNativeObjectPointerType($this->nativeGlobalObjects[$name])
+                ? $this->getNativeStorageType($this->nativeGlobalObjects[$name])
                 : Type::VAR;
             $lines[] = 'extern THREAD_LOCAL ' . $cppType . ' ' . $this->escapeGlobalVar($name) . ';';
         }
@@ -4420,7 +4424,7 @@ CODE;
     protected function finalizeRuntimePropertyDefaults(): void
     {
         foreach ($this->symbols->classes() as $classDef) {
-            if ($classDef->trait !== null || $classDef->nativeObject) {
+            if ($classDef->trait !== null || $classDef->isNative()) {
                 continue;
             }
             foreach ($classDef->properties as $property) {
@@ -4924,7 +4928,7 @@ CODE;
 
         // Propagate array constants to child classes that don't override them
         foreach ($this->symbols->classes() as $className => $classDef) {
-            if ($classDef->nativeObject) {
+            if ($classDef->isNative()) {
                 continue;
             }
             $ownConstNames = [];
@@ -5647,7 +5651,7 @@ CODE;
         }
 
         foreach ($this->classesDefineInFile as $classDef) {
-            if ($classDef->nativeObject) {
+            if ($classDef->isNative()) {
                 continue;
             }
             $cppCode .= $this->genClassWrapper($classDef);
@@ -5713,7 +5717,7 @@ CODE;
         }
 
         foreach ($this->symbols->classes() as $classDef) {
-            if ($classDef->trait !== null || $classDef->nativeObject) {
+            if ($classDef->trait !== null || $classDef->isNative()) {
                 continue;
             }
             $ce = $this->getClassCe($classDef);
@@ -7143,7 +7147,9 @@ CODE;
             $this->checkAbstractMethodsAreImplemented($class);
         }
         $code = $this->genNativeMethod($methodCodes);
-        if ($this->classDef->nativeObject) {
+        if ($this->classDef->nativeEnum) {
+            $code .= $this->genNativeEnumDefinition($this->classDef);
+        } elseif ($this->classDef->nativeObject) {
             $code .= $this->genNativeObjectRuntimeDefinition($this->classDef);
         }
 
@@ -7588,7 +7594,7 @@ CODE;
 
         // Interfaces have no method bodies
         if ($classDef instanceof ClassDef && $classDef->trait === null) {
-            if ($classDef->nativeObject) {
+            if ($classDef->isNative()) {
                 return '';
             }
             $methods = $classDef->methods;
@@ -7645,7 +7651,10 @@ CODE;
         }
 
         if ($this->class) {
-            if ($this->classDef->nativeObject) {
+            if ($this->classDef->nativeEnum) {
+                $this->addArgument('this_', $this->nativeEnumType($this->classDef));
+                $this->addNativeObject('this_', $this->classDef->getNamespacedName(false));
+            } elseif ($this->classDef->nativeObject) {
                 $this->addArgument('this_', $this->getNativeObjectCppName($this->classDef) . ' &');
                 $this->addNativeObject('this_', $this->classDef->getNamespacedName(false));
             } else {
@@ -8756,7 +8765,7 @@ CODE;
             // Zend validates ordinary classes while registering their class
             // entries. Only Native classes need the compiler-side reflection
             // contract because they deliberately have no zend_class_entry.
-            if ($classDef->nativeObject) {
+            if ($classDef->isNative()) {
                 $this->checkInternalInterfaceImplementation($node, $classDef, $interfaceName);
             }
             return;

@@ -241,7 +241,8 @@ trait FunctionCallTrait
         if ($receiver instanceof Expr\Variable) {
             return $this->isStdContainer($this->parseIdentifier($receiver));
         }
-        return $receiver instanceof Expr\ArrayDimFetch && $this->isStdContainerExpr($receiver);
+        return $this->nativeEnumCasesClass($receiver) !== ''
+            || ($receiver instanceof Expr\ArrayDimFetch && $this->isStdContainerExpr($receiver));
     }
 
     protected function parsePipeOperator(Expr\BinaryOp\Pipe $expr): string

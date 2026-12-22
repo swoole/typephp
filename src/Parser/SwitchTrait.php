@@ -16,10 +16,21 @@ trait SwitchTrait
     protected function parseSwitch(Node\Stmt\Switch_ $v): string
     {
         $cond    = $v->cond;
-        if ($this->isNativeObjectClass($this->detectClassOfExpr($cond))) {
+        $class = $this->detectClassOfExpr($cond);
+        $enum = $this->isNativeEnum($class);
+        if (!$enum && $this->isNativeObjectClass($class)) {
             $this->fatalError($cond, 'Native objects cannot be used as switch values');
         }
         foreach ($v->cases as $case) {
+            if ($enum && $case->cond !== null) {
+                $label = $case->cond;
+                if (!$label instanceof Node\Expr\ClassConstFetch || !$label->name instanceof Node\Identifier
+                    || strcasecmp($this->nativeEnumTarget($label->class), $class) !== 0
+                    || !array_key_exists($label->name->name, $this->getClass($class)->enumCases)) {
+                    $this->fatalError($label, 'Native enum switch labels must be cases of the same enum');
+                }
+                continue;
+            }
             if ($case->cond !== null
                 && $this->isNativeObjectClass($this->detectClassOfExpr($case->cond))
             ) {
@@ -27,7 +38,7 @@ trait SwitchTrait
             }
         }
         $tmp_var = $this->genTmpVarName();
-        $type    = $this->detectTypeOfExpr($cond);
+        $type    = $enum ? $this->nativeEnumType($class) : $this->detectTypeOfExpr($cond);
         $this->assertExprCanBeUsedAsValue($cond, 'switch condition');
         if ($this->isVarExpr($cond)) {
             $this->requireVar($v, $this->parseIdentifier($cond));
@@ -46,7 +57,7 @@ trait SwitchTrait
 
         $code = $this->parseBeforeStmtLines() . PHP_EOL;
 
-        if ($type === Type::INT or $type === Type::BOOL) {
+        if ($enum || $type === Type::INT || $type === Type::BOOL) {
             // Check all labels before lowering any bodies. C++ requires integer
             // labels; for bool subjects, only 0 and 1 preserve PHP comparison.
             $nativeCaseValues = [];
@@ -56,11 +67,14 @@ trait SwitchTrait
                 if ($caseCond === null) {
                     continue;
                 }
-                $value = $this->nativeSwitchCaseValue($caseCond);
+                $value = $enum ? $this->nativeEnumCase($class, $caseCond->name->name) : $this->nativeSwitchCaseValue($caseCond);
                 if ($value === null
                     || ($type === Type::BOOL && $value !== 0 && $value !== 1)
                 ) {
                     goto _fail;
+                }
+                if ($enum && isset($nativeCaseValues[$value])) {
+                    $this->fatalError($caseCond, 'Duplicate Native enum switch label');
                 }
                 if (isset($nativeCaseValues[$value])) {
                     // PHP permits duplicate case values and selects the first
@@ -68,7 +82,7 @@ trait SwitchTrait
                     goto _fail;
                 }
                 $nativeCaseValues[$value] = true;
-                $caseValues[$index] = $value;
+                $caseValues[$index] = $enum ? $value : $this->genIntegerLiteral($value);
             }
             $code .= 'do {' . PHP_EOL;
             $code .= $this->withIndentedBlock(function () use ($tmp_var, $v, $caseValues): string {
@@ -79,7 +93,7 @@ trait SwitchTrait
                         if (empty($case->cond)) {
                             $code .= $this->getIndent() . 'default: {' . PHP_EOL;
                         } else {
-                            $code .= $this->getIndent() . 'case ' . $this->genIntegerLiteral($caseValues[$index]) . ': {' . PHP_EOL;
+                            $code .= $this->getIndent() . 'case ' . $caseValues[$index] . ': {' . PHP_EOL;
                         }
                         $code .= $this->parseBlockStmts($case->stmts);
                         $code .= $this->getIndent() . '}' . PHP_EOL;

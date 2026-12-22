@@ -80,7 +80,7 @@ class Child extends Base {}
 ```
 
 `#[Native]` 是 Native Class Object 的正式显式声明方式。未使用该注解的普通 class 继续进入现有 ZendVM Object 编译流程。
-该注解只能用于具名 `class`；Interface、Trait 与 Enum 均不能声明为 Native。Trait 仍可由
+该注解可以用于具名类和[原生枚举](NATIVE_ENUM.md)。Interface 和 Trait 不能声明为 Native。Trait 仍可由
 Native Class 在 convert 阶段注入，但 Trait 自身不形成 Native runtime 类型。
 
 ## 5. 生成的 C++ 结构

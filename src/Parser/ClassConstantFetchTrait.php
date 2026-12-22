@@ -13,6 +13,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use PhpParser\NodeAbstract;
 use TypePhp\Entity\ClassDef;
+use TypePhp\Entity\EnumCaseRef;
 use TypePhp\Generator\Symbol;
 use TypePhp\Resolver\Reflection;
 
@@ -102,6 +103,9 @@ trait ClassConstantFetchTrait
         $this->rejectPythonModuleClassConstantFetch($expr);
 
         if (!$this->isIdExpr($expr->name)) {
+            if ($this->nativeEnumTarget($expr->class) !== '') {
+                $this->fatalError($expr, 'Dynamic Native enum case names are not supported');
+            }
             return $this->parseDynamicClassConstNameFetch($expr);
         }
 
@@ -166,6 +170,26 @@ trait ClassConstantFetchTrait
         if (($self or $this->isNameExpr($expr->class)) and $this->isIdExpr($expr->name)) {
             if ($this->hasClass($class)) {
                 $classDef = $this->getClass($class);
+                if ($classDef->nativeEnum) {
+                    if (array_key_exists($const, $classDef->enumCases)) {
+                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+                        return $this->nativeEnumCase($class, $const);
+                    }
+                    if ($classDef->hasConstant($const)) {
+                        $constant = $classDef->getConstant($const);
+                        if (!$this->checkAccessible($classDef, $constant->flags)) {
+                            $this->fatalError($expr, "Inaccessible Native enum constant $class::$const");
+                        }
+                        $value = $this->evaluateCompileTimeClassConstant($expr, $classDef, $constant, $const, $classDef);
+                        if ($value instanceof EnumCaseRef && $value->enumClass === $classDef->getNamespacedName(false)) {
+                            return $this->nativeEnumCase($class, $value->caseName);
+                        }
+                        if (is_string($value) || is_int($value)) {
+                            return is_int($value) ? $this->genIntegerLiteral($value) : $this->getLiteralString($value);
+                        }
+                    }
+                    $this->fatalError($expr, "Unknown or unsupported Native enum constant $class::$const");
+                }
                 // zend_enum_get_case() assumes an existing case. Ordinary
                 // enum constants must use normal constant resolution instead.
                 // Unit enum cases have null values, so isset() is insufficient.

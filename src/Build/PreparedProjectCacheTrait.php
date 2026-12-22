@@ -8,7 +8,7 @@ trait PreparedProjectCacheTrait
     private const array PREPARED_PROJECT_FIELDS = [
         'symbols', 'preparedFileAsts', 'asyncComponents', 'constants', 'symbolDeclInFile', 'symbolCallInFile',
         'classMethodOverride', 'classSubClasses', 'internalFunctions',
-        'stdTypeMap', 'nativeClassDeclarations', 'nativeGlobalObjects', 'nativeGlobalTypeResolver',
+        'stdTypeMap', 'nativeClassDeclarations', 'nativeEnumDeclarations', 'nativeGlobalObjects', 'nativeGlobalTypeResolver',
         'globalVars', 'globalVarsInFile', 'globalVarDeclInFile', 'linkLibs',
         'traitDeclarationsComposed', 'declarationExpressionsFinalized', 'methodOverrideFlagsFinalized',
     ];

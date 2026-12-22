@@ -1503,6 +1503,9 @@ trait PropertyAccessTrait
             return $this->parseNullsafeExpr($expr);
         }
 
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
+            return $this->parseNativeEnumProperty($expr, $enum);
+        }
         if ($this->stdContainerOperand($expr) !== null) {
             $this->fatalError($expr, 'Native instance containers cannot be used as PHP values');
         }

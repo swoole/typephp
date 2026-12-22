@@ -1,4 +1,4 @@
 <?php
 
 #[Native]
-enum InvalidNativeEnum {}
+enum EmptyNativeEnum {}

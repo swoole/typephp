@@ -5183,8 +5183,7 @@ class FileInfo {
                 $className = $stmt->namespacedName;
                 // #[Native] classes are C++-only types. They intentionally have
                 // no zend_class_entry, arginfo method table or Zend wrappers.
-                if ($stmt instanceof Class_
-                    && getTranslator()->isNativeClassForStub($className->toString())
+                if (getTranslator()->isNativeClassForStub($className->toString())
                 ) {
                     continue;
                 }

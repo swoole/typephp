@@ -183,6 +183,9 @@ final class CompileTimeAttribute
             && $node instanceof Node\Stmt\Class_) {
             return true;
         }
+        if (in_array(CompileTimeAttributeRegistry::TARGET_ENUM, $targets, true) && $node instanceof Node\Stmt\Enum_) {
+            return true;
+        }
         if (in_array(CompileTimeAttributeRegistry::TARGET_NAMED_CLASS, $targets, true)
             && $node instanceof Node\Stmt\Class_ && $node->name !== null) {
             return true;

@@ -31,7 +31,7 @@ trait ClosureGenerator
     protected function genNewClosure(string $callback, string $uses, bool $hasThis, array $params = [], bool $compiled = false): string
     {
         $thisArg = $hasThis ? 'this_' : '{}';
-        if ($this->classDef?->nativeObject) {
+        if ($this->classDef?->isNative()) {
             $thisArg = '{}';
             $scope = 'nullptr';
         } elseif ($this->classDef?->trait !== null) {
@@ -329,8 +329,8 @@ trait ClosureGenerator
                 $paramName = $this->parseIdentifier($param->var);
                 $class = $signature['classes'][$index + 1] ?? '';
                 if ($this->isNativeObjectClass($class)) {
-                    $parameters[] = $this->getNativeObjectPointerType($class) . $paramName;
-                    $this->addArgument($paramName, $this->getNativeObjectPointerType($class));
+                    $parameters[] = $this->getNativeStorageType($class) . ($this->isNativeEnum($class) ? ' ' : '') . $paramName;
+                    $this->addArgument($paramName, $this->getNativeStorageType($class));
                     $this->addNativeObject($paramName, $class);
                     $this->markNativeObjectNonNull($paramName);
                     continue;
@@ -721,7 +721,7 @@ trait ClosureGenerator
         if (!$expr->returnType instanceof Node\Name) {
             $this->resolveTypeDecl($expr->returnType, self::DECL_TYPE_OF_RETURN);
         }
-        if ($this->classDef?->nativeObject && !$expr->static) {
+        if ($this->classDef?->isNative() && !$expr->static) {
             $this->assertNoNativeThisCapture($expr);
         }
         foreach ($params as $param) {
@@ -912,7 +912,7 @@ trait ClosureGenerator
                 $this->context->importImmutableBinding($oriContext, $var);
             }
 
-            if ($this->methodDef && !$this->classDef?->nativeObject && !$expr->static && !($this->methodDef->flags & Modifiers::STATIC)
+            if ($this->methodDef && !$this->classDef?->isNative() && !$expr->static && !($this->methodDef->flags & Modifiers::STATIC)
                 && (!$oriContext->inClosure || isset($oriContext->arguments['this_']))) {
                 $this->addArgument('this_', Type::OBJECT);
                 $this->context->importImmutableBinding($oriContext, 'this_', true);

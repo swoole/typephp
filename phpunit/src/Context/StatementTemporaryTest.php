@@ -99,7 +99,7 @@ final class StatementTemporaryTest extends TestCase
         $this->invoke('materializeStatementTemporary', $temporary, 'make_native()', ['finish_operand();']);
 
         self::assertSame(
-            $this->invoke('getNativeObjectPointerType', 'NativeUnsetProperty'),
+            $this->invoke('getNativeStorageType', 'NativeUnsetProperty'),
             $this->context()->localVars[$temporary],
         );
         self::assertSame('NativeUnsetProperty', $this->context()->nativeObjects[$temporary]);

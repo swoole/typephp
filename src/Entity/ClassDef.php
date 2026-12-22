@@ -32,6 +32,7 @@ class ClassDef extends ClassLikeDef
     public string $extends = '';
     public bool $requireCtor = false;
     public bool $enum = false;
+    public bool $nativeEnum = false;
     /** Compile-time-only class using the Native Object layout instead of zend_object. */
     public bool $nativeObject = false;
     /** Whether this class and its methods are part of the public ABI of a library build. */
@@ -119,6 +120,11 @@ class ClassDef extends ClassLikeDef
         $this->flags = $flags;
         $this->propertyContext = new FunctionContext();
         parent::__construct($name, $namespace);
+    }
+
+    public function isNative(): bool
+    {
+        return $this->nativeObject || $this->nativeEnum;
     }
 
     public function addMethod(MethodDef $method): void

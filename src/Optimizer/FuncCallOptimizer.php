@@ -1648,6 +1648,11 @@ trait FuncCallOptimizer
     protected function genCount(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
         $receiver = $e->args[0] ?? null;
+        if ($receiver instanceof Node\Arg && !$receiver->unpack && count($e->args) === 1
+            && ($class = $this->nativeEnumCasesClass($receiver->value)) !== '') {
+            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return $this->genIntegerLiteral(count($this->getClass($class)->enumCases));
+        }
         $nativeClass = $receiver instanceof Node\Arg
             ? $this->detectClassOfExpr($receiver->value)
             : '';

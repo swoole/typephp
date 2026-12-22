@@ -46,7 +46,7 @@ trait AssignOpTrait
                 } else {
                     $value = $this->parseExprAsValue($right);
                 }
-                $this->addLocalVar($tmp, $this->getNativeObjectPointerType($targetClass));
+                $this->addLocalVar($tmp, $this->getNativeStorageType($targetClass));
                 $this->addNativeObject($tmp, $targetClass);
             } else {
                 $value = $this->parseExprAsValue($right);
@@ -295,7 +295,7 @@ trait AssignOpTrait
         $tmpVar = $this->genTmpVarName();
         $nativeClass = $this->detectClassOfExpr($next);
         if ($this->isNativeObjectClass($nativeClass)) {
-            $this->addLocalVar($tmpVar, $this->getNativeObjectPointerType($nativeClass));
+            $this->addLocalVar($tmpVar, $this->getNativeStorageType($nativeClass));
             $this->addNativeObject($tmpVar, $nativeClass);
         } else {
             $this->addLocalVar($tmpVar, Type::VAR);
@@ -618,6 +618,9 @@ trait AssignOpTrait
         bool $resultUnused = false,
     ): string {
         $this->assertImmutableMutationTarget($left, true);
+        if (($enum = $this->nativeEnumCasesClass($right)) !== '') {
+            return $this->bindNativeEnumCases($left, $enum, $resultUnused);
+        }
         $this->bindCallbackAssignment($left, $right);
         $nativeCallback = $this->parseNativeCallbackAssignment($left, $right);
         if ($nativeCallback !== null) {
@@ -864,7 +867,7 @@ trait AssignOpTrait
                 $this->forgetNativeObjectNonNull($var);
                 $leftClass = $this->getNativeObjectVarClass($var);
                 if ($this->isNull($right)) {
-                    return $var . ' = nullptr';
+                    return $var . ' = ' . $this->nativeNull($leftClass);
                 }
                 if ($rightClass === '' || !$this->isNativeObjectClass($rightClass)) {
                     $this->fatalError($right, "Native object `\${$var}` cannot be converted to var/object");
@@ -877,7 +880,7 @@ trait AssignOpTrait
             if ($rightClass) {
                 if (!$this->hasVar($var)) {
                     if ($this->isNativeObjectClass($rightClass)) {
-                        $this->addLocalVar($var, $this->getNativeObjectPointerType($rightClass));
+                        $this->addLocalVar($var, $this->getNativeStorageType($rightClass));
                         $this->addNativeObject($var, $rightClass);
                     } else {
                         $this->addLocalVar($var, Type::OBJECT);
@@ -1215,7 +1218,7 @@ trait AssignOpTrait
             // the setter argument. Preserve its exact Native type so argument
             // validation and NativeRootFrame generation do not see a mixed
             // Zend value at this compiler-created boundary.
-            $this->addLocalVar($tmp, $this->getNativeObjectPointerType($nativeObjectClass));
+            $this->addLocalVar($tmp, $this->getNativeStorageType($nativeObjectClass));
             $this->addNativeObject($tmp, $nativeObjectClass);
         } else {
             $this->addLocalVar($tmp, Type::VAR);
@@ -1239,13 +1242,17 @@ trait AssignOpTrait
                 if (!$def->nullable) {
                     $this->fatalError($right, "Cannot assign null to native property `{$receiverClass}::\${$propertyName}`");
                 }
-                return $leftExpr . ' = nullptr';
+                return $leftExpr . ' = ' . $this->nativeNull($def->class);
             }
             $rightClass = $this->detectClassOfExpr($right);
             if ($rightClass === '' || !$this->isObjectClassStaticallyAssignableTo($rightClass, $def->class)) {
                 $this->fatalError($right, "Cannot assign value to native property `{$receiverClass}::\${$propertyName}`");
             }
-            return $leftExpr . ' = ' . $this->parseExprAsValue($right);
+            $value = $this->parseExprAsValue($right);
+            if ($this->isNativeEnum($def->class) && !$def->nullable) {
+                $value = $this->requireNativeValue($def->class, $value);
+            }
+            return $leftExpr . ' = ' . $value;
         }
 
         $this->assertCanAssignPropertyWrite($target, $right);
@@ -2963,7 +2970,7 @@ trait AssignOpTrait
         }
         if ($var !== null && !$this->hasVar($var)) {
             if ($nativeRight) {
-                $this->addLocalVar($var, $this->getNativeObjectPointerType($rightClass));
+                $this->addLocalVar($var, $this->getNativeStorageType($rightClass));
                 $this->addNativeObject($var, $rightClass);
             } else {
                 $this->addLocalVar($var, Type::VAR);
@@ -3037,7 +3044,7 @@ trait AssignOpTrait
             : $this->detectClassOfExpr($expr->var);
         if (($rightBefore !== [] || $rightAfter !== []) && $this->isNativeObjectClass($targetClass)) {
             $tmp = $this->genTmpVarName();
-            $pointerType = $this->getNativeObjectPointerType($targetClass);
+            $pointerType = $this->getNativeStorageType($targetClass);
             $this->addLocalVar($tmp, $pointerType);
             $this->addNativeObject($tmp, $targetClass);
             $code = '[&]() -> ' . $pointerType . ' {' . PHP_EOL;

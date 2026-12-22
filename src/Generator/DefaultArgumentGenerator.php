@@ -17,6 +17,9 @@ trait DefaultArgumentGenerator
 {
     protected function getDefaultArgumentType(ArgInfo $argInfo): string
     {
+        if ($this->isNativeEnum($class = $argInfo->declaredClass ?: $argInfo->class)) {
+            return $this->nativeEnumType($class);
+        }
         $type = $argInfo->type;
         if ($type === Type::STREAM || $type === Type::BOX) {
             return Type::VAR;
@@ -104,6 +107,10 @@ trait DefaultArgumentGenerator
     private function convertDefaultArgumentValue(string $type, ArgInfo $argInfo): string
     {
         $value = $argInfo->default;
+        if ($this->isNativeEnum($class = $argInfo->declaredClass ?: $argInfo->class)) {
+            return $argInfo->defaultExpr && $this->isNullExpr($argInfo->defaultExpr)
+                ? $this->nativeNull($class) : $value;
+        }
         if ($type === Type::OBJECT && $argInfo->nullable
             && $argInfo->defaultExpr !== null && $this->isNullExpr($argInfo->defaultExpr)) {
             return 'php::Object{}';

@@ -9,6 +9,7 @@
 | 英文术语 | 中文 | 在 TypePHP 中的含义 |
 | --- | --- | --- |
 | **Native Class** | 原生类 | 用 `#[Native]` 声明的类。编译器生成固定布局的 C++ 类型，只有 TypePHP AOT 代码能使用它。Zend 类表中没有对应的 `zend_class_entry`。 |
+| **Native Enum** | 原生枚举 | 用 `#[Native]` 声明的枚举。按值传递，使用紧凑的 C++ 枚举编号，无需对象分配或 GC。只在 AOT 代码中可用。 |
 | **Native Object** | 原生对象 | Native Class 的实例。生成的代码用具体类型的 C++ 指针传递对象身份。它没有 `zval` 表示，不能放入 Zend Array、PHPX Box 或 `mixed`。旧文档中的 **Native Class Object** 也指这种实例。 |
 | **Zend Class** | Zend 类 | 在 Zend Engine 中注册、具有 `zend_class_entry` 的类。包括普通 TypePHP 类、PHP 脚本声明的类和扩展注册的 PHP 类。 |
 | **Zend Object** | Zend 对象 | Zend Class 的实例。底层由 `zend_object` 表示，PHPX 可用 `php::Object` 或 `php::Var` 持有它。PHP 的 `object` 类型指这类对象。 |

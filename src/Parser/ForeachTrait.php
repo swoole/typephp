@@ -330,6 +330,9 @@ trait ForeachTrait
                 $this->assertImmutableMutationTarget($target);
             }
         }
+        if (($enum = $this->nativeEnumCasesClass($node->expr)) !== '') {
+            return $this->parseNativeEnumForeach($node, $enum);
+        }
         if ($this->context->stacklessGenerator) {
             return $this->parseStacklessArrayForeach($node, $this->context->stacklessGenerator->cursors[spl_object_id($node)]);
         }

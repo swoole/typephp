@@ -659,6 +659,9 @@ trait MethodCallTrait
         if ($this->containsNullsafeChain($expr->var)) {
             return $this->parseNullsafeExpr($expr);
         }
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
+            return $this->parseNativeEnumCall($expr, $enum);
+        }
         if ($expr->name instanceof Node\Identifier && strcasecmp($expr->name->name, 'clear') === 0
             && $this->isFixedContainerBinding($expr->var)) {
             return $this->parseContainerClear($expr);
@@ -1539,7 +1542,7 @@ trait MethodCallTrait
     /** Preserve Zend argument coercion for any non-exact backing type. */
     private function directEnumFrom(Expr\StaticCall $call, string $class): ?string
     {
-        if ($this->debug || $this->isWasiTarget() || !$call->name instanceof Node\Identifier
+        if ($this->debug || $this->isWasiTarget() || $this->isNativeEnum($class) || !$call->name instanceof Node\Identifier
             || strcasecmp($call->name->name, 'from') !== 0 || count($call->args) !== 1
             || !($arg = $call->args[0]) instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
             || !$this->hasClass($class) || !($enum = $this->getClass($class))->enum || !$enum->enumBackingType) {
@@ -1560,6 +1563,9 @@ trait MethodCallTrait
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
+        if (($enum = $this->nativeEnumTarget($expr->class)) !== '') {
+            return $this->parseNativeEnumCall($expr, $enum);
+        }
         if ($expr->getAttribute('typephpAsync') === 'async') {
             $expr = $this->prepareAsyncCall($expr);
         }

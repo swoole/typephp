@@ -225,7 +225,7 @@ trait NativeTypeCompatibilityTrait
         }
         if ($this->isNativeObjectClass($declaredClass)) {
             if ($argInfo->nullable && $this->isNull($arg->value)) {
-                return 'nullptr';
+                return $this->nativeNull($declaredClass);
             }
             $class = $argumentClass;
             if ($class === '' || !$this->isNativeObjectClass($class)
@@ -236,6 +236,11 @@ trait NativeTypeCompatibilityTrait
                     $arg,
                     "Argument `{$argName}` must be a native object of type `{$declaredClass}`"
                 );
+            }
+            if ($this->isNativeEnum($declaredClass)) {
+                // Keep the typed value even for a std container subscript.
+                // parseArg() otherwise converts object elements to php::Object.
+                return $this->parseOrderedOperand($arg->value, false);
             }
             $expr = $this->parseOrderedArg($arg);
             return $this->materializeCallArgValue($arg->value, $expr);

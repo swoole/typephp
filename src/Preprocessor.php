@@ -186,8 +186,9 @@ abstract class Preprocessor extends CompilerBase
     private function discoverNativeClassDeclarationsInAst(array $ast): void
     {
         $finder = new NodeFinder();
-        foreach ($finder->findInstanceOf($ast, Node\Stmt\Class_::class) as $class) {
-            if ($class->name === null
+        foreach ($finder->findInstanceOf($ast, Node\Stmt\ClassLike::class) as $class) {
+            if ((!$class instanceof Node\Stmt\Class_ && !$class instanceof Node\Stmt\Enum_)
+                || $class->name === null
                 || (!NativeClassAttributeLowering::isNative($class)
                     && CompileTimeAttribute::find($class, 'Native') === null)
             ) {
@@ -198,6 +199,9 @@ abstract class Preprocessor extends CompilerBase
                 : $class->name->toString();
             $name = ltrim($name, '\\');
             $this->nativeClassDeclarations[strtolower($name)] = $name;
+            if ($class instanceof Node\Stmt\Enum_) {
+                $this->nativeEnumDeclarations[strtolower($name)] = $name;
+            }
         }
     }
 
@@ -324,7 +328,7 @@ abstract class Preprocessor extends CompilerBase
         }
         $nativeObjectType = $this->getNativeObjectArgumentType($argInfo);
         if ($nativeObjectType !== null) {
-            return $nativeObjectType . $argInfo->name;
+            return $nativeObjectType . ($this->isNativeEnum($argInfo->declaredClass ?: $argInfo->class) ? ' ' : '') . $argInfo->name;
         }
         $type = $argInfo->type;
         if ($type === Type::STREAM || $type === Type::BOX) {
@@ -960,6 +964,14 @@ abstract class Preprocessor extends CompilerBase
         $property->arrayInitPlan = null;
         $property->defaultInit = '';
         $property->defaultClean = '';
+        if ($this->isNativeEnum($property->class) && $this->isNull($expression)) {
+            $property->default = $this->nativeNull($property->class);
+            return;
+        }
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expression))
+            && strcasecmp($enum, $property->class) !== 0) {
+            $this->fatalError($expression, 'Native enum defaults require a matching Native enum property');
+        }
         if ($expression instanceof Node\Expr\Array_) {
             $property->arrayInitPlan = $this->buildLiteralArrayInitPlan($expression);
             $property->default = $property->arrayInitPlan->expr;
@@ -974,6 +986,10 @@ abstract class Preprocessor extends CompilerBase
     protected function finalizePreparedConstant(ConstantDef $constant, Node\Expr $expression): void
     {
         $this->resetFunction();
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expression))
+            && (!$this->classDef?->nativeEnum || strcasecmp($enum, $this->getFullClassName()) !== 0)) {
+            $this->fatalError($expression, 'Native enum cases cannot be exported as Zend constants');
+        }
         $constant->arrayExpr = '';
         $constant->value = $this->parseIdentifier($expression);
         $constant->loweredType = $this->getLoweredExpressionType($expression)
@@ -1559,6 +1575,10 @@ abstract class Preprocessor extends CompilerBase
         if ($param->default === null) {
             return;
         }
+        if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($param->default))
+            && strcasecmp($enum, $argInfo->declaredClass ?: $argInfo->class) !== 0) {
+            $this->fatalError($param, 'Native enum defaults require a matching Native enum parameter');
+        }
         $arrayInitPlan = $param->default instanceof Node\Expr\Array_
             ? $this->withoutLocalClassEntryHoisting(
                 fn (): ArrayInitPlan => $this->buildLiteralArrayInitPlan($param->default),
@@ -1964,16 +1984,22 @@ abstract class Preprocessor extends CompilerBase
 
         $this->classDef = new ClassDef($this->class, $flags, $this->namespace);
         $this->classDef->sourceFile = $this->file;
-        $this->classDef->nativeObject = NativeClassAttributeLowering::isNative($class);
+        $native = NativeClassAttributeLowering::isNative($class);
+        $this->classDef->nativeObject = $native && $class instanceof Node\Stmt\Class_;
+        $this->classDef->nativeEnum = $native && $class instanceof Node\Stmt\Enum_;
+        if ($this->classDef->nativeEnum) {
+            $this->nativeEnumDeclarations[$fullClassNameLower] = $fullClassName;
+            $this->nativeClassDeclarations[$fullClassNameLower] = $fullClassName;
+        }
         $this->classDef->exported = !$this->hasNoExportAttribute($class);
-        if ($this->classDef->nativeObject && $this->stubFile) {
+        if ($native && $this->stubFile) {
             $this->fatalCompileTimeAttribute(
                 $class,
                 'Native',
                 '#[Native] cannot be used in .stub.php; Native class layout must be owned by the TypePHP compiler',
             );
         }
-        if ($this->classDef->nativeObject
+        if ($native
             && $this->classDef->exported
             && $this->isBuildModeLib()
             && !$this->isWasiTarget()

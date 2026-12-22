@@ -22,6 +22,7 @@ use PhpParser\Node\Stmt\ClassConst;
 use PhpParser\Node\Stmt\ClassMethod;
 use PhpParser\Node\Stmt\Property;
 use PhpParser\Node\Stmt\TraitUse;
+use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use TypePhp\Resolver\Reflection;
@@ -99,6 +100,14 @@ trait AnonClassGenerator
             }
         });
         $traverser->traverse([$classDef]);
+        if ($this->nativeEnumDeclarations) {
+            // The entire anonymous class, including its method bodies, runs in ZendVM.
+            foreach ((new NodeFinder())->findInstanceOf($classDef, Name::class) as $name) {
+                if ($name->isFullyQualified() && $this->isNativeEnum($name->toString())) {
+                    $this->fatalError($name, 'Anonymous classes cannot use Native enums in ZendVM');
+                }
+            }
+        }
 
         // Lowering may synthesize type nodes after name resolution, so retain the
         // explicit signature pass for nodes which do not carry resolvedName metadata.

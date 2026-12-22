@@ -491,7 +491,7 @@ trait ClassConstantValueTrait
         );
     }
 
-    private function evaluateCompileTimeClassConstant(
+    protected function evaluateCompileTimeClassConstant(
         NodeAbstract $origin,
         ClassLikeDef $scope,
         ConstantDef $constant,

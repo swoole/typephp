@@ -1580,6 +1580,13 @@ trait BuiltinContextOptimizer
         }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            if ($this->nativeEnumDeclarations && $value instanceof Expr\PropertyFetch
+                && $this->context->getMaterializedExpression($value) === null
+                && $this->isNativeEnum($enum = $this->detectClassOfExpr($value->var))
+                && $this->nativeEnumPropertyType($value, $enum) === Type::STR) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'static_cast<php::Int>((' . $this->parseExpr($value) . ').length())';
+            }
             if ($value instanceof Expr\PropertyFetch && $value->var instanceof Expr\Variable
                 && $value->name instanceof Node\Identifier && $this->context->getMaterializedExpression($value) === null
                 && $this->isNativeObjectClass($class = $this->detectClassOfExpr($value->var))

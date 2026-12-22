@@ -143,7 +143,7 @@ trait CompilationStateTrait
     protected function addObjectTmpVar(string $class, string $storageType = Type::OBJECT): string
     {
         if ($this->isNativeObjectClass($class)) {
-            $var = $this->addTmpVar($this->getNativeObjectPointerType($class));
+            $var = $this->addTmpVar($this->getNativeStorageType($class));
             $this->addNativeObject($var, $class);
         } else {
             $var = $this->addTmpVar($storageType);
@@ -211,10 +211,10 @@ trait CompilationStateTrait
         $class = ltrim($class, '\\');
         if ($this->hasStaticVar($name)) {
             $slot = $this->escapeStaticVar($name);
-            $this->context->staticVars[$name] = $this->getNativeObjectPointerType($class);
+            $this->context->staticVars[$name] = $this->getNativeStorageType($class);
         } elseif ($this->hasScopeGlobalVar($name)) {
             $slot = $name;
-            $this->context->globalVars[$name] = $this->getNativeObjectPointerType($class);
+            $this->context->globalVars[$name] = $this->getNativeStorageType($class);
         } else {
             return;
         }
@@ -234,6 +234,13 @@ trait CompilationStateTrait
         ?NodeAbstract $node = null,
     ): string {
         $class = ltrim($class, '\\');
+        if ($this->isNativeEnum($class)) {
+            $message = 'Native enums require local storage or a Native class static property';
+            if ($node !== null) {
+                $this->fatalError($node, $message);
+            }
+            $this->error($message);
+        }
         if (isset($this->nativeGlobalObjects[$slot])) {
             $existing = $this->nativeGlobalObjects[$slot];
             if (!$this->isObjectClassStaticallyAssignableTo($class, $existing)) {
@@ -247,7 +254,7 @@ trait CompilationStateTrait
             // remains assignable, but must not narrow later uses of the slot.
             $class = $existing;
         }
-        $this->globalVars[$slot] = $this->getNativeObjectPointerType($class);
+        $this->globalVars[$slot] = $this->getNativeStorageType($class);
         $this->nativeGlobalObjects[$slot] = $class;
         return $class;
     }

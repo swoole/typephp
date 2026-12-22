@@ -254,7 +254,7 @@ trait NativeClassSupportTrait
 
     protected function nativeObjectClassCanUseStackStorage(string $class): bool
     {
-        if (!$this->isNativeObjectClass($class)) {
+        if (!$this->isNativePointerClass($class)) {
             return false;
         }
 
@@ -637,6 +637,7 @@ trait NativeClassSupportTrait
         return $node;
     }
 
+    /** Native class-like types share boundary checks. Only Native Object pointers require GC. */
     protected function isNativeObjectClass(string $class): bool
     {
         $class = ltrim($class, '\\');
@@ -646,7 +647,7 @@ trait NativeClassSupportTrait
         if (isset($this->nativeClassDeclarations[strtolower($class)])) {
             return true;
         }
-        return $this->hasClass($class) && $this->getClass($class)->nativeObject;
+        return $this->hasClass($class) && $this->getClass($class)->isNative();
     }
 
     /**
@@ -1154,8 +1155,11 @@ trait NativeClassSupportTrait
         );
     }
 
-    protected function getNativeObjectPointerType(string|ClassDef $class): string
+    protected function getNativeStorageType(string|ClassDef $class): string
     {
+        if ($class instanceof ClassDef ? $class->nativeEnum : $this->isNativeEnum($class)) {
+            return $this->nativeEnumType($class);
+        }
         return $this->getNativeObjectCppName($class) . ' *';
     }
 
@@ -1205,7 +1209,7 @@ trait NativeClassSupportTrait
         if ($argument->type !== Type::OBJECT || !$this->isNativeObjectClass($class)) {
             return null;
         }
-        return $this->getNativeObjectPointerType($class);
+        return $this->getNativeStorageType($class);
     }
 
     /**
@@ -1554,13 +1558,16 @@ trait NativeClassSupportTrait
         if ($function->returnType !== Type::OBJECT || !$this->isNativeObjectClass($function->returnClass)) {
             return null;
         }
-        return $this->getNativeObjectPointerType($function->returnClass);
+        return $this->getNativeStorageType($function->returnClass);
     }
 
     protected function getNativeObjectMethodThisType(FunctionDef $function): ?string
     {
         if (!$function->method || !$this->isNativeObjectClass($function->declaringClass)) {
             return null;
+        }
+        if ($this->isNativeEnum($function->declaringClass)) {
+            return $this->nativeEnumType($function->declaringClass) . ' ';
         }
         return $this->getNativeObjectCppName($function->declaringClass) . ' &';
     }
@@ -1590,6 +1597,10 @@ trait NativeClassSupportTrait
         foreach ($function->argInfoList as $argument) {
             $class = $argument->declaredClass ?: $argument->class;
             if (!$argument->nullable && $this->isNativeObjectClass($class)) {
+                if ($this->isNativeEnum($class)) {
+                    $code .= $this->getIndent() . $this->requireNativeValue($class, $argument->name) . ';' . PHP_EOL;
+                    continue;
+                }
                 $code .= $this->getIndent() . 'php::nativeGcRequireObject('
                     . $argument->name . ', "' . addslashes($class) . '");' . PHP_EOL;
             }
@@ -1801,12 +1812,13 @@ trait NativeClassSupportTrait
         $finalClass = '';
         $finalType = Type::VAR;
         $nullToken = '__TYPEPHP_NATIVE_NULLSAFE_NULL__';
+        $currentClass = $baseClass;
 
         foreach ($steps as $index => $step) {
             $nullsafe = $step instanceof Node\Expr\NullsafePropertyFetch
                 || $step instanceof Node\Expr\NullsafeMethodCall;
             if ($nullsafe) {
-                $body .= $this->getIndent() . 'if (' . $current . ' == nullptr) { return '
+                $body .= $this->getIndent() . 'if (' . $current . ' == ' . $this->nativeNull($currentClass) . ') { return '
                     . $nullToken . '; }' . PHP_EOL;
             }
 
@@ -1841,11 +1853,12 @@ trait NativeClassSupportTrait
                     );
                 }
                 $next = $this->genTmpVarName();
-                $this->addLocalVar($next, $this->getNativeObjectPointerType($valueClass));
+                $this->addLocalVar($next, $this->getNativeStorageType($valueClass));
                 $this->addNativeObject($next, $valueClass);
                 $body .= $this->getIndent() . $next . ' = ' . $value . ';' . PHP_EOL;
                 $body .= $this->formatCapturedStmtLines($after);
                 $current = $next;
+                $currentClass = $valueClass;
                 continue;
             }
 
@@ -1861,7 +1874,7 @@ trait NativeClassSupportTrait
             if ($after !== []) {
                 if ($this->isNativeObjectClass($finalClass)) {
                     $result = $this->genTmpVarName();
-                    $this->addLocalVar($result, $this->getNativeObjectPointerType($finalClass));
+                    $this->addLocalVar($result, $this->getNativeStorageType($finalClass));
                     $this->addNativeObject($result, $finalClass);
                     $body .= $this->getIndent() . $result . ' = ' . $value . ';' . PHP_EOL;
                 } else {
@@ -1877,8 +1890,8 @@ trait NativeClassSupportTrait
         }
 
         $nativeResult = $this->isNativeObjectClass($finalClass);
-        $returnType = $nativeResult ? $this->getNativeObjectPointerType($finalClass) : Type::VAR;
-        $nullValue = $nativeResult ? 'nullptr' : 'php::null';
+        $returnType = $nativeResult ? $this->getNativeStorageType($finalClass) : Type::VAR;
+        $nullValue = $nativeResult ? $this->nativeNull($finalClass) : 'php::null';
         $body = str_replace($nullToken, $nullValue, $body);
         return '[&]() -> ' . $returnType . ' {' . PHP_EOL
             . $body
@@ -1999,6 +2012,9 @@ trait NativeClassSupportTrait
         $class = $this->detectClassOfExpr($expr);
         if (!$this->isNativeObjectClass($class)) {
             return null;
+        }
+        if ($this->isNativeEnum($class) && $method === 'toBool') {
+            return 'static_cast<bool>(' . $this->parseExprAsValue($expr) . ')';
         }
         return $this->parseMethodCall(new Node\Expr\MethodCall(
             $expr,
@@ -2126,7 +2142,7 @@ trait NativeClassSupportTrait
             return $property->nativeStorageType;
         }
         if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
-            return $this->getNativeObjectPointerType($property->class);
+            return $this->getNativeStorageType($property->class);
         }
         return match ($property->type) {
             // These language values use PHPX's boxed Variant ABI. Embedding
@@ -2332,7 +2348,7 @@ trait NativeClassSupportTrait
                 // tables can be emitted in this shared declaration header.
                 $default = null;
                 if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
-                    $default = 'nullptr';
+                    $default = $this->nativeNull($property->class);
                 } elseif ($this->isEmptyNativeArrayField($property)) {
                     // Do not allocate a mutable hash table just to discard it.
                     $default = 'php::Array::emptyValue()';
@@ -2468,7 +2484,7 @@ trait NativeClassSupportTrait
                 continue;
             }
             if ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class)) {
-                $value = 'nullptr';
+                $value = $this->isNativeEnum($property->class) ? $property->default : 'nullptr';
             } else {
                 $value = $property->default;
             }
@@ -2571,8 +2587,8 @@ trait NativeClassSupportTrait
             $class->properties,
             fn (PropertyDef $property): bool => !$property->isStatic()
                 && !$this->isNativeObjectInheritedPropertyRedeclaration($class, $property)
-                && ($this->isNativeObjectClass($property->stdContainer['class'] ?? '')
-                    || ($property->type === Type::OBJECT && $this->isNativeObjectClass($property->class))),
+                && ($this->isNativePointerClass($property->stdContainer['class'] ?? '')
+                    || ($property->type === Type::OBJECT && $this->isNativePointerClass($property->class))),
         );
         if ($hasParentTrace || $nativeProperties !== []) {
             $code .= '    auto &this_ = *static_cast<' . $cpp . ' *>(object);' . PHP_EOL;

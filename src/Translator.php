@@ -23,7 +23,6 @@ use PhpParser\NodeVisitor\NameResolver;
 use TypePhp\Transform\KeywordMethodNameNormalizer;
 use TypePhp\Analysis\CompilationStatistics;
 use TypePhp\Analysis\LocalClosureAnalyzer;
-use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
 use TypePhp\Analysis\SsaBuilder;
 use TypePhp\Optimizer\IntegerRecursion;
 use TypePhp\Backend\CompilerFactory;
@@ -7716,22 +7715,7 @@ CODE;
                 $this->context->setInferredLocalType($varName, $type);
             }
 
-            $promotions = (new NativeObjectStackPromotionAnalyzer(
-                fn (Expr\New_ $allocation): ?string => $this->resolveNewExprClass($allocation),
-                fn (string $class): bool => $this->nativeObjectClassCanUseStackStorage($class),
-                fn (string $class, string $method): bool => $this->nativeObjectMethodPreservesReceiver(
-                    $class,
-                    $method,
-                ),
-            ))->analyze($v->stmts);
-            foreach ($promotions as $varName => $promotion) {
-                $escapedName = $this->escapeVarName($varName);
-                $this->context->nativeStackPromotions[$escapedName] = [
-                    'class' => $promotion['class'],
-                    'slot' => $escapedName . '__native_stack_slot',
-                    'allocationId' => spl_object_id($promotion['allocation']),
-                ];
-            }
+            $this->prepareNativeObjectLocals($v->stmts);
         }
 
         if ($v->stmts && !$this->class && $this->methodDef === null) {

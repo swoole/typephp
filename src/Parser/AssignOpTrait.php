@@ -1048,6 +1048,12 @@ trait AssignOpTrait
         $assignedExpr = $finalVarType === Type::VAR
             ? $rightExpr
             : $this->convertExprType($rightExpr, $finalVarType, $rightExprType);
+        if ($right instanceof Expr\New_ && !empty($this->context->nativeStackPromotions[$var]['repeated'])) {
+            // Keep both the one-shot slot and its pointer inside this
+            // execution of the block. No stale pointer survives an unwind.
+            $this->addBeforeStmtLine($this->nativeStackSlotDeclaration($this->context->nativeStackPromotions[$var]));
+            return 'auto *const ' . $var . ' = ' . $assignedExpr;
+        }
         if ($foldIntoDeclaration) {
             $this->context->localVarInitializers[$var] = $assignedExpr;
             return '';

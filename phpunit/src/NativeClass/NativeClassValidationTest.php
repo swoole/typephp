@@ -386,6 +386,13 @@ final class NativeClassValidationTest extends \BaseTest
         $this->compile('native-class-php-array.php');
     }
 
+    public function testRejectsImplicitNativeObjectCaptureByCompact(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('Native objects cannot be stored in PHP arrays');
+        $this->compile('native-class-compact.php');
+    }
+
     public function testRejectsNativeObjectStoredThroughDynamicGlobalsKey(): void
     {
         $this->expectException(TestError::class);

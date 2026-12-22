@@ -8,6 +8,7 @@
 
 namespace TypePhp\NativeClass;
 
+use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
 use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\ClassDef;
 use TypePhp\Entity\FunctionDef;
@@ -22,6 +23,7 @@ use PhpParser\Node;
 
 trait NativeClassSupportTrait
 {
+    private const int NATIVE_LOOP_STACK_BUDGET = 1024;
     private const string NATIVE_VIRTUAL_CLONE_METHOD = '__typephp_native_clone';
 
     /** @var array<string, bool> */
@@ -29,6 +31,50 @@ trait NativeClassSupportTrait
 
     /** @var array<string, true> */
     private array $nativeStackMethodSafetyVisiting = [];
+
+    /** @param list<Node\Stmt> $statements */
+    protected function prepareNativeObjectLocals(array $statements): void
+    {
+        $nativeLocals = new NativeObjectStackPromotionAnalyzer(
+            function (Node\Expr\New_ $allocation): ?string {
+                $class = $this->resolveNewExprClass($allocation);
+                return $class !== null && $this->isNativeObjectClass($class) ? $class : null;
+            },
+            fn (string $class): bool => $this->nativeObjectClassCanUseStackStorage($class),
+            fn (string $class, string $method): bool => $this->nativeObjectMethodPreservesReceiver(
+                $class,
+                $method,
+            ),
+        );
+        $promotions = $nativeLocals->analyze($statements);
+        foreach ($nativeLocals->nonNullReceivers() as $varName => $_) {
+            $escapedName = $this->escapeVarName($varName);
+            if (!$this->hasVar($escapedName)) {
+                $this->markNativeObjectNonNull($escapedName);
+            }
+        }
+        $remainingLoopStackBytes = self::NATIVE_LOOP_STACK_BUDGET;
+        foreach ($promotions as $varName => $promotion) {
+            $escapedName = $this->escapeVarName($varName);
+            if ($this->hasVar($escapedName)
+                || ($promotion['repeated'] && !$this->reserveNativeLoopSlot($promotion['class'], $remainingLoopStackBytes))
+            ) {
+                continue;
+            }
+            $this->context->nativeStackPromotions[$escapedName] = [
+                'class' => $promotion['class'],
+                'slot' => $escapedName . '__native_stack_slot',
+                'allocationId' => spl_object_id($promotion['allocation']),
+                'repeated' => $promotion['repeated'],
+            ];
+        }
+    }
+
+    protected function nativeStackSlotDeclaration(array $promotion): string
+    {
+        return 'php::NativeStackSlot<' . $this->getNativeObjectCppName($promotion['class']) . '> '
+            . $promotion['slot'] . '(' . $this->getNativeObjectDescriptorName($promotion['class']) . ');';
+    }
 
     protected function getNativeStackSlotForAllocation(Node\Expr\New_ $allocation): ?string
     {
@@ -39,6 +85,33 @@ trait NativeClassSupportTrait
             }
         }
         return null;
+    }
+
+    /**
+     * Bound additional stack space across all repeated allocations, even
+     * when nested. Charge for slot metadata, alignment and a possible vptr
+     * plus one machine word per scalar. Owning fields must retain their GC
+     * lifetime until earlier destruction can be proven unobservable.
+     */
+    protected function reserveNativeLoopSlot(string $class, int &$remaining): bool
+    {
+        $bytes = 64;
+        foreach ($this->getClass($class)->properties as $property) {
+            if ($property->isStatic()) {
+                continue;
+            }
+            if (!in_array($property->type, [Type::INT, Type::FLOAT, Type::BOOL], true)
+                || $property->stdContainer !== null || $property->callbackSignature !== null
+            ) {
+                return false;
+            }
+            $bytes += 8;
+        }
+        if ($bytes > $remaining) {
+            return false;
+        }
+        $remaining -= $bytes;
+        return true;
     }
 
     protected function nativeObjectClassCanUseStackStorage(string $class): bool
@@ -153,6 +226,7 @@ trait NativeClassSupportTrait
                 if (($parent instanceof Node\Expr\MethodCall
                         || $parent instanceof Node\Expr\NullsafeMethodCall)
                     && $parentField === 'var'
+                    && !$parent->isFirstClassCallable()
                     && $parent->name instanceof Node\Identifier
                     && $this->nativeObjectMethodPreservesReceiver(
                         $dispatchClass,

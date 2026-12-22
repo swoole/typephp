@@ -527,18 +527,23 @@ The first version must adopt a finalize/destroy separated reclamation flow:
 5. Native Object itself cannot enter the ZendVM, but user `__destruct()` can save `$this` to another Native root, resurrecting the object during finalization; the object's finalized state guarantees the user destructor executes at most once.
 6. After the finalizer completes, rescan roots; user `__destruct()` is separated from the actual C++ field destruction, and only non-resurrected objects undergo C++ destroy and storage release.
 
-### 8.6 Later Stack Allocation Optimization
+### 8.6 Stack allocation for local objects
 
-When escape analysis can prove an object never leaves the current function, it can be stack-allocated directly:
+The compiler examines direct local assignments such as `$point = new Point(...)`. If the local is used only to access properties or call methods that keep `$this` private to the call, PHPX can store the object in a `NativeStackSlot`. The object stays off the Native Heap. The slot uses the type descriptor to report outgoing Native Object references to the GC.
 
-```cpp
-php_app__point point_storage;
-auto *point = &point_storage;
+Loop allocations require a stronger proof. In this example, each iteration constructs a fresh `$point` before using it.
+
+```php
+foreach ($rows as $row) {
+    $point = new Point((int) $row[0], (int) $row[1]);
+    $sum += $point->sum();
+}
 ```
 
-Stack allocation is a later optimization and should not be a first-version correctness dependency. Return values, objects written into another Native Object property, or objects passed to unknown functions are all considered to escape.
-
-A stack Native Object itself does not join the Native Heap, but if it contains Native pointer fields, the GC root descriptor must be able to traverse that stack object's outgoing references.
+- Loop promotion supports small objects whose instance fields are all integers, floats or booleans. The compiler applies a combined estimated budget of 1 KiB per function for additional loop slots.
+- Both the slot and the pointer are local to the block containing the assignment. Each execution initializes defaults and preserves constructor exception handling. The slot is released on every block exit, including `continue`, `break` and exception unwinding.
+- The compiler keeps heap storage if a loop needs an earlier iteration's object, a caller reads it after the loop, a closure captures it, an unknown function receives it, or a handler needs the previous object after construction fails. Destructors, property hooks and inheritance from another Native Class also prevent promotion.
+- The compiler can omit null checks independently of stack allocation. This also applies to heap objects when one successful assignment precedes every member access and the local cannot be rebound.
 
 ### 8.7 Request Shutdown
 
@@ -1438,7 +1443,7 @@ Completed implementation phases:
    ABI pre-discovery.
 
 `json_encode()` is confirmed as not supporting Native Object directly; use the explicit `toArray()` boundary.
-Stack allocation and escape analysis remain separate later performance optimizations, not part of the current object model's correctness.
+Section 8.6 covers escape analysis and stack allocation for local objects.
 Every implemented capability has corresponding PHPT, PHPUnit, or PHPX C++ tests; see the acceptance matrix for the detailed correspondence.
 
 ## 21. Parameters Determined but Still Requiring Performance Validation

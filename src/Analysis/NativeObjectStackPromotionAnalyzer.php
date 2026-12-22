@@ -20,10 +20,9 @@ use PhpParser\Node\Stmt;
  * PHP variable is stable is insufficient when an alias of the same pointer can
  * escape.
  *
- * The first implementation accepts one direct `$local = new NativeClass()`
- * definition outside loops. Every use must remain a property receiver or a
- * receiver-preserving Native method call. Anything not explicitly understood
- * invalidates the candidate and leaves it on the Wren GC heap.
+ * A repeated allocation needs a stronger proof: all uses must follow the
+ * assignment in its own statement list (or a nested statement). The slot can
+ * then die on every exit from that block, including continue and throw.
  */
 final class NativeObjectStackPromotionAnalyzer
 {
@@ -40,13 +39,17 @@ final class NativeObjectStackPromotionAnalyzer
      * @var array<string, array{
      *     assignment: Expr\Assign,
      *     allocation: Expr\New_,
-     *     class: string
+     *     class: string,
+     *     repeated: bool
      * }>
      */
     private array $candidates = [];
 
     /** @var array<string, true> */
     private array $invalid = [];
+
+    /** @var array<string, bool> Absent until used. One unproven use invalidates the whole local. */
+    private array $receiverProofs = [];
 
     private bool $hasNonStructuredControlFlow = false;
 
@@ -62,12 +65,13 @@ final class NativeObjectStackPromotionAnalyzer
 
     /**
      * @param list<Stmt> $statements
-     * @return array<string, array{assignment: Expr\Assign, allocation: Expr\New_, class: string}>
+     * @return array<string, array{assignment: Expr\Assign, allocation: Expr\New_, class: string, repeated: bool}>
      */
     public function analyze(array $statements): array
     {
         $this->candidates = [];
         $this->invalid = [];
+        $this->receiverProofs = [];
         $this->hasNonStructuredControlFlow = false;
 
         $this->collectCandidates($statements);
@@ -76,10 +80,22 @@ final class NativeObjectStackPromotionAnalyzer
         }
 
         $this->scanUses($statements);
-        foreach ($this->invalid as $name => $_) {
-            unset($this->candidates[$name]);
+        foreach ($this->candidates as $name => $candidate) {
+            // Keep side-effect-only allocations on their existing lifecycle
+            // path. In particular, they can drive collection and finalization.
+            if (isset($this->invalid[$name])
+                || ($candidate['repeated'] && empty($this->receiverProofs[$name]))
+            ) {
+                unset($this->candidates[$name]);
+            }
         }
         return $this->candidates;
+    }
+
+    /** A receiver may be non-null even when its class or method prevents stack storage. */
+    public function nonNullReceivers(): array
+    {
+        return array_filter($this->receiverProofs);
     }
 
     private function collectCandidates(mixed $value, int $loopDepth = 0): void
@@ -95,15 +111,14 @@ final class NativeObjectStackPromotionAnalyzer
                 $this->hasNonStructuredControlFlow = true;
             }
 
-            if ($loopDepth === 0
-                && $node instanceof Stmt\Expression
+            if ($node instanceof Stmt\Expression
                 && $node->expr instanceof Expr\Assign
                 && $node->expr->var instanceof Expr\Variable
                 && is_string($node->expr->var->name)
                 && $node->expr->expr instanceof Expr\New_
             ) {
                 $class = ($this->resolveClass)($node->expr->expr);
-                if ($class !== null && ($this->classIsEligible)($class)) {
+                if ($class !== null) {
                     $name = $node->expr->var->name;
                     if (isset($this->candidates[$name])) {
                         $this->invalid[$name] = true;
@@ -112,7 +127,11 @@ final class NativeObjectStackPromotionAnalyzer
                             'assignment' => $node->expr,
                             'allocation' => $node->expr->expr,
                             'class' => $class,
+                            'repeated' => $loopDepth > 0,
                         ];
+                        if (!($this->classIsEligible)($class)) {
+                            $this->invalid[$name] = true;
+                        }
                     }
                 }
             }
@@ -131,13 +150,18 @@ final class NativeObjectStackPromotionAnalyzer
         }
     }
 
-    /** @param list<Node> $ancestors */
+    /**
+     * @param list<Node> $ancestors
+     * @param array<string, true> $defined Passed by value so branch, loop and
+     *     try-body definitions never flow into siblings, handlers or back edges.
+     */
     private function scanUses(
         mixed $value,
         ?Node $parent = null,
         string $parentField = '',
         int $functionDepth = 0,
         array $ancestors = [],
+        array $defined = [],
     ): void {
         foreach (is_array($value) ? $value : [$value] as $node) {
             if (!$node instanceof Node) {
@@ -148,13 +172,20 @@ final class NativeObjectStackPromotionAnalyzer
                 && is_string($node->name)
                 && isset($this->candidates[$node->name])
             ) {
-                $this->classifyUse($node->name, $parent, $parentField, $functionDepth, $ancestors);
+                $this->classifyUse($node->name, $parent, $parentField, $functionDepth, $ancestors, isset($defined[$node->name]));
             }
 
             $childFunctionDepth = $functionDepth + ($node instanceof FunctionLike ? 1 : 0);
             $childAncestors = [...$ancestors, $node];
             foreach ($node->getSubNodeNames() as $field) {
-                $this->scanUses($node->{$field}, $node, $field, $childFunctionDepth, $childAncestors);
+                $this->scanUses($node->{$field}, $node, $field, $childFunctionDepth, $childAncestors, $defined);
+            }
+            // Publish only after the entire RHS, including constructor arguments.
+            if ($node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign
+                && $node->expr->var instanceof Expr\Variable && is_string($node->expr->var->name)
+                && ($this->candidates[$node->expr->var->name]['assignment'] ?? null) === $node->expr
+            ) {
+                $defined[$node->expr->var->name] = true;
             }
         }
     }
@@ -166,11 +197,8 @@ final class NativeObjectStackPromotionAnalyzer
         string $parentField,
         int $functionDepth,
         array $ancestors,
+        bool $defined,
     ): void {
-        if (isset($this->invalid[$name])) {
-            return;
-        }
-
         $candidate = $this->candidates[$name];
         if ($functionDepth === 0
             && $parent instanceof Expr\Assign
@@ -180,6 +208,7 @@ final class NativeObjectStackPromotionAnalyzer
             return;
         }
 
+        $this->receiverProofs[$name] = $defined && $functionDepth === 0 && ($this->receiverProofs[$name] ?? true);
         if ($functionDepth !== 0) {
             $this->invalid[$name] = true;
             return;
@@ -196,9 +225,13 @@ final class NativeObjectStackPromotionAnalyzer
 
         if (($parent instanceof Expr\MethodCall || $parent instanceof Expr\NullsafeMethodCall)
             && $parentField === 'var'
-            && $parent->name instanceof Node\Identifier
-            && ($this->methodPreservesReceiver)($candidate['class'], $parent->name->toString())
         ) {
+            if (!isset($this->invalid[$name]) && ($parent->isFirstClassCallable()
+                || !$parent->name instanceof Node\Identifier
+                || !($this->methodPreservesReceiver)($candidate['class'], $parent->name->toString()))
+            ) {
+                $this->invalid[$name] = true;
+            }
             return;
         }
 
@@ -206,6 +239,7 @@ final class NativeObjectStackPromotionAnalyzer
         // references, unset and every dynamic operation are escapes unless a
         // future analysis explicitly proves otherwise.
         $this->invalid[$name] = true;
+        $this->receiverProofs[$name] = false;
     }
 
     /** @param list<Node> $ancestors */

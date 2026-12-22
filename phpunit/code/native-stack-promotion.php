@@ -83,3 +83,53 @@ final class NativeCompactScalarFixture
     public uint16 $flags = 0;
     public float32 $ratio = 0.0;
 }
+
+function loopLocalReceiver(int $count): int
+{
+    $sum = 0;
+    while ($count > 0) {
+        $entry = new NativeStackPromotionFixture($count);
+        $sum += $entry->read() + $entry->value;
+        $count--;
+    }
+    return $sum;
+}
+
+function loopHeapReceiver(int $count): int
+{
+    $sum = 0;
+    for ($i = 0; $i < $count; $i++) {
+        $entry = new NativeStackFinalizerFixture();
+        $sum += $entry->value;
+    }
+    return $sum;
+}
+
+function loopCarriedReceiver(): int
+{
+    for ($i = 0; $i < 3; $i++) {
+        $entry = new NativeStackPromotionFixture($i);
+        $entry->value++;
+    }
+    return $entry->read();
+}
+
+#[Native]
+class NativeLoopOwner
+{
+    public NativeStackPromotionFixture $child;
+    public int $count = 0;
+}
+
+function mixedLoopStorage(array $rows): int
+{
+    $sum = 0;
+    foreach ($rows as $row) {
+        $owner = new NativeLoopOwner();
+        $sample = new NativeCompactScalarFixture();
+        $sample->number = (int) $row;
+        $owner->count = $sample->number;
+        $sum += $owner->count;
+    }
+    return $sum;
+}

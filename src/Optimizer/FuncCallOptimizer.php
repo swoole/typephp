@@ -1816,6 +1816,11 @@ trait FuncCallOptimizer
                 if ($this->isSuperGlobal($var)) {
                     $this->fatalError($expr, 'Cannot use super global variable `' . $var . '` in compact function');
                 }
+                // A literal name is an implicit read, invisible to the normal
+                // expression checks on PHP array elements.
+                if ($this->isNativeObjectVar($cVar) || ($var === 'this' && $this->classDef?->nativeObject)) {
+                    $this->fatalError($variable, 'Native objects cannot be stored in PHP arrays');
+                }
 
                 $key = $this->getLiteralString($var);
                 if ($var === 'this' && empty($this->class)) {

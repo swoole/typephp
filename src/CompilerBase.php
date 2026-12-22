@@ -6484,6 +6484,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 continue;
             }
             if ($this->context->isNativeLocalClosure($name)
+                || !empty($this->context->nativeStackPromotions[$name]['repeated'])
                 || isset($this->context->getStdStorageInfo($name)['localMap'])) {
                 continue;
             }
@@ -6554,11 +6555,9 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         $code .= $this->genLocalVarDecl($this->context->localVars);
         foreach ($this->context->nativeStackPromotions as $promotion) {
-            $code .= $this->getIndent() . 'php::NativeStackSlot<'
-                . $this->getNativeObjectCppName($promotion['class']) . '> '
-                . $promotion['slot'] . '('
-                . $this->getNativeObjectDescriptorName($promotion['class']) . ');'
-                . PHP_EOL;
+            if (!$promotion['repeated']) {
+                $code .= $this->getIndent() . $this->nativeStackSlotDeclaration($promotion) . PHP_EOL;
+            }
         }
         foreach ($this->context->getLocalClassEntries() as $className => $entry) {
             $code .= $this->getIndent() . 'zend_class_entry *' . $entry . ' = '

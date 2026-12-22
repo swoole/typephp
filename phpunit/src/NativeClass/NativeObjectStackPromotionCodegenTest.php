@@ -116,5 +116,33 @@ final class NativeObjectStackPromotionCodegenTest extends TestCase
         self::assertStringNotContainsString('php::NativeStackSlot<', $finalized['body']);
         self::assertStringContainsString('php::nativeConstructObject<', $inherited['body']);
         self::assertStringNotContainsString('php::NativeStackSlot<', $inherited['body']);
+
+        $local = $this->functionBody($code, 'looplocalreceiver');
+        self::assertMatchesRegularExpression('/while \(.*?\) \{\s*php::NativeStackSlot</s', $local);
+        self::assertStringContainsString('auto *const entry = entry__native_stack_slot.constructObject(', $local);
+        self::assertStringNotContainsString('php::nativeRequireObject(', $local);
+        self::assertStringNotContainsString('php::NativeRootSlot', $local);
+
+        $heap = $this->functionBody($code, 'loopheapreceiver');
+        self::assertStringContainsString('php::nativeConstructObject<', $heap);
+        self::assertStringContainsString('php::NativeRootSlot _native_root_slots[] = {&entry}', $heap);
+        self::assertStringContainsString('entry->value', $heap);
+        self::assertStringNotContainsString('php::nativeRequireObject(', $heap);
+
+        $carried = $this->functionBody($code, 'loopcarriedreceiver');
+        self::assertStringContainsString('php::nativeConstructObject<', $carried);
+        self::assertStringContainsString('php::nativeRequireObject(entry,', $carried);
+
+        $mixed = $this->functionBody($code, 'mixedloopstorage');
+        self::assertStringContainsString('php::NativeStackSlot<php_nativecompactscalarfixture>', $mixed);
+        self::assertStringContainsString('php::nativeConstructObject<php_nativeloopowner>', $mixed);
+        self::assertStringContainsString('php::NativeRootSlot _native_root_slots[] = {&owner}', $mixed);
+        self::assertStringNotContainsString('php::nativeRequireObject(', $mixed);
+    }
+
+    private function functionBody(string $code, string $name): string
+    {
+        self::assertSame(1, preg_match('/php::Int php_' . $name . '\([^)]*\) \{(.*?)\n\}/s', $code, $matches));
+        return $matches[1];
     }
 }

@@ -52,10 +52,52 @@ PHP);
         ));
     }
 
-    public function testRejectsRepeatedOrReassignedAllocation(): void
+    public function testRejectsUnusedOrReassignedAllocation(): void
     {
         self::assertSame([], $this->analyze('for ($i = 0; $i < 2; $i++) { $value = new NativeValue(); }'));
         self::assertSame([], $this->analyze('$value = new NativeValue(); $value = null;'));
+    }
+
+    public function testRepeatedReceiversAreLocalToTheirDefiningStatementList(): void
+    {
+        $result = $this->analyze(<<<'PHP'
+foreach ($rows as $row) {
+    $outer = new NativeRow($row);
+    if ($row) {
+        $inner = new NativeCell();
+        while ($next) {
+            $inner->value += $outer->read();
+        }
+    }
+}
+PHP);
+        self::assertSame(['outer', 'inner'], array_keys($result));
+        self::assertTrue($result['outer']['repeated']);
+        self::assertTrue($result['inner']['repeated']);
+    }
+
+    public function testRejectsCrossIterationAndEscapingReceivers(): void
+    {
+        foreach ([
+            'while ($run) { echo $x->id; $x = new NativeX(); }',
+            'while ($run) { $x = new NativeX($x->read()); }',
+            'do { $x = new NativeX(); } while ($x->again());',
+            'for (; $run; $x->step()) { $x = new NativeX(); }',
+            'while ($run) { if ($ok) { $x = new NativeX(); } echo $x->id; }',
+            'while ($run) { try { $x = new NativeX(); } catch (Error $e) { echo $x->id; } }',
+            'while ($run) { try { $x = new NativeX(); } finally { echo $x->id; } }',
+            'while ($run) { $x = new NativeX(); break; } echo $x->id;',
+            'while ($run) { $x = new NativeX(); $y = $x; echo $x->id; }',
+            'while ($run) { $x = new NativeX(); $cb = fn() => $x->read(); }',
+            'while ($run) { $x = new NativeX(); $cb = $x->read(...); }',
+            'while ($run) { $x = new NativeX(); $x->publish(); }',
+            'while ($run) { $x = new NativeX(); $x = null; echo $x->id; }',
+            'while ($run) { $x = new NativeX(); unset($x); echo $x->id; }',
+            'while ($run) { $x = new NativeX(); $storage[] = $x; }',
+            'while ($run) { $x = new NativeX(); goto end; end: echo $x->id; }',
+        ] as $body) {
+            self::assertSame([], $this->analyze($body, ['publish']), $body);
+        }
     }
 
     public function testRejectsPropertyAddressEscape(): void

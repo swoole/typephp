@@ -60,7 +60,7 @@ class FunctionContext
      * Native Object locals whose allocation is proven not to escape this
      * function and is therefore backed by a NativeStackSlot instead of Wren.
      *
-     * @var array<string, array{class: string, slot: string, allocationId: int}>
+     * @var array<string, array{class: string, slot: string, allocationId: int, repeated: bool}>
      */
     public array $nativeStackPromotions = [];
 

@@ -551,18 +551,23 @@ A/B 相互引用但无法从任何 root 到达时，两者都会在同一次 swe
 5. Native Object 本身不能进入 ZendVM，但用户 `__destruct()` 可以把 `$this` 保存到另一个 Native root，使对象在 finalization 期间复活；对象的 finalized 状态保证用户析构最多执行一次。
 6. finalizer 完成后重新扫描 roots；用户 `__destruct()` 与实际 C++ 字段析构分离，只有未复活对象才执行 C++ destroy 和存储释放。
 
-### 8.6 后续栈分配优化
+### 8.6 局部对象的栈分配
 
-当逃逸分析能够证明对象不会离开当前函数时，可以直接栈分配：
+编译器会检查形如 `$point = new Point(...)` 的局部赋值。如果对象只用来读写属性或调用不会泄露 `$this` 的方法，编译器可以用 PHPX 的 `NativeStackSlot` 保存对象。栈上的对象本身不进入 Native Heap。槽通过类型描述符向 GC 报告指向其他 Native Object 的引用。
 
-```cpp
-php_app__point point_storage;
-auto *point = &point_storage;
+循环中的对象还需要满足更严格的条件。例如下面的 `$point` 每轮都重新构造，所有访问都发生在本轮构造成功之后。
+
+```php
+foreach ($rows as $row) {
+    $point = new Point((int) $row[0], (int) $row[1]);
+    $sum += $point->sum();
+}
 ```
 
-栈分配属于后续优化，不应成为首版正确性依赖。返回值、写入另一个 Native Object 属性或传给未知函数的对象均视为逃逸。
-
-栈上 Native Object 本身不加入 Native Heap，但如果包含 Native 指针字段，GC root descriptor 必须能够遍历该栈对象的对外引用。
+- 循环内的优化仅适用于实例字段都是整数、浮点数或布尔值的小型对象。编译器为每个函数新增的循环栈槽预留合计 1 KiB 的估算预算。
+- 栈槽和指针都在赋值所在的代码块内声明。每次执行都初始化默认值，保留构造异常处理。离开代码块时自动释放栈槽，包括 `continue`、`break` 和异常退出。
+- 如果需要读取上一轮的对象、循环结束后继续访问、捕获对象、传给未知函数，或构造失败后仍需读取旧对象，编译器保留堆分配。带析构函数、属性钩子或继承自其他 Native Class 的对象也保留堆分配。
+- 非空检查可以独立消除。即使对象留在堆上，只要编译器证明所有成员访问都发生在同一次成功赋值后且局部变量没有被重新绑定，就能直接访问成员。
 
 ### 8.7 Request Shutdown
 
@@ -1510,7 +1515,7 @@ Native Class 的主要路径必须满足：
    ABI 预发现。
 
 `json_encode()` 已确定不支持直接接收 Native Object；使用显式 `toArray()` 边界。
-栈分配和逃逸分析仍属于独立的后续性能优化，不是当前对象模型正确性的组成部分。
+局部对象的逃逸分析和栈分配规则见第 8.6 节。
 每一项已实现能力均同时具有 PHPT、PHPUnit 或 PHPX C++ 测试，详细对应关系见验收矩阵。
 
 ## 21. 已确定但仍需性能验证的参数

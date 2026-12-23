@@ -25,6 +25,7 @@
 *.wasm
 __pycache__
 /tpc
+/installer/tpi
 tests/**/*.diff
 tests/**/*.exp
 tests/**/*.log

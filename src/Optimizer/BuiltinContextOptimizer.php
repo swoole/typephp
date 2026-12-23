@@ -1330,6 +1330,93 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
+    protected function genStringToken(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isWasiTarget() || $this->isNanoMode() || !$this->isContextBuiltinCall($expr, $name, 1, 2)
+            || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)) {
+            return false;
+        }
+        foreach ($expr->args as $arg) {
+            $value = $arg->value;
+            if (!$this->isPureCompositionValue($value, Type::STR)
+                && !($value instanceof Expr\Ternary && $value->if !== null
+                    && $this->isPureNativeIntegerExpression($value->cond)
+                    && $this->isPureCompositionValue($value->if, Type::STR)
+                    && $this->isPureCompositionValue($value->else, Type::STR))) {
+                return false;
+            }
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        return 'typephp_strtok(' . $this->builtinResolver($name) . ', ' . $this->parseExprAsValue($expr->args[0]->value)
+            . (isset($expr->args[1]) ? ', ' . $this->parseExprAsValue($expr->args[1]->value) : '') . ')';
+    }
+
+    protected function genColumnSum(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $column = $expr->args[0]->value ?? null;
+        if ($this->isWasiTarget() || $this->isNanoMode() || !$this->isContextBuiltinCall($expr, $name, 1, 1)
+            || !$column instanceof Expr\FuncCall || !$this->isContextBuiltinCall($column, 'array_column', 2, 2)
+            || $column->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($column) !== null
+            || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)
+            || !$this->hasOptimizerSafeReflectedArguments('array_column', $column, [])) {
+            return false;
+        }
+        $rows = $column->args[0]->value;
+        $key = $column->args[1]->value;
+        if (!$rows instanceof Expr\Variable || !$this->isPureCompositionValue($rows, Type::ARRAY)
+            || $this->getTypedArrayDefinition($rows) !== null
+            || !($this->isPureCompositionValue($key, Type::STR)
+                || ($this->usesNativeScalarStorage(Type::INT) && $this->isNativeIntegerValue($key)))) {
+            return false;
+        }
+        $args = $this->parseExprAsValue($rows) . ', ' . $this->parseExprAsValue($key);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        return 'php::detail::sumColumn(' . $args . ', [&] { return php::call(' . $this->getFuncPtr($name)
+            . ', php::VarList{php::callArray(' . $this->getFuncPtr('array_column')
+            . ', php::BuiltinArgs{{}, php::VarList{' . $args . '}})}); })';
+    }
+
+    private function isIntegerPredicate(Expr $value, string $param): bool
+    {
+        if ($value instanceof Expr\Variable) {
+            return $value->name === $param || $this->isPureNativeIntegerExpression($value);
+        }
+        if ($value instanceof Expr\BinaryOp\Mod) {
+            return $value->right instanceof Node\Scalar\Int_ && $value->right->value > 0
+                && $this->isIntegerPredicate($value->left, $param);
+        }
+        if ($value instanceof Expr\BinaryOp && in_array($value->getOperatorSigil(),
+            ['+', '-', '*', '&', '|', '^', '===', '!==', '==', '!=', '<', '>', '<=', '>='], true)) {
+            return $this->isIntegerPredicate($value->left, $param) && $this->isIntegerPredicate($value->right, $param);
+        }
+        return $value instanceof Node\Scalar\Int_;
+    }
+
+    private function genIntegerFilterCount(Expr\FuncCall $expr, Expr\FuncCall $filter, Expr\ArrowFunction $arrow): string|false
+    {
+        $source = $filter->args[0]->value;
+        if ($this->debug || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
+            || $this->getTypedArrayDefinition($source) !== null || $arrow->byRef || $arrow->attrGroups
+            || $arrow->returnType || count($arrow->params) !== 1
+            || ($param = $arrow->params[0])->type || $param->byRef || $param->variadic || $param->default
+            || $param->attrGroups || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
+            || !$this->isIntegerPredicate($arrow->expr, $param->var->name)) {
+            return false;
+        }
+        $plan = $this->buildNativeLocalClosureCapturePlan($this->collectClosureUses($arrow), $arrow);
+        if ($plan === null) {
+            return false;
+        }
+        $input = $this->parseExprAsValue($source);
+        $predicate = $this->genLocalLambda($arrow, $plan);
+        $fallback = $this->parseExprAsValue($arrow);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return 'php::detail::countFilteredIntegers(' . $input . ', ' . $predicate
+            . ', [&] { return php::fn::count(php::callArray(' . $this->getFuncPtr('array_filter')
+            . ', php::BuiltinArgs{{}, php::VarList{' . $input . ', ' . $fallback . '}})); })';
+    }
+
     protected function genFilteredCount(Expr\FuncCall $expr): string|false
     {
         $filter = $expr->args[0]->value ?? null;
@@ -1345,6 +1432,11 @@ trait BuiltinContextOptimizer
             return false;
         }
         $mask = $this->typeFilterMask($filter, true);
+        $callback = $filter->args[1]->value ?? null;
+        if ($mask === null && $callback instanceof Expr\ArrowFunction && !$filter->getAttribute('typephpAsync')
+            && $this->context->getMaterializedExpression($filter) === null) {
+            return $this->genIntegerFilterCount($expr, $filter, $callback);
+        }
         if ((isset($filter->args[1]) && !$this->isNull($filter->args[1]->value) && $mask === null)
             || ($mask !== null && $this->getTypedArrayDefinition($filter->args[0]->value) !== null)) {
             return false;

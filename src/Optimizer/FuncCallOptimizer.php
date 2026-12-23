@@ -367,6 +367,8 @@ trait FuncCallOptimizer
             'in_array'           => ['handler' => 'genInArray'],
 
             'array_keys'         => ['handler' => 'genArrayKeys', 'mixedUnaryType' => Type::ARRAY],
+            'array_sum'          => ['handler' => 'genColumnSum'],
+            'strtok'             => ['handler' => 'genStringToken'],
             'array_key_exists'   => ['handler' => 'genArrayKeyExists'],
             'round'              => ['handler' => 'genRound'],
             // count() is also a language-level Native operation when its

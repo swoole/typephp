@@ -942,6 +942,13 @@ trait ArrayExpressionTrait
             if (!$write && $fixedReceiver) {
                 $receiverType = $this->detectTypeOfExpr($node->var);
                 $dimType = $this->detectTypeOfExpr($node->dim);
+                if ($receiverType === Type::OBJECT && $dimType === Type::OBJECT
+                    && !$this->isWasiTarget() && !$this->isNanoMode()
+                    && $this->isPureCompositionValue($node->var, Type::OBJECT)
+                    && $this->isPureCompositionValue($node->dim, Type::OBJECT)
+                    && strcasecmp($this->detectClassOfExpr($node->var), 'WeakMap') === 0) {
+                    return $var . '.offsetGet(' . $dim . ')';
+                }
                 if ($receiverType === Type::STR) {
                     $offset = $dimType === Type::INT ? $dim : 'php::toInt(' . $dim . ')';
                     if ($node->getAttribute('aotOrdStringOffset', false)

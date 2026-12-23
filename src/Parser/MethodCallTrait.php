@@ -1148,6 +1148,20 @@ trait MethodCallTrait
             $methodPtr = $method;
         }
 
+        if ($resolvedMethodPtr && !$requiresDynamicScope && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $expr->var instanceof Expr\Variable && $this->isPureCompositionValue($expr->var, Type::OBJECT)
+            && in_array(strtolower(ltrim($class, '\\')), ['splstack', 'splqueue', 'spldoublylinkedlist'], true)) {
+            $operation = strtolower($funcName);
+            if (!$expr->args && in_array($operation, ['isempty', 'count'], true)) {
+                return 'php::linkedListSize<' . $this->escapeBool($operation === 'isempty') . '>(' . $object
+                    . ', ' . $this->getLocalClassEntryPtr($class) . ', ' . $this->loopMethodPtr($class, $funcName) . ')';
+            }
+            $input = $this->linkedListBuiltinArgs($expr, $operation);
+            if ($input !== null) {
+                return 'php::callBuiltinMethod(' . $object . ', ' . $this->getLocalClassEntryPtr($class)
+                    . ', ' . $this->loopMethodPtr($class, $funcName) . ', ' . $input . ')';
+            }
+        }
         if (empty($expr->args)) {
             if ($closureInvoke) {
                 return 'typephp_call_closure(' . $object . ')';
@@ -1538,6 +1552,21 @@ trait MethodCallTrait
             . implode(' ', $nameAfter) . ' ' . implode(' ', $before)
             . ' php::Var ' . $result . ' = ' . $target . '.call(' . $args . '); '
             . implode(' ', $after) . ' return ' . $result . '; }()';
+    }
+
+    private function linkedListBuiltinArgs(Expr\MethodCall $call, string $method): ?string
+    {
+        if (!$call->args && in_array($method, ['pop', 'dequeue', 'shift', 'top', 'bottom'], true)) {
+            return 'php::BuiltinArgs<0>{}';
+        }
+        // Argument evaluation must not rebind the receiver before dispatch.
+        if (!in_array($method, ['push', 'unshift', 'enqueue'], true) || count($call->args) !== 1
+            || !($arg = $call->args[0]) instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
+            || !($this->isPureCompositionValue($arg->value, Type::STR)
+                || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($arg->value)))) {
+            return null;
+        }
+        return 'php::BuiltinArgs{{}, php::VarList{' . $this->parseExprAsValue($arg->value) . '}}';
     }
 
     private function loopMethodPtr(string $class, string $method): string

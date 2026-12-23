@@ -5216,6 +5216,10 @@ abstract class CompilerBase implements PropertyAccessContext
 
         $args = $expr->args;
         if (empty($args)) {
+            if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget()
+                && $expr->class instanceof Node\Name && strcasecmp(ltrim($ctorClassName, '\\'), 'stdClass') === 0) {
+                return 'php::newStdClass(' . $cePtr . ')';
+            }
             return 'php::newObject(' . $cePtr . ')';
         }
         $arguments = $this->parseCallArgs($args, '__construct', $ctorClassName);

@@ -11,7 +11,8 @@ final class GuardedBuiltinExpressionsTest extends BaseTest
         $file = TYPEPHP_ROOT_PATH . '/phpunit/code/guarded-builtin-expressions.php';
         $translator->addFiles([$file]);
         $translator->prepareFile($file);
-        $code = file_get_contents($translator->convertFile($file));
+        $generated = file_get_contents($translator->convertFile($file));
+        [$code, $collections] = explode('void php_guardedcollectionqueries(', $generated, 2);
 
         self::assertStringContainsString('service.ce() == ', $code);
         self::assertStringContainsString('php::callStaticMethod(service, ', $code);
@@ -23,5 +24,19 @@ final class GuardedBuiltinExpressionsTest extends BaseTest
         self::assertStringContainsString('typephp_sprintf(', $code);
         self::assertSame(1, substr_count($code, 'typephp_try_update_reference<'));
         self::assertStringContainsString('typephp_try_update_reference<php::detail::intMulOverflow>', $code);
+
+        [$fast, $ordinary] = explode('void php_ordinarycollectionqueries(', $collections, 2);
+        self::assertStringContainsString('php::callBuiltinMethod(stack, ', $fast);
+        self::assertStringContainsString('php::linkedListSize<true>(stack, ', $fast);
+        self::assertStringContainsString('php::newStdClass(', $fast);
+        self::assertStringContainsString('map.offsetGet(key)', $fast);
+        self::assertStringContainsString('php::fn::strlen(', $fast);
+        self::assertStringNotContainsString('typephp_call_cached(', $fast);
+        self::assertStringContainsString('typephp_call_cached(', $ordinary);
+        self::assertSame(2, substr_count($fast, 'typephp_strtok('));
+        foreach (['php::detail::sumColumn(', 'php::detail::countFilteredIntegers(', 'typephp_strtok('] as $helper) {
+            self::assertStringContainsString($helper, $fast);
+            self::assertStringNotContainsString($helper, $ordinary);
+        }
     }
 }

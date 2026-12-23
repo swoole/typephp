@@ -420,9 +420,22 @@ trait FunctionCallTrait
 
     private function directLocalFunctionCall(Expr\FuncCall $expr, string $name): ?string
     {
-        // Keep the original Closure creation. Only bypass invocation for a
-        // proven arithmetic leaf with the exact target resolved at assignment.
+        // Keep the original Closure creation. The local-use analysis proves
+        // this binding cannot escape or change between creation and invocation.
         $reference = $this->context->localFunctionReference($name);
+        if ($reference instanceof Expr\FuncCall && $reference->name instanceof Node\Name
+            && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()) {
+            $builtin = strtolower($reference->name->toString());
+            $call = new Expr\FuncCall($reference->name, $expr->args, $expr->getAttributes());
+            if (in_array($builtin, ['strlen', 'strtolower', 'strtoupper', 'ucfirst', 'lcfirst'], true)
+                && $this->isContextBuiltinCall($call, $builtin, 1, 1)
+                && !$call->args[0]->byRef && $this->detectTypeOfExpr($call->args[0]->value) === Type::STR) {
+                $code = $this->parseFuncCallWithOptimizer($builtin, $call);
+                if ($code !== false) {
+                    return 'php::Var(' . $code . ')';
+                }
+            }
+        }
         $native = $reference instanceof Expr\StaticCall
             ? $reference->getAttribute('literalClosureTarget')
             : $reference?->getAttribute('nativeCall');

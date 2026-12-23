@@ -19,3 +19,32 @@ function guardedExpressions(string $name, int $i, array $a, array $b): void {
     array_walk($pair, function (&$item, $key) { $item *= 2; });
     array_walk($pair, function (&$item, $key) { $item += $key; });
 }
+
+function guardedCollectionQueries(array $rows, int $n, string $text): void {
+    $stack = new SplStack();
+    $stack->push($n);
+    $total = 0;
+    while (!$stack->isEmpty()) {
+        $total += $stack->pop();
+    }
+    $length = strlen(...);
+    $size = $length($text);
+    $first = strtok($text, ',');
+    $second = strtok(';');
+    $sum = array_sum(array_column($rows, 'score'));
+    $selected = count(array_filter($rows, fn($item) => $item > $n));
+    $map = new WeakMap();
+    $key = new stdClass();
+    $map[$key] = $total;
+    $value = $map[$key];
+}
+
+function ordinaryCollectionQueries(array $rows, mixed $separator, string $text): void {
+    $first = strtok($text, $separator);
+    $indexed = array_sum(array_column($rows, 'score', 'id'));
+    $selected = count(array_filter($rows, fn($item) => strlen($item) > 0));
+    $typed = count(array_filter($rows, fn(int $item) => $item > 0));
+    $length = strlen(...);
+    $length = strtoupper(...);
+    $result = $length($text);
+}

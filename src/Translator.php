@@ -4328,7 +4328,11 @@ CODE;
                 }
             }
             // Attribute factories and default-value helpers reference symbols
-            // declared in their source headers (including constant storage).
+            // declared in their source headers (including constant storage),
+            // plus symbols named by default-value expressions (e.g. promoted
+            // `new Foo(...)` in a parameter default calls Foo's C++ constructor).
+            // Use the same dependency resolution as per-source TUs so extension
+            // helpers see the full set of declarations they emit calls to.
             foreach ($this->symbols->functions() as $functionDef) {
                 $requiresDeclaration = $functionDef->attributeFactory;
                 foreach ($functionDef->argInfoList as $argument) {
@@ -4337,8 +4341,7 @@ CODE;
                 if (!$requiresDeclaration) {
                     continue;
                 }
-                $header = $this->declarationHeaderFiles[$functionDef->sourceFile] ?? null;
-                if ($header !== null) {
+                foreach ($this->getDeclarationHeadersForFile($functionDef->sourceFile) as $header) {
                     $declarationHeaders[] = $header;
                 }
             }

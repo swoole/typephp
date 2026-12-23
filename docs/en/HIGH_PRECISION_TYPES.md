@@ -748,9 +748,9 @@ pi × 2: 6.2831800000000000
 ## Further Reading
 
 - **Type System Specification**: [`docs/NATIVE_TYPES.md`](NATIVE_TYPES.md) — complete type promotion rules, declaration syntax, and C++ API reference
-- **BigInt PHPT Tests**: [`tests/compiler/bigint/`](../tests/compiler/bigint/) — integration tests for BigInt features
-- **Decimal PHPT Tests**: [`tests/compiler/decimal/`](../tests/compiler/decimal/) — integration tests for Decimal features
-- **BigFloat Integration Tests**: [`tests/compiler/bignumber/bigfloat_operators.phpt`](../tests/compiler/bignumber/bigfloat_operators.phpt) — BigFloat operator tests
+- **BigInt PHPT Tests**: [`tests/compiler/bigint/`](../../tests/compiler/bigint/) — integration tests for BigInt features
+- **Decimal PHPT Tests**: [`tests/compiler/decimal/`](../../tests/compiler/decimal/) — integration tests for Decimal features
+- **BigFloat Integration Tests**: [`tests/compiler/bignumber/bigfloat_operators.phpt`](../../tests/compiler/bignumber/bigfloat_operators.phpt) — BigFloat operator tests
 - **C++ Runtime Header Files**:
   - [`phpx/include/phpx_big_int.h`](../../phpx/include/phpx_big_int.h) — BigInt C++ API
   - [`phpx/include/phpx_decimal.h`](../../phpx/include/phpx_decimal.h) — Decimal C++ API

@@ -1576,6 +1576,16 @@ abstract class Preprocessor extends CompilerBase
         if ($param->default === null) {
             return;
         }
+        $this->beginSymbolUseCapture();
+        try {
+            $this->lowerArgumentDefaultExpression($param, $argInfo);
+        } finally {
+            $argInfo->defaultDependencySymbols = $this->endSymbolUseCapture();
+        }
+    }
+
+    private function lowerArgumentDefaultExpression(Node\Param $param, ArgInfo $argInfo): void
+    {
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($param->default))
             && strcasecmp($enum, $argInfo->declaredClass ?: $argInfo->class) !== 0) {
             $this->fatalError($param, 'Native enum defaults require a matching Native enum parameter');

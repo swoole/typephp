@@ -6,107 +6,201 @@
  * @contact  service@swoole.com
  */
 
-namespace TypePhpTest\Build;
+namespace TypePhp\Tests\Build;
 
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
+use TypePhp\CompilerTest;
 
 /**
- * Default-value helpers all live in extension-<target>.cc. When a parameter
- * default contains `new Foo(...)` and Foo has a promoted constructor declared
- * in another source file, the helper emits a direct call to Foo's C++ ctor.
- * That TU must therefore include Foo's declaration header, just like the
- * per-source TU does.
+ * Default-value helpers all live in extension-<target>.cc. Their bodies may
+ * reference symbols declared in other source files (promoted constructors,
+ * global constants, inherited array class constants). The extension TU must
+ * include exactly the declaration headers of the symbols the helpers emit,
+ * and must not pull in headers only used by ordinary function bodies.
  *
  * @internal
  * @coversNothing
  */
 final class ExtensionDefaultDependencyTest extends TestCase
 {
+    private string $directory;
+    private string $buildDirectory;
+
+    protected function setUp(): void
+    {
+        $this->directory = dirname(rtrim(TYPEPHP_ROOT_PATH, '/')) . '/tmp/typephp_ext_default_' . bin2hex(random_bytes(8));
+        $this->buildDirectory = $this->directory . '/build';
+        mkdir($this->directory, 0777, true);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->removeDirectory($this->directory);
+    }
+
     public function testExtensionIncludesDeclOfPromotedCtorUsedInCrossFileDefault(): void
     {
-        if (PHP_OS_FAMILY !== 'Windows' || !$this->hasClExecutable()) {
-            self::markTestSkipped('MSVC cl.exe on PATH is required for the --dry toolchain check');
-        }
+        $metrics = $this->writeSource('metrics.php', <<<'PHP'
+<?php
+final class ExtDefaultMetrics
+{
+    public function __construct(public float $a, public float $b) {}
+}
+PHP);
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+function readExtDefault(ExtDefaultMetrics $m = new ExtDefaultMetrics(0.875, 0.125)): float
+{
+    return $m->a + $m->b;
+}
+function main(): void { var_dump(readExtDefault()); }
+PHP);
 
-        $root = realpath(sys_get_temp_dir()) . '/typephp-ext-default-' . bin2hex(random_bytes(6));
-        mkdir($root, 0777, true);
-
-        try {
-            file_put_contents(
-                $root . '/metrics.php',
-                "<?php\nfinal class ExtDefaultMetrics {\n"
-                . "    public function __construct(public float \$a, public float \$b) {}\n}\n",
-            );
-            file_put_contents(
-                $root . '/main.php',
-                "<?php\nfunction readExtDefault(ExtDefaultMetrics \$m = new ExtDefaultMetrics(0.875, 0.125)): float {\n"
-                . "    return \$m->a + \$m->b;\n}\n"
-                . "function main(): void { var_dump(readExtDefault()); }\n",
-            );
-            file_put_contents(
-                $root . '/project.yml',
-                "name: ext-default-test\nbuild-dir: build\nsources:\n  - metrics.php\n  - main.php\n",
-            );
-
-            $process = proc_open(
-                [PHP_BINARY, TYPEPHP_ROOT_PATH . '/bin/tpc.php', 'project.yml', '--dry', '--no-color'],
-                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
-                $pipes,
-                $root,
-                null,
-                ['suppress_errors' => true],
-            );
-            self::assertIsResource($process);
-            $stdout = stream_get_contents($pipes[1]);
-            $stderr = stream_get_contents($pipes[2]);
-            fclose($pipes[1]);
-            fclose($pipes[2]);
-            $status = proc_close($process);
-            self::assertSame(0, $status, $stdout . $stderr);
-
-            $extensionFiles = glob($root . '/build/extension-*.cc');
-            self::assertNotEmpty($extensionFiles, 'Dry run did not emit extension-<target>.cc');
-            $extension = (string) file_get_contents($extensionFiles[0]);
-
-            $declHeaders = glob($root . '/build/include/*metrics*_decl.h');
-            self::assertNotEmpty($declHeaders, 'metrics.php did not produce a declaration header');
-            $decl = basename($declHeaders[0]);
-            self::assertStringContainsString(
-                '#include <' . $decl . '>',
-                $extension,
-                'extension TU must include the decl header of a promoted ctor named in a cross-file default',
-            );
-        } finally {
-            $this->removeDirectory($root);
-        }
+        $compiler = $this->convertProject([$metrics, $main]);
+        $extension = $this->extensionCode();
+        $metricsHeader = basename($compiler->getDeclarationHeaderFile($metrics));
+        self::assertStringContainsString('php_readextdefault_arg_0_default_value', $extension);
+        self::assertStringContainsString('php_extdefaultmetrics____construct', $extension);
+        self::assertStringContainsString(
+            '#include <' . $metricsHeader . '>',
+            $extension,
+            'extension TU must include the decl header of a promoted ctor named in a cross-file default',
+        );
     }
 
-    private function hasClExecutable(): bool
+    public function testExtensionIncludesDeclOfGlobalConstantUsedInCrossFileDefault(): void
     {
-        foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
-            if ($dir !== '' && is_file($dir . DIRECTORY_SEPARATOR . 'cl.exe')) {
-                return true;
-            }
-        }
-        return false;
+        $metrics = $this->writeSource('metrics.php', <<<'PHP'
+<?php
+const RATIO = 0.875;
+PHP);
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+function readRatio(float $x = RATIO): float { return $x; }
+function main(): void { var_dump(readRatio()); }
+PHP);
+
+        $compiler = $this->convertProject([$metrics, $main]);
+        $extension = $this->extensionCode();
+        $metricsHeader = basename($compiler->getDeclarationHeaderFile($metrics));
+        self::assertStringContainsString('_const_var_RATIO', $extension);
+        self::assertStringContainsString(
+            '#include <' . $metricsHeader . '>',
+            $extension,
+            'extension TU must include the decl header of a global constant named in a cross-file default',
+        );
     }
 
-    private function removeDirectory(string $dir): void
+    public function testExtensionIncludesDeclOfInheritedArrayConstantUsedInDefault(): void
     {
-        if (!is_dir($dir)) {
+        $parent = $this->writeSource('parent.php', <<<'PHP'
+<?php
+class ParentDefaults { public const VALUES = [1, 2, 3]; }
+PHP);
+        $child = $this->writeSource('child.php', <<<'PHP'
+<?php
+class ChildDefaults extends ParentDefaults {}
+PHP);
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+function values(array $v = ChildDefaults::VALUES): array { return $v; }
+function main(): void { var_dump(values()); }
+PHP);
+
+        $compiler = $this->convertProject([$parent, $child, $main]);
+        $extension = $this->extensionCode();
+        $parentHeader = basename($compiler->getDeclarationHeaderFile($parent));
+        self::assertStringContainsString('class_const__parentdefaults__VALUES', $extension);
+        self::assertStringContainsString(
+            '#include <' . $parentHeader . '>',
+            $extension,
+            'extension TU must include the declaring class header for an inherited array constant',
+        );
+    }
+
+    public function testExtensionSkipsHeadersOnlyUsedByOrdinaryFunctionBodies(): void
+    {
+        $provider = $this->writeSource('provider.php', <<<'PHP'
+<?php
+function provider_helper(): int { return 1; }
+PHP);
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+function withDefault(int $x = 1): int { return $x; }
+function body(): int { return provider_helper(); }
+function main(): void { var_dump(withDefault(), body()); }
+PHP);
+
+        $compiler = $this->convertProject([$provider, $main]);
+        $extension = $this->extensionCode();
+        $providerHeader = basename($compiler->getDeclarationHeaderFile($provider));
+        $mainHeader = basename($compiler->getDeclarationHeaderFile($main));
+        self::assertStringNotContainsString(
+            '#include <' . $providerHeader . '>',
+            $extension,
+            'a declaration header used only by an ordinary function body must not enter the extension TU',
+        );
+        self::assertStringNotContainsString(
+            '#include <' . $mainHeader . '>',
+            $extension,
+            'a scalar default without symbol references needs no declaration header',
+        );
+    }
+
+    private function writeSource(string $name, string $contents): string
+    {
+        $file = $this->directory . '/' . $name;
+        file_put_contents($file, $contents);
+        return $file;
+    }
+
+    private function convertProject(array $files, string $target = 'extdefault'): CompilerTest
+    {
+        global $translator;
+
+        $compiler = CompilerTest::create($this->directory);
+        // Exercise the same on-disk stable-ID registry used by real builds.
+        $reflection = new ReflectionClass($compiler);
+        $reflection->getProperty('forTest')->setValue($compiler, false);
+        $compiler->setTargetName($target);
+        $this->invoke($compiler, 'setBuildDir', $this->buildDirectory);
+        $translator = $compiler;
+        $compiler->addFiles([$this->directory]);
+        foreach ($files as $file) {
+            $compiler->prepareFile($file);
+        }
+        $files = $compiler->getSortedFiles($files);
+        $this->invoke($compiler, 'initializeIncrementalCompilation', $files);
+        $compiler->convert($files);
+        return $compiler;
+    }
+
+    private function extensionCode(): string
+    {
+        $extension = $this->buildDirectory . '/extension-extdefault.cc';
+        self::assertFileExists($extension);
+        return (string) file_get_contents($extension);
+    }
+
+    private function invoke(CompilerTest $compiler, string $method, mixed ...$arguments): mixed
+    {
+        $reflection = new ReflectionClass($compiler);
+        return $reflection->getMethod($method)->invoke($compiler, ...$arguments);
+    }
+
+    private function removeDirectory(string $directory): void
+    {
+        if (!is_dir($directory)) {
             return;
         }
-        $items = scandir($dir);
-        if ($items === false) {
-            return;
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($iterator as $entry) {
+            $entry->isDir() ? rmdir($entry->getPathname()) : unlink($entry->getPathname());
         }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
-            }
-            $path = $dir . '/' . $item;
-            is_dir($path) ? $this->removeDirectory($path) : @unlink($path);
-        }
-        @rmdir($dir);
+        rmdir($directory);
     }
 }

@@ -3861,6 +3861,10 @@ abstract class CompilerBase implements PropertyAccessContext
                 }
                 $interfaceConstDef = $interfaceDef->constants[$const];
                 if ($interfaceConstDef->type === Type::ARRAY) {
+                    $this->recordSymbolUse(
+                        $this->file,
+                        $this->getClassDependencySymbol($interfaceDef->getNamespacedName(false)),
+                    );
                     return $this->getNativeClassConstName($interfaceConstDef->name, $interfaceDef->namespace, $interfaceDef->name);
                 }
                 if (!$interfaceConstDef->codegenFinalized) {
@@ -3896,6 +3900,10 @@ abstract class CompilerBase implements PropertyAccessContext
             $this->fatalError($expr, 'Constant `' . $classDef->getNamespacedName() . '::' . $const . '` is not accessible');
         }
         if ($constDef->type === Type::ARRAY) {
+            $this->recordSymbolUse(
+                $this->file,
+                $this->getClassDependencySymbol($classDef->getNamespacedName(false)),
+            );
             return $this->getNativeClassConstName($constDef->name, $classDef->namespace, $classDef->name);
         } else {
             // Forward constant references may be encountered while the

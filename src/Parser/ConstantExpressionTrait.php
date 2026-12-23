@@ -62,6 +62,7 @@ trait ConstantExpressionTrait
             }
 
             if ($this->hasConstant($name)) {
+                $this->recordSymbolUse($this->file, $this->getConstantDependencySymbol($name));
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getConstantType($name));
                 return $this->getConstant($name);
             }

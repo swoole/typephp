@@ -4328,21 +4328,25 @@ CODE;
                 }
             }
             // Attribute factories and default-value helpers reference symbols
-            // declared in their source headers (including constant storage),
-            // plus symbols named by default-value expressions (e.g. promoted
-            // `new Foo(...)` in a parameter default calls Foo's C++ constructor).
-            // Use the same dependency resolution as per-source TUs so extension
-            // helpers see the full set of declarations they emit calls to.
+            // declared in source headers (including constant storage). Factory
+            // wrappers call the factory function declared in their own source
+            // header; default-value helpers include only the headers of the
+            // symbols recorded while lowering their default expressions, so an
+            // unrelated body dependency cannot invalidate this translation unit.
             foreach ($this->symbols->functions() as $functionDef) {
-                $requiresDeclaration = $functionDef->attributeFactory;
+                if ($functionDef->attributeFactory) {
+                    $header = $this->declarationHeaderFiles[$functionDef->sourceFile] ?? null;
+                    if ($header !== null) {
+                        $declarationHeaders[] = $header;
+                    }
+                }
                 foreach ($functionDef->argInfoList as $argument) {
-                    $requiresDeclaration = $requiresDeclaration || $argument->hasDefaultValue();
-                }
-                if (!$requiresDeclaration) {
-                    continue;
-                }
-                foreach ($this->getDeclarationHeadersForFile($functionDef->sourceFile) as $header) {
-                    $declarationHeaders[] = $header;
+                    foreach ($argument->defaultDependencySymbols as $symbol) {
+                        $dependencyFile = $this->getSymbolDeclarationFile($symbol);
+                        if ($dependencyFile !== null && isset($this->declarationHeaderFiles[$dependencyFile])) {
+                            $declarationHeaders[] = $this->declarationHeaderFiles[$dependencyFile];
+                        }
+                    }
                 }
             }
         }

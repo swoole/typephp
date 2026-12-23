@@ -38,7 +38,7 @@ function main(): void {
         }
     }
     echo 'mismatches:',$errors,"\n";
-    $s='[AbC]'; $result=sliceLower($s,1,-1); $result[0]='x';
+    $s='[AbC]'; $result=sliceLower($s,1,-1); $result = substr_replace($result, 'x', 0, 1);
     echo $s,':',$result,"\n";
     echo dynamicMask('[AbC]','[]'),':',nullableSlice('[AbC]',null),':',namedSlice('[AbC]'),"\n";
     echo 'late:',lateSource('old'),"\n";

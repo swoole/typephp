@@ -13,6 +13,7 @@
 
 ## 声明与类型
 
+- 字符串是不可变的值。可以读取字节，但禁止修改字符串下标或对其取引用。需要写入时请使用[可写缓冲区](BUFFER.md)。
 - [内置泛型](GENERICS.md)仅供 TypePHP AOT 源文件使用。直接交给 ZendVM 或 OPcache 的文件不能使用泛型语法。仅支持六种内置容器、`std::func` 和对应的转换关键词方法，禁止泛型嵌套和用户自定义泛型。
 - 不支持可变变量 `$$var`。
 - 暂不支持 PHP 8.5 `#[NoDiscard]`。
@@ -97,7 +98,7 @@
   整数除零/取模零触发 SIGFPE，有符号溢出不会提升为 float，float 除零得到 `inf`/`nan`
   而不是抛出 `DivisionByZeroError`。需要 PHP 语义时请使用 `var int` / `var float`。
   `array + mixed` 等可能合法的组合仍在运行时检查；数组比较和逻辑运算不受此限制。
-- 动态维度写入使用 PHPX 的 array/object/string 抽象。当 key 表达式、
+- 动态维度写入使用 PHPX 的 array/object 抽象。当 key 表达式、
   `ArrayAccess` 回调或右值在读写阶段之间重新绑定 container/key 时，不承诺
   复刻 ZendVM 的全部行为。不支持的标量 container 会抛出稳定、统一的 PHPX
   错误，而不是复刻 Zend 的全部转换、废弃警告和诊断细节。

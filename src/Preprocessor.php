@@ -46,7 +46,7 @@ use PhpParser\Node\UnionType;
 use PhpParser\NodeAbstract;
 use PhpParser\NodeFinder;
 use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
+use TypePhp\Syntax\NameResolver;
 use TypePhp\Transform\KeywordMethodNameNormalizer;
 
 abstract class Preprocessor extends CompilerBase
@@ -1946,6 +1946,9 @@ abstract class Preprocessor extends CompilerBase
         } else {
             $flags = Modifiers::PUBLIC;
         }
+        if ($fullClassNameLower === 'buffer') {
+            $this->fatalError($class, 'buffer is a built-in class');
+        }
         $classDependencySymbol = $this->getClassDependencySymbol($fullClassNameLower);
         if ($this->getSymbolDeclarationFile($classDependencySymbol) !== null) {
             $this->fatalError($class, "Duplicate class `{$fullClassName}`");
@@ -3402,6 +3405,9 @@ abstract class Preprocessor extends CompilerBase
         $this->interfaceDef->sourceFile = $this->file;
         $interfaceName = $this->interfaceDef->getNamespacedName(false);
         $interfaceNameLower = strtolower($interfaceName);
+        if ($interfaceNameLower === 'buffer') {
+            $this->fatalError($v, 'buffer is a built-in class');
+        }
 
         $extendedInterfaces = [];
         foreach ($v->extends as $parent) {

@@ -946,6 +946,7 @@ trait CallArgumentGenerator
                         if ($arg->value->dim === null) {
                             $this->fatalError($arg, 'Array dimension must be a constant expression');
                         }
+                        $this->assertStringOffsetWritable($arg->value);
                         $this->addPositionalCallArg($array . '.itemRef(' . $this->identifierToStr($arg->value->dim) . ')', $arrayArgsVar, $list_args, $forceArrayArgs);
                         continue;
                     }
@@ -1241,6 +1242,7 @@ trait CallArgumentGenerator
             if ($arg->value->dim === null) {
                 $this->fatalError($arg, 'Array dimension must be a constant expression');
             }
+            $this->assertStringOffsetWritable($arg->value);
             return $array . '.itemRef(' . $this->identifierToStr($arg->value->dim) . ')';
         }
 
@@ -1312,6 +1314,7 @@ trait CallArgumentGenerator
             if ($inner->dim === null) {
                 $this->fatalError($arg, 'Array dimension must be a constant expression');
             }
+            $this->assertStringOffsetWritable($inner);
             return $array . '.itemRef(' . $this->identifierToStr($inner->dim) . ')';
         }
         return null;

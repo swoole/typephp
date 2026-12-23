@@ -320,19 +320,19 @@ trait BuiltinContextOptimizer
             || !$expr->args[0]->value instanceof Expr\Array_
             || !$expr->args[1]->value instanceof Node\Scalar\String_ || $expr->args[1]->value->value !== ''
             || !$this->isPureCompositionValue($expr->args[2]->value, Type::STR)) { return false; }
-        $bits = str_repeat("\0", 32);
+        $bits = array_fill(0, 32, 0);
         $characters = '';
         foreach ($expr->args[0]->value->items as $item) {
             if ($item === null || $item->byRef || $item->unpack || $item->key !== null
                 || !$item->value instanceof Node\Scalar\String_ || strlen($item->value->value) !== 1) { return false; }
             $byte = ord($item->value->value);
-            if ((ord($bits[$byte >> 3]) & (1 << ($byte & 7))) === 0) {
-                $bits[$byte >> 3] = chr(ord($bits[$byte >> 3]) | (1 << ($byte & 7)));
+            if (($bits[$byte >> 3] & (1 << ($byte & 7))) === 0) {
+                $bits[$byte >> 3] |= 1 << ($byte & 7);
                 $characters .= $item->value->value;
             }
         }
         if ($characters === '') { return false; }
-        $mask = $this->compositionMask($bits);
+        $mask = $this->compositionMask(pack('C*', ...$bits));
         $source = $this->parseExpr($expr->args[2]->value);
         $set = $this->parseExpr(new Node\Scalar\String_($characters));
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);

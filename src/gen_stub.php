@@ -5074,7 +5074,7 @@ class FileInfo {
 
     public static function parseStubFile(string $code, string $phpVersion = '8.5', string $sourceFile = ''): FileInfo {
         $nodeTraverser = new PhpParser\NodeTraverser;
-        $nodeTraverser->addVisitor(new PhpParser\NodeVisitor\NameResolver(
+        $nodeTraverser->addVisitor(new TypePhp\Syntax\NameResolver(
             null,
             ['preserveOriginalNames' => true]
         ));

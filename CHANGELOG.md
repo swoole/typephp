@@ -1,5 +1,40 @@
 # TypePHP change log
 
+## 0.12.0
+
+### Immutable strings and mutable buffers
+
+- **Breaking change** — TypePHP strings are immutable values. Reading a byte with
+  `$s[$i]` still works. Writing a byte, binding it by reference or modifying
+  it through a compound assignment is forbidden. Known strings produce a compiler
+  error. A write through a dynamic value holding a string throws `Error`.
+  Reassignment and `.=` still replace the entire value.
+- Use `std::buffer(string $str = '')` to create an instance of the global Zend
+  class `buffer`. It supports byte indexing, `length()`, `capacity()`, `reserve()`,
+  `resize()`, `clear()`, `read()`, `write()`, `append()` and string conversion.
+  Buffer objects require the Zend runtime.
+- `write(int $offset, string $data, ?int $length = null)` overwrites bytes starting
+  at a non-negative offset. Omitting the length writes all the data. Invalid ranges
+  throw `ValueError`. Growth fills any gap with zero bytes.
+- Construction from a string, `toString()` and cloning share the underlying
+  storage until a write. Assigning a buffer to another variable shares the object.
+  Rebuild with the matching PHPX runtime.
+
+## 0.12.0（中文）
+
+### 不可变字符串与可写缓冲区
+
+- **不兼容变更**。`string` 是不可变值类型。仍可用 `$s[$i]` 读取字节，禁止下标赋值、
+  复合写入和对字节取引用。已知字符串类型在编译时报错，动态值为字符串时写入会抛出
+  `Error`。变量仍可重新赋值，也可以用 `.=` 拼接并替换整个字符串。
+- 使用 `std::buffer(string $str = '')` 创建全局 Zend 类 `buffer` 的实例。支持按字节读写、
+  批量覆盖、追加、预分配、调整长度、清空和转换为字符串。需要 Zend 运行时。
+- `write(int $offset, string $data, ?int $length = null)` 从非负偏移开始覆盖。
+  省略长度时写入全部数据，指定长度时写入前若干字节。范围无效时抛出 `ValueError`，
+  扩展产生的空隙用零字节填充。
+- 从字符串创建、调用 `toString()` 和克隆均共享底层存储，写入时分离。普通赋值共享同一个
+  缓冲区对象。请使用配套的 PHPX 重新构建。详见[字符串与缓冲区](docs/zh-cn/BUFFER.md)。
+
 ## 0.11.0
 
 ### Breaking changes to container syntax

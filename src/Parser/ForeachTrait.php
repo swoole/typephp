@@ -326,7 +326,7 @@ trait ForeachTrait
             if ($this->isFixedContainerBinding($target)) {
                 $this->fatalError($target, 'Foreach cannot replace a container binding');
             }
-            if ($this->context->callbackSignatures) {
+            if ($this->context->callbackSignatures || $target instanceof Expr\ArrayDimFetch) {
                 $this->assertImmutableMutationTarget($target);
             }
         }

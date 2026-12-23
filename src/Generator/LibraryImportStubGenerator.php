@@ -11,7 +11,7 @@ namespace TypePhp\Generator;
 use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\NodeTraverser;
-use PhpParser\NodeVisitor\NameResolver;
+use TypePhp\Syntax\NameResolver;
 use PhpParser\Parser;
 use PhpParser\PrettyPrinter;
 use TypePhp\Exception\SyntaxError;

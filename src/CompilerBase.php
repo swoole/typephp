@@ -3022,6 +3022,9 @@ abstract class CompilerBase implements PropertyAccessContext
             }
         }
         if ($this->isStaticCall($expr) and $this->isNameExpr($expr->class) and $this->isNamedMethod($expr->name)) {
+            if ($this->isStdClassExpr($expr->class) && strcasecmp($expr->name->toString(), 'buffer') === 0) {
+                return 'buffer';
+            }
             if ($this->isStdClassExpr($expr->class)
                 && strtolower($this->parseIdentifier($expr->name)) === 'object'
                 && count($expr->args) === 2
@@ -4250,6 +4253,9 @@ abstract class CompilerBase implements PropertyAccessContext
             case 'Expr_MethodCall':
                 if ($this->isNamedMethod($expr->name)) {
                     $method = $this->parseIdentifier($expr->name);
+                    if (($bufferMethod = $this->directBufferMethod($expr)) !== null) {
+                        return $bufferMethod[1];
+                    }
                     // Class definition resolution (handles this_, typed VarExpr)
                     $classDef = $this->resolveObjectClassDef($expr->var);
                     if ($classDef !== null && $classDef->hasMethod($method)) {
@@ -4318,7 +4324,7 @@ abstract class CompilerBase implements PropertyAccessContext
                             'bigint' => Type::BIGINT,
                             'decimal' => Type::DECIMAL,
                             'bigfloat' => Type::BIGFLOAT,
-                            'object' => Type::OBJECT,
+                            'object', 'buffer' => Type::OBJECT,
                             'expected', 'unexpected' => Type::BOOL,
                             default => Type::VAR,
                         };
@@ -5727,6 +5733,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function parseChainedExpr(NodeAbstract $node, string $op, bool $getValue = false): string
     {
         if ($op === self::OP_REFVAL) {
+            $this->assertStringOffsetWritable($node);
             $this->assertTypedArrayReferenceForbidden($node);
             $this->assertNativeArrayAccessReferenceForbidden($node);
             $this->assertNativeObjectReferenceForbidden($node, $node);

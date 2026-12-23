@@ -898,6 +898,7 @@ trait ArrayExpressionTrait
         }
 
         if ($write) {
+            $this->assertStringOffsetWritable($node);
             $this->declareArrayWriteRoot($node);
         }
         $isGlobals = $this->isVarExpr($node->var) && $node->var->name === 'GLOBALS';

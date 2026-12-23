@@ -90,18 +90,21 @@ final class Fat16Volume
             + ($this->byteAt($data, $offset + 3) << 24);
     }
 
+    // Nano has no Zend objects. Replace the affected range by value.
+    private function writeBytes(string &$data, int $offset, string $bytes): void
+    {
+        $data = substr($data, 0, $offset) . $bytes . substr($data, $offset + strlen($bytes));
+    }
+
     private function writeU16(string &$data, int $offset, int $value): void
     {
-        $data[$offset] = chr($value & 0xff);
-        $data[$offset + 1] = chr(($value >> 8) & 0xff);
+        $this->writeBytes($data, $offset, chr($value & 0xff) . chr(($value >> 8) & 0xff));
     }
 
     private function writeU32(string &$data, int $offset, int $value): void
     {
-        $data[$offset] = chr($value & 0xff);
-        $data[$offset + 1] = chr(($value >> 8) & 0xff);
-        $data[$offset + 2] = chr(($value >> 16) & 0xff);
-        $data[$offset + 3] = chr(($value >> 24) & 0xff);
+        $this->writeBytes($data, $offset, chr($value & 0xff) . chr(($value >> 8) & 0xff)
+            . chr(($value >> 16) & 0xff) . chr(($value >> 24) & 0xff));
     }
 
     private function blankSector(): string
@@ -442,13 +445,11 @@ final class Fat16Volume
         if (strlen($sector) !== 512) {
             return false;
         }
-        for ($index = 0; $index < 32; $index++) {
-            $sector[$offset + $index] = chr(0);
+        $entry = $fatName . chr($attributes);
+        while (strlen($entry) < 32) {
+            $entry .= chr(0);
         }
-        for ($index = 0; $index < 11; $index++) {
-            $sector[$offset + $index] = $fatName[$index];
-        }
-        $sector[$offset + 11] = chr($attributes);
+        $this->writeBytes($sector, $offset, $entry);
         $this->writeU16($sector, $offset + 26, $cluster);
         $this->writeU32($sector, $offset + 28, $size);
         return $this->device->writeSector($sectorNumber, $sector);
@@ -533,7 +534,7 @@ final class Fat16Volume
         if (strlen($sector) !== 512) {
             return false;
         }
-        $sector[$location % 512] = chr(0xe5);
+        $this->writeBytes($sector, $location % 512, chr(0xe5));
         return $this->device->writeSector($sectorNumber, $sector);
     }
 
@@ -643,12 +644,8 @@ final class Fat16Volume
         $sector = $this->device->readSector($this->clusterSector($cluster));
         $dot = '.          ';
         $dotDot = '..         ';
-        for ($index = 0; $index < 11; $index++) {
-            $sector[$index] = $dot[$index];
-            $sector[32 + $index] = $dotDot[$index];
-        }
-        $sector[11] = chr(0x10);
-        $sector[43] = chr(0x10);
+        $this->writeBytes($sector, 0, $dot . chr(0x10));
+        $this->writeBytes($sector, 32, $dotDot . chr(0x10));
         $this->writeU16($sector, 26, $cluster);
         $this->writeU16($sector, 58, $parentCluster);
         if (!$this->device->writeSector($this->clusterSector($cluster), $sector)
@@ -736,12 +733,8 @@ final class Fat16Volume
         $sector = $this->device->readSector($this->clusterSector($cluster));
         $dot = '.          ';
         $dotDot = '..         ';
-        for ($index = 0; $index < 11; $index++) {
-            $sector[$index] = $dot[$index];
-            $sector[32 + $index] = $dotDot[$index];
-        }
-        $sector[11] = chr(0x10);
-        $sector[43] = chr(0x10);
+        $this->writeBytes($sector, 0, $dot . chr(0x10));
+        $this->writeBytes($sector, 32, $dotDot . chr(0x10));
         $this->writeU16($sector, 26, $cluster);
         $this->writeU16($sector, 58, 0);
         if (!$this->device->writeSector($this->clusterSector($cluster), $sector)
@@ -899,7 +892,7 @@ final class Fat16Volume
         }
         $sectorNumber = $this->quotient($location, 512);
         $sector = $this->device->readSector($sectorNumber);
-        $sector[$location % 512] = chr(0xe5);
+        $this->writeBytes($sector, $location % 512, chr(0xe5));
         return $this->device->writeSector($sectorNumber, $sector)
             && $this->device->flush();
     }
@@ -933,9 +926,7 @@ final class Fat16Volume
         $sectorNumber = $this->quotient($location, 512);
         $offset = $location % 512;
         $sector = $this->device->readSector($sectorNumber);
-        for ($index = 0; $index < 11; $index++) {
-            $sector[$offset + $index] = $newFatName[$index];
-        }
+        $this->writeBytes($sector, $offset, $newFatName);
         return $this->device->writeSector($sectorNumber, $sector)
             && $this->device->flush();
     }
@@ -959,9 +950,7 @@ final class Fat16Volume
         if (strlen($sector) !== 512) {
             return false;
         }
-        for ($index = 0; $index < 11; $index++) {
-            $sector[$offset + $index] = $newFatName[$index];
-        }
+        $this->writeBytes($sector, $offset, $newFatName);
         return $this->device->writeSector($sectorNumber, $sector)
             && $this->device->flush();
     }
@@ -993,7 +982,7 @@ final class Fat16Volume
         }
         $sectorNumber = $this->quotient($location, 512);
         $sector = $this->device->readSector($sectorNumber);
-        $sector[$location % 512] = chr(0xe5);
+        $this->writeBytes($sector, $location % 512, chr(0xe5));
         return $this->device->writeSector($sectorNumber, $sector)
             && $this->device->flush();
     }

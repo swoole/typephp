@@ -1,5 +1,5 @@
 --TEST--
-Symfony pattern: binary string offset mutation with ord/chr carry
+Symfony pattern: binary buffer writes with ord/chr carry
 --FILE--
 <?php
 
@@ -7,14 +7,15 @@ final class BinaryUtil
 {
     public static function add(string $a, string $b): string
     {
+        $result = std::buffer($a);
         $carry = 0;
         for ($i = 7; 0 <= $i; --$i) {
             $carry += ord($a[$i]) + ord($b[$i]);
-            $a[$i] = chr($carry & 0xFF);
+            $result[$i] = chr($carry & 0xFF);
             $carry >>= 8;
         }
 
-        return $a;
+        return $result->toString();
     }
 }
 

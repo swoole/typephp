@@ -51,7 +51,7 @@ function main(): void {
         }
     }
     echo 'mismatches:', $mismatches, "\n";
-    $s = " \tAbC\0 "; $alias = $s; $result = normalized($s); $result[0] = 'Z';
+    $s = " \tAbC\0 "; $alias = $s; $result = normalized($s); $result = substr_replace($result, 'Z', 0, 1);
     echo bin2hex($s), ':', bin2hex($alias), ':', $result, "\n";
     try { mixedTrim(42); } catch (\TypeError $e) { echo 'mixed:', $e->getMessage(), "\n"; }
     echo maskedTrim('[ABC]'), ':', namedTrim(' AbC '), "\n";

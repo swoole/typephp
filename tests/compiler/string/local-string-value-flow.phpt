@@ -12,7 +12,7 @@ function flowRecords(array $rows): array {
         $out = "{$prefix}:{$suffix}";
         $log[] = [bin2hex($out), strlen($out), $key, $value];
         if ($value === 'stop') { break; }
-        $out[0] = 'X';
+        $out = substr_replace($out, 'X', 0, 1);
     }
     return [bin2hex($out), $log];
 }

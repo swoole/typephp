@@ -1,23 +1,23 @@
 --TEST--
-Bug #22592 (Cascading assignments to strings with curly braces broken)
+Cascading assignments to buffer offsets
 --FILE--
 <?php
-$wrong = $correct = 'abcdef';
+$correct = std::buffer('abcdef');
+$wrong = clone $correct;
 
 $t = $x[] = 'x';
 
-var_dump($correct);
-var_dump($wrong);
+var_dump($correct->toString());
+var_dump($wrong->toString());
 
 $correct[1] = '*';
 $correct[3] = '*';
 $correct[5] = '*';
 
-// This produces the
 $wrong[1] = $wrong[3] = $wrong[5] = '*';
 
-var_dump($correct);
-var_dump($wrong);
+var_dump($correct->toString());
+var_dump($wrong->toString());
 
 ?>
 --EXPECT--

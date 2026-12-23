@@ -49,7 +49,7 @@ function referenceAssignmentResult(): array {
 function snapshotPair(): array {
     $prefix = 'old';
     $copy = $prefix;
-    $prefix[0] = 'X';
+    $prefix = substr_replace($prefix, 'X', 0, 1);
     return [$copy . '!', $prefix . '!'];
 }
 function namedRead(): array {

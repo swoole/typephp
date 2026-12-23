@@ -13,7 +13,7 @@ final class CharacterMask
 {
     public static function parse(string $characters): ?string
     {
-        $bits = str_repeat("\0", 32);
+        $bits = array_fill(0, 32, 0);
         $length = strlen($characters);
         for ($i = 0; $i < $length; $i++) {
             $first = ord($characters[$i]);
@@ -28,9 +28,9 @@ final class CharacterMask
             }
             for ($byte = $first; $byte <= $last; $byte++) {
                 $index = $byte >> 3;
-                $bits[$index] = chr(ord($bits[$index]) | (1 << ($byte & 7)));
+                $bits[$index] |= 1 << ($byte & 7);
             }
         }
-        return $bits;
+        return pack('C*', ...$bits);
     }
 }

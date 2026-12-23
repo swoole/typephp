@@ -436,6 +436,25 @@ trait MethodCallTrait
             return $this->parseGenericFactory($expr);
         }
         $func = strtolower($this->parseIdentifier($expr->name));
+        if ($func === 'buffer') {
+            if ($this->isWasiTarget() || $this->isNanoMode()) {
+                $this->fatalError($expr, 'std::buffer() requires the Zend runtime');
+            }
+            $args = $expr->args;
+            if (count($args) > 1 || ($args && (!$args[0] instanceof Node\Arg || $args[0]->unpack
+                || ($args[0]->name !== null && $args[0]->name->name !== 'str') || $args[0]->byRef))) {
+                $this->fatalError($expr, 'std::buffer() expects zero or one string argument named $str');
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
+            if (!$args) {
+                return 'php::buffer::create()';
+            }
+            $source = $args[0]->value;
+            if (!in_array($this->detectTypeOfExpr($source), [Type::STR, Type::VAR, Type::REF], true)) {
+                $this->fatalError($source, 'std::buffer() expects a string');
+            }
+            return 'php::buffer::create(' . $this->parseExprAsValue($source) . ')';
+        }
         if ($func === 'any') {
             return $this->parseAnyCompileTimeCall($expr);
         }
@@ -639,6 +658,46 @@ trait MethodCallTrait
         return true;
     }
 
+    /**
+     * Keep effectful receivers and arguments on the ordinary call path so PHP
+     * evaluation order and named arguments are preserved. The native entry
+     * still validates the object before accessing its private storage.
+     *
+     * @return array{string, string}|null
+     */
+    private function directBufferMethod(Expr\MethodCall $expr): ?array
+    {
+        if (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
+            || !$expr->name instanceof Node\Identifier || $this->isWasiTarget() || $this->isNanoMode()) {
+            return null;
+        }
+        $method = strtolower($expr->name->name);
+        $signature = match ($method) {
+            'length', 'capacity' => [$method, Type::INT, []],
+            'tostring', '__tostring' => ['toString', Type::STR, []],
+            'clear' => [$method, Type::VOID, []],
+            'reserve', 'resize' => [$method, Type::VOID, [Type::INT]],
+            'append' => [$method, Type::VOID, [Type::STR]],
+            'write' => [$method, Type::VOID, count($expr->args) === 3
+                ? [Type::INT, Type::STR, Type::INT] : [Type::INT, Type::STR]],
+            'read' => [$method, Type::STR, [Type::INT, Type::INT]],
+            default => null,
+        };
+        if ($signature === null || count($expr->args) !== count($signature[2])
+            || strcasecmp($this->detectClassOfExpr($expr->var), 'buffer') !== 0) {
+            return null;
+        }
+        foreach ($expr->args as $i => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
+                || (!$arg->value instanceof Expr\Variable && !$arg->value instanceof Node\Scalar\Int_
+                    && !$arg->value instanceof Node\Scalar\String_)
+                || !$this->isPureCompositionValue($arg->value, $signature[2][$i])) {
+                return null;
+            }
+        }
+        return [$signature[0], $signature[1]];
+    }
+
     protected function parseMethodCall(Expr\MethodCall $expr): string
     {
         if ($expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
@@ -658,6 +717,14 @@ trait MethodCallTrait
         $this->validateImmutableCall($expr);
         if ($this->containsNullsafeChain($expr->var)) {
             return $this->parseNullsafeExpr($expr);
+        }
+        if (($bufferMethod = $this->directBufferMethod($expr)) !== null) {
+            $args = [$this->parseIdentifier($expr->var)];
+            foreach ($expr->args as $arg) {
+                $args[] = $this->parseExprAsValue($arg->value);
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $bufferMethod[1]);
+            return 'php::buffer::' . $bufferMethod[0] . '(' . implode(', ', $args) . ')';
         }
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
             return $this->parseNativeEnumCall($expr, $enum);

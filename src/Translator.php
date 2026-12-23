@@ -19,7 +19,7 @@ use PhpParser\Node\Expr;
 use PhpParser\NodeAbstract;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitor\CloningVisitor;
-use PhpParser\NodeVisitor\NameResolver;
+use TypePhp\Syntax\NameResolver;
 use TypePhp\Transform\KeywordMethodNameNormalizer;
 use TypePhp\Analysis\CompilationStatistics;
 use TypePhp\Analysis\LocalClosureAnalyzer;
@@ -99,7 +99,7 @@ class Translator extends Preprocessor
     use ResourceCompilationTrait;
     use ClassConstantValueTrait;
 
-    public const string VERSION = '0.11.0';
+    public const string VERSION = '0.12.0';
     public const string APP_NAME = 'TypePHP Compiler (AOT)';
     protected bool $hasExplicitOutput = false;
 
@@ -1721,6 +1721,13 @@ CODE;
         $code .= $this->getIndent() . 'return FAILURE;' . PHP_EOL;
         $code .= '}' . PHP_EOL;
         if (!$this->isWasiTarget() && !$this->isNanoMode()) {
+            $code .= 'if (typephp_register_buffer_class() != SUCCESS) {' . PHP_EOL;
+            $code .= $this->getIndent() . 'typephp_uninstall_reflection_attribute_handlers();' . PHP_EOL;
+            if ($traitMetadata['registration'] !== '') {
+                $code .= $this->getIndent() . 'typephp_unregister_trait_metadata(module_number);' . PHP_EOL;
+            }
+            $code .= $this->getIndent() . 'return FAILURE;' . PHP_EOL;
+            $code .= '}' . PHP_EOL;
             $code .= 'typephp_register_fiber_generator_class();' . PHP_EOL;
         }
         if ($this->isSapiBuild()) {
@@ -1783,6 +1790,7 @@ CODE;
         $code .= '}' . PHP_EOL;
         if (!$this->isWasiTarget() && !$this->isNanoMode()) {
             $code .= 'typephp_unregister_fiber_generator_class();' . PHP_EOL;
+            $code .= 'typephp_unregister_buffer_class();' . PHP_EOL;
         }
         if ($traitMetadata['registration'] !== '') {
             $code .= 'typephp_unregister_trait_metadata(module_number);' . PHP_EOL;
@@ -4375,7 +4383,7 @@ CODE;
                 'std/misc.h',
                 'std/random.h',
             ]
-            : $this->globalHeaders;
+            : ($this->isWasiTarget() ? $this->globalHeaders : [...$this->globalHeaders, 'typephp_buffer.h']);
     }
 
     /** @param list<string> $headers */

@@ -94,7 +94,8 @@ function main(): void {
     try { echo invalidMask($s), ':', $s, "\n"; } finally { restore_error_handler(); }
     global $maskSource; $maskSource = '[AbC]';
     echo capturedMask(), ':', $maskSource, "\n";
-    $s = '[AbC]'; $alias = $s; $result = composedMask($s, 0, 3); $result[1][0] = 'Z';
+    $s = '[AbC]'; $alias = $s; $result = composedMask($s, 0, 3);
+    $result[1] = substr_replace($result[1], 'Z', 0, 1);
     echo $s, ':', $alias, ':', $result[1], "\n";
     echo \MaskImported\normalize('[AbC]'), ':', \MaskShadow\normalize('[AbC]'), "\n";
 }

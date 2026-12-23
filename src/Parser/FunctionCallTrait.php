@@ -563,8 +563,8 @@ trait FunctionCallTrait
                     return $this->genRuntimeFunctionCall($this->getFuncPtr($resolvedTarget), $expr->args, $resolvedTarget);
                 }
                 try {
-                    if ($functionDef->throwFactory && ($target = $expr->getAttribute('localThrowTarget')) !== null) {
-                        return $target . ' = typephp_throw_to_catch(typephp_exception_' . $nativeFn . '('
+                    if ($functionDef->throwFactory && ($throwTarget = $expr->getAttribute('localThrowTarget')) !== null) {
+                        return $throwTarget . ' = typephp_throw_to_catch(typephp_exception_' . $nativeFn . '('
                             . $this->parseNativeCallArgs($expr->args, $nativeFn) . '))';
                     }
                     $callee = $expr->getAttribute(self::ATTR_MULTI_RETURN_IMPL, false)

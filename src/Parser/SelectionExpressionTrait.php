@@ -861,36 +861,29 @@ trait SelectionExpressionTrait
                 return $this->parseCoalesceSelection($expr, $type);
             }
         }
-        $nativeArrayAccessLeft = $left instanceof Expr\ArrayDimFetch
-            && $this->isNativeObjectClass($this->detectClassOfExpr($left->var));
-        // Native ArrayAccess coalesce must let the presence helper evaluate
-        // offsetExists() before offsetGet(), with receiver/key evaluated once.
-        $leftExpr = $nativeArrayAccessLeft ? '' : $this->parseIdentifier($left);
-        if ($this->isVarExpr($left)) {
-            $this->checkVarMustExist($left, $leftExpr);
-        }
-
         $leftType = $this->detectTypeOfExpr($left);
         $propertyArray = $this->getTypedArrayPropertyReadDefinition($left);
-        if ($propertyArray !== null) {
-            $temporary = $this->addTmpVar($propertyArray['type']);
-            $this->materializeStatementTemporary($temporary, $leftExpr);
-            $leftExpr = $temporary;
-        }
         $simpleShorthand = $op === self::OP_NOT_EMPTY
             && ($this->isVarExpr($left) || $propertyArray !== null)
             && $leftType !== Type::REF;
         if ($simpleShorthand) {
+            $leftExpr = $this->parseIdentifier($left);
+            if ($propertyArray !== null) {
+                $temporary = $this->addTmpVar($propertyArray['type']);
+                $this->materializeStatementTemporary($temporary, $leftExpr);
+                $leftExpr = $temporary;
+            } else {
+                $this->checkVarMustExist($left, $leftExpr);
+            }
             // A local variable is already a stable value. Avoid routing it
             // through the generic operation-chain walker, which otherwise
             // copies the value into a Variant result before testing it.
             $condExpr = $this->convertConditionExpr($left, $leftExpr);
         } else {
+            // The presence check already evaluates the receiver and keys.
+            // Lower the value separately only for a direct slot without a result.
             $condExpr = $this->parseChainedExpr($left, $op, true);
-            $chainOpResult = $left->getAttribute('chainOpResult');
-            if ($chainOpResult) {
-                $leftExpr = $chainOpResult;
-            }
+            $leftExpr = $left->getAttribute('chainOpResult') ?? $this->parseIdentifier($left);
             if ($op === self::OP_NOT_EMPTY
                 && in_array($leftType, [Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL], true)) {
                 $condExpr = '((' . $condExpr . '), ' . $this->convertBoolExpr($leftExpr, $leftType) . ')';

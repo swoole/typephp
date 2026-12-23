@@ -129,7 +129,7 @@ trait ExceptionControlFlowTrait
         $this->addLocalVar($exVar, Type::VAR);
         $stmts = $v->stmts;
         $last = array_key_last($stmts);
-        $tail = $stmts[$last] ?? null;
+        $tail = $last === null ? null : $stmts[$last];
         // A terminal throw always transfers to this dispatch, including when
         // evaluating its operand throws. No cleanup or finally may be skipped.
         $direct = !$this->debug && !$this->isWasiTarget() && !$this->inGeneratorBody

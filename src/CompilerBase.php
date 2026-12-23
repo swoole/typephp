@@ -3486,18 +3486,19 @@ abstract class CompilerBase implements PropertyAccessContext
             // Keep the zval type until the declared return boundary has been
             // checked. Converting first would silently coerce invalid values.
             $tmpVar = $this->addTmpVar(Type::VAR);
-            $code = $tmpVar . ' = (' . $expr . ');' . PHP_EOL;
-            $code .= $this->genStrictScalarReturnCheck($tmpVar, $returnType);
-            $code .= $this->getIndent() . 'return '
-                . $this->convertExprType($tmpVar, $returnType, Type::VAR) . ';';
-            return $code;
+            // Complete argument write-backs and cleanup before checking the
+            // captured value and leaving the function.
+            $this->addAfterStmtLine($this->genStrictScalarReturnCheck($tmpVar, $returnType)
+                . $this->getIndent() . 'return ' . $this->convertExprType($tmpVar, $returnType, Type::VAR) . ';');
+            return $tmpVar . ' = (' . $expr . ');';
         }
 
         if ($this->isClosureScalarReturnProven($v->expr)) {
             // Capture the result before pending statements using native scalar
             // storage. A proven scalar needs neither an owning Variant slot
             // nor a runtime check of its already known tag.
-            if ($this->isVarExpr($v->expr) || $this->isScalar($v->expr)) {
+            if (($this->isVarExpr($v->expr) || $this->isScalar($v->expr))
+                && $this->context->statements->afterCount() === 0) {
                 return 'return ' . $expr . ';';
             }
             $tmpVar = $this->addTmpVar($type);
@@ -3561,7 +3562,8 @@ abstract class CompilerBase implements PropertyAccessContext
             // reference commits it can initialize the return slot directly;
             // item/property reads must retain their existing snapshots.
             $code = 'return ' . $exprCode . ';';
-        } elseif (!$this->isVarExpr($v->expr) and !$this->isScalar($v->expr)) {
+        } elseif ($this->context->statements->afterCount() !== 0
+            || (!$this->isVarExpr($v->expr) && !$this->isScalar($v->expr))) {
             // If return uses an Indirect statement, the variable may be
             // destructed early, producing a dangling pointer. Assign the
             // Indirect to a temporary variable; Ctor::Copy releases the

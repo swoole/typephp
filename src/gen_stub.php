@@ -2707,7 +2707,6 @@ class EvaluatedValue
 
                 // $expr is a ConstFetch with a name of a C macro here
                 if (!($expr instanceof Expr\ConstFetch) and !($expr instanceof Expr\ClassConstFetch)) {
-                    _error:
                     throw new Exception("Expression at line " . $expr->getStartLine() . " must be a global, non-magic constant, " . $expr->getType() . " given");
                 }
 
@@ -6338,7 +6337,7 @@ function generateGlobalConstantAttributeInitialization(
     $code = generateCodeWithConditions(
         $constInfos,
         "",
-        static function (ConstInfo $constInfo) use ($allConstInfos, $isConditional, $declaredStringState) {
+        static function (ConstInfo $constInfo) use ($allConstInfos, $declaredStringState) {
             $code = "";
 
             if ($constInfo->attributes === []) {

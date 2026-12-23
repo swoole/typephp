@@ -109,7 +109,6 @@ final class FinallyLowering
         $exception = $resumes ? ($this->allocateName)() : null;
         $scope = new FinallyLoweringScope(
             $action,
-            $this->cleanupLabel(),
             $depth,
             $this->findLabels([...$statement->stmts, ...$statement->catches]),
         );
@@ -128,7 +127,9 @@ final class FinallyLowering
         $caught = ($this->allocateName)();
         $catchBody = [];
         if ($action !== null) {
-            $result[] = $this->assign($action, new Node\Scalar\Int_(0));
+            if ($scope->exits !== []) {
+                $result[] = $this->assign($action, new Node\Scalar\Int_(0));
+            }
             $result[] = $this->assign($exception, new Expr\ConstFetch(new Node\Name('null')));
             $catchBody[] = $this->assign($exception, new Expr\Variable($caught));
         }
@@ -137,7 +138,9 @@ final class FinallyLowering
             new Expr\Variable($caught),
             $catchBody,
         )], null, $statement->getAttributes());
-        $result[] = new Stmt\Label($scope->cleanup);
+        if ($scope->cleanup !== null) {
+            $result[] = new Stmt\Label($scope->cleanup);
+        }
         // This finally is no longer active while its body runs. A return or
         // throw here replaces the pending action and can still leave parents.
         array_push($result, ...$this->lowerStatements($statement->finally->stmts, $parents, $depth));
@@ -180,6 +183,7 @@ final class FinallyLowering
             if ($exit instanceof Stmt\Goto_ && isset($scope->labels[$exit->name->name])) {
                 continue;
             }
+            $scope->cleanup ??= $this->cleanupLabel();
             $jump = new Stmt\Goto_($scope->cleanup, $exit->getAttributes());
             $saved = clone $exit;
             $result = [];

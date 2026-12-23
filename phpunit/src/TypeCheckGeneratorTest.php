@@ -11,14 +11,12 @@ class TypeCheckGeneratorTest extends \PHPUnit\Framework\TestCase
     private function setProtectedProperty(object $object, string $property, mixed $value): void
     {
         $ref = new ReflectionProperty($object, $property);
-        $ref->setAccessible(true);
         $ref->setValue($object, $value);
     }
 
     private function invokeMethod(object $object, string $method, array $args = []): mixed
     {
         $ref = new ReflectionMethod($object, $method);
-        $ref->setAccessible(true);
         return $ref->invokeArgs($object, $args);
     }
 

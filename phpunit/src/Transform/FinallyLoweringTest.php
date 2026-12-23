@@ -43,6 +43,14 @@ final class FinallyLoweringTest extends TestCase
         return $result;
     }
 
+    public function testFallthroughDoesNotCreateAJumpTargetOrAction(): void
+    {
+        $lowered = $this->lower('echo "body";');
+        self::assertStringNotContainsString('typephp_finally_', $lowered);
+        self::assertStringNotContainsString(' = 0;', $lowered);
+        self::assertStringContainsString('throw ', $lowered);
+    }
+
     public function testReturningFinallyOmitsPendingExitDispatch(): void
     {
         $parser = (new ParserFactory())->createForNewestSupportedVersion();

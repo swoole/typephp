@@ -39,17 +39,16 @@ final class PolymorphicClassDispatchTest extends BaseTest
             $code,
         );
 
-        // Exact new object definition static call devirtualizes to cached call
-        self::assertMatchesRegularExpression(
-            '/php_callexactstatic\(\) \{.*?typephp_call_cached\(get_str\(\d+\)/s',
-            $code,
-        );
+        // Call the override directly only while the receiver still has the expected class.
+        self::assertSame(1, preg_match('/php_callexactstatic\(\) \{(.*?)\n\}/s', $code, $exact));
+        self::assertStringContainsString('dog.isObject() && dog.ce() == ', $exact[1]);
+        self::assertStringContainsString('? php::Var(php_doganimal__identify(', $exact[1]);
+        self::assertStringContainsString(': php::callStaticMethod(dog, ', $exact[1]);
 
         // Polymorphic static call from global function dispatches dynamically via callStaticMethod
-        self::assertMatchesRegularExpression(
-            '/php_callpolymorphicstatic\(\) \{.*?php::callStaticMethod\([^)]+\)/s',
-            $code,
-        );
+        self::assertSame(1, preg_match('/php_callpolymorphicstatic\(\) \{(.*?)\n\}/s', $code, $polymorphic));
+        self::assertStringContainsString('php::callStaticMethod(', $polymorphic[1]);
+        self::assertStringNotContainsString('php_doganimal__identify(', $polymorphic[1]);
 
         // Polymorphic static call from within a class method preserves lexical callable scope
         self::assertMatchesRegularExpression(

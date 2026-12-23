@@ -43,7 +43,7 @@ PHP);
         self::assertStringContainsString('m_ref.reserve(2)', $code);
         self::assertStringNotContainsString('o_ref.reserve(', $code);
         self::assertStringContainsString('o_ref.offsetSet(', $code);
-        self::assertStringContainsString('l = php::Array{', $code);
+        self::assertMatchesRegularExpression('/\bl = php::detail::arrayFromIntegers\(\{1LL?, n\}\);/', $code);
         self::assertStringContainsString('d = ([&]() -> php::Array {', $code);
     }
 

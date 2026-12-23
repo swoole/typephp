@@ -630,6 +630,16 @@ trait FuncCallOptimizer
             return $config['constantResult'];
         }
 
+        // Both branches are stable strings. Pass the selection directly, but
+        // always ask Zend again since a previous miss can become a hit.
+        if ($name === 'defined' && count($expr->args) === 1 && !$this->noLiteralStrings && !$this->isWasiTarget()
+            && ($choice = $expr->args[0]->value) instanceof Node\Expr\Ternary
+            && $choice->if instanceof Node\Scalar\String_ && $choice->else instanceof Node\Scalar\String_
+            && !$choice->if->hasAttribute('noLiteralString') && !$choice->else->hasAttribute('noLiteralString')
+            && $this->context->getMaterializedExpression($choice) === null) {
+            return $target . '(' . $this->parseExprAsValue($choice) . ')';
+        }
+
         if (!empty($config['variadic']) || ($refInfo['variadic'] ?? false)) {
             $call = $this->genVariadicCall($target, $expr, $variadicType);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $config['cppReturnType'] ?? null);

@@ -1711,6 +1711,13 @@ trait BuiltinContextOptimizer
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_dim_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
             }
+            if ($value instanceof Expr\StaticCall && $value->class instanceof Expr\Variable
+                && $value->name instanceof Node\Identifier && !$value->args && !$value->getAttribute('typephpAsync')
+                && $this->context->getMaterializedExpression($value) === null
+                && $this->detectTypeOfExpr($value) === Type::VAR) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $this->parseExprAsValue($value) . ')';
+            }
             if (($read = $this->mixedReadValue($value)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $read . ')';

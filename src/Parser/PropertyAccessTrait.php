@@ -25,6 +25,60 @@ use TypePhp\Generator\Symbol;
 
 trait PropertyAccessTrait
 {
+    /** Only the offset is invariant. PHPX checks the object and array on every access. */
+    private function arrayPropertyIndexSite(Expr\ArrayDimFetch $expr): ?string
+    {
+        $property = $expr->var;
+        if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
+            || $this->context->inClosure || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting
+            || !$expr->dim instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($expr->dim)
+            || !$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+            || !$property->var instanceof Expr\Variable || !$this->isPureCompositionValue($property->var, Type::OBJECT)
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($property) !== null
+            || $this->context->getMaterializedExpression($property->var) !== null) {
+            return null;
+        }
+        $class = $this->detectClassOfExpr($property->var);
+        if (!$this->hasClass($class) || $this->isNativeObjectClass($class)) {
+            return null;
+        }
+        $field = $this->findReadablePropertyDefinition($property);
+        if (!$field || !$field->isPublic() || $field->isStatic() || $field->isReadonly()
+            || $field->isPrivateSet() || $field->isProtectedSet() || $field->virtual || $field->nullable
+            || $field->getter !== null || $field->setter !== null || $field->typedArray || $field->type !== Type::ARRAY) {
+            return null;
+        }
+        $offset = $this->getPropertyOffset($class, $property->name->toString());
+        if (!isset($this->context->loopPropertyOffsets[$offset])) {
+            $slot = $this->addTmpVar('const uint32_t');
+            $this->context->localVarInitializers[$slot] = $offset;
+            $this->context->loopPropertyOffsets[$offset] = $slot;
+        }
+        return $this->parseIdentifier($property->var) . ', ' . $this->getLocalClassEntryPtr($class)
+            . ', ' . $this->context->loopPropertyOffsets[$offset];
+    }
+
+    /** @return array{string, string}|null */
+    private function integerPropertyArraySite(Expr\PropertyFetch $expr): ?array
+    {
+        $item = $expr->var;
+        if ($this->class || $this->debug || $this->isWasiTarget() || $this->noLiteralStrings
+            || !$this->context->inContinuableLoop || !$expr->name instanceof Node\Identifier
+            || !$item instanceof Expr\ArrayDimFetch || !$item->var instanceof Expr\Variable
+            || !$item->dim || !$this->isPureNativeIntegerExpression($item->dim)
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($item) !== null
+            || $this->context->getMaterializedExpression($item->var) !== null
+            || !$this->isPureCompositionValue($item->var, Type::ARRAY)
+            || $this->getTypedArrayAccessDefinition($item) !== null || $this->detectClassOfExpr($item) !== ''
+            || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
+            return null;
+        }
+        return [$cache, $this->parseIdentifier($item->var) . ', ' . $this->parseIdentifier($item->dim)
+            . ', ' . $this->getLiteralString($expr->name->toString())];
+    }
+
     /** @return array{string, string, string}|null */
     private function integerPropertySite(Expr\PropertyFetch $expr, bool $read = false): ?array
     {

@@ -138,6 +138,10 @@ class FunctionContext
     public array $localCallCaches = [];
     /** @var array<string, string> Immutable literal lookup => local string pointer. */
     public array $loopLiteralKeys = [];
+    /** @var array<string, string> Persistent property offset expression => local offset. */
+    public array $loopPropertyOffsets = [];
+    /** @var array<string, list<string>> Dispatch hints only, never static proofs. */
+    public array $objectAlternatives = [];
     /** @var array<string, true> Hints only. Always guard the runtime class. */
     public array $weakReferenceLocals = [];
     /** Reusable php::CallableScope local, created only when this function performs scoped calls. */
@@ -249,6 +253,8 @@ class FunctionContext
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
+        $this->loopPropertyOffsets = [];
+        $this->objectAlternatives = [];
         $this->weakReferenceLocals = [];
         $this->callableScopeVar = null;
         $this->needsCalledCe = false;
@@ -932,6 +938,8 @@ class FunctionContext
         $this->classEntryPtrs = [];
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
+        $this->loopPropertyOffsets = [];
+        $this->objectAlternatives = [];
         $this->weakReferenceLocals = [];
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;

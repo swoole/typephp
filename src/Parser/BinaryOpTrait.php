@@ -1465,6 +1465,18 @@ trait BinaryOpTrait
                 return null;
             }
         }
+        if ($target === null && !$integers && count($fields) === 1) {
+            $index = array_key_first($fields);
+            $field = $parts[$index];
+            if ($field instanceof Expr\ArrayDimFetch && $field->dim instanceof Node\Scalar\Int_) {
+                $prefix = implode('', array_column(array_slice($parts, 0, $index), 'value'));
+                $suffix = implode('', array_column(array_slice($parts, $index + 1), 'value'));
+                if (StringLiteralGenerator::fitsLiteral($prefix) && StringLiteralGenerator::fitsLiteral($suffix)) {
+                    return 'php::concatAffixes(' . $this->genCharPtr($prefix, true) . ', '
+                        . $this->parseIdentifier($field) . ', ' . $this->genCharPtr($suffix, true) . ')';
+                }
+            }
+        }
         $code = '';
         $args = [];
         foreach ($parts as $i => $part) {

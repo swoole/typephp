@@ -8,6 +8,8 @@
 
 namespace TypePhp\Context;
 
+use PhpParser\Node\Expr\ArrayDimFetch;
+
 /** Statements emitted around the expression currently being lowered. */
 final class StatementBuffer
 {
@@ -15,6 +17,8 @@ final class StatementBuffer
     private array $before = [];
     /** @var list<string> */
     private array $after = [];
+    /** A standalone store whose PHPX helper returns a checked integer snapshot. */
+    public ?ArrayDimFetch $integerStore = null;
 
     public function addBefore(string $line): void
     {
@@ -76,6 +80,7 @@ final class StatementBuffer
     {
         $this->before = [];
         $this->after = [];
+        $this->integerStore = null;
     }
 
     /**
@@ -88,12 +93,14 @@ final class StatementBuffer
     {
         $before = $this->before;
         $after = $this->after;
+        $store = $this->integerStore;
         try {
             $value = $lower();
             return [$value, array_slice($this->before, count($before)), array_slice($this->after, count($after))];
         } finally {
             $this->before = $before;
             $this->after = $after;
+            $this->integerStore = $store;
         }
     }
 }

@@ -1570,36 +1570,54 @@ trait MethodCallTrait
             . $this->getLocalClassEntryPtr($class) . ', ' . $value . ')';
     }
 
-    /** Keep the actual called class for overrides and late static binding. */
-    private function directInstanceStaticCall(Expr\StaticCall $expr, string $receiver, string $class): ?string
+    /**
+     * Keep the actual called class for overrides and late static binding.
+     * @param list<string> $classes
+     */
+    private function directInstanceStaticCall(Expr\StaticCall $expr, string $receiver, array $classes): ?string
     {
-        if ($this->debug || $expr->args || !$this->hasClass($class) || $this->isWasiTarget()
-            || $this->getVarType($receiver) !== Type::OBJECT
+        if ($this->debug || $expr->args || $this->isWasiTarget()
             || $this->context->getMaterializedExpression($expr->class) !== null) {
             return null;
         }
-        $definition = $this->getClass($class);
         $name = $this->parseIdentifier($expr->name);
-        if (!$definition->hasMethod($name)) {
+        $calls = [];
+        foreach (array_unique($classes) as $class) {
+            if (!$this->hasClass($class) || $this->isNativeObjectClass($class)) {
+                return null;
+            }
+            $definition = $this->getClass($class);
+            while (!$definition->hasMethod($name)) {
+                if (!$definition->extends || !$this->hasClass($definition->extends)) {
+                    return null;
+                }
+                $definition = $this->getClass($definition->extends);
+            }
+            $method = $definition->getMethod($name);
+            $fn = $method->functionDef;
+            if (!($method->flags & Modifiers::STATIC) || !($method->flags & Modifiers::PUBLIC)
+                || ($method->flags & Modifiers::ABSTRACT) || !$fn || $fn->argInfoList || $fn->returnsByRef
+                || $fn->generator || $fn->hasMultiReturn() || $this->functionRequiresNativeAbi($fn)
+                || !in_array($fn->returnType, [Type::INT, Type::BOOL, Type::STR, Type::FLOAT, Type::VAR], true)) {
+                return null;
+            }
+            $native = $this->getNativeMethod($expr, $class, $name);
+            if (!$native || !$this->hasFunction($native)) {
+                return null;
+            }
+            $calls[$class] = $native;
+        }
+        if (!$calls) {
             return null;
         }
-        $method = $definition->getMethod($name);
-        $fn = $method->functionDef;
-        if (!($method->flags & Modifiers::STATIC) || !($method->flags & Modifiers::PUBLIC)
-            || !$fn || $fn->argInfoList || $fn->returnsByRef || $fn->generator || $fn->hasMultiReturn()
-            || $this->functionRequiresNativeAbi($fn)
-            || !in_array($fn->returnType, [Type::INT, Type::BOOL, Type::STR, Type::FLOAT, Type::VAR], true)) {
-            return null;
+        $call = 'php::callStaticMethod(' . $receiver . ', ' . $this->getLiteralString($name) . ')';
+        foreach ($calls as $class => $native) {
+            $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
+            $direct = self::PREFIX . $native . '(' . $this->getCeWrapper($class) . ')';
+            $call = '(EXPECTED(' . $receiver . '.isObject() && ' . $receiver . '.ce() == '
+                . $this->getLocalClassEntryPtr($class) . ') ? php::Var(' . $direct . ') : ' . $call . ')';
         }
-        $native = $this->getNativeMethod($expr, $class, $name);
-        if (!$native || !$this->hasFunction($native)) {
-            return null;
-        }
-        $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
-        $direct = self::PREFIX . $native . '(' . $this->getCeWrapper($class) . ')';
-        $fallback = 'php::callStaticMethod(' . $receiver . ', ' . $this->getLiteralString($name) . ')';
-        return '(EXPECTED(' . $receiver . '.isObject() && ' . $receiver . '.ce() == '
-            . $this->getLocalClassEntryPtr($class) . ') ? php::Var(' . $direct . ') : ' . $fallback . ')';
+        return $call;
     }
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
@@ -1688,13 +1706,21 @@ trait MethodCallTrait
                 && $this->isIdExpr($expr->name)
             ) {
                 $exact = $this->context->exactObjects[$class];
-                if (($direct = $this->directInstanceStaticCall($expr, $class, $exact)) !== null) {
+                if ($this->getVarType($class) === Type::OBJECT
+                    && ($direct = $this->directInstanceStaticCall($expr, $class, [$exact])) !== null) {
                     return $direct;
                 }
                 $class = $exact;
                 goto _do_call;
             }
             $classTarget = $this->materializeDynamicStaticCallTarget($expr->class);
+            if (!$this->methodDef && $this->isVarExpr($expr->class) && $this->isIdExpr($expr->name)
+                && isset($this->context->objectAlternatives[$class])
+                && ($direct = $this->directInstanceStaticCall(
+                    $expr, $classTarget, $this->context->objectAlternatives[$class],
+                )) !== null) {
+                return $direct;
+            }
             $staticCallTarget = $classTarget;
             $staticCallMethod = $this->methodNameToStr($expr->name, literal: true);
             $fn = 'php::concat({(' . $classTarget . '.isObject() ? php::fn::get_class(' . $classTarget

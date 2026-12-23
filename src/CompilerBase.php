@@ -2545,7 +2545,10 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         $lines     = [];
         $last = array_key_last($stmts);
+        $store = null;
         foreach ($stmts as $i => $v) {
+            $previous = $store;
+            $store = null;
             $class                 = $v->getType();
             $this->context->statements->clear();
             $result                = '';
@@ -2567,6 +2570,15 @@ abstract class CompilerBase implements PropertyAccessContext
                         $result = $expression === '' ? '' : $expression . ';';
                         if ($v->expr instanceof Expr\Assign && $result !== '') {
                             $result = $this->guardRepeatedStringStore($v->expr, $result);
+                        }
+                        if (!$this->context->statements->hasPending() && !$this->debug && !$this->inGeneratorBody) {
+                            $target = $this->context->statements->integerStore;
+                            if ($target && ($v->expr instanceof Expr\Assign || $v->expr instanceof Expr\AssignOp\Coalesce)
+                                && $v->expr->var === $target) {
+                                $store = [$target, count($lines)];
+                            } elseif ($previous !== null) {
+                                $result = $this->forwardIntegerStore($previous[0], $v->expr, $lines[$previous[1]], $result);
+                            }
                         }
                     }
                     break;

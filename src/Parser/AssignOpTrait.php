@@ -219,6 +219,8 @@ trait AssignOpTrait
             $key = $this->literalDimensionKey($key);
             if ($right instanceof Node\Scalar\String_) {
                 $value = '(' . $value . ').str()';
+            } elseif ($right instanceof Expr\ConstFetch && $this->isNullExpr($right)) {
+                $value = 'nullptr';
             }
         }
         if ($this->getCompilerBackend() instanceof Msvc) {
@@ -254,6 +256,13 @@ trait AssignOpTrait
     ): string {
         if ($target !== null) {
             $this->assertCanAssignPropertyWrite($target, $right);
+        }
+
+        if ($resultUnused && $left instanceof Expr\PropertyFetch && $left->var instanceof Expr\ArrayDimFetch
+            && $this->isNativeIntegerValue($right)
+            && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
+            && ($site = $this->integerPropertyArraySite($left)) !== null) {
+            return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseIdentifier($right) . ')';
         }
 
         $rightExpr = $this->parseExprAsValue($right);
@@ -1130,6 +1139,10 @@ trait AssignOpTrait
             && ($this->isPlainMixedLocal($left, $var)
                 || ($left instanceof Variable && $this->isPureCompositionValue($left, Type::OBJECT)
                     && !$this->isNativeObjectVar($var)))) {
+            $this->context->objectAlternatives[$var] = [
+                $this->detectClassOfExpr($right->if),
+                $this->detectClassOfExpr($right->else),
+            ];
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
@@ -1504,6 +1517,15 @@ trait AssignOpTrait
             ? $this->copyStdElementProperty($node->expr) : null;
         $addType = $op === '+=' && $node->var instanceof Expr\Variable
             ? $this->getNativeScalarOperandType($node->var, $var) : null;
+        if ($addType === Type::INT && $node->expr instanceof Expr\PropertyFetch
+            && ($site = $this->integerPropertyArraySite($node->expr)) !== null) {
+            return $var . ' = ' . $site[0] . '.addAt(' . $var . ', ' . $site[1] . ')';
+        }
+        if ($addType === Type::INT && $node->expr instanceof Expr\ArrayDimFetch
+            && ($site = $this->arrayPropertyIndexSite($node->expr)) !== null) {
+            return $var . ' = typephp_add_property_index(' . $var . ', ' . $site . ', '
+                . $this->parseIdentifier($node->expr->dim) . ')';
+        }
         if ($operand === null && in_array($addType, [Type::INT, Type::FLOAT], true)
             && $node->expr instanceof Expr\PropertyFetch
             && $this->detectTypeOfExpr($node->expr) === Type::VAR) {
@@ -2238,8 +2260,42 @@ trait AssignOpTrait
             return null;
         }
         [$array, $key, $literal] = $args;
-        $keys[] = $literal ? '(' . $key . ').str()' : $key;
+        $keys[] = $literal ? $this->literalDimensionKey($key) : $key;
         return [$array . ', ' . implode(', ', array_reverse($keys)), $helper, $suffix];
+    }
+
+    /**
+     * Forward a plain integer only between adjacent statements in one block.
+     * No cleanup, key evaluation, user code or intervening branch may run.
+     * A slow store or an overflowing addition repeats the original read.
+     */
+    private function forwardIntegerStore(Expr\ArrayDimFetch $store, Expr $consumer, string &$write, string $read): string
+    {
+        if (!$consumer instanceof Expr\AssignOp\Plus || !$consumer->expr instanceof Expr\ArrayDimFetch
+            || $this->bigintTypes || $this->decimalTypes
+            || !$consumer->var instanceof Variable || !$this->isNativeIntegerValue($consumer->var)
+            || $this->context->getMaterializedExpression($consumer->expr) !== null
+            || !($store->dim instanceof Node\Scalar\Int_ || $store->dim instanceof Node\Scalar\String_)
+            || $consumer->expr->dim?->getType() !== $store->dim->getType()
+            || $consumer->expr->dim->value !== $store->dim->value) {
+            return $read;
+        }
+        $from = $store->var;
+        $to = $consumer->expr->var;
+        if ($from instanceof Expr\PropertyFetch && $to instanceof Expr\PropertyFetch
+            && $from->name instanceof Node\Identifier && $to->name instanceof Node\Identifier
+            && $from->name->name === $to->name->name) {
+            $from = $from->var;
+            $to = $to->var;
+        }
+        if (!$from instanceof Variable || !$to instanceof Variable || !is_string($from->name)
+            || $from->name !== $to->name) {
+            return $read;
+        }
+        $value = $this->addTmpVar('TypePhpIntegerTerm');
+        $write = $value . ' = ' . $write;
+        return 'if (!typephp_accumulate_integers(' . $this->parseIdentifier($consumer->var) . ', ' . $value . ')) { '
+            . $read . ' }';
     }
 
     private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
@@ -2905,6 +2961,12 @@ trait AssignOpTrait
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
+            if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isNativeIntegerValue($right)
+                && ($site = $this->arrayPropertyIndexSite($left)) !== null) {
+                $this->context->statements->integerStore = $left;
+                return 'typephp_store_property_index(' . $site . ', {{php::copyValue(' . $this->parseIdentifier($left->dim)
+                    . ')}, {php::copyValue(' . $this->parseIdentifier($right) . ')}})';
+            }
             $consume = $resultUnused && !$this->isWasiTarget()
                 && ($this->isPlainArrayProperty($left->var)
                     || ($left->var instanceof Expr\PropertyFetch && $this->isStackArrayProperty($left->var)));
@@ -2960,6 +3022,20 @@ trait AssignOpTrait
 
         if ($expr->var instanceof Expr\ArrayDimFetch) {
             $this->declareArrayWriteRoot($expr->var);
+            if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && !$this->isWasiTarget()
+                && !$this->debug && $expr->var->var instanceof Variable && is_string($expr->var->var->name)
+                && !$this->isSuperGlobal($expr->var->var->name)
+                && $this->context->getMaterializedExpression($expr->var) === null
+                && $this->context->getMaterializedExpression($expr->var->var) === null
+                && $expr->var->dim && $this->context->getMaterializedExpression($expr->var->dim) === null
+                && $this->isNativeIntegerValue($expr->expr) && !$this->isStdContainerExpr($expr->var)
+                && ($args = $this->getDirectArrayDimOperands($expr->var)) !== null
+                && ($args[2] || $this->isNativeIntegerValue($expr->var->dim))) {
+                $key = $args[2] ? $this->literalDimensionKey($args[1]) : $args[1];
+                $this->context->statements->integerStore = $expr->var;
+                return 'typephp_coalesce_integer(' . $args[0] . ', ' . $key . ', '
+                    . $this->parseIdentifier($expr->expr) . ')';
+            }
         }
 
         // Zend evaluates the target's receiver and array keys exactly once,

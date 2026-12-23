@@ -1547,10 +1547,10 @@ trait MethodCallTrait
     }
 
     /** Preserve Zend argument coercion for any non-exact backing type. */
-    private function directEnumFrom(Expr\StaticCall $call, string $class): ?string
+    private function directEnumFrom(Expr\StaticCall $call, string $class, bool $nullable = false): ?string
     {
         if ($this->debug || $this->isWasiTarget() || $this->isNativeEnum($class) || !$call->name instanceof Node\Identifier
-            || strcasecmp($call->name->name, 'from') !== 0 || count($call->args) !== 1
+            || strcasecmp($call->name->name, $nullable ? 'tryFrom' : 'from') !== 0 || count($call->args) !== 1
             || !($arg = $call->args[0]) instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
             || !$this->hasClass($class) || !($enum = $this->getClass($class))->enum || !$enum->enumBackingType) {
             return null;
@@ -1565,7 +1565,40 @@ trait MethodCallTrait
         }
         $value = $this->parseExprAsValue($arg->value);
         $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
-        return 'typephp_enum_from(' . $this->getLocalClassEntryPtr($class) . ', ' . $value . ')';
+        return 'typephp_enum_from' . ($nullable ? '<true>' : '') . '('
+            . $this->getLocalClassEntryPtr($class) . ', ' . $value . ')';
+    }
+
+    /** Keep the actual called class for overrides and late static binding. */
+    private function directInstanceStaticCall(Expr\StaticCall $expr, string $receiver, string $class): ?string
+    {
+        if ($this->debug || $expr->args || !$this->hasClass($class) || $this->isWasiTarget()
+            || $this->getVarType($receiver) !== Type::OBJECT
+            || $this->context->getMaterializedExpression($expr->class) !== null) {
+            return null;
+        }
+        $definition = $this->getClass($class);
+        $name = $this->parseIdentifier($expr->name);
+        if (!$definition->hasMethod($name)) {
+            return null;
+        }
+        $method = $definition->getMethod($name);
+        $fn = $method->functionDef;
+        if (!($method->flags & Modifiers::STATIC) || !($method->flags & Modifiers::PUBLIC)
+            || !$fn || $fn->argInfoList || $fn->returnsByRef || $fn->generator || $fn->hasMultiReturn()
+            || $this->functionRequiresNativeAbi($fn)
+            || !in_array($fn->returnType, [Type::INT, Type::BOOL, Type::STR, Type::FLOAT, Type::VAR], true)) {
+            return null;
+        }
+        $native = $this->getNativeMethod($expr, $class, $name);
+        if (!$native || !$this->hasFunction($native)) {
+            return null;
+        }
+        $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
+        $direct = self::PREFIX . $native . '(' . $this->getCeWrapper($class) . ')';
+        $fallback = 'php::callStaticMethod(' . $receiver . ', ' . $this->getLiteralString($name) . ')';
+        return '(EXPECTED(' . $receiver . '.isObject() && ' . $receiver . '.ce() == '
+            . $this->getLocalClassEntryPtr($class) . ') ? php::Var(' . $direct . ') : ' . $fallback . ')';
     }
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
@@ -1653,7 +1686,11 @@ trait MethodCallTrait
                 && isset($this->context->exactObjects[$class])
                 && $this->isIdExpr($expr->name)
             ) {
-                $class = $this->context->exactObjects[$class];
+                $exact = $this->context->exactObjects[$class];
+                if (($direct = $this->directInstanceStaticCall($expr, $class, $exact)) !== null) {
+                    return $direct;
+                }
+                $class = $exact;
                 goto _do_call;
             }
             $classTarget = $this->materializeDynamicStaticCallTarget($expr->class);
@@ -1716,7 +1753,7 @@ trait MethodCallTrait
                 return 'php::createWeakReference(' . $this->loopMethodPtr('WeakReference', 'create')
                     . ', ' . $this->parseExprAsValue($arg->value) . ')';
             }
-            if ($canUseDirectCallScope && ($direct = $this->directEnumFrom($expr, $class)) !== null) {
+            if ($canUseDirectCallScope && ($direct = $this->directEnumFrom($expr, $class, strcasecmp($method, 'tryFrom') === 0)) !== null) {
                 return $direct;
             }
             if ($canUseDirectCallScope && !$this->classDef && !$this->debug && !$this->isWasiTarget()

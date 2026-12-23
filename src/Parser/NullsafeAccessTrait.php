@@ -35,6 +35,19 @@ trait NullsafeAccessTrait
         return $this->parseNullsafeExpr($expr);
     }
 
+    private function nullableEnumLookup(Expr\NullsafePropertyFetch $expr): ?string
+    {
+        $call = $expr->var;
+        if (!$expr->name instanceof Node\Identifier || !in_array($expr->name->name, ['name', 'value'], true)
+            || !$call instanceof Expr\StaticCall || !$call->class instanceof Node\Name
+            || $call->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($call) !== null) {
+            return null;
+        }
+        $class = $this->getNamespacedClassName($this->parseIdentifier($call->class));
+        return $this->directEnumFrom($call, $class, true);
+    }
+
     protected function parseNullsafeExpr(
         Expr\PropertyFetch|Expr\MethodCall|Expr\NullsafePropertyFetch|Expr\NullsafeMethodCall $expr,
         bool $probeProperty = false,
@@ -43,6 +56,11 @@ trait NullsafeAccessTrait
         $native = $this->parseNativeNullsafeAccess($expr);
         if ($native !== null) {
             return $native;
+        }
+        if ($expr instanceof Expr\NullsafePropertyFetch && ($lookup = $this->nullableEnumLookup($expr)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_nullable_enum_field(' . $lookup . ', ' . $this->escapeBool($expr->name->name === 'value') . ')';
         }
 
         $resultExpr = $expr;

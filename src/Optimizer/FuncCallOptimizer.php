@@ -433,6 +433,31 @@ trait FuncCallOptimizer
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, null);
 
+        // A packed literal of plain array locals has no named keys, references
+        // or effects between the two reads. Reuse the ordinary pair lowering.
+        if (!$this->isWasiTarget() && in_array($name, ['array_merge', 'array_replace', 'array_intersect_key'], true)
+            && count($expr->args) === 1 && ($spread = $expr->args[0]) instanceof Node\Arg
+            && $spread->unpack && !$spread->name && $spread->value instanceof Node\Expr\Array_
+            && count($spread->value->items) === 2 && $this->context->getMaterializedExpression($spread->value) === null) {
+            $pair = clone $expr;
+            $pair->args = [];
+            foreach ($spread->value->items as $item) {
+                if (!$item || $item->key || $item->byRef || $item->unpack
+                    || !$item->value instanceof Node\Expr\Variable || !$this->isPureCompositionValue($item->value, Type::ARRAY)
+                    || $this->getTypedArrayDefinition($item->value) !== null
+                    || $this->context->getMaterializedExpression($item->value) !== null) {
+                    return false;
+                }
+                $pair->args[] = new Node\Arg($item->value);
+            }
+            $code = $this->parseFuncCallWithOptimizer($name, $pair);
+            if ($code !== false) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+                $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            }
+            return $code;
+        }
+
         foreach ($expr->args as $arg) {
             if ($this->isPlaceholderExpr($arg)) {
                 return false;
@@ -1662,6 +1687,19 @@ trait FuncCallOptimizer
         return 'php::fn::round(' . $this->getArg($e, 0) . ')';
     }
 
+    private function enumCaseCount(Node\Expr $value): ?int
+    {
+        if (!$value instanceof Node\Expr\StaticCall || !$value->class instanceof Node\Name
+            || !$value->name instanceof Node\Identifier || strcasecmp($value->name->name, 'cases') !== 0
+            || $value->args || $value->getAttribute('typephpAsync')
+            || $this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        $class = $this->getNamespacedClassName($this->parseIdentifier($value->class));
+        return $this->hasClass($class) && $this->getClass($class)->enum && !$this->isNativeEnum($class)
+            ? count($this->getClass($class)->enumCases) : null;
+    }
+
     protected function genCount(string $n, Node\Expr\FuncCall $e, array $c): string|false
     {
         $receiver = $e->args[0] ?? null;
@@ -1699,6 +1737,19 @@ trait FuncCallOptimizer
         $folded = $this->doFoldCountLiteral($e);
         if ($folded !== false) return $folded;
         if ($this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 1, 1)) {
+            $value = $receiver->value;
+            if (($size = $this->enumCaseCount($value)) !== null) {
+                $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return $this->genIntegerLiteral($size);
+            }
+            // Keep the original condition and evaluate it exactly once.
+            if ($value instanceof Node\Expr\Ternary && $value->if
+                && $this->context->getMaterializedExpression($value) === null
+                && ($yes = $this->enumCaseCount($value->if)) !== null
+                && ($no = $this->enumCaseCount($value->else)) !== null) {
+                $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return $this->parseExpr(new Node\Expr\Ternary($value->cond, new Node\Scalar\Int_($yes), new Node\Scalar\Int_($no)));
+            }
             $args = $this->fieldReadArguments($receiver->value);
             if ($args !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);

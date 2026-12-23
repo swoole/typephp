@@ -2750,6 +2750,10 @@ trait AssignOpTrait
                 : ($this->class ? $this->getClassEntryPtr($this->getFullClassName()) : 'nullptr');
             $propertyReferenceTarget = [$object, $member, $scope];
             $left = '';
+        } elseif ($expr->var instanceof Expr\ArrayDimFetch && !$this->isWasiTarget()) {
+            $left = $this->parseNodeWithUpdateAttribute(
+                $expr->var, 'aotReferenceSlot', true, fn() => $this->parseWritableIdentifier($expr->var),
+            );
         } else {
             $left = $this->parseWritableIdentifier($expr->var);
         }

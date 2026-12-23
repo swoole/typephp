@@ -908,6 +908,10 @@ trait ArrayExpressionTrait
             }
         } else {
             $dim = $this->parseIdentifier($node->dim);
+            if ($write && $node->getAttribute('aotReferenceSlot') && $this->isVarExpr($node->var)
+                && in_array($this->getVarType($var), [Type::ARRAY, Type::VAR, Type::REF], true)) {
+                return 'typephp_array_reference_slot(' . $var . ', ' . $dim . ')';
+            }
             // Only fixed local variables and parameters are emitted as
             // php::Array or php::Str. Globals/statics, properties, and call
             // expressions may carry the same PHP type while their C++ storage

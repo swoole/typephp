@@ -220,9 +220,19 @@ trait BuiltinContextOptimizer
         for ($i = 0; $i < $count; ++$i) {
             $value = $expr->args[$i + 1]->value;
             $input = $this->stringBuiltinOperand($value, $count === 1);
-            if ($input === null && ($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_)
-                && $this->usesNativeScalarStorage(Type::INT) && $this->isSimpleIntegerOperand($value)) {
-                $input = $this->parseExpr($value);
+            if ($input === null && $this->usesNativeScalarStorage(Type::INT)) {
+                if (($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_)
+                    && $this->isSimpleIntegerOperand($value)) {
+                    $input = $this->parseExpr($value);
+                } elseif (($value instanceof Expr\BinaryOp\Plus || $value instanceof Expr\BinaryOp\Minus
+                        || $value instanceof Expr\BinaryOp\Mul)
+                    && $this->context->getMaterializedExpression($value) === null
+                    && $this->isSimpleIntegerOperand($value->left) && $this->isSimpleIntegerOperand($value->right)) {
+                    // PHPX promotes overflow to double. The format helper then
+                    // falls back to Zend with the already evaluated operand.
+                    $input = '(php::Var(' . $this->parseExpr($value->left) . ') ' . $value->getOperatorSigil()
+                        . ' (' . $this->parseExpr($value->right) . '))';
+                }
             }
             if ($input === null) {
                 return false;
@@ -1548,6 +1558,29 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
+            && $this->isContextBuiltinCall($expr, 'strlen', 1, 1) && count($value->args) === 1
+            && ($arg = $value->args[0]) instanceof Node\Arg && $arg->value instanceof Expr\Variable
+            && $this->context->getMaterializedExpression($arg->value) === null) {
+            foreach (['array_key_first', 'array_key_last'] as $key) {
+                if ($this->isContextBuiltinCall($value, $key, 1, 1)
+                    && $this->isPureCompositionValue($arg->value, Type::ARRAY)
+                    && $this->getTypedArrayDefinition($arg->value) === null) {
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                    return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', php::fn::' . $key
+                        . '(' . $this->parseExpr($arg->value) . '))';
+                }
+            }
+            if ($this->isContextBuiltinCall($value, 'gettype', 1, 1)) {
+                foreach ([Type::INT => 'integer', Type::BOOL => 'boolean', Type::FLOAT => 'double'] as $type => $label) {
+                    if ($this->usesNativeScalarStorage($type) && $this->isPureCompositionValue($arg->value, $type)) {
+                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                        return $this->genIntegerLiteral(strlen($label));
+                    }
+                }
+            }
+        }
         // With scalar literals of equal byte length every replacement preserves
         // strlen, regardless of matches. A fourth (count) argument is observable.
         if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)

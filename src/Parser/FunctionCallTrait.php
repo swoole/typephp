@@ -308,9 +308,14 @@ trait FunctionCallTrait
         }
         foreach ($args as $index => $arg) {
             if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack || $arg->name !== null
-                || $this->isReferenceArgument($name, '', $index)
                 || $this->isReferenceWrapperCall($arg->value)
             ) {
+                return false;
+            }
+            if ($this->isReferenceArgument($name, '', $index)
+                && !($index === 0 && in_array($name, ['array_walk', 'array_walk_recursive'], true)
+                    && $arg->value instanceof Expr\Variable && is_string($arg->value->name)
+                    && $this->canPassBuiltinArrayRef($arg, $this->parseIdentifier($arg->value), $name, $index, $args))) {
                 return false;
             }
         }

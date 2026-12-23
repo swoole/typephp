@@ -1783,6 +1783,11 @@ trait BinaryOpTrait
         }
         $boolean = $this->nativeBoolLiteral($other);
         $null = $this->isNull($other);
+        // Neither the case name nor its backing scalar can be null.
+        if ($strict && $null && $value instanceof Expr\NullsafePropertyFetch
+            && ($lookup = $this->nullableEnumLookup($value)) !== null) {
+            return $lookup . '.isNull()';
+        }
         // A literal null cannot rebind the receiver. Consume the owned result
         // before branching, including its destructor on either outcome.
         if ($strict && $null && $value instanceof Expr\MethodCall && !$value->args

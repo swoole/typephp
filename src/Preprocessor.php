@@ -8,6 +8,7 @@
 
 namespace TypePhp;
 
+use TypePhp\Analysis\IntegerReferenceUpdate;
 use TypePhp\Analysis\NativeObjectStackPromotionAnalyzer;
 use TypePhp\Entity\ArgInfo;
 use TypePhp\Entity\ArrayInitPlan;
@@ -1770,21 +1771,8 @@ abstract class Preprocessor extends CompilerBase
         if ($v instanceof Node\Stmt\Function_ && !$this->bigintTypes && !$this->decimalTypes
             && !$functionDef->stub && $functionDef->returnType === Type::VOID
             && count($v->params) === 1 && $v->params[0]->byRef && !$v->params[0]->type
-            && !$v->params[0]->variadic && count($v->stmts) === 1 && $v->stmts[0] instanceof Node\Stmt\Expression) {
-            $update = $v->stmts[0]->expr;
-            if ($update instanceof Expr\AssignOp && $update->var instanceof Expr\Variable
-                && $update->var->name === $v->params[0]->var->name && $update->expr instanceof Node\Scalar\Int_
-                && $update->expr->value >= 0 && $update->expr->value <= 0x7fffffff) {
-                $operation = match (true) {
-                    $update instanceof Expr\AssignOp\Plus => 'intAddOverflow',
-                    $update instanceof Expr\AssignOp\Minus => 'intSubOverflow',
-                    $update instanceof Expr\AssignOp\Mul => 'intMulOverflow',
-                    default => null,
-                };
-                if ($operation) {
-                    $functionDef->integerReferenceUpdate = [$operation, $update->expr->value];
-                }
-            }
+            && !$v->params[0]->variadic) {
+            $functionDef->integerReferenceUpdate = IntegerReferenceUpdate::detect($v->stmts, $v->params[0]);
         }
         if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);

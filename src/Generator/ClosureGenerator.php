@@ -9,6 +9,7 @@
 namespace TypePhp\Generator;
 
 use TypePhp\Analysis\CompactVariableNames;
+use TypePhp\Analysis\IntegerReferenceUpdate;
 use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
@@ -702,6 +703,32 @@ trait ClosureGenerator
         );
     }
 
+    private function genClosureReferenceUpdate(Expr\Closure $expr): string
+    {
+        if ($this->debug || $this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
+            || $this->bigintTypes || $this->decimalTypes || $expr->returnType || $expr->uses) {
+            return '';
+        }
+        $update = null;
+        foreach ($expr->params as $index => $param) {
+            if ($param->type || $param->default || $param->variadic || $param->attrGroups) {
+                return '';
+            }
+            if ($param->byRef) {
+                if ($update || !($update = IntegerReferenceUpdate::detect($expr->stmts, $param))) {
+                    return '';
+                }
+                $position = $index;
+            }
+        }
+        if (!$update) {
+            return '';
+        }
+        [$operation, $literal] = $update;
+        return $this->getIndent() . 'if (typephp_try_update_reference<php::detail::' . $operation . '>('
+            . $position . ', ' . $this->genIntegerLiteral($literal) . ')) { return php::Var(nullptr); }' . PHP_EOL;
+    }
+
     private function doGenClosure(Expr\ArrowFunction|Expr\Closure $expr, array $params, array $uses = []): string
     {
         // A block is an internal, parameterless task with a dynamic result.
@@ -844,6 +871,9 @@ trait ClosureGenerator
 
             $hasVariadic = $params !== [] && $params[array_key_last($params)]->variadic;
             $code .= $this->genParameterCountCheck($requiredArgCount, count($params), $hasVariadic);
+            if ($compiled && $expr instanceof Expr\Closure) {
+                $code .= $this->genClosureReferenceUpdate($expr);
+            }
 
             foreach ($params as $i => $param) {
                 $var = $this->parseIdentifier($param->var);

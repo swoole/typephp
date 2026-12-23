@@ -1432,6 +1432,7 @@ trait BinaryOpTrait
             return null;
         }
         $fields = [];
+        $integers = [];
         foreach ($parts as $i => $part) {
             if ($this->context->getMaterializedExpression($part) !== null) {
                 return null;
@@ -1442,13 +1443,21 @@ trait BinaryOpTrait
             }
             if ($this->propertyProbeReceiver($part) !== null) {
                 $fields[$i] = $part;
+            } elseif ($part instanceof Expr\ArrayDimFetch && $part->dim instanceof Node\Scalar\Int_
+                && ($args = $this->getDirectArrayDimOperands($part)) !== null
+                && $this->context->getMaterializedExpression($part->var) === null
+                && $this->context->getConstantLiteral($args[0]) === null) {
+                $fields[$i] = 'typephp_dim_string(' . $args[0] . ', ' . $args[1] . ')';
+            } elseif ($this->isNativeIntegerValue($part)) {
+                $integers[$i] = $part;
             } elseif (($args = $this->dimensionReadArguments($part)) !== null) {
                 $fields[$i] = 'typephp_dim_string(' . $args . ')';
             } else {
                 return null;
             }
         }
-        if (!$fields || isset($fields[0], $fields[1])) {
+        if (!$fields || isset($fields[0], $fields[1])
+            || ($integers && ($target !== null || count($fields) !== 1 || !isset($fields[0])))) {
             return null;
         }
         for ($node = $expr; $node instanceof Expr\BinaryOp\Concat; $node = $node->left) {
@@ -1459,6 +1468,10 @@ trait BinaryOpTrait
         $code = '';
         $args = [];
         foreach ($parts as $i => $part) {
+            if (isset($integers[$i])) {
+                $args[] = $this->parseIdentifier($part);
+                continue;
+            }
             if (!isset($fields[$i])) {
                 $args[] = '&(' . $this->getLiteralString($part->value) . ')';
                 continue;
@@ -1552,6 +1565,15 @@ trait BinaryOpTrait
         }
         if ($integers === []) {
             return null;
+        }
+        // Fixed literal edges let the compiler copy both spans with known
+        // lengths, including embedded NULs, without two literal pool lookups.
+        if (count($parts) === 3 && isset($integers[1])
+            && $parts[0] instanceof Node\Scalar\String_ && $parts[2] instanceof Node\Scalar\String_
+            && StringLiteralGenerator::fitsLiteral($parts[0]->value)
+            && StringLiteralGenerator::fitsLiteral($parts[2]->value)) {
+            return 'php::concatAffixes(' . $this->genCharPtr($parts[0]->value, true) . ', '
+                . $this->parseOrderedOperand($integers[1], false) . ', ' . $this->genCharPtr($parts[2]->value, true) . ')';
         }
         $args = [];
         foreach ($parts as $index => $part) {

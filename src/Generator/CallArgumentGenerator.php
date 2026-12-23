@@ -1129,6 +1129,12 @@ trait CallArgumentGenerator
                 'Native objects cannot cross a dynamic PHP/ZendVM call boundary'
             );
         }
+        // Foo::class is a literal name. It never loads or resolves Foo at runtime.
+        if ($arg->value instanceof Expr\ClassConstFetch && $arg->value->name instanceof Node\Identifier
+            && strcasecmp($arg->value->name->name, 'class') === 0 && $this->isHoistSafeClassConstFetch($arg->value)
+            && $this->context->getMaterializedExpression($arg->value) === null) {
+            return $this->parseArg($arg);
+        }
         // An immutable literal can initialize its argument slot directly.
         // Its cached template has no receiver or runtime reads to snapshot.
         if ($arg->value instanceof Expr\Array_ && !$this->bigintTypes && !$this->decimalTypes

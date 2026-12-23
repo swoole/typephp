@@ -2835,6 +2835,15 @@ abstract class CompilerBase implements PropertyAccessContext
             return 'Closure';
         }
         if ($expr instanceof Expr\Ternary) {
+            // Two direct constructions of the same built-in have an exact
+            // receiver class even when the constructor arguments differ.
+            if ($expr->if instanceof Expr\New_ && $expr->else instanceof Expr\New_
+                && $expr->if->class instanceof Node\Name && $expr->else->class instanceof Node\Name) {
+                $class = $this->detectClassOfExpr($expr->if);
+                if ($class !== '' && $this->isInternalClass($class) && $class === $this->detectClassOfExpr($expr->else)) {
+                    return $class;
+                }
+            }
             return $this->getCommonNativeObjectExpressionClass([
                 $expr->if ?? $expr->cond,
                 $expr->else,
@@ -5211,6 +5220,16 @@ abstract class CompilerBase implements PropertyAccessContext
             }
             && !array_filter($args, fn(Node\Arg $arg) => $arg->unpack || $arg->name || $arg->byRef)) {
             if ($builtin === 'reflectionclass') {
+                $target = $args[0]->value;
+                if ($target instanceof Expr\ClassConstFetch && $target->class instanceof Node\Name
+                    && $target->name instanceof Node\Identifier && $target->name->name === 'class'
+                    && $this->context->getMaterializedExpression($target) === null
+                    && !$target->class->isSpecialClassName()
+                    && $this->hasClass($declared = $this->getNamespacedClassName($this->parseIdentifier($target->class)))
+                    && !$this->isNativeObjectClass($declared) && !$this->getClass($declared)->enum
+                    && $declared === $this->getClass($declared)->getNamespacedName(false)) {
+                    return 'typephp_reflect_declared_class(' . $cePtr . ', ' . $this->getLocalClassEntryPtr($declared) . ')';
+                }
                 $slot = $this->localLoopCallCache('TypePhpClassNameCache');
                 return 'typephp_reflect_class(' . $cePtr . ', ' . $arguments . ($slot ? ', &' . $slot : '') . ')';
             }

@@ -1174,7 +1174,8 @@ trait MethodCallTrait
                 && $expr->var instanceof Expr\Variable && is_string($expr->var->name)
                 && $this->isPureCompositionValue($expr->var, Type::OBJECT)
                 && in_array(strtolower(ltrim($class, '\\') . '::' . $funcName),
-                    ['reflectionclass::getattributes', 'exception::getmessage', 'error::getmessage'], true)) {
+                    ['reflectionclass::getattributes', 'reflectionclass::newinstance',
+                        'exception::getmessage', 'error::getmessage'], true)) {
                 return 'php::callBuiltinMethod(' . $object . ', ' . $this->loopMethodPtr($class, $funcName) . ')';
             }
             return $object . '.call(' . $methodPtr . ')';

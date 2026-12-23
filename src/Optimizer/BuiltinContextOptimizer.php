@@ -733,7 +733,12 @@ trait BuiltinContextOptimizer
                 && ($second instanceof Expr\PropertyFetch || $second instanceof Expr\ArrayDimFetch)) {
                 $left = 'php::copyValue(' . $left . ')';
             }
-            $result = 'typephp_' . $name . '(' . $this->builtinResolver($name) . ', {' . $left . ', ' . $right . '})';
+            $helper = match ($name) {
+                'array_merge_recursive' => 'typephp_recursive_arrays<false>',
+                'array_replace_recursive' => 'typephp_recursive_arrays<true>',
+                default => 'typephp_' . $name,
+            };
+            $result = $helper . '(' . $this->builtinResolver($name) . ', {' . $left . ', ' . $right . '})';
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
@@ -1391,6 +1396,19 @@ trait BuiltinContextOptimizer
             return $filtered;
         }
         $keys = $expr->args[0]->value ?? null;
+        if (!$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)
+            && $this->isContextBuiltinCall($expr, 'count', 1, 1)
+            && $keys instanceof Expr\FuncCall && $this->isContextBuiltinCall($keys, 'get_class_methods', 1, 1)
+            && !$keys->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($keys) === null
+            && ($object = $keys->args[0]->value) instanceof Expr\Variable && is_string($object->name)
+            && !$this->isNativeObjectClass($this->detectClassOfExpr($object))
+            && $this->context->getMaterializedExpression($object) === null
+            && ($this->isPureCompositionValue($object, Type::OBJECT)
+                || $this->isPlainMixedLocal($object, $this->parseIdentifier($object)))) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_method_count(' . $this->builtinResolver('get_class_methods') . ', '
+                . $this->parseExpr($object) . ')';
+        }
         if (count($expr->args) !== 1 || !$keys instanceof Expr
             || !$this->isContextBuiltinCall($keys, 'array_keys', 1, 1)) {
             return $this->genCount($name, $expr, $config);

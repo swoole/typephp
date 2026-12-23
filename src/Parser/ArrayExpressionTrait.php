@@ -560,7 +560,8 @@ trait ArrayExpressionTrait
                 $snapshot = $index < $lastEffect && !$this->isHoistSafeDeclarationInitializer($item->value);
                 $value = $reads[$index] ?? $this->materializeRefReturnAsValue(
                     $item->value,
-                    $this->parseOrderedOperand($item->value, false, $snapshot),
+                    $this->parseOrderedOperand($item->value, false, $snapshot,
+                        inlineValue: !$item->key && count($items) === 1 && $item->value instanceof Expr\BinaryOp\Concat),
                 );
                 if ($item->key) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');

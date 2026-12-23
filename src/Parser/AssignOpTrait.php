@@ -107,7 +107,7 @@ trait AssignOpTrait
             && $this->canEmitDirectArrayWriteOperand($right)
         ) {
             if ($this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
-                && $this->getDirectArrayOperandType($right, $value) === Type::INT
+                && $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($right)
                 && in_array($this->getDirectArrayOperandType($left->dim, $dim), [Type::INT, Type::STR], true)
                 && $this->getTypedArrayAccessDefinition($left) === null) {
                 if (!$this->isWasiTarget() && $this->getDirectArrayOperandType($left->dim, $dim) === Type::INT) {
@@ -1123,6 +1123,14 @@ trait AssignOpTrait
             if ($resultUnused && !$foldIntoDeclaration) {
                 return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
             }
+        }
+        if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget()
+            && $right instanceof Expr\Ternary && $right->if instanceof Expr\New_ && $right->else instanceof Expr\New_
+            && !$this->isNativeObjectClass($this->detectClassOfExpr($right)) && $runtimeObjectAssignClass === ''
+            && ($this->isPlainMixedLocal($left, $var)
+                || ($left instanceof Variable && $this->isPureCompositionValue($left, Type::OBJECT)
+                    && !$this->isNativeObjectVar($var)))) {
+            return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
             && $right instanceof Expr\Ternary && $right->if instanceof Expr\ClassConstFetch
@@ -2206,6 +2214,21 @@ trait AssignOpTrait
             $helper = 'typephp_isset_dim_select';
             $suffix = ', ' . $this->parseIdentifier($term->if) . ', ' . $this->parseIdentifier($term->else);
         }
+        $keys = [];
+        while ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\ArrayDimFetch) {
+            if (!$read->dim || $this->context->getMaterializedExpression($read) !== null
+                || $this->getTypedArrayAccessDefinition($read) !== null || count($keys) >= 3) {
+                return null;
+            }
+            if ($this->isExactStringKey($read->dim)) {
+                $keys[] = '(' . $this->parseIdentifier($read->dim) . ').str()';
+            } elseif ($read->dim instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($read->dim) === Type::INT) {
+                $keys[] = $this->parseIdentifier($read->dim);
+            } else {
+                return null;
+            }
+            $read = $read->var;
+        }
         if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Variable
             || !is_string($read->var->name) || $this->isSuperGlobal($read->var->name)
             || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($read->dim))
@@ -2215,13 +2238,15 @@ trait AssignOpTrait
             return null;
         }
         [$array, $key, $literal] = $args;
-        return [$array . ', ' . ($literal ? '(' . $key . ').str()' : $key), $helper, $suffix];
+        $keys[] = $literal ? '(' . $key . ').str()' : $key;
+        return [$array . ', ' . implode(', ', array_reverse($keys)), $helper, $suffix];
     }
 
     private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
     {
         if (!$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
-            || (!$expr->expr instanceof Expr\BinaryOp\Plus && !$expr->expr instanceof Expr\ArrayDimFetch)
+            || (!$expr->expr instanceof Expr\BinaryOp\Plus && !$expr->expr instanceof Expr\ArrayDimFetch
+                && !$expr->expr instanceof Expr\BinaryOp\Coalesce)
             || !$expr->var instanceof Variable
             || !is_string($expr->var->name) || $this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes
             || $this->getNativeScalarOperandType($expr->var, $local = $this->parseIdentifier($expr->var)) !== Type::INT) {
@@ -2400,7 +2425,8 @@ trait AssignOpTrait
         // Computed keys/receivers already own their results. Borrow slots
         // afterwards: the RHS may unset them, rehash their parent or throw.
         $code .= $this->formatCapturedStmtLines($containerResolve);
-        if ($consume && $operator === null && $nested !== null && $target->dim instanceof Node\Scalar\Int_) {
+        if ($consume && $operator === null && $nested !== null && $target->dim
+            && ($target->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($target->dim))) {
             [$base, $index] = $nested;
             $code .= $this->getIndent() . "typephp_store_nested_index({$base}, {$index}.get(), "
                 . "{$stableKey}.get(), {$stableValue}.value);" . PHP_EOL;
@@ -2532,7 +2558,7 @@ trait AssignOpTrait
                     $before[] = $line;
                 }
             }
-            if ($direct && $receiver->dim instanceof Node\Scalar\Int_) {
+            if ($direct && ($receiver->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($receiver->dim))) {
                 $nested = [$container, $stableKey];
             }
             $slot = $direct ? 'typephp_writable_dim(' . $container . ', ' . $stableKey . '.get())'

@@ -105,6 +105,9 @@ trait FuncCallOptimizer
         $extra = [
             'array_values' => ['handler' => 'genFilteredValues', 'mixedUnaryType' => Type::ARRAY],
             'array_replace' => ['handler' => 'genArrayMergeContext'],
+            'array_merge_recursive' => ['handler' => 'genArrayMergeContext'],
+            'array_replace_recursive' => ['handler' => 'genArrayMergeContext'],
+            'array_combine' => ['handler' => 'genArrayMergeContext'],
             'array_intersect_key' => ['handler' => 'genArrayMergeContext'],
             'array_pad' => ['handler' => 'genArrayPad'],
             'array_slice' => ['handler' => 'genArrayTransform'],
@@ -641,6 +644,21 @@ trait FuncCallOptimizer
                 }
                 return $folded;
             }
+        }
+
+        if (($name === 'is_a' || $name === 'is_subclass_of') && count($expr->args) === 2
+            && !$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::BOOL)
+            && ($object = $expr->args[0]->value) instanceof Node\Expr\Variable && is_string($object->name)
+            && ($this->isPureCompositionValue($object, Type::OBJECT)
+                || $this->isPlainMixedLocal($object, $this->parseIdentifier($object)))
+            && $this->isPureCompositionValue($className = $expr->args[1]->value, Type::STR)
+            && $this->context->getMaterializedExpression($object) === null
+            && $this->context->getMaterializedExpression($className) === null
+            && ($slot = $this->localLoopCallCache('TypePhpClassNameCache')) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'typephp_class_relation<' . ($name === 'is_subclass_of' ? 'true' : 'false') . '>('
+                . $this->builtinResolver($name) . ', ' . $this->parseExpr($object) . ', '
+                . $this->parseExprAsValue($className) . ', ' . $slot . ')';
         }
 
         // A single class name needs no ordered temporary. The helper owns

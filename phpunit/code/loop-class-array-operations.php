@@ -1,0 +1,32 @@
+<?php
+
+class LoopFirst { public int $id = 1; }
+class LoopSecond { public int $id = 2; }
+
+function inspectLoop(array $left, array $right): void
+{
+    $sum = 0;
+    for ($i = 0; $i < 4; $i++) {
+        $reflection = $i ? new ReflectionClass(LoopFirst::class) : new ReflectionClass(LoopSecond::class);
+        $o = $reflection->newInstance();
+        $sum += $o->id;
+        $right['row'][0] = $i;
+        $merged = array_merge_recursive($left, $right);
+        $replaced = array_replace_recursive($left, $right);
+        $sum += $merged['row'][0];
+        $sum += $replaced['row']['id'] ?? 0;
+        $sum += count(get_class_methods($o));
+    }
+    $keys = array_combine($left, $right);
+    $more = array_merge_recursive($left, $right, $keys);
+}
+
+function inspectRelations(string $name): void
+{
+    for ($j = 0; $j < 2; $j++) {
+        $object = $j ? new LoopFirst() : new LoopSecond();
+        $check = is_a($object, $name);
+        $subclass = is_subclass_of($object, $name);
+        $explicit = is_subclass_of($object, $name, false);
+    }
+}

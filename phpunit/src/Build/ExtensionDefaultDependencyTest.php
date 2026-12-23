@@ -148,6 +148,106 @@ PHP);
         );
     }
 
+    public function testExtensionIncludesConstantHeaderForInlinedClassConstantDefault(): void
+    {
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+const RATIO = 0.875;
+final class Ratios
+{
+    public const DEFAULT_RATE = RATIO;
+}
+function readRatio(float $val = Ratios::DEFAULT_RATE): float { return $val; }
+function main(): void { var_dump(readRatio()); }
+PHP);
+
+        $compiler = $this->convertProject([$main]);
+        $extension = $this->extensionCode();
+        $mainHeader = basename($compiler->getDeclarationHeaderFile($main));
+        self::assertStringContainsString('php_readratio_arg_0_default_value', $extension);
+        self::assertStringContainsString('_const_var_RATIO', $extension);
+        self::assertStringContainsString(
+            '#include <' . $mainHeader . '>',
+            $extension,
+            'inlining a class constant must propagate the dependency of its initializer',
+        );
+    }
+
+    public function testExtensionIncludesConstantHeaderForInlinedInterfaceConstantDefault(): void
+    {
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+const RATIO = 0.875;
+interface Ratios
+{
+    public const DEFAULT_RATE = RATIO;
+}
+function readRatio(float $val = Ratios::DEFAULT_RATE): float { return $val; }
+function main(): void { var_dump(readRatio()); }
+PHP);
+
+        $compiler = $this->convertProject([$main]);
+        $extension = $this->extensionCode();
+        $mainHeader = basename($compiler->getDeclarationHeaderFile($main));
+        self::assertStringContainsString('_const_var_RATIO', $extension);
+        self::assertStringContainsString(
+            '#include <' . $mainHeader . '>',
+            $extension,
+            'inlining an interface constant must propagate the dependency of its initializer',
+        );
+    }
+
+    public function testExtensionIncludesConstantHeaderForInlinedConstantInsideArrayDefault(): void
+    {
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+const RATIO = 0.875;
+final class Ratios
+{
+    public const DEFAULT_RATE = RATIO;
+}
+function readRatios(array $val = [Ratios::DEFAULT_RATE]): array { return $val; }
+function main(): void { var_dump(readRatios()); }
+PHP);
+
+        $compiler = $this->convertProject([$main]);
+        $extension = $this->extensionCode();
+        $mainHeader = basename($compiler->getDeclarationHeaderFile($main));
+        self::assertStringContainsString('_const_var_RATIO', $extension);
+        self::assertStringContainsString(
+            '#include <' . $mainHeader . '>',
+            $extension,
+            'array defaults must propagate dependencies of inlined constants inside elements',
+        );
+    }
+
+    public function testExtensionIncludesDeclaringFileHeaderForInlinedConstantFromAnotherFile(): void
+    {
+        $rates = $this->writeSource('rates.php', <<<'PHP'
+<?php
+const RATIO = 0.875;
+final class Ratios
+{
+    public const DEFAULT_RATE = RATIO;
+}
+PHP);
+        $main = $this->writeSource('main.php', <<<'PHP'
+<?php
+function readRatio(float $val = Ratios::DEFAULT_RATE): float { return $val; }
+function main(): void { var_dump(readRatio()); }
+PHP);
+
+        $compiler = $this->convertProject([$rates, $main]);
+        $extension = $this->extensionCode();
+        $ratesHeader = basename($compiler->getDeclarationHeaderFile($rates));
+        self::assertStringContainsString('_const_var_RATIO', $extension);
+        self::assertStringContainsString(
+            '#include <' . $ratesHeader . '>',
+            $extension,
+            'the header declaring the inlined constant storage must be included, not the caller file header',
+        );
+    }
+
     private function writeSource(string $name, string $contents): string
     {
         $file = $this->directory . '/' . $name;

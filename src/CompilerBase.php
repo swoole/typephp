@@ -3825,6 +3825,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 return false;
             }
             $expr->setAttribute('nativeConst', $constant);
+            $this->recordInlinedConstantDependencies($constant);
             return $constant->value;
         }
         if (!$this->hasClass($class)) {
@@ -3885,6 +3886,7 @@ abstract class CompilerBase implements PropertyAccessContext
                     return false;
                 }
                 $expr->setAttribute('nativeConst', $interfaceConstDef);
+                $this->recordInlinedConstantDependencies($interfaceConstDef);
                 return $interfaceConstDef->value;
             }
         }
@@ -3932,7 +3934,16 @@ abstract class CompilerBase implements PropertyAccessContext
                 return false;
             }
             $expr->setAttribute('nativeConst', $constDef);
+            $this->recordInlinedConstantDependencies($constDef);
             return $constDef->value;
+        }
+    }
+
+    /** Propagate an inlined constant initializer's dependencies to the consumer. */
+    private function recordInlinedConstantDependencies(ConstantDef $constDef): void
+    {
+        foreach ($constDef->dependencySymbols as $symbol) {
+            $this->recordSymbolUse($this->file, $symbol);
         }
     }
 

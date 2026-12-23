@@ -986,6 +986,16 @@ abstract class Preprocessor extends CompilerBase
 
     protected function finalizePreparedConstant(ConstantDef $constant, Node\Expr $expression): void
     {
+        $this->beginSymbolUseCapture();
+        try {
+            $this->finalizePreparedConstantExpression($constant, $expression);
+        } finally {
+            $constant->dependencySymbols = $this->endSymbolUseCapture();
+        }
+    }
+
+    private function finalizePreparedConstantExpression(ConstantDef $constant, Node\Expr $expression): void
+    {
         $this->resetFunction();
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expression))
             && (!$this->classDef?->nativeEnum || strcasecmp($enum, $this->getFullClassName()) !== 0)) {

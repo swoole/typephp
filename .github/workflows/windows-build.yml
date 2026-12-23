@@ -599,6 +599,7 @@ jobs:
           }
 
       - name: Test async language features
+        id: async-tests
         uses: ./.github/actions/compiler-phpt
         with:
           php-version: ${{ matrix.php }}
@@ -606,6 +607,8 @@ jobs:
       - name: Package tested Windows compiler
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
+        env:
+          SWOOLE_EXTENSION: ${{ steps.async-tests.outputs.swoole-extension }}
         run: |
           $ErrorActionPreference = 'Stop'
           $env:PHPRC = Join-Path $env:PHP_HOME 'php.ini'
@@ -623,6 +626,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "Standalone TypePHP release compiler failed with exit code $LASTEXITCODE"
           }
+          # package.php copies PHP_HOME into the portable SDK. setup-swoole
+          # keeps only the extra SDK DLLs needed by this module alongside it.
+          $swoole = Get-Item -LiteralPath $env:SWOOLE_EXTENSION
+          if ($swoole.Name -ne 'php_swoole.dll') {
+              throw "Unexpected Swoole extension: $swoole"
+          }
+          Copy-Item -LiteralPath $swoole.FullName -Destination "$env:PHP_HOME\ext\php_swoole.dll" -Force
+          Get-ChildItem -LiteralPath $swoole.DirectoryName -File -Filter '*.dll' |
+              Where-Object Name -ne $swoole.Name |
+              Copy-Item -Destination $env:PHP_HOME
+          $licenseDir = New-Item -ItemType Directory -Path "$env:PHP_HOME\licenses\swoole" -Force
+          Copy-Item -LiteralPath '.setup-swoole\source\LICENSE' -Destination $licenseDir.FullName
+
           $env:TYPEPHP_PACKAGE_VERSION = $env:GITHUB_REF_NAME
           php package.php
           if ($LASTEXITCODE -ne 0) {
@@ -656,7 +672,7 @@ jobs:
           $checkFile = Join-Path $destination 'check-php-ini.php'
           $check = @'
           <?php
-          if (ini_get('extension_dir') !== './ext/' || !extension_loaded('zip')) {
+          if (ini_get('extension_dir') !== './ext/' || !extension_loaded('zip') || !extension_loaded('swoole')) {
               fwrite(STDERR, "Invalid packaged extension configuration\n");
               exit(1);
           }
@@ -664,6 +680,7 @@ jobs:
           '@
           [IO.File]::WriteAllText($checkFile, $check, [Text.UTF8Encoding]::new($false))
           $previousScanDir = $env:PHP_INI_SCAN_DIR
+          $previousPath = $env:PATH
           try {
               # Ignore the runner's extra ini files; test the relocated package.
               $env:PHP_INI_SCAN_DIR = ''
@@ -677,10 +694,12 @@ jobs:
               } finally {
                   Pop-Location
               }
+              # Require all extension dependencies to resolve from the ZIP or Windows.
+              $env:PATH = "$root;$env:SystemRoot\System32;$env:SystemRoot"
               foreach ($workingDirectory in @($root, $destination)) {
                   Push-Location $workingDirectory
                   try {
-                      $output = (& $phpExe -c $phpIni $checkFile 2>&1 | Out-String).Trim()
+                      $output = (& $phpExe -c $phpIni -d extension=php_swoole.dll $checkFile 2>&1 | Out-String).Trim()
                       if ($LASTEXITCODE -ne 0 -or $output -ne 'portable-php-ini-ok') {
                           throw "Relocated PHP runtime validation failed in ${workingDirectory}: $output"
                       }
@@ -689,6 +708,7 @@ jobs:
                   }
               }
           } finally {
+              $env:PATH = $previousPath
               $env:PHP_INI_SCAN_DIR = $previousScanDir
           }
 

@@ -10,6 +10,10 @@ inputs:
   full-suite:
     description: Run the full Linux x64 suite with compiler metrics
     default: 'false'
+outputs:
+  swoole-extension:
+    description: Absolute path to the Swoole extension tested by PHPT
+    value: ${{ steps.swoole.outputs.extension }}
 runs:
   using: composite
   steps:

@@ -6101,6 +6101,11 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($native !== null) {
             return $native;
         }
+        if (!$this->isWasiTarget() && $expr->expr instanceof Expr\Variable
+            && $this->isPureCompositionValue($expr->expr, Type::OBJECT)) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            return 'typephp_object_array(' . $this->parseExprAsValue($expr->expr) . ')';
+        }
         return $this->convertArrayExpr($this->parseExprAsValue($expr->expr));
     }
 

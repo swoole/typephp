@@ -1790,6 +1790,18 @@ trait BinaryOpTrait
         }
         $value = $expr->left;
         $other = $expr->right;
+        if (!$strict && $this->getNativeType(Type::INT) === Type::INT) {
+            [$integer, $text] = $this->isNativeIntegerValue($value) ? [$value, $other] : [$other, $value];
+            if (($text instanceof Node\Scalar\String_ || $text instanceof Expr\Variable)
+                && $this->context->getMaterializedExpression($text) === null && $this->isNativeIntegerValue($integer)) {
+                $bytes = $text instanceof Node\Scalar\String_ ? $text->value : $this->context->localStrings?->constant($text);
+                // Only fold whole decimal integers which fit on every target.
+                if ($bytes !== null && preg_match('/^[+-]?[0-9]{1,9}$/D', $bytes)) {
+                    $this->assertExprCanBeUsedAsValue($text, 'comparison operand');
+                    return '(' . $this->parseCompareExpr($integer) . ' == ' . (int) $bytes . 'L)';
+                }
+            }
+        }
         if ($this->canSnapshotField($value) && $this->canSnapshotField($other)) {
             $left = $this->parseCompareExpr($value);
             $right = $this->parseCompareExpr($other);
@@ -1976,10 +1988,12 @@ trait BinaryOpTrait
             return 'php::sameString(' . $right . ', ' . $left . ')';
         }
         if ($this->usesNativeScalarStorage(Type::INT)) {
-            if ($expr->right instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr->right) === Type::INT) {
+            if ($this->isNativeIntegerValue($expr->right)
+                && ($expr->right instanceof Node\Scalar\Int_ || $this->isPlainMixedLocal($expr->left, $left))) {
                 return 'php::sameInteger(' . $left . ', ' . $right . ')';
             }
-            if ($expr->left instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr->left) === Type::INT) {
+            if ($this->isNativeIntegerValue($expr->left)
+                && ($expr->left instanceof Node\Scalar\Int_ || $this->isPlainMixedLocal($expr->right, $right))) {
                 return 'php::sameInteger(' . $right . ', ' . $left . ')';
             }
         }

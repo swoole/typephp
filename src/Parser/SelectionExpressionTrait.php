@@ -456,6 +456,16 @@ trait SelectionExpressionTrait
             ? $this->getNativeStorageType($nativeClass)
             : ($typeChanged ? Type::VAR : ($ifStorageType === $elseStorageType ? $ifStorageType : null)));
         if (!$hasBranchStmts && $typeChanged) {
+            // Box a literal from its stable zend_string directly, without
+            // copying through a second Variant on each iteration.
+            if (!$this->isWasiTarget() && !$this->noLiteralStrings && $this->context->inContinuableLoop) {
+                if ($expr->if instanceof Node\Scalar\String_ && str_starts_with($if, self::LITERAL_STRING_GETTER . '(')) {
+                    $if = $this->literalStringPointer($if);
+                }
+                if ($expr->else instanceof Node\Scalar\String_ && str_starts_with($else, self::LITERAL_STRING_GETTER . '(')) {
+                    $else = $this->literalStringPointer($else);
+                }
+            }
             $if = 'php::Var(' . $if . ')';
             $else = 'php::Var(' . $else . ')';
         } elseif (!$hasBranchStmts && !$nativeSelection && $ifType === $elseType

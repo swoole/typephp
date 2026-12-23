@@ -10,6 +10,7 @@ namespace TypePhp\Generator;
 
 use TypePhp\Analysis\CompactVariableNames;
 use TypePhp\Analysis\IntegerReferenceUpdate;
+use TypePhp\Analysis\LocalClosureAnalyzer;
 use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
@@ -242,11 +243,12 @@ trait ClosureGenerator
             return null;
         }
         $name = $this->parseIdentifier($assign->var);
-        if ($this->hasVar($name)) {
+        $expr = $candidate['closure'];
+        $recursive = LocalClosureAnalyzer::capturesSelf($expr, $assign->var->name);
+        if (($recursive && $this->isWasiTarget()) || (!$recursive && $this->hasVar($name))) {
             return null;
         }
 
-        $expr = $candidate['closure'];
         $this->bindCallbackAssignment($assign->var, $expr);
         if ($this->isNativeCallback($this->context->callbackSignatures[$name] ?? null)) {
             return null;
@@ -257,7 +259,8 @@ trait ClosureGenerator
             // A loop-local C++ lambda must not shorten the lifetime of captures.
             return null;
         }
-        $capturePlan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
+        $capturePlan = $recursive ? ['cpp' => [], 'bindings' => [], 'self' => $name]
+            : $this->buildNativeLocalClosureCapturePlan($uses, $expr);
         if ($capturePlan === null) {
             return null;
         }
@@ -273,7 +276,7 @@ trait ClosureGenerator
 
         $lambda = $this->genLocalLambda($expr, $capturePlan);
         $this->context->registerNativeLocalClosure($name, $assign, $this->getClosureDeclaredStorage($expr->returnType));
-        return 'auto ' . $name . ' = ' . $lambda;
+        return 'auto ' . $name . ' = ' . ($recursive ? 'TypePhpRecursiveClosure{' . $lambda . '}' : $lambda);
     }
 
     private function assertNoNativeThisCapture(Expr\Closure|Expr\ArrowFunction $expr): void
@@ -326,6 +329,11 @@ trait ClosureGenerator
             }
 
             $parameterChecks = '';
+            if (isset($capturePlan['self'])) {
+                $self = $capturePlan['self'];
+                $parameters[] = '[[maybe_unused]] auto &' . $self;
+                $this->context->registerRecursiveClosureParameter($self, $this->getClosureDeclaredStorage($returnType));
+            }
             foreach ($expr->params as $index => $param) {
                 $paramName = $this->parseIdentifier($param->var);
                 $class = $signature['classes'][$index + 1] ?? '';

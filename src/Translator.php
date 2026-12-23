@@ -7738,8 +7738,13 @@ CODE;
                 }
             }
             $candidates = (new LocalClosureAnalyzer($this->useFunctions))->analyze($v->stmts, $excludedNames);
-            foreach ($candidates as $candidateName => $_candidate) {
-                if ($this->hasVar($this->escapeVarName($candidateName))) {
+            foreach ($candidates as $candidateName => $candidate) {
+                $local = $this->escapeVarName($candidateName);
+                // use (&$self) provisionally reserves a Variant before escape
+                // analysis. Only a proven self-call can replace this slot.
+                if ($this->hasVar($local) && !(isset($this->context->varTypeDegradations[$local])
+                    && $this->isPlainMixedLocal($candidate['assignment']->var, $local)
+                    && LocalClosureAnalyzer::capturesSelf($candidate['closure'], $candidateName))) {
                     unset($candidates[$candidateName]);
                 }
             }

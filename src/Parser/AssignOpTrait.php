@@ -216,7 +216,7 @@ trait AssignOpTrait
             return $array . '.assignInteger(' . $key . ', ' . $value . ')';
         }
         if ($literal) {
-            $key = $this->literalDimensionKey($key);
+            $key = $this->literalStringPointer($key);
             if ($right instanceof Node\Scalar\String_) {
                 $value = '(' . $value . ').str()';
             } elseif ($right instanceof Expr\ConstFetch && $this->isNullExpr($right)) {
@@ -544,7 +544,7 @@ trait AssignOpTrait
      * Only the immutable table lookup moves out of the loop. Key and RHS
      * snapshots are still taken at the original assignment site.
      */
-    private function literalDimensionKey(string $literal): string
+    private function literalStringPointer(string $literal): string
     {
         $key = '(' . $literal . ').str()';
         if (!$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
@@ -574,7 +574,7 @@ trait AssignOpTrait
                 || !$this->isPlainMixedLocal($item->value, $name = $this->parseIdentifier($item->value))) {
                 return null;
             }
-            $targets[] = '{' . $this->literalDimensionKey($this->parseIdentifier($item->key)) . ', ' . $name . '}';
+            $targets[] = '{' . $this->literalStringPointer($this->parseIdentifier($item->key)) . ', ' . $name . '}';
         }
         return implode(', ', $targets);
     }
@@ -1120,7 +1120,7 @@ trait AssignOpTrait
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->context->inContinuableLoop
             && $left instanceof Variable && $rawAssignedType === Type::ARRAY && $this->hasLocalVar($var)
             && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
-            && ($right instanceof Expr\FuncCall || $right instanceof Expr\Array_
+            && ($right instanceof Expr\FuncCall || $right instanceof Expr\Array_ || $right instanceof Expr\Cast\Array_
                 || ($right instanceof Expr\Ternary && $right->if instanceof Expr\Array_ && $right->else instanceof Expr\Array_))
             && $this->getLoweredExpressionType($right) === Type::ARRAY
             && $this->getTypedArrayDefinition($left) === null) {
@@ -1146,10 +1146,12 @@ trait AssignOpTrait
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
-            && $right instanceof Expr\Ternary && $right->if instanceof Expr\ClassConstFetch
-            && $right->else instanceof Expr\ClassConstFetch
-            && $right->if->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT
-            && $right->else->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT) {
+            && $right instanceof Expr\Ternary && $right->if !== null
+            && (($this->getLoweredExpressionType($right) === Type::VAR
+                    && $this->isScalarSelectionArm($right->if) && $this->isScalarSelectionArm($right->else))
+                || ($right->if instanceof Expr\ClassConstFetch && $right->else instanceof Expr\ClassConstFetch
+                    && $right->if->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT
+                    && $right->else->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT))) {
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && $rawAssignedType === Type::OBJECT && $left instanceof Expr\Variable
@@ -1326,6 +1328,14 @@ trait AssignOpTrait
         }
 
         return $leftVar . '_ref = ' . $this->parseStdContainerCopyExpr($right);
+    }
+
+    private function isScalarSelectionArm(Expr $arm): bool
+    {
+        return $arm instanceof Node\Scalar\String_ || $arm instanceof Node\Scalar\Int_
+            || $arm instanceof Node\Scalar\Float_ || $this->isScalarBool($arm)
+            || ($arm instanceof Variable && is_string($arm->name)
+                && $this->getNativeScalarOperandType($arm, $this->escapeVarName($arm->name)) !== null);
     }
 
     protected function parseAssignRightExpr(Expr $right): string
@@ -2260,7 +2270,7 @@ trait AssignOpTrait
             return null;
         }
         [$array, $key, $literal] = $args;
-        $keys[] = $literal ? $this->literalDimensionKey($key) : $key;
+        $keys[] = $literal ? $this->literalStringPointer($key) : $key;
         return [$array . ', ' . implode(', ', array_reverse($keys)), $helper, $suffix];
     }
 
@@ -2298,6 +2308,25 @@ trait AssignOpTrait
             . $read . ' }';
     }
 
+    private function integerCoalesceChain(Expr\BinaryOp\Coalesce $expr): ?string
+    {
+        $probes = [];
+        $next = $expr;
+        while ($next instanceof Expr\BinaryOp\Coalesce) {
+            if (!$next->left instanceof Expr\ArrayDimFetch || count($probes) >= 8
+                || $this->context->getMaterializedExpression($next) !== null
+                || ($probe = $this->integerDimensionTerm($next->left)) === null) {
+                return null;
+            }
+            $probes[] = '[&]() { return typephp_probe_integer_dim(' . $probe[0] . '); }';
+            $next = $next->right;
+        }
+        if (!$next instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($next)) {
+            return null;
+        }
+        return 'typephp_coalesce_dims(' . $this->parseIdentifier($next) . ', ' . implode(', ', $probes) . ')';
+    }
+
     private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
     {
         if (!$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
@@ -2321,6 +2350,14 @@ trait AssignOpTrait
         $args = [];
         $slots = [];
         foreach (array_reverse($terms) as $term) {
+            if ($term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Expr\BinaryOp\Coalesce) {
+                $chain = $this->integerCoalesceChain($term);
+                if ($chain === null) {
+                    return null;
+                }
+                $args[] = $chain;
+                continue;
+            }
             $probe = $this->integerDimensionTerm($term);
             if ($probe === null) {
                 return null;
@@ -3031,7 +3068,7 @@ trait AssignOpTrait
                 && $this->isNativeIntegerValue($expr->expr) && !$this->isStdContainerExpr($expr->var)
                 && ($args = $this->getDirectArrayDimOperands($expr->var)) !== null
                 && ($args[2] || $this->isNativeIntegerValue($expr->var->dim))) {
-                $key = $args[2] ? $this->literalDimensionKey($args[1]) : $args[1];
+                $key = $args[2] ? $this->literalStringPointer($args[1]) : $args[1];
                 $this->context->statements->integerStore = $expr->var;
                 return 'typephp_coalesce_integer(' . $args[0] . ', ' . $key . ', '
                     . $this->parseIdentifier($expr->expr) . ')';

@@ -445,6 +445,13 @@ class FunctionContext
         return isset($this->nativeLocalClosures[$name]);
     }
 
+    public function registerRecursiveClosureParameter(string $name, array $result): void
+    {
+        $this->arguments[$name] = Type::OBJECT;
+        $this->addLocalVar($name, Type::OBJECT);
+        $this->nativeLocalClosures[$name] = $result;
+    }
+
     /** @return array{type: string, class: string} */
     public function getNativeLocalClosureResult(string $name): array
     {

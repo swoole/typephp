@@ -12,4 +12,11 @@ function callFailure(string $name, array $args): void {
     echo call_user_func_array('observedLeaf', $args);
     echo call_user_func_array($name, $args);
 }
+function typedLeaf(int $v): int { return $v - 2; }
+function callbackChoices(int $i): void {
+    $fn = $i ? 'typedLeaf' : 'failLeaf';
+    echo call_user_func_array($fn, [$i + 1]);
+    echo call_user_func_array($fn, ['v' => $i]);
+    echo call_user_func_array($fn, [++$i]);
+}
 function main(): void {}

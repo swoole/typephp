@@ -28,5 +28,12 @@ final class LoopClassArrayOperationsTest extends BaseTest
         self::assertStringContainsString('typephp_array_combine(', $code);
         self::assertStringContainsString('typephp_probe_integer_dim(merged, ', $code);
         self::assertStringContainsString('typephp_probe_integer_dim(replaced, ', $code);
+        self::assertStringContainsString('TypePhpTraitCountCache ', $code);
+        self::assertSame(1, substr_count($code, 'typephp_class_method_exists('));
+        self::assertSame(1, substr_count($code, 'typephp_callable_method('));
+        self::assertStringContainsString('php::fn::is_callable(', $code);
+        self::assertStringContainsString('php::concatAffixes("ababab", ', $code);
+        self::assertStringContainsString('php::concatAffixes("a:2:{', $code);
+        self::assertSame(1, substr_count($code, 'php::fn::serialize('));
     }
 }

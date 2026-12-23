@@ -908,9 +908,10 @@ trait BuiltinContextOptimizer
     private function isPureCompositionValue(Expr $value, string $type): bool
     {
         if ($value instanceof Expr\Variable && is_string($value->name)) {
-            return $this->hasVar($value->name) && $this->getRawVarType($value->name) === $type
-                && !$this->hasScopeGlobalVar($value->name) && !$this->hasStaticVar($value->name)
-                && !$this->isStdContainer($value->name);
+            // Local storage is indexed by the emitted C++ name, e.g. $class.
+            $local = $this->escapeVarName($value->name);
+            return $value->name !== 'this' && $this->hasLocalVar($local) && $this->getRawVarType($local) === $type
+                && !$this->hasScopeGlobalVar($local) && !$this->hasStaticVar($local) && !$this->isStdContainer($local);
         }
         if ($value instanceof Node\Scalar || $value instanceof Expr\ConstFetch) {
             return !$this->shouldMaterializeOrderedOperand($value) && $this->detectTypeOfExpr($value) === $type;
@@ -939,6 +940,10 @@ trait BuiltinContextOptimizer
     protected function genStringOperation(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isContextBuiltinCall($expr, $name, 1, 4)) {
+            if ($name === 'str_repeat' && ($literal = $this->literalStringRepeat($expr)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                return $this->getLiteralString($literal);
+            }
             $call = $this->stringOperation($name, $expr->args[0]->value, array_slice($expr->args, 1), $config);
             if ($call !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
@@ -947,6 +952,23 @@ trait BuiltinContextOptimizer
             }
         }
         return !empty($config['typedFallback']) ? $this->dispatchFuncCall($name, $expr, $config) : false;
+    }
+
+    // Bound the result before allocating it, even for an untrusted repeat count.
+    private function literalStringRepeat(Expr\FuncCall $expr): ?string
+    {
+        if ($this->noLiteralStrings || !$this->isContextBuiltinCall($expr, 'str_repeat', 2, 2)
+            || $expr->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($expr) !== null
+            || !($source = $expr->args[0]->value) instanceof Node\Scalar\String_
+            || !($times = $expr->args[1]->value) instanceof Node\Scalar\Int_
+            || $times->value < 0 || !$this->usesNativeScalarStorage(Type::INT)
+            || $this->detectTypeOfExpr($times) !== Type::INT) {
+            return null;
+        }
+        if ($source->value === '' || $times->value === 0) {
+            return '';
+        }
+        return $times->value <= intdiv(4096, strlen($source->value)) ? str_repeat($source->value, $times->value) : null;
     }
 
     /** @param list<Node\Arg> $options */
@@ -1330,6 +1352,16 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
+    private function isStableStringSelection(Expr $value): bool
+    {
+        return $this->context->getMaterializedExpression($value) === null
+            && ($this->isPureCompositionValue($value, Type::STR)
+                || ($value instanceof Expr\Ternary && $value->if !== null
+                    && $this->isPureNativeIntegerExpression($value->cond)
+                    && $this->isPureCompositionValue($value->if, Type::STR)
+                    && $this->isPureCompositionValue($value->else, Type::STR)));
+    }
+
     protected function genStringToken(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isWasiTarget() || $this->isNanoMode() || !$this->isContextBuiltinCall($expr, $name, 1, 2)
@@ -1337,18 +1369,57 @@ trait BuiltinContextOptimizer
             return false;
         }
         foreach ($expr->args as $arg) {
-            $value = $arg->value;
-            if (!$this->isPureCompositionValue($value, Type::STR)
-                && !($value instanceof Expr\Ternary && $value->if !== null
-                    && $this->isPureNativeIntegerExpression($value->cond)
-                    && $this->isPureCompositionValue($value->if, Type::STR)
-                    && $this->isPureCompositionValue($value->else, Type::STR))) {
+            if (!$this->isStableStringSelection($arg->value)) {
                 return false;
             }
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         return 'typephp_strtok(' . $this->builtinResolver($name) . ', ' . $this->parseExprAsValue($expr->args[0]->value)
             . (isset($expr->args[1]) ? ', ' . $this->parseExprAsValue($expr->args[1]->value) : '') . ')';
+    }
+
+    // Fold the wire format of fixed scalar fields. Native integer fields
+    // need only decimal formatting and can share the normal concat emitter.
+    private function serializeScalarArray(Expr\FuncCall $expr): ?string
+    {
+        if ($this->isWasiTarget() || $this->isNanoMode() || $this->noLiteralStrings
+            || !$this->usesNativeScalarStorage(Type::INT) || !$this->isContextBuiltinCall($expr, 'serialize', 1, 1)
+            || !($array = $expr->args[0]->value) instanceof Expr\Array_ || count($array->items) > 15
+            || $this->context->getMaterializedExpression($array) !== null) {
+            return null;
+        }
+        $parts = [];
+        $keys = [];
+        $text = 'a:' . count($array->items) . ':{';
+        $nextIndex = 0;
+        foreach ($array->items as $item) {
+            if (!$item || $item->byRef || $item->unpack) {
+                return null;
+            }
+            if ($item->key === null) {
+                $text .= serialize($nextIndex++);
+            } elseif ($item->key instanceof Node\Scalar\String_ && $this->isExactStringKey($item->key)
+                && !isset($keys[$item->key->value])) {
+                $keys[$item->key->value] = true;
+                $text .= serialize($item->key->value);
+            } else {
+                return null;
+            }
+            if ($item->value instanceof Node\Scalar\String_ || $item->value instanceof Node\Scalar\Int_) {
+                $text .= serialize($item->value->value);
+            } elseif ($this->isPureNativeIntegerExpression($item->value)) {
+                $parts[] = new Node\Scalar\String_($text . 'i:');
+                $parts[] = $item->value;
+                $text = ';';
+            } else {
+                return null;
+            }
+        }
+        if (!$parts) {
+            return null;
+        }
+        $parts[] = new Node\Scalar\String_($text . '}');
+        return $this->tryIntegerConcat($parts);
     }
 
     protected function genColumnSum(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -1502,6 +1573,10 @@ trait BuiltinContextOptimizer
         }
         if (!$object && !$this->isPureCompositionValue($input, Type::STR)) {
             return null;
+        }
+        if ($this->isContextBuiltinCall($call, 'class_uses', 1, 1)
+            && ($cache = $this->localLoopCallCache('TypePhpTraitCountCache')) !== null) {
+            return $cache . '.count(' . $this->builtinResolver('class_uses') . ', ' . $this->parseExpr($input) . ')';
         }
         foreach (['class_parents', 'class_implements'] as $function) {
             if ($this->isContextBuiltinCall($call, $function, 1, 1)

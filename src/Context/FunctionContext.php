@@ -142,6 +142,8 @@ class FunctionContext
     public array $loopPropertyOffsets = [];
     /** @var array<string, list<string>> Dispatch hints only, never static proofs. */
     public array $objectAlternatives = [];
+    /** @var array<string, list<string>> Possible callable names, checked again at invocation. */
+    public array $stringAlternatives = [];
     /** @var array<string, true> Hints only. Always guard the runtime class. */
     public array $weakReferenceLocals = [];
     /** Reusable php::CallableScope local, created only when this function performs scoped calls. */
@@ -255,6 +257,7 @@ class FunctionContext
         $this->loopLiteralKeys = [];
         $this->loopPropertyOffsets = [];
         $this->objectAlternatives = [];
+        $this->stringAlternatives = [];
         $this->weakReferenceLocals = [];
         $this->callableScopeVar = null;
         $this->needsCalledCe = false;
@@ -947,6 +950,7 @@ class FunctionContext
         $this->loopLiteralKeys = [];
         $this->loopPropertyOffsets = [];
         $this->objectAlternatives = [];
+        $this->stringAlternatives = [];
         $this->weakReferenceLocals = [];
         $this->needsCalledCe = false;
         $this->needsCalledClass = false;

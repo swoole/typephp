@@ -45,3 +45,18 @@ function inspectRelations(string $name): void
         $explicit = is_subclass_of($object, $name, false);
     }
 }
+
+function inspectCallableMetadata(string $class, string $method, int $n): void
+{
+    $item = new LoopFirst();
+    for ($i = 0; $i < $n; ++$i) {
+        $uses = count(class_uses($class));
+        $all = class_uses($class);
+        $exists = method_exists($class, $method);
+        $callable = is_callable([$item, $method]);
+        $syntax = is_callable([$item, $method], true);
+    }
+    $bytes = str_repeat('ab', 3) . chr($n);
+    $encoded = serialize(['k' => $n, 's' => 'x']);
+    $dynamic = serialize([$method => $n]);
+}

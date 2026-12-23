@@ -438,6 +438,12 @@ trait FuncCallOptimizer
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, null);
 
+        if ($name === 'serialize' && ($serialized = $this->serializeScalarArray($expr)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return $serialized;
+        }
+
         // A packed literal of plain array locals has no named keys, references
         // or effects between the two reads. Reuse the ordinary pair lowering.
         if (!$this->isWasiTarget() && in_array($name, ['array_merge', 'array_replace', 'array_intersect_key'], true)
@@ -656,6 +662,16 @@ trait FuncCallOptimizer
                 }
                 return $folded;
             }
+        }
+
+        if ($name === 'method_exists' && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $this->usesNativeScalarStorage(Type::BOOL) && $this->isContextBuiltinCall($expr, $name, 2, 2)
+            && $this->isStableStringSelection($className = $expr->args[0]->value)
+            && $this->isStableStringSelection($method = $expr->args[1]->value)
+            && ($slot = $this->localLoopCallCache('TypePhpClassNameCache')) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            return 'typephp_class_method_exists(' . $this->builtinResolver($name) . ', '
+                . $this->parseExprAsValue($className) . ', ' . $this->parseExprAsValue($method) . ', ' . $slot . ')';
         }
 
         if (($name === 'is_a' || $name === 'is_subclass_of') && count($expr->args) === 2
@@ -1299,6 +1315,22 @@ trait FuncCallOptimizer
     {
         if (count($e->args) >= 3) {
             return false;
+        }
+        if (!$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::BOOL)
+            && $this->isContextBuiltinCall($e, $n, 1, 1)
+            && ($pair = $e->args[0]->value) instanceof Node\Expr\Array_ && count($pair->items) === 2
+            && $this->context->getMaterializedExpression($pair) === null) {
+            [$object, $method] = $pair->items;
+            if ($object && !$object->key && !$object->unpack && !$object->byRef
+                && $method && !$method->key && !$method->unpack && !$method->byRef
+                && $object->value instanceof Node\Expr\Variable
+                && $this->isPureCompositionValue($object->value, Type::OBJECT)
+                && !$this->isNativeObjectClass($this->detectClassOfExpr($object->value))
+                && $this->isStableStringSelection($method->value)) {
+                $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return 'typephp_callable_method(' . $this->parseExprAsValue($object->value)
+                    . ', ' . $this->parseExprAsValue($method->value) . ')';
+            }
         }
         return $this->dispatchFuncCall('is_callable', $e, ['target' => 'php::fn::is_callable']);
     }

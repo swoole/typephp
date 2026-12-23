@@ -357,14 +357,16 @@ trait FunctionCallTrait
     {
         if ($this->bigintTypes || $this->decimalTypes || $node->attrGroups || count($node->stmts) !== 1
             || !$node->stmts[0] instanceof Node\Stmt\Return_ || !$node->stmts[0]->expr
-            || $function->returnType !== Type::VAR || $function->returnTypeCheck || $function->hasMultiReturn()
+            || !in_array($function->returnType, [Type::VAR, Type::INT], true)
+            || ($function->returnType === Type::INT && !$this->usesNativeScalarStorage(Type::INT))
+            || $function->returnTypeCheck || $function->hasMultiReturn()
             || $function->callbackReturn || $function->containerReturn || !$function->argInfoList
             || count($function->argInfoList) > 16) {
             return false;
         }
         $parameters = [];
         foreach ($function->argInfoList as $param) {
-            if ($param->type !== Type::VAR || $param->typeCheck || $param->byRef || $param->variadic
+            if ($param->type !== $function->returnType || $param->typeCheck || $param->byRef || $param->variadic
                 || $param->callbackSignature || $param->acceptsCallable || $param->stdContainer
                 || $param->typedArray || $param->declaredClass !== '') {
                 return false;
@@ -385,7 +387,7 @@ trait FunctionCallTrait
             || ($expr instanceof Variable && is_string($expr->name) && isset($parameters[$expr->name]));
     }
 
-    /** Only a literal, fully resolved leaf may bypass call_user_func_array. */
+    /** Existing argument arrays must also pass the runtime packed-list checks. */
     private function packedCallbackTarget(Expr\FuncCall $expr): ?string
     {
         if ($this->isWasiTarget() || $this->debug
@@ -399,6 +401,50 @@ trait FunctionCallTrait
             return null;
         }
         return $this->literalIntegerLeaf($expr->args[0]->value->value);
+    }
+
+    /**
+     * Prefer exact, local arithmetic leaves. A conditional assignment is
+     * only a hint: another branch or alias may since have changed the name.
+     */
+    private function guardedPackedCall(Expr\FuncCall $expr): ?string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, 'call_user_func_array', 2, 2)
+            || !($target = $expr->args[0]->value) instanceof Variable || !$this->isPureCompositionValue($target, Type::STR)
+            || !($list = $expr->args[1]->value) instanceof Expr\Array_ || !$list->items
+            || $this->context->getMaterializedExpression($list) !== null
+            || $this->context->getMaterializedExpression($target) !== null) {
+            return null;
+        }
+        $local = $this->parseIdentifier($target);
+        $targets = [];
+        foreach ($this->context->stringAlternatives[$local] ?? [] as $name) {
+            $native = $this->literalIntegerLeaf($name);
+            if ($native !== null && count($this->getFunction($native)->argInfoList) === count($list->items)) {
+                $targets[$name] = $native;
+            }
+        }
+        if (!$targets) {
+            return null;
+        }
+        foreach ($list->items as $item) {
+            if (!$item || $item->key || $item->byRef || $item->unpack || !$this->isPureNativeIntegerExpression($item->value)) {
+                return null;
+            }
+        }
+        $args = [];
+        foreach ($list->items as $item) {
+            $args[] = $this->parseExprAsValue($item->value);
+        }
+        $values = implode(', ', $args);
+        $code = '';
+        foreach ($targets as $name => $native) {
+            $code .= 'zend_string_equals(' . $local . '.str(), ' . $this->getLiteralString($name) . '.str())'
+                . ' ? php::Var(' . self::PREFIX . $native . '(' . $values . ')) : ';
+        }
+        return '(' . $code . 'php::call(' . $this->getFuncPtr('call_user_func_array')
+            . ', php::VarList{' . $local . ', php::detail::arrayFromIntegers({' . $values . '})}))';
     }
 
     private function literalIntegerLeaf(string $name): ?string
@@ -676,6 +722,10 @@ trait FunctionCallTrait
                 }
             }
             $canOptimizeBuiltinFallback = $functionTarget['definitelyGlobal'] || $nativeBuiltin;
+            if ($canOptimizeBuiltinFallback && $globalName === 'call_user_func_array'
+                && ($direct = $this->guardedPackedCall($expr)) !== null) {
+                return $direct;
+            }
             if ($canOptimizeBuiltinFallback && in_array($globalName, ['array_key_exists', 'key_exists'], true)) {
                 $typedKeyExists = $this->parseTypedArrayKeyExistsCall($expr);
                 if ($typedKeyExists !== null) {

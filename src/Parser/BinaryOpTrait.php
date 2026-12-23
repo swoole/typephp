@@ -1222,6 +1222,9 @@ trait BinaryOpTrait
         if ($prefixExpressions === [] && ($packed = $this->tryPackConcat($items)) !== null) {
             return $packed;
         }
+        if ($prefixExpressions === [] && ($byte = $this->tryByteConcat($items)) !== null) {
+            return $byte;
+        }
 
         if ($prefixExpressions === [] && ($typed = $this->tryIntegerConcat($items)) !== null) {
             return $typed;
@@ -1534,6 +1537,31 @@ trait BinaryOpTrait
         return $expr instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($expr) === Type::INT;
     }
 
+    /** @param list<Expr> $parts */
+    private function tryByteConcat(array $parts): ?string
+    {
+        if ($this->isWasiTarget() || $this->noLiteralStrings || count($parts) < 2 || count($parts) > 3) {
+            return null;
+        }
+        $index = $parts[0] instanceof Node\Scalar\String_ ? 1 : 0;
+        $call = $parts[$index];
+        if (!$call instanceof Expr\FuncCall || !$this->isContextBuiltinCall($call, 'chr', 1, 1)
+            || $call->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($call) !== null
+            || !$this->isPureNativeIntegerExpression($call->args[0]->value)
+            || count($parts) > $index + 2
+            || (isset($parts[$index + 1]) && !$parts[$index + 1] instanceof Node\Scalar\String_)) {
+            return null;
+        }
+        $prefix = $index ? $parts[0]->value : '';
+        $suffix = $parts[$index + 1]->value ?? '';
+        if (!StringLiteralGenerator::fitsLiteral($prefix) || !StringLiteralGenerator::fitsLiteral($suffix)) {
+            return null;
+        }
+        // Keep chr() itself, including PHP 8.5's out-of-range diagnostic.
+        return 'php::concatAffixes(' . $this->genCharPtr($prefix, true) . ', '
+            . $this->parseExprAsValue($call) . ', ' . $this->genCharPtr($suffix, true) . ')';
+    }
+
     /**
      * Borrowing an earlier string requires every later read to be pure.
      * Bound the stack space for PHPX's per-part decimal buffers.
@@ -1673,6 +1701,8 @@ trait BinaryOpTrait
             }
             $this->flattenConcatExpr($expr->left, $items, $foldParts);
             $this->flattenConcatExpr($expr->right, $items, $foldParts);
+        } elseif ($expr instanceof Expr\FuncCall && ($literal = $this->literalStringRepeat($expr)) !== null) {
+            $items[] = new Node\Scalar\String_($literal);
         } else {
             $items[] = $expr;
         }

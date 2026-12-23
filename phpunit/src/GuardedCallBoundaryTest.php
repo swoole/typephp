@@ -22,5 +22,8 @@ final class GuardedCallBoundaryTest extends BaseTest
         );
         self::assertSame(1, substr_count($code, 'typephp_call_packed<'));
         self::assertStringContainsString('typephp_call_packed<php_scalarleaf>', $code);
+        self::assertSame(1, substr_count($code, 'zend_string_equals(fn.str(), '));
+        self::assertStringContainsString('? php::Var(php_typedleaf(', $code);
+        self::assertStringNotContainsString('? php::Var(php_failleaf(', $code);
     }
 }

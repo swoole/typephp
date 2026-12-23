@@ -1117,6 +1117,10 @@ trait AssignOpTrait
             return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);
         }
         $rawAssignedType = $this->getRawVarType($var);
+        if ($left instanceof Variable && $rawAssignedType === Type::STR && $right instanceof Expr\Ternary
+            && $right->if instanceof Node\Scalar\String_ && $right->else instanceof Node\Scalar\String_) {
+            $this->context->stringAlternatives[$var] = [$right->if->value, $right->else->value];
+        }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->context->inContinuableLoop
             && $left instanceof Variable && $rawAssignedType === Type::ARRAY && $this->hasLocalVar($var)
             && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)

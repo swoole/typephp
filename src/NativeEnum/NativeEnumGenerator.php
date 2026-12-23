@@ -52,8 +52,8 @@ trait NativeEnumGenerator
             $code .= "$result {$type}_{$field}($type item) {" . PHP_EOL . '    switch (item) {' . PHP_EOL;
             foreach ($enum->enumCases as $case => $backing) {
                 $literal = $field === 'name' ? $case : $backing;
-                $value = is_int($literal) ? $this->genIntegerLiteral($literal) : $this->getLiteralString($literal);
-                $code .= '    case ' . $this->nativeEnumCase($class, $case) . ": return $value;" . PHP_EOL;
+                $cppLiteral = is_int($literal) ? $this->genIntegerLiteral($literal) : $this->getLiteralString($literal);
+                $code .= '    case ' . $this->nativeEnumCase($class, $case) . ": return $cppLiteral;" . PHP_EOL;
             }
             $code .= '    default: php::throwError("Cannot read Native enum property on null"); return {};' . PHP_EOL
                 . '    }' . PHP_EOL . '}' . PHP_EOL;
@@ -66,9 +66,9 @@ trait NativeEnumGenerator
         if ($integer) {
             $code .= '    switch (value) {' . PHP_EOL;
         }
-        foreach ($enum->enumCases as $case => $value) {
-            $condition = $integer ? 'case ' . $this->genIntegerLiteral($value) . ':'
-                : 'if (php::sameString(value, ' . $this->getLiteralString($value) . '))';
+        foreach ($enum->enumCases as $case => $backing) {
+            $condition = $integer ? 'case ' . $this->genIntegerLiteral($backing) . ':'
+                : 'if (php::sameString(value, ' . $this->getLiteralString($backing) . '))';
             $code .= "    $condition return " . $this->nativeEnumCase($class, $case) . ';' . PHP_EOL;
         }
         if ($integer) {

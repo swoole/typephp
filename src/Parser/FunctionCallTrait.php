@@ -299,7 +299,7 @@ trait FunctionCallTrait
         return null;
     }
 
-    /** Only a fixed, by-value argument list can double as the handler's argument slots. */
+    /** The handler can reuse fixed positional slots, including tracked local array references. */
     private function canCallBuiltinDirectly(string $name, array $args): bool
     {
         // Zend's quick argument flags cover the first 12 slots (MAX_ARG_FLAG_NUM).
@@ -312,10 +312,15 @@ trait FunctionCallTrait
             ) {
                 return false;
             }
-            if ($this->isReferenceArgument($name, '', $index)
-                && !($index === 0 && in_array($name, ['array_walk', 'array_walk_recursive'], true)
-                    && $arg->value instanceof Expr\Variable && is_string($arg->value->name)
-                    && $this->canPassBuiltinArrayRef($arg, $this->parseIdentifier($arg->value), $name, $index, $args))) {
+            if (!$this->isReferenceArgument($name, '', $index)) {
+                continue;
+            }
+            $arrayReference = $name === 'array_multisort' || ($index === 0 && in_array($name, [
+                'array_walk', 'array_walk_recursive', 'sort', 'rsort', 'asort', 'arsort',
+                'ksort', 'krsort', 'natsort', 'natcasesort',
+            ], true));
+            if (!$arrayReference || !$arg->value instanceof Expr\Variable || !is_string($arg->value->name)
+                || !$this->canPassBuiltinArrayRef($arg, $this->parseIdentifier($arg->value), $name, $index, $args)) {
                 return false;
             }
         }

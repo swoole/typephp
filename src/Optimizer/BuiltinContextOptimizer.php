@@ -1555,27 +1555,62 @@ trait BuiltinContextOptimizer
         return $this->dispatchFuncCall($name, $expr, $config);
     }
 
-    protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
+    private function substringReplacementLength(Expr\FuncCall $call): ?string
     {
-        $value = $expr->args[0]->value ?? null;
-        if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
-            && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
-            && $this->isContextBuiltinCall($expr, 'strlen', 1, 1) && count($value->args) === 1
-            && ($arg = $value->args[0]) instanceof Node\Arg && $arg->value instanceof Expr\Variable
-            && $this->context->getMaterializedExpression($arg->value) === null) {
+        if (!$this->isContextBuiltinCall($call, 'substr_replace', 3, 4)) {
+            return null;
+        }
+        foreach ($call->args as $arg) {
+            if ($this->context->getMaterializedExpression($arg->value) !== null) {
+                return null;
+            }
+        }
+        $source = $call->args[0]->value;
+        $replacement = $call->args[1]->value;
+        if (!$this->isPureCompositionValue($source, Type::STR)
+            || !$this->isSimpleIntegerOperand($call->args[2]->value)
+            || (isset($call->args[3]) && !$this->isSimpleIntegerOperand($call->args[3]->value))) {
+            return null;
+        }
+        // An effectful replacement could rebind the source before it is read.
+        if (!$this->isPureCompositionValue($replacement, Type::STR)
+            && !($replacement instanceof Expr\BinaryOp\Concat
+                && $this->isPureCompositionValue($replacement->left, Type::STR)
+                && ($this->isPureCompositionValue($replacement->right, Type::STR)
+                    || $this->isPureNativeIntegerExpression($replacement->right)))) {
+            return null;
+        }
+        $args = [];
+        foreach ($call->args as $arg) {
+            $args[] = $this->parseExprAsValue($arg->value);
+        }
+        return 'typephp_substr_replace_length(' . implode(', ', $args) . ')';
+    }
+
+    private function builtinResultLength(Expr\FuncCall $value): ?string
+    {
+        if (($length = $this->substringReplacementLength($value)) !== null) {
+            return $length;
+        }
+        if (count($value->args) === 1 && ($arg = $value->args[0]) instanceof Node\Arg
+            && $arg->value instanceof Expr\Variable && $this->context->getMaterializedExpression($arg->value) === null) {
+            foreach (['reset', 'end', 'current', 'next', 'prev'] as $cursor) {
+                if ($this->isContextBuiltinCall($value, $cursor, 1, 1)
+                    && ($read = $this->genLocalArrayBuiltin($cursor, $value, [])) !== false) {
+                    return 'typephp_mixed_strlen(' . $this->builtinResolver('strlen') . ', ' . $read . ')';
+                }
+            }
             foreach (['array_key_first', 'array_key_last'] as $key) {
                 if ($this->isContextBuiltinCall($value, $key, 1, 1)
                     && $this->isPureCompositionValue($arg->value, Type::ARRAY)
                     && $this->getTypedArrayDefinition($arg->value) === null) {
-                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-                    return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', php::fn::' . $key
+                    return 'typephp_mixed_strlen(' . $this->builtinResolver('strlen') . ', php::fn::' . $key
                         . '(' . $this->parseExpr($arg->value) . '))';
                 }
             }
             if ($this->isContextBuiltinCall($value, 'gettype', 1, 1)) {
                 foreach ([Type::INT => 'integer', Type::BOOL => 'boolean', Type::FLOAT => 'double'] as $type => $label) {
                     if ($this->usesNativeScalarStorage($type) && $this->isPureCompositionValue($arg->value, $type)) {
-                        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                         return $this->genIntegerLiteral(strlen($label));
                     }
                 }
@@ -1583,18 +1618,27 @@ trait BuiltinContextOptimizer
         }
         // With scalar literals of equal byte length every replacement preserves
         // strlen, regardless of matches. A fourth (count) argument is observable.
-        if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
-            && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
-            && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
-            && ($this->isContextBuiltinCall($value, 'str_replace', 3, 3)
+        if (($this->isContextBuiltinCall($value, 'str_replace', 3, 3)
                 || $this->isContextBuiltinCall($value, 'str_ireplace', 3, 3))
             && ($search = $value->args[0]->value) instanceof Node\Scalar\String_
             && ($replace = $value->args[1]->value) instanceof Node\Scalar\String_
             && strlen($search->value) === strlen($replace->value)
             && $this->context->getMaterializedExpression($subject = $value->args[2]->value) === null
             && ($subject instanceof Expr\BinaryOp\Concat || $this->isPureCompositionValue($subject, Type::STR))) {
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
             return 'static_cast<php::Int>((' . $this->parseExprAsValue($subject) . ').length())';
+        }
+        return null;
+    }
+
+    protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
+            && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
+            && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
+            && ($length = $this->builtinResultLength($value)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return $length;
         }
         if ($value instanceof Expr\PropertyFetch && $value->var instanceof Expr\StaticCall
             && $value->var->class instanceof Node\Name && $value->name instanceof Node\Identifier

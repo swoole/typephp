@@ -1111,7 +1111,9 @@ trait AssignOpTrait
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->context->inContinuableLoop
             && $left instanceof Variable && $rawAssignedType === Type::ARRAY && $this->hasLocalVar($var)
             && !$this->hasScopeGlobalVar($var) && !$this->hasStaticVar($var)
-            && $right instanceof Expr\FuncCall && $this->getLoweredExpressionType($right) === Type::ARRAY
+            && ($right instanceof Expr\FuncCall || $right instanceof Expr\Array_
+                || ($right instanceof Expr\Ternary && $right->if instanceof Expr\Array_ && $right->else instanceof Expr\Array_))
+            && $this->getLoweredExpressionType($right) === Type::ARRAY
             && $this->getTypedArrayDefinition($left) === null) {
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }

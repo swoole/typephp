@@ -57,8 +57,8 @@ trait ClassConstantFetchTrait
         if (strcasecmp($const, 'class') === 0) {
             return true;
         }
-        if ($this->hasClass($class)) {
-            if ($this->getClass($class)->enum) {
+        if ($this->hasClass($class) || $this->hasInterface($class)) {
+            if ($this->hasClass($class) && $this->getClass($class)->enum) {
                 return false;
             }
             $nativeConst = $this->findNativeClassConst($expr, $class, $const);
@@ -206,8 +206,10 @@ trait ClassConstantFetchTrait
                 if ($classDef->enum && !$this->hasDeclaredEnumConstant($classDef, $const)) {
                     $this->fatalError($expr, "Class constant `{$class}::{$const}` not found");
                 }
+            }
+            if ($this->hasClass($class) || $this->hasInterface($class)) {
                 $nativeConst = $this->findNativeClassConst($expr, $class, $const);
-                if ($nativeConst) {
+                if ($nativeConst !== false) {
                     $constant = $expr->getAttribute('nativeConst');
                     $expr->setAttribute(self::ATTR_LOWERED_TYPE, $constant?->loweredType);
                     return $nativeConst;
@@ -246,7 +248,7 @@ trait ClassConstantFetchTrait
             $class = '\\' . $this->classDef->extends;
         }
         $class = $this->getNamespacedClassName($class);
-        if (!$this->findNativeClassConst($expr, $class, $expr->name->toString())) {
+        if ($this->findNativeClassConst($expr, $class, $expr->name->toString()) === false) {
             return Type::VAR;
         }
         $constant = $expr->getAttribute('nativeConst');

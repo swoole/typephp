@@ -3794,6 +3794,16 @@ abstract class CompilerBase implements PropertyAccessContext
         string $const,
         ?string $accessingClass = null,
     ): string|false {
+        if ($this->hasInterface($class)) {
+            $constant = $this->findCompileTimeInterfaceConstant($class, $const)[1] ?? null;
+            if (!$constant || !$constant->codegenFinalized || $constant->hasMaterializedTemporaries
+                || $constant->arrayExpr !== '' || !in_array($constant->loweredType, [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true)
+                || $this->classConstantValueRequiresRuntimeCall($constant->value)) {
+                return false;
+            }
+            $expr->setAttribute('nativeConst', $constant);
+            return $constant->value;
+        }
         if (!$this->hasClass($class)) {
             return false;
         }
@@ -5192,8 +5202,13 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         $builtin = strtolower(ltrim($ctorClassName, '\\'));
         if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget() && $expr->class instanceof Node\Name
-            && in_array($builtin, ['reflectionclass', 'exception', 'error', 'arrayobject'], true) && $this->isInternalClass($ctorClassName)
-            && count($args) <= ($builtin === 'reflectionclass' ? 1 : 3)
+            && in_array($builtin, ['reflectionclass', 'exception', 'error', 'arrayobject', 'arrayiterator'], true)
+            && $this->isInternalClass($ctorClassName)
+            && count($args) <= match ($builtin) {
+                'reflectionclass' => 1,
+                'arrayiterator' => 2,
+                default => 3,
+            }
             && !array_filter($args, fn(Node\Arg $arg) => $arg->unpack || $arg->name || $arg->byRef)) {
             if ($builtin === 'reflectionclass') {
                 $slot = $this->localLoopCallCache('TypePhpClassNameCache');
@@ -5309,6 +5324,18 @@ abstract class CompilerBase implements PropertyAccessContext
             return 'php::nativeClone<' . $cpp . '>(' . $descriptor . ', '
                 . $this->getNativeObjectReceiver($source)
                 . ', [&](auto &this_) { ' . $initializer . '})';
+        }
+        if (!$this->debug && !$this->isWasiTarget() && $this->hasClass($class)
+            && $expr->expr instanceof Expr\Variable && $this->isPureCompositionValue($expr->expr, Type::OBJECT)
+            && $this->context->getMaterializedExpression($expr->expr) === null) {
+            $definition = $this->getClass($class);
+            if (!$definition->extends && !$definition->trait && $definition->hasMethod('__clone')
+                && ($definition->getMethodFlags('__clone') & Modifiers::PUBLIC)
+                && $this->hasFunction($hook = $this->getNativeName('__clone', $definition->namespace, $definition->name))) {
+                $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($hook));
+                return 'typephp_clone_with_hook(' . $this->parseExprAsValue($expr->expr) . ', '
+                    . $this->getLocalClassEntryPtr($class) . ', ' . self::PREFIX . $hook . ')';
+            }
         }
         return 'php::clone(' . $this->parseExprAsValue($expr->expr) . ')';
     }

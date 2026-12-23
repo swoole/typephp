@@ -521,7 +521,7 @@ trait ClassConstantValueTrait
     }
 
     /** @return array{ClassLikeDef, ConstantDef}|null */
-    private function findCompileTimeInterfaceConstant(string $interface, string $name): ?array
+    protected function findCompileTimeInterfaceConstant(string $interface, string $name): ?array
     {
         $pending = [ltrim($interface, '\\')];
         $visited = [];

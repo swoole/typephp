@@ -1494,6 +1494,10 @@ trait BinaryOpTrait
         }
         // Inference on the outer expression alone cannot rule out a mixed
         // operand, a conversion warning or a user-defined operation.
+        if ($expr instanceof BinaryOp\Mod && $expr->right instanceof Node\Scalar\Int_
+            && $expr->right->value > 0 && $this->isPureNativeIntegerExpression($expr->left)) {
+            return $this->detectTypeOfExpr($expr) === Type::INT;
+        }
         if ($expr instanceof BinaryOp\Plus || $expr instanceof BinaryOp\Minus || $expr instanceof BinaryOp\Mul
             || $expr instanceof BinaryOp\BitwiseAnd || $expr instanceof BinaryOp\BitwiseOr
             || $expr instanceof BinaryOp\BitwiseXor

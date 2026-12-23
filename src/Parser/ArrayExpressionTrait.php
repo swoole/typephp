@@ -476,8 +476,12 @@ trait ArrayExpressionTrait
         $hasVarKey = false;
         $hasNextInsert = false;
         $hasReference = false;
+        $packedIntegers = !$this->loweringLiteralArrayTemplate && !$this->isWasiTarget()
+            && count($items) <= 32 && $this->usesNativeScalarStorage(Type::INT);
         $lastEffect = 0;
         foreach ($items as $index => $item) {
+            $packedIntegers = $packedIntegers && !$item->key && !$item->unpack && !$item->byRef
+                && $this->isPureNativeIntegerExpression($item->value);
             // A later operand can force an ordered snapshot. Preserve the
             // same owning Box that an inline array element would receive.
             if (!$item->unpack && !$item->byRef) {
@@ -513,6 +517,19 @@ trait ArrayExpressionTrait
         // Mixed keys are present, so split the insertion into multiple statements
         if ($hasReference or $hasUnpack or $hasVarKey or ($hasNextInsert && $hasKey) or ($hasIntKey and $hasStrKey)) {
             return $this->parseArrayMixed($node);
+        }
+
+        // Dynamic packed integers need neither a Variant per item nor a
+        // second copy from an initializer list. Bound temporary stack storage.
+        if ($packedIntegers) {
+            $values = [];
+            foreach ($items as $item) {
+                $this->assertExprCanBeUsedAsValue($item->value, 'array value');
+                $values[] = $this->parseExprAsValue($item->value);
+            }
+            $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $node->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'php::detail::arrayFromIntegers({' . implode(', ', $values) . '})';
         }
 
         $captureStringValues = $hasStrKey && !$hasIntKey && !$this->loweringLiteralArrayTemplate;

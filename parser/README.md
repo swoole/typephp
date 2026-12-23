@@ -1,6 +1,6 @@
 # TypePHP 解析器
 
-`upstream/` 是 [nikic/PHP-Parser](https://github.com/nikic/PHP-Parser) 的原始镜像，包含 `lib/`、`grammar/` 和 BSD 许可证。首次导入见 `070cb6eb`。当前标签与完整提交号记录在 [UPSTREAM](UPSTREAM)。语法讨论见 [RFC 审查稿](RFC_REVIEW.md)。
+`upstream/` 是 [nikic/PHP-Parser](https://github.com/nikic/PHP-Parser) 的原始镜像，包含 `lib/`、`grammar/` 和 BSD 许可证。首次导入见 `070cb6eb`。当前标签与完整提交号记录在 [UPSTREAM_VERSION](UPSTREAM_VERSION)。语法讨论见 [RFC 审查稿](RFC_REVIEW.md)。
 
 ## 使用
 
@@ -18,12 +18,12 @@
 git -C /path/to/PHP-Parser fetch --tags
 parser/tools/sync.sh /path/to/PHP-Parser v5.10.0
 composer update nikic/php-parser
-git diff --stat -- parser/upstream parser/UPSTREAM composer.json src/Build/AstCache.php
+git diff --stat -- parser/upstream parser/UPSTREAM_VERSION composer.json src/Build/AstCache.php
 ```
 
 1. 同步工具读取指定标签对应的 Git 对象，包含发行压缩包中会被 `export-ignore` 排除的语法文件。私有临时索引让上游工作树保持不变。镜像已与目标一致时可以重复执行，包括首次同步还未提交的情况。替换镜像前，工具检查工作区和暂存区，遇到本地改动就会停止。
-2. 工具同时更新 `UPSTREAM`、`composer.json` 的 `replace` 和 `AstCache::PARSER_VERSION`。随后用 Composer 刷新本地锁文件和自动加载元数据。检查许可证、PHP 版本要求、词法兼容层、节点接口和解析器生成工具版本。
-3. 建议将 `parser/upstream/` 与 `parser/UPSTREAM` 单独提交，保留干净的上游历史。接入修改另行提交。本地语法改变 AST 结构时还需提升 `AstCache::SCHEMA_VERSION`。源码指纹随之失效。
+2. 工具同时更新 `UPSTREAM_VERSION`、`composer.json` 的 `replace` 和 `AstCache::PARSER_VERSION`。随后用 Composer 刷新本地锁文件和自动加载元数据。检查许可证、PHP 版本要求、词法兼容层、节点接口和解析器生成工具版本。
+3. 建议将 `parser/upstream/` 与 `parser/UPSTREAM_VERSION` 单独提交，保留干净的上游历史。`UPSTREAM_VERSION` 文件名不能与 `upstream` 目录仅在大小写上不同，否则 Windows/macOS 大小写不敏感文件系统及发行 zip 会冲突。接入修改另行提交。本地语法改变 AST 结构时还需提升 `AstCache::SCHEMA_VERSION`。源码指纹随之失效。
 4. 验证 Composer 自动加载、`CompilerProjectConfigurationTest`、`AstCacheTest`、`TestCoverageAnalyzerTest` 和自举发行版。检查 PHP 8.4、8.5 以及没有源码目录的发行环境。
 
 ## 扩展边界

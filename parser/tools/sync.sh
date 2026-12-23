@@ -51,13 +51,13 @@ php -n -r '
     }
 ' "$stage/composer.json" "$version"
 grep -Fq "public const string PARSER_VERSION = '$version';" "$stage/AstCache.php"
-printf '%s %s\n' "$tag" "$commit" > "$stage/UPSTREAM"
+printf '%s %s\n' "$tag" "$commit" > "$stage/UPSTREAM_VERSION"
 
 if $replace; then
     mv upstream "$stage/previous"
     mv "$stage/import" upstream || { mv "$stage/previous" upstream; exit 1; }
 fi
-for file in "$composer" "$cache" UPSTREAM; do
+for file in "$composer" "$cache" UPSTREAM_VERSION; do
     updated="$stage/${file##*/}"
     cmp -s "$updated" "$file" || mv "$updated" "$file"
 done

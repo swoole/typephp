@@ -14,7 +14,7 @@ final class CompilerProjectConfigurationTest extends TestCase
     {
         $root = dirname(__DIR__, 2);
         $composer = json_decode(file_get_contents($root . '/composer.json'), true, flags: JSON_THROW_ON_ERROR);
-        [$tag] = explode(' ', trim(file_get_contents($root . '/parser/UPSTREAM')));
+        [$tag] = explode(' ', trim(file_get_contents($root . '/parser/UPSTREAM_VERSION')));
         self::assertSame('v' . AstCache::PARSER_VERSION, $tag);
         self::assertSame(AstCache::PARSER_VERSION, $composer['replace']['nikic/php-parser']);
         $factory = new ParserFactory();
@@ -26,6 +26,20 @@ final class CompilerProjectConfigurationTest extends TestCase
             );
             self::assertCount(1, $parser->parse('<?php echo 42;'));
         }
+    }
+
+    public function testParserUpstreamMetadataDoesNotCollideWithDirectory(): void
+    {
+        $parserDir = dirname(__DIR__, 2) . '/parser';
+        self::assertFileExists($parserDir . '/UPSTREAM_VERSION');
+        self::assertFileDoesNotExist($parserDir . '/UPSTREAM');
+        self::assertDirectoryExists($parserDir . '/upstream');
+        $names = array_map('strtolower', array_diff(scandir($parserDir), ['.', '..']));
+        self::assertSame(
+            count($names),
+            count(array_unique($names)),
+            'parser/ must not contain case-insensitive name collisions (issue #216)',
+        );
     }
 
     public function testReleaseCompilerUsesProductionSettings(): void

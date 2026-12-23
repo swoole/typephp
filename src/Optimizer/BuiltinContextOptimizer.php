@@ -1389,6 +1389,38 @@ trait BuiltinContextOptimizer
             . (isset($filter->args[1]) ? ', true' : '') . ')';
     }
 
+    private function classMetadataCount(Expr\FuncCall $call): ?string
+    {
+        if ($call->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($call) !== null
+            || count($call->args) !== 1 || !$call->args[0] instanceof Node\Arg
+            || !($input = $call->args[0]->value) instanceof Expr\Variable || !is_string($input->name)
+            || $this->context->getMaterializedExpression($input) !== null
+            || $this->isNativeObjectClass($this->detectClassOfExpr($input))) {
+            return null;
+        }
+        $object = $this->isPureCompositionValue($input, Type::OBJECT)
+            || $this->isPlainMixedLocal($input, $this->parseIdentifier($input));
+        if ($object && $this->isContextBuiltinCall($call, 'get_class_methods', 1, 1)) {
+            return 'typephp_method_count(' . $this->builtinResolver('get_class_methods') . ', '
+                . $this->parseExpr($input) . ')';
+        }
+        if ($object && $this->isContextBuiltinCall($call, 'get_object_vars', 1, 1)) {
+            return 'typephp_object_vars_count(' . $this->builtinResolver('get_object_vars') . ', '
+                . $this->parseExpr($input) . ')';
+        }
+        if (!$object && !$this->isPureCompositionValue($input, Type::STR)) {
+            return null;
+        }
+        foreach (['class_parents', 'class_implements'] as $function) {
+            if ($this->isContextBuiltinCall($call, $function, 1, 1)
+                && ($cache = $this->localLoopCallCache('TypePhpClassNameCache')) !== null) {
+                return 'typephp_class_list_count<' . $this->escapeBool($function === 'class_implements') . '>('
+                    . $this->builtinResolver($function) . ', ' . $this->parseExpr($input) . ', ' . $cache . ')';
+            }
+        }
+        return null;
+    }
+
     protected function genCountContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $filtered = $this->genFilteredCount($expr);
@@ -1398,16 +1430,9 @@ trait BuiltinContextOptimizer
         $keys = $expr->args[0]->value ?? null;
         if (!$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, 'count', 1, 1)
-            && $keys instanceof Expr\FuncCall && $this->isContextBuiltinCall($keys, 'get_class_methods', 1, 1)
-            && !$keys->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($keys) === null
-            && ($object = $keys->args[0]->value) instanceof Expr\Variable && is_string($object->name)
-            && !$this->isNativeObjectClass($this->detectClassOfExpr($object))
-            && $this->context->getMaterializedExpression($object) === null
-            && ($this->isPureCompositionValue($object, Type::OBJECT)
-                || $this->isPlainMixedLocal($object, $this->parseIdentifier($object)))) {
+            && $keys instanceof Expr\FuncCall && ($count = $this->classMetadataCount($keys)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_method_count(' . $this->builtinResolver('get_class_methods') . ', '
-                . $this->parseExpr($object) . ')';
+            return $count;
         }
         if (count($expr->args) !== 1 || !$keys instanceof Expr
             || !$this->isContextBuiltinCall($keys, 'array_keys', 1, 1)) {
@@ -1607,6 +1632,14 @@ trait BuiltinContextOptimizer
 
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
+        if (!$this->isNanoMode() && $this->isContextBuiltinCall($value, 'strpbrk', 2, 2)
+            && ($characters = $value->args[1]->value) instanceof Node\Scalar\String_ && $characters->value !== ''
+            && $this->context->getMaterializedExpression($characters) === null
+            && $this->context->getMaterializedExpression($subject = $value->args[0]->value) === null
+            && ($subject instanceof Expr\BinaryOp\Concat || $this->isPureCompositionValue($subject, Type::STR))) {
+            return 'typephp_strpbrk_length(' . $this->builtinResolver('strlen') . ', '
+                . $this->parseExprAsValue($subject) . ', ' . $this->parseExpr($characters) . ')';
+        }
         if (($length = $this->substringReplacementLength($value)) !== null) {
             return $length;
         }

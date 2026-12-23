@@ -18,6 +18,10 @@ final class LoopClassArrayOperationsTest extends BaseTest
         self::assertStringContainsString('typephp_class_relation<false>', $code);
         self::assertSame(1, substr_count($code, 'typephp_class_relation<true>'));
         self::assertStringContainsString('typephp_method_count(', $code);
+        self::assertSame(1, substr_count($code, 'typephp_class_list_count<false>'));
+        self::assertSame(1, substr_count($code, 'typephp_class_list_count<true>'));
+        self::assertSame(1, substr_count($code, 'typephp_object_vars_count('));
+        self::assertSame(1, substr_count($code, 'typephp_strpbrk_length('));
         self::assertStringContainsString('typephp_store_nested_index(', $code);
         self::assertSame(1, substr_count($code, 'typephp_recursive_arrays<false>'));
         self::assertSame(1, substr_count($code, 'typephp_recursive_arrays<true>'));

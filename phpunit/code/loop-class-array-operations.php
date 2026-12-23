@@ -3,6 +3,21 @@
 class LoopFirst { public int $id = 1; }
 class LoopSecond { public int $id = 2; }
 
+function inspectMetadata(array $values, string $name, string $text, string $set): void
+{
+    for ($i = 0; $i < 4; $i++) {
+        $item = $values[$i];
+        $parents = count(class_parents($name));
+        $interfaces = count(class_implements($item));
+        $fields = count(get_object_vars($item));
+        $length = strlen(strpbrk($text . $i, "a\0b"));
+        $noAutoload = count(class_implements($name, false));
+        $recursive = count(class_parents($name), COUNT_RECURSIVE);
+        $all = get_object_vars($item);
+        $dynamic = strlen(strpbrk($text, $set));
+    }
+}
+
 function inspectLoop(array $left, array $right): void
 {
     $sum = 0;

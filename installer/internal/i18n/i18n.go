@@ -74,6 +74,7 @@ var messages = map[string]map[Lang]string{
 	"panel.sudo_hint":     {ZH: "Enter 确认 · Esc 取消（密码不回显、不保存）", EN: "Enter confirm · Esc cancel (not echoed or saved)"},
 	"opt.install_path":  {ZH: "安装路径", EN: "Install Path"},
 	"opt.proxy":         {ZH: "代理设置", EN: "Proxy"},
+	"opt.pkg_proxy":     {ZH: "包管理器使用代理（apt/brew/dnf/yum）", EN: "Use proxy for package manager (apt/brew/dnf/yum)"},
 	"opt.jobs":          {ZH: "并发设置", EN: "Build Jobs"},
 	"opt.phpy_enable":   {ZH: "启用 phpy（Python 桥接）", EN: "Enable phpy (Python Bridge)"},
 	"py.not_found":      {ZH: "Python: 未安装", EN: "Python: not installed"},

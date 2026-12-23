@@ -292,6 +292,36 @@ func TestExtensionSkipsWhenSoExists(t *testing.T) {
 	}
 }
 
+func TestDarwinConfigureEnvIncludesHomebrewLibs(t *testing.T) {
+	bin := t.TempDir()
+	prefix := t.TempDir()
+	script := "#!/bin/sh\necho '" + prefix + "'\n"
+	if err := os.WriteFile(filepath.Join(bin, "brew"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"libpq", "icu4c@79", "libxslt"} {
+		if err := os.MkdirAll(filepath.Join(prefix, "opt", dir, "lib", "pkgconfig"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Load()
+	r, _ := collectRunner(system.Detect(), cfg)
+	env := strings.Join(darwinConfigureEnv(r), "\n")
+	for _, want := range []string{
+		"PKG_CONFIG_PATH=" + prefix + "/lib/pkgconfig",
+		prefix + "/opt/libpq/lib/pkgconfig",
+		prefix + "/opt/icu4c@79/lib/pkgconfig",
+		"-I" + prefix + "/opt/libpq/include",
+		"-L" + prefix + "/opt/libpq/lib",
+		"PATH=" + prefix + "/opt/libpq/bin:",
+	} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("darwin configure env missing %q:\n%s", want, env)
+		}
+	}
+}
+
 func TestAppendINIDeduplicates(t *testing.T) {
 	base := t.TempDir()
 	cfg := config.Load()

@@ -313,6 +313,38 @@ func TestSwoolePgsqlHidesPdoPgsqlInStaticList(t *testing.T) {
 	}
 }
 
+func TestIOUringHiddenOnDarwin(t *testing.T) {
+	m := newTestModel()
+	m.info.OS = "darwin"
+	selectComponent(&m, steps.LibPHP)
+	for _, row := range m.mainRows() {
+		if row.flag == "--enable-iouring" {
+			t.Fatal("io_uring option must be hidden on macOS")
+		}
+	}
+}
+
+func TestPkgProxyCheckbox(t *testing.T) {
+	m := newTestModel()
+	m.cursor = 1 // 代理设置（配置选项第 2 项）
+	m.focus = focusMain
+	rows := m.mainRows()
+	if len(rows) != 2 || rows[1].kind != rowPkgProxy {
+		t.Fatalf("proxy settings should show pkg proxy checkbox, got %+v", rows)
+	}
+	old := m.cfg.PkgProxy
+	m.mainCursor = 1
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeySpace})
+	m = updated.(Model)
+	if m.cfg.PkgProxy != !old {
+		t.Fatalf("space should toggle pkg proxy: %v -> %v", old, m.cfg.PkgProxy)
+	}
+	sc, err := config.LoadSaved()
+	if err != nil || sc.PkgProxy == nil || *sc.PkgProxy != m.cfg.PkgProxy {
+		t.Fatalf("pkg proxy should be saved: %+v err=%v", sc, err)
+	}
+}
+
 func TestSidebarGroupOrderAndClickTargets(t *testing.T) {
 	m := newTestModel()
 	m.width, m.height = 120, 32

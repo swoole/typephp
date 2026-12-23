@@ -69,38 +69,77 @@ func (r *Runner) log(id ID, msg string) {
 
 // Command 以当前用户执行一条命令，输出逐行回传。
 func (r *Runner) Command(ctx context.Context, id ID, argv []string, dir string) error {
-	return r.run(ctx, id, argv, dir, false, "", nil)
+	return r.run(ctx, id, argv, dir, false, false, "", nil)
 }
 
 // CommandWithEnv 以当前用户执行一条命令，并附加指定环境变量。
 func (r *Runner) CommandWithEnv(ctx context.Context, id ID, argv []string, dir string, extraEnv []string) error {
-	return r.run(ctx, id, argv, dir, false, "", extraEnv)
+	return r.run(ctx, id, argv, dir, false, false, "", extraEnv)
 }
 
-// RootCommand 执行需要提权的命令（系统包管理、make install 等）。
+// RootCommand 执行需要提权的命令（make install 等）。
 func (r *Runner) RootCommand(ctx context.Context, id ID, argv []string, dir string) error {
-	return r.run(ctx, id, argv, dir, true, "", nil)
+	return r.run(ctx, id, argv, dir, true, false, "", nil)
+}
+
+// PackageCommand 执行系统包管理命令，按 PkgProxy 决定是否传递代理。
+func (r *Runner) PackageCommand(ctx context.Context, id ID, argv []string, dir string, extraEnv []string) error {
+	return r.run(ctx, id, argv, dir, true, true, "", extraEnv)
 }
 
 // RootWriteFile 在需要提权时覆盖写入文件；内容经 stdin 传给 tee，避免 shell 注入。
 func (r *Runner) RootWriteFile(ctx context.Context, id ID, path, content string) error {
 	argv := []string{"sh", "-c", `mkdir -p "$1" && tee "$2" >/dev/null`, "sh", filepath.Dir(path), path}
-	return r.run(ctx, id, argv, "", true, content, nil)
+	return r.run(ctx, id, argv, "", true, false, content, nil)
 }
 
-func (r *Runner) run(ctx context.Context, id ID, argv []string, dir string, root bool, stdinExtra string, extraEnv []string) error {
+// proxyEnv 返回供 curl / git / brew 等子进程使用的代理环境变量。
+func (r *Runner) proxyEnv() []string {
+	if r.Cfg.Proxy == "" {
+		return nil
+	}
+	p := r.Cfg.Proxy
+	return []string{
+		"HTTP_PROXY=" + p,
+		"HTTPS_PROXY=" + p,
+		"ALL_PROXY=" + p,
+		"http_proxy=" + p,
+		"https_proxy=" + p,
+		"all_proxy=" + p,
+		"NO_PROXY=localhost,127.0.0.1,::1",
+		"no_proxy=localhost,127.0.0.1,::1",
+	}
+}
+
+func (r *Runner) run(ctx context.Context, id ID, argv []string, dir string, root, pkg bool, stdinExtra string, extraEnv []string) error {
 	if len(argv) == 0 {
 		return nil
 	}
 	useSudo := root && r.Info.UseSudo && !r.Cfg.NoSudo && r.Info.HasTool("sudo")
-	if useSudo {
-		argv = append([]string{"sudo", "-S", "-p", ""}, argv...)
+	proxyEnv := r.proxyEnv()
+	if pkg && !r.Cfg.PkgProxy {
+		proxyEnv = nil
 	}
-	r.log(id, i18n.T("status.cmd", strings.Join(append(append([]string{}, extraEnv...), argv...), " ")))
+	execArgv := argv
+	if useSudo {
+		prefix := []string{"sudo", "-S", "-p", ""}
+		if len(proxyEnv) > 0 {
+			// sudo 默认 env_reset 会清除代理变量，用 env 显式透传。
+			prefix = append(prefix, "env")
+			prefix = append(prefix, proxyEnv...)
+		}
+		execArgv = append(prefix, argv...)
+	}
+	// 日志显示 sudo 前缀但不显示代理环境变量，避免代理凭据写入日志。
+	displayArgv := argv
+	if useSudo {
+		displayArgv = append([]string{"sudo", "-S", "-p", ""}, argv...)
+	}
+	r.log(id, i18n.T("status.cmd", strings.Join(append(append([]string{}, extraEnv...), displayArgv...), " ")))
 	if r.Cfg.DryRun {
 		return nil
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := exec.CommandContext(ctx, execArgv[0], execArgv[1:]...)
 	cmd.Dir = dir
 	stdin := stdinExtra
 	if useSudo {
@@ -116,14 +155,7 @@ func (r *Runner) run(ctx context.Context, id ID, argv []string, dir string, root
 		"CMAKE_BUILD_PARALLEL_LEVEL="+jobs,
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
-	if r.Cfg.Proxy != "" {
-		cmd.Env = append(cmd.Env,
-			"HTTP_PROXY="+r.Cfg.Proxy,
-			"HTTPS_PROXY="+r.Cfg.Proxy,
-			"http_proxy="+r.Cfg.Proxy,
-			"https_proxy="+r.Cfg.Proxy,
-		)
-	}
+	cmd.Env = append(cmd.Env, proxyEnv...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

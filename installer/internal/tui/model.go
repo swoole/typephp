@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -99,6 +100,7 @@ const (
 	rowPending
 	rowOption
 	rowPhpyCheck
+	rowPkgProxy
 )
 
 type optionID string
@@ -316,7 +318,7 @@ func New(cfg config.Config, info system.Info, saved config.SavedConfig) Model {
 		m.status[s.ID] = steps.Pending
 	}
 	m.cfg.PHPySelected = m.selected[steps.PHPy]
-	for _, opt := range config.SwooleOptions {
+	for _, opt := range config.SwooleOptionsForOS(info.OS) {
 		m.swooleOn[opt.Flag] = opt.DefaultOn
 	}
 	for _, flag := range cfg.SwooleOptions {
@@ -946,7 +948,11 @@ func (m Model) mainRows() []mainRow {
 		return []mainRow{{label: m.actionHint(it.actID), kind: rowInfo}}
 	}
 	if it.isOption {
-		return []mainRow{{label: m.optionLabel(it.optID), value: m.optionValue(it.optID), kind: rowOption}}
+		rows := []mainRow{{label: m.optionLabel(it.optID), value: m.optionValue(it.optID), kind: rowOption}}
+		if it.optID == optProxy {
+			rows = append(rows, mainRow{label: i18n.T("opt.pkg_proxy"), value: onOff(m.cfg.PkgProxy), kind: rowPkgProxy})
+		}
+		return rows
 	}
 	id := it.compID
 	switch id {
@@ -956,7 +962,7 @@ func (m Model) mainRows() []mainRow {
 			{label: i18n.T("panel.zts_label"), value: onOff(m.cfg.ZTS), kind: rowZTSCheck, locked: m.ztsLocked()},
 		}
 		if m.cfg.SwooleEnabled {
-			for _, opt := range config.SwooleOptions {
+			for _, opt := range config.SwooleOptionsForOS(m.info.OS) {
 				label := opt.LabelZH
 				if i18n.Current() == i18n.EN {
 					label = opt.LabelEN
@@ -1013,7 +1019,7 @@ func onOff(v bool) string {
 // syncConfigFromSelection 将界面勾选同步到配置并失效包计划缓存，保证系统依赖库列表实时联动。
 func (m *Model) syncConfigFromSelection() {
 	m.cfg.SwooleOptions = nil
-	for _, opt := range config.SwooleOptions {
+	for _, opt := range config.SwooleOptionsForOS(m.info.OS) {
 		if m.swooleOn[opt.Flag] {
 			m.cfg.SwooleOptions = append(m.cfg.SwooleOptions, opt.Flag)
 		}
@@ -1057,6 +1063,9 @@ func (m *Model) mainToggle(idx int) {
 			m.syncConfigFromSelection()
 			m.save()
 		}
+	case rowPkgProxy:
+		m.cfg.PkgProxy = !m.cfg.PkgProxy
+		m.save()
 	case rowToggle:
 		if m.currentComponent() == steps.LibPHP {
 			on := !m.swooleOn[row.flag]
@@ -1427,6 +1436,7 @@ func (m *Model) startInstall() tea.Cmd {
 	m.cfg.PHPVersion = config.PHPVersions[m.phpVerIdx]
 	m.syncConfigFromSelection()
 	m.save()
+	_ = os.MkdirAll(m.cfg.InstallDir, 0o755)
 	m.logStore.Close()
 	if store, err := logstore.New(filepath.Join(m.cfg.InstallDir, "install.log")); err == nil {
 		m.logStore = store
@@ -1816,7 +1826,7 @@ func (m Model) renderRowPair(w int, row mainRow) (plain, colored string) {
 		text = fmt.Sprintf("%-30s %s", row.label, strings.Join(opts, "  "))
 		plain = truncateToWidth(text, maxW)
 		colored = strings.Replace(plain, "(*)", okStyle.Render("(*)"), 1)
-	case rowZTSCheck, rowToggle, rowPhpyCheck:
+	case rowZTSCheck, rowToggle, rowPhpyCheck, rowPkgProxy:
 		box := "[ ]"
 		if row.value == "ON" || (row.kind == rowPhpyCheck && m.phpyEnabled) {
 			box = "[x]"

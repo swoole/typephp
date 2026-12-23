@@ -57,6 +57,19 @@ func findStep(id ID) Step {
 	return Step{}
 }
 
+func installPkgCommand(ctx context.Context, r *Runner, id ID, pm string, pkgs []string) error {
+	var extra []string
+	if pm == "brew" {
+		// 避免 brew 自动更新/分析卡住。
+		extra = []string{
+			"HOMEBREW_NO_AUTO_UPDATE=1",
+			"HOMEBREW_NO_ANALYTICS=1",
+			"HOMEBREW_NO_INSTALL_CLEANUP=1",
+		}
+	}
+	return r.PackageCommand(ctx, id, system.InstallCommand(pm, pkgs), "", extra)
+}
+
 func installSystemDeps(ctx context.Context, r *Runner) error {
 	pm := r.Info.PkgManager
 	if pm == "" {
@@ -72,7 +85,7 @@ func installSystemDeps(ctx context.Context, r *Runner) error {
 			r.log(SystemDeps, i18n.T("status.refresh_fail", err))
 		}
 	}
-	return r.RootCommand(ctx, SystemDeps, system.InstallCommand(pm, missing), "")
+	return installPkgCommand(ctx, r, SystemDeps, pm, missing)
 }
 
 func installCompiler(ctx context.Context, r *Runner) error {
@@ -84,7 +97,7 @@ func installCompiler(ctx context.Context, r *Runner) error {
 		r.log(Compiler, i18n.T("status.tool_ready"))
 		return nil
 	}
-	return r.RootCommand(ctx, Compiler, system.InstallCommand(r.Info.PkgManager, missing), "")
+	return installPkgCommand(ctx, r, Compiler, r.Info.PkgManager, missing)
 }
 
 func fileExists(path string) bool {
@@ -127,6 +140,51 @@ func extensionBuilt(r *Runner, name string) bool {
 	return dir != "" && fileExists(filepath.Join(dir, name+".so"))
 }
 
+// darwinConfigureEnv 为 macOS Homebrew 的 keg-only 及非默认链接库注入 configure 搜索路径。
+func darwinConfigureEnv(r *Runner) []string {
+	prefix := "/opt/homebrew"
+	if out, err := runCapture("brew", "--prefix"); err == nil && out != "" {
+		prefix = strings.TrimSpace(out)
+	}
+	names := []string{
+		"libpq", "icu4c", "libxslt", "openssl@3", "zlib", "bzip2", "oniguruma",
+		"libzip", "libsodium", "curl", "gmp", "mpfr", "c-ares", "brotli", "zstd",
+	}
+	pkgPaths := []string{prefix + "/lib/pkgconfig"}
+	includes := []string{"-I" + prefix + "/include"}
+	libs := []string{"-L" + prefix + "/lib"}
+	var bins []string
+	for _, name := range names {
+		matches, _ := filepath.Glob(prefix + "/opt/" + name)
+		versioned, _ := filepath.Glob(prefix + "/opt/" + name + "@*")
+		for _, dir := range append(matches, versioned...) {
+			info, err := os.Stat(dir)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			pkgPaths = append(pkgPaths, dir+"/lib/pkgconfig")
+			includes = append(includes, "-I"+dir+"/include")
+			libs = append(libs, "-L"+dir+"/lib")
+			bins = append(bins, dir+"/bin")
+		}
+	}
+	if old := os.Getenv("PKG_CONFIG_PATH"); old != "" {
+		pkgPaths = append(pkgPaths, old)
+	}
+	if old := os.Getenv("CPPFLAGS"); old != "" {
+		includes = append(includes, old)
+	}
+	if old := os.Getenv("LDFLAGS"); old != "" {
+		libs = append(libs, old)
+	}
+	return []string{
+		"PKG_CONFIG_PATH=" + strings.Join(pkgPaths, ":"),
+		"CPPFLAGS=" + strings.Join(includes, " "),
+		"LDFLAGS=" + strings.Join(libs, " "),
+		"PATH=" + strings.Join(append(bins, os.Getenv("PATH")), ":"),
+	}
+}
+
 func installLibPHP(ctx context.Context, r *Runner) error {
 	if phpBuilt(r) {
 		r.log(LibPHP, i18n.T("status.php_exists", r.phpPrefix()))
@@ -156,7 +214,11 @@ func installLibPHP(ctx context.Context, r *Runner) error {
 			return err
 		}
 	}
-	if err := r.Command(ctx, LibPHP, args, src); err != nil {
+	var configureEnv []string
+	if r.Info.OS == "darwin" {
+		configureEnv = darwinConfigureEnv(r)
+	}
+	if err := r.CommandWithEnv(ctx, LibPHP, args, src, configureEnv); err != nil {
 		return err
 	}
 	if err := r.Command(ctx, LibPHP, []string{"make", r.JobsFlag()}, src); err != nil {
@@ -515,5 +577,5 @@ func ensurePackageGroup(ctx context.Context, r *Runner, groupID string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	return r.RootCommand(ctx, LibPHP, system.InstallCommand(pm, missing), "")
+	return installPkgCommand(ctx, r, LibPHP, pm, missing)
 }

@@ -75,6 +75,90 @@ func TestCommandRunsRelativeConfigureDirectly(t *testing.T) {
 	}
 }
 
+func TestProxyEnvInjectedWithoutLeakingToLog(t *testing.T) {
+	cfg := config.Load()
+	cfg.Proxy = "http://user:secret@proxy.local:8080"
+	info := system.Detect()
+	info.UseSudo = false
+	r, lines := collectRunner(info, cfg)
+	if err := r.Command(context.Background(), SystemDeps, []string{"sh", "-c", "printf '%s %s' \"$HTTPS_PROXY\" \"$ALL_PROXY\""}, ""); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(*lines, "\n")
+	if !strings.Contains(joined, cfg.Proxy+" "+cfg.Proxy) {
+		t.Fatalf("proxy env not inherited by child: %s", joined)
+	}
+	for _, line := range *lines {
+		if strings.HasPrefix(line, "$ ") && strings.Contains(line, "secret") {
+			t.Fatalf("command log leaked proxy credentials: %s", line)
+		}
+	}
+}
+
+func TestPackageCommandRespectsPkgProxy(t *testing.T) {
+	cfg := config.Load()
+	cfg.Proxy = "http://proxy.local:8080"
+	cfg.PkgProxy = false
+	info := system.Detect()
+	info.UseSudo = false
+	probe := []string{"sh", "-c", "printf '%s' \"$HTTPS_PROXY\""}
+	r, lines := collectRunner(info, cfg)
+	if err := r.PackageCommand(context.Background(), SystemDeps, probe, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(*lines, "\n")
+	if strings.Contains(joined, cfg.Proxy) {
+		t.Fatalf("PkgProxy=false should not proxy package manager: %s", joined)
+	}
+	// 源码下载/编译命令仍走代理。
+	r, lines = collectRunner(info, cfg)
+	if err := r.Command(context.Background(), LibPHP, probe, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(*lines, "\n"), cfg.Proxy) {
+		t.Fatal("non-package commands should still use proxy")
+	}
+	cfg.PkgProxy = true
+	r, lines = collectRunner(info, cfg)
+	if err := r.PackageCommand(context.Background(), SystemDeps, probe, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(*lines, "\n"), cfg.Proxy) {
+		t.Fatal("PkgProxy=true should proxy package manager")
+	}
+}
+
+func TestSudoPreservesProxyEnv(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "sudo-args")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + marker + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cfg := config.Load()
+	cfg.Proxy = "http://user:secret@proxy.local:8080"
+	info := system.Detect()
+	info.UseSudo = true
+	r, lines := collectRunner(info, cfg)
+	if err := r.RootCommand(context.Background(), SystemDeps, []string{"apt-get", "update"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.Contains(got, "env") || !strings.Contains(got, "HTTPS_PROXY="+cfg.Proxy) || !strings.Contains(got, "ALL_PROXY="+cfg.Proxy) {
+		t.Fatalf("sudo should preserve proxy env: %s", got)
+	}
+	for _, line := range *lines {
+		if strings.HasPrefix(line, "$ ") && strings.Contains(line, "secret") {
+			t.Fatalf("command log leaked proxy credentials: %s", line)
+		}
+	}
+}
+
 func TestRootCommandAndWriteFileUseSudo(t *testing.T) {
 	info := system.Detect()
 	if !info.UseSudo || !info.HasTool("sudo") {

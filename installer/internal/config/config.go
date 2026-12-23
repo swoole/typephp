@@ -108,11 +108,12 @@ type SwooleOption struct {
 	RequireZTS bool
 	RequireExt string
 	RequirePkg string
+	LinuxOnly  bool
 }
 
-// SwooleOptions 列出可配置的 Swoole 编译开关；io_uring 默认关闭。
+// SwooleOptions 列出可配置的 Swoole 编译开关；io_uring 仅 Linux 支持且默认关闭。
 var SwooleOptions = []SwooleOption{
-	{Flag: "--enable-iouring", LabelZH: "io_uring（Linux 5.1+，默认关闭）", LabelEN: "io_uring (Linux 5.1+, off by default)"},
+	{Flag: "--enable-iouring", LabelZH: "io_uring（Linux 5.1+，默认关闭）", LabelEN: "io_uring (Linux 5.1+, off by default)", LinuxOnly: true},
 	{Flag: "--enable-swoole-curl", LabelZH: "Swoole CURL Hook", LabelEN: "Swoole CURL Hook", DefaultOn: true},
 	{Flag: "--enable-cares", LabelZH: "c-ares 异步 DNS（需 libc-ares 库）", LabelEN: "c-ares async DNS (requires libc-ares)", RequirePkg: "cares"},
 	{Flag: "--enable-swoole-pgsql", LabelZH: "Swoole PostgreSQL Hook", LabelEN: "Swoole PostgreSQL Hook"},
@@ -121,10 +122,24 @@ var SwooleOptions = []SwooleOption{
 	{Flag: "--enable-zstd", LabelZH: "Zstd 压缩（需系统库）", LabelEN: "Zstd compression (requires system lib)", RequirePkg: "zstd"},
 }
 
+// SwooleOptionsForOS 返回指定操作系统可用的 Swoole 编译选项。
+// io_uring 仅 Linux 支持，macOS 下需隐藏并过滤。
+func SwooleOptionsForOS(goos string) []SwooleOption {
+	out := make([]SwooleOption, 0, len(SwooleOptions))
+	for _, o := range SwooleOptions {
+		if o.LinuxOnly && goos != "linux" {
+			continue
+		}
+		out = append(out, o)
+	}
+	return out
+}
+
 // Config 保存运行时配置；所有组件均从源码编译。
 type Config struct {
 	InstallDir        string
 	Proxy             string
+	PkgProxy          bool // 包管理器（apt/brew/dnf/yum）是否使用代理
 	StaticExtensions  []string
 	DynamicExtensions []string
 	PHPVersion        string
@@ -142,6 +157,7 @@ type Config struct {
 type SavedConfig struct {
 	InstallDir        *string  `json:"install_dir,omitempty"`
 	Proxy             *string  `json:"proxy,omitempty"`
+	PkgProxy          *bool    `json:"pkg_proxy,omitempty"`
 	Jobs              *int     `json:"jobs,omitempty"`
 	PHPVersion        *string  `json:"php_version,omitempty"`
 	ZTS               *bool    `json:"zts,omitempty"`
@@ -188,6 +204,9 @@ func (c *Config) ApplySaved(sc SavedConfig) {
 	if sc.Proxy != nil {
 		c.Proxy = *sc.Proxy
 	}
+	if sc.PkgProxy != nil {
+		c.PkgProxy = *sc.PkgProxy
+	}
 	if sc.Jobs != nil && *sc.Jobs > 0 {
 		c.Jobs = *sc.Jobs
 	}
@@ -211,7 +230,7 @@ func (c *Config) ApplySaved(sc SavedConfig) {
 	}
 	// 过滤旧配置中已失效的 Swoole 选项，避免 configure 报 unrecognized options。
 	valid := make(map[string]bool, len(SwooleOptions))
-	for _, o := range SwooleOptions {
+	for _, o := range SwooleOptionsForOS(runtime.GOOS) {
 		valid[o.Flag] = true
 	}
 	filtered := c.SwooleOptions[:0]
@@ -235,6 +254,7 @@ func Save(c Config, selected []string) error {
 	sc := SavedConfig{
 		InstallDir:        strPtr(c.InstallDir),
 		Proxy:             strPtr(c.Proxy),
+		PkgProxy:          boolPtr(c.PkgProxy),
 		Jobs:              intPtr(c.Jobs),
 		PHPVersion:        strPtr(c.PHPVersion),
 		ZTS:               boolPtr(c.ZTS),
@@ -281,6 +301,7 @@ func Load() Config {
 	c := Config{
 		InstallDir:        installDir,
 		Proxy:             firstEnv("TPI_PROXY", "HTTPS_PROXY", "https_proxy"),
+		PkgProxy:          runtime.GOOS == "darwin",
 		StaticExtensions:  StaticFlags(),
 		DynamicExtensions: []string{},
 		PHPVersion:        "8.5",
@@ -427,8 +448,16 @@ func ConfigureArgs(cfg Config, goos string) []string {
 		}
 	}
 	if cfg.SwooleEnabled {
+		valid := make(map[string]bool)
+		for _, o := range SwooleOptionsForOS(goos) {
+			valid[o.Flag] = true
+		}
 		args = append(args, "--enable-swoole")
-		args = append(args, cfg.SwooleOptions...)
+		for _, flag := range cfg.SwooleOptions {
+			if valid[flag] {
+				args = append(args, flag)
+			}
+		}
 	}
 	if goos == "darwin" {
 		args = append(args, "--enable-darwin-standalone")

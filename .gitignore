@@ -26,6 +26,7 @@
 __pycache__
 /tpc
 /installer/tpi
+/installer/dist/
 tests/**/*.diff
 tests/**/*.exp
 tests/**/*.log

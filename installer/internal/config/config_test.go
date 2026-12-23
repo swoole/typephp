@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -144,6 +145,54 @@ func TestApplySavedFiltersObsoleteSwooleFlags(t *testing.T) {
 	cfg.ApplySaved(sc)
 	if len(cfg.SwooleOptions) != 1 || cfg.SwooleOptions[0] != "--enable-swoole-curl" {
 		t.Fatalf("obsolete swoole flags not filtered: %v", cfg.SwooleOptions)
+	}
+}
+
+func TestIOUringDisabledOnDarwin(t *testing.T) {
+	for _, o := range SwooleOptionsForOS("darwin") {
+		if o.Flag == "--enable-iouring" {
+			t.Fatal("io_uring is Linux-only and must be hidden on macOS")
+		}
+	}
+	cfg := Load()
+	cfg.SwooleEnabled = true
+	cfg.SwooleOptions = []string{"--enable-swoole-curl", "--enable-iouring"}
+	if got := strings.Join(ConfigureArgs(cfg, "darwin"), " "); strings.Contains(got, "--enable-iouring") {
+		t.Fatalf("darwin configure must not include --enable-iouring: %s", got)
+	}
+	if got := strings.Join(ConfigureArgs(cfg, "linux"), " "); !strings.Contains(got, "--enable-iouring") {
+		t.Fatalf("linux configure should include --enable-iouring: %s", got)
+	}
+}
+
+func TestPkgProxySavedOverride(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := Load()
+	if cfg.PkgProxy {
+		t.Fatal("Linux default should not proxy apt")
+	}
+	cfg.PkgProxy = true
+	if err := Save(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	sc, err := LoadSaved()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := Load()
+	cfg2.ApplySaved(sc)
+	if !cfg2.PkgProxy {
+		t.Fatal("saved pkg_proxy=true should override default")
+	}
+	cfg.PkgProxy = false
+	if err := Save(cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	sc, _ = LoadSaved()
+	cfg3 := Load()
+	cfg3.ApplySaved(sc)
+	if cfg3.PkgProxy {
+		t.Fatal("explicit pkg_proxy=false should be persisted")
 	}
 }
 

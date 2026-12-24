@@ -74,7 +74,7 @@ trait PropertyPromotion
                 . ' = ' . $value . ';' . PHP_EOL;
         }
         $scope = $this->class !== ''
-            ? $this->getClassEntryPtr($this->getFullClassName())
+            ? $this->getLocalClassEntryPtr($this->getFullClassName())
             : 'nullptr';
         // Each promoted property has a fixed name and its own Zend cache slot.
         // Trait scope is selected by the consuming class at runtime.

@@ -10,7 +10,7 @@
 
 ### Download from GitHub Release
 
-Starting with v0.11.1, each release ships four platform binaries alongside the `tpc_*` packages, all covered by `SHA256SUMS`:
+Starting with v0.12.0, each release ships four platform binaries alongside the `tpc_*` packages, all covered by `SHA256SUMS`:
 
 | Asset | Platform |
 |---|---|
@@ -34,7 +34,7 @@ Requires Go 1.24.2+ (see `tools/installer/go.mod`):
 
 ```bash
 cd tools/installer
-make VERSION=v0.11.1 build
+make VERSION=v0.12.0 build
 ./tpi --version
 go test -p 1 ./...
 ```

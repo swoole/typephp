@@ -10,7 +10,7 @@
 
 ### 从 GitHub Release 下载
 
-自 v0.11.1 起，每个 Release 都附带 4 个平台二进制，并与 `tpc_*` 发布包一起记录在 `SHA256SUMS` 中：
+自 v0.12.0 起，每个 Release 都附带 4 个平台二进制，并与 `tpc_*` 发布包一起记录在 `SHA256SUMS` 中：
 
 | 资产名 | 平台 |
 |---|---|
@@ -34,7 +34,7 @@ chmod +x tpi
 
 ```bash
 cd tools/installer
-make VERSION=v0.11.1 build
+make VERSION=v0.12.0 build
 ./tpi --version
 go test -p 1 ./...
 ```

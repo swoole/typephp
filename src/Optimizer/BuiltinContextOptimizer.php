@@ -1515,20 +1515,65 @@ trait BuiltinContextOptimizer
             . ', php::BuiltinArgs{{}, php::VarList{' . $args . '}})}); })';
     }
 
-    private function isIntegerPredicate(Expr $value, string $param): bool
+    /** @param list<string> $params */
+    private function isIntegerCallbackExpression(Expr $value, array $params): bool
     {
         if ($value instanceof Expr\Variable) {
-            return $value->name === $param || $this->isPureNativeIntegerExpression($value);
+            return in_array($value->name, $params, true) || $this->isPureNativeIntegerExpression($value);
         }
         if ($value instanceof Expr\BinaryOp\Mod) {
             return $value->right instanceof Node\Scalar\Int_ && $value->right->value > 0
-                && $this->isIntegerPredicate($value->left, $param);
+                && $this->isIntegerCallbackExpression($value->left, $params);
         }
         if ($value instanceof Expr\BinaryOp && in_array($value->getOperatorSigil(),
             ['+', '-', '*', '&', '|', '^', '===', '!==', '==', '!=', '<', '>', '<=', '>='], true)) {
-            return $this->isIntegerPredicate($value->left, $param) && $this->isIntegerPredicate($value->right, $param);
+            return $this->isIntegerCallbackExpression($value->left, $params)
+                && $this->isIntegerCallbackExpression($value->right, $params);
         }
         return $value instanceof Node\Scalar\Int_;
+    }
+
+    private function integerCallbackPlan(Expr\ArrowFunction $arrow, int $arity): ?array
+    {
+        if ($arrow->byRef || $arrow->attrGroups || $arrow->returnType || count($arrow->params) !== $arity) {
+            return null;
+        }
+        $params = [];
+        foreach ($arrow->params as $param) {
+            if ($param->type || $param->byRef || $param->variadic || $param->default || $param->attrGroups
+                || !$param->var instanceof Expr\Variable || !is_string($param->var->name)) {
+                return null;
+            }
+            $params[] = $param->var->name;
+        }
+        if (!$this->isIntegerCallbackExpression($arrow->expr, $params)) {
+            return null;
+        }
+        return $this->buildNativeLocalClosureCapturePlan($this->collectClosureUses($arrow), $arrow);
+    }
+
+    protected function genIntegerArrayReduce(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, $name, 3, 3)
+            || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)
+            || !($source = $expr->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->getTypedArrayDefinition($source) !== null
+            || $this->context->getMaterializedExpression($source) !== null
+            || !($arrow = $expr->args[1]->value) instanceof Expr\ArrowFunction
+            || $this->context->getMaterializedExpression($arrow) !== null
+            || !$this->isNativeIntegerValue($expr->args[2]->value)
+            || ($plan = $this->integerCallbackPlan($arrow, 2)) === null) {
+            return false;
+        }
+        $input = $this->parseExprAsValue($source);
+        $initial = $this->parseExprAsValue($expr->args[2]->value);
+        $reducer = $this->genLocalLambda($arrow, $plan);
+        $fallback = $this->parseExprAsValue($arrow);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        return 'php::detail::reduceIntegers(' . $input . ', ' . $initial . ', ' . $reducer
+            . ', [&] { return php::call(' . $this->getFuncPtr($name)
+            . ', php::BuiltinArgs{{}, php::VarList{' . $input . ', ' . $fallback . ', ' . $initial . '}}); })';
     }
 
     private function genIntegerFilterCount(Expr\FuncCall $expr, Expr\FuncCall $filter, Expr\ArrowFunction $arrow): string|false
@@ -1536,15 +1581,7 @@ trait BuiltinContextOptimizer
         $source = $filter->args[0]->value;
         if ($this->debug || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
             || !$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
-            || $this->getTypedArrayDefinition($source) !== null || $arrow->byRef || $arrow->attrGroups
-            || $arrow->returnType || count($arrow->params) !== 1
-            || ($param = $arrow->params[0])->type || $param->byRef || $param->variadic || $param->default
-            || $param->attrGroups || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
-            || !$this->isIntegerPredicate($arrow->expr, $param->var->name)) {
-            return false;
-        }
-        $plan = $this->buildNativeLocalClosureCapturePlan($this->collectClosureUses($arrow), $arrow);
-        if ($plan === null) {
+            || $this->getTypedArrayDefinition($source) !== null || ($plan = $this->integerCallbackPlan($arrow, 1)) === null) {
             return false;
         }
         $input = $this->parseExprAsValue($source);
@@ -1852,6 +1889,7 @@ trait BuiltinContextOptimizer
         }
         // An effectful replacement could rebind the source before it is read.
         if (!$this->isPureCompositionValue($replacement, Type::STR)
+            && !($replacement instanceof Expr\Cast\String_ && $this->isPureNativeIntegerExpression($replacement->expr))
             && !($replacement instanceof Expr\BinaryOp\Concat
                 && $this->isPureCompositionValue($replacement->left, Type::STR)
                 && ($this->isPureCompositionValue($replacement->right, Type::STR)
@@ -1971,7 +2009,12 @@ trait BuiltinContextOptimizer
             && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($args = $this->propertyProbeArguments($value)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_property_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
+            $read = 'typephp_property_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
+            if ($value->name->name === 'value') {
+                return 'typephp_enum_value_strlen_or(' . $this->parseIdentifier($value->var)
+                    . ', [&] { return ' . $read . '; })';
+            }
+            return $read;
         }
         if ($value instanceof Expr\BinaryOp\Coalesce
             && $value->right instanceof Node\Scalar\String_

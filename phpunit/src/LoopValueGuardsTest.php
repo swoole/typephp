@@ -16,6 +16,7 @@ final class LoopValueGuardsTest extends BaseTest
         self::assertStringContainsString('typephp_new_promoted_object(', $code);
         self::assertStringContainsString('.add(sum, row, ', $code);
         self::assertStringContainsString('TypePhpEnumCaseCache ', $code);
+        self::assertStringContainsString('typephp_enum_value_strlen_or(', $code);
         self::assertStringContainsString('typephp_enum_value_length(typephp_enum_from(', $code);
         self::assertStringContainsString('TypePhpConstantCache ', $code);
         self::assertStringContainsString('typephp_unpack_scalars(numbers, nullptr, second)', $code);

@@ -367,6 +367,7 @@ trait FuncCallOptimizer
             'in_array'           => ['handler' => 'genInArray'],
 
             'array_keys'         => ['handler' => 'genArrayKeys', 'mixedUnaryType' => Type::ARRAY],
+            'array_reduce'       => ['handler' => 'genIntegerArrayReduce'],
             'array_sum'          => ['handler' => 'genArrayReduction'],
             'array_product'      => ['handler' => 'genArrayReduction'],
             'strtok'             => ['handler' => 'genStringToken'],
@@ -1455,6 +1456,16 @@ trait FuncCallOptimizer
             return false;
         }
         $cnt = count($e->args);
+        if ($cnt === 3 && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 3, 3)
+            && $this->nativeBoolLiteral($e->args[2]->value) === 'true'
+            && ($input = $e->args[0]->value) instanceof Node\Expr\Variable
+            && $this->isPureCompositionValue($input, Type::ARRAY) && $this->getTypedArrayDefinition($input) === null
+            && $this->context->getMaterializedExpression($input) === null
+            && $this->isPureNativeIntegerExpression($e->args[1]->value)) {
+            $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            return 'php::detail::keysForIntegerValue(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ')';
+        }
         if ($cnt >= 3) {
             if ($this->detectTypeOfExpr($e->args[2]->value) !== Type::BOOL) {
                 return false;

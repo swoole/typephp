@@ -6226,6 +6226,14 @@ abstract class CompilerBase implements PropertyAccessContext
      */
     protected function propertyNameToStr(NodeAbstract $node, bool $require = true, bool $literal = false): string
     {
+        // Numeric member names are strings. Passing an integer to attr()
+        // would select the overload reserved for declared property offsets.
+        if ($node instanceof Node\Scalar\String_ || $node instanceof Node\Scalar\Int_) {
+            return $this->getLiteralString((string) $node->value);
+        }
+        if ($node instanceof Expr && in_array($this->detectTypeOfExpr($node), [Type::INT, Type::FLOAT, Type::BOOL], true)) {
+            return 'php::toString(' . $this->parseIdentifier($node) . ')';
+        }
         if ($this->isIdExpr($node)) {
             $name = $this->parseIdentifier($node);
             return $literal ? $this->getLiteralString($name) : $this->genCharPtr($name, true);

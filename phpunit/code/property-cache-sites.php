@@ -36,5 +36,6 @@ function directMagicPropertySites(mixed $value): mixed
     $object = new DirectMagicPropertySites();
     $current = $object->missing;
     $object->missing = $value;
+    $object->another = 7;
     return $current;
 }

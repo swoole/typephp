@@ -33,6 +33,9 @@ function guardedCollectionQueries(array $rows, int $n, string $text): void {
     $second = strtok(';');
     $sum = array_sum(array_column($rows, 'score'));
     $selected = count(array_filter($rows, fn($item) => $item > $n));
+    $reduced = array_reduce($rows, fn($carry, $item) => $carry + $item + $n, 0);
+    $matches = array_keys($rows, $n, true);
+    $bytes = strlen(substr_replace($text, (string)($n & 7), 1, 2));
     $map = new WeakMap();
     $key = new stdClass();
     $map[$key] = $total;
@@ -44,6 +47,9 @@ function ordinaryCollectionQueries(array $rows, mixed $separator, string $text):
     $indexed = array_sum(array_column($rows, 'score', 'id'));
     $selected = count(array_filter($rows, fn($item) => strlen($item) > 0));
     $typed = count(array_filter($rows, fn(int $item) => $item > 0));
+    $reduced = array_reduce($rows, fn($carry, $item) => $carry + strlen($item), 0);
+    $matches = array_keys($rows, 1, false);
+    $bytes = strlen(substr_replace($text, (string)$separator, 1, 2));
     $length = strlen(...);
     $length = strtoupper(...);
     $result = $length($text);

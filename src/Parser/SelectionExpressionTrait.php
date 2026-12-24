@@ -167,12 +167,25 @@ trait SelectionExpressionTrait
             || $this->classDef?->trait || $this->classDef?->nativeObject || $this->isWasiTarget()
             || $this->context->getMaterializedExpression($expr) !== null
             || $this->context->getMaterializedExpression($expr->var) !== null
-            || $this->getTypedArrayReadDefinition($expr) !== null
-            || $this->detectTypeOfExpr($expr->var) !== Type::VAR
-            || $this->detectDeclaredClassOfExpr($expr->var) !== '') {
+            || $this->getTypedArrayReadDefinition($expr) !== null) {
             return null;
         }
         $parent = $expr->var;
+        // A declared array can be probed through the same BP_VAR_IS site
+        // as a mixed property. Never cache the property or its array across calls.
+        if ($expr instanceof Expr\ArrayDimFetch && $parent instanceof Expr\PropertyFetch
+            && $parent->var instanceof Expr\Variable && $parent->var->name === 'this'
+            && $parent->name instanceof Node\Identifier && !$this->context->inClosure
+            && $this->context->getMaterializedExpression($parent->var) === null
+            && ($field = $this->findReadablePropertyDefinition($parent)) !== null
+            && $field->type === Type::ARRAY && !$field->typedArray && !$field->isStatic()
+            && !$field->virtual && !$field->getter && !$field->setter
+            && ($key = $this->arrayProbeKey($expr->dim)) !== null) {
+            return ['dim', $key, $this->parseIdentifier($parent->var) . ', ' . $this->propertyProbeMember($parent->name)];
+        }
+        if ($this->detectTypeOfExpr($parent) !== Type::VAR || $this->detectDeclaredClassOfExpr($parent) !== '') {
+            return null;
+        }
         if ($expr instanceof Expr\ArrayDimFetch) {
             if (!$parent instanceof Expr\PropertyFetch || ($key = $this->arrayProbeKey($expr->dim)) === null
                 || ($source = $this->propertyProbeArguments($parent)) === null) {

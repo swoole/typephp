@@ -192,6 +192,7 @@ trait PropertyAccessTrait
         Expr\PropertyFetch $expr,
         string $object,
         string $magicMethod,
+        bool $integerWrite = false,
     ): ?array {
         if (!$this->isIdExpr($expr->name)
             || !$this->isVarExpr($expr->var)
@@ -240,6 +241,16 @@ trait PropertyAccessTrait
         ) {
             return null;
         }
+        if ($magicMethod === '__set') {
+            // Direct calls bypass the Zend parameter binder. A typed setter
+            // needs a proven matching operand even for an exact receiver.
+            $argument = $method->functionDef->argInfoList[1] ?? null;
+            if (!$argument || $argument->byRef || $argument->variadic
+                || !(($argument->type === Type::VAR && ($argument->undeclared || $argument->explicitMixed))
+                    || ($integerWrite && $argument->type === Type::INT))) {
+                return null;
+            }
+        }
         $nativeFunction = $this->getNativeName(
             $magicMethod,
             $classDef->namespace,
@@ -249,6 +260,7 @@ trait PropertyAccessTrait
             return null;
         }
 
+        $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($nativeFunction));
         return [
             'function' => self::PREFIX . $nativeFunction,
             'classEntry' => $this->getLocalClassEntryPtr($exactClass),
@@ -422,8 +434,12 @@ trait PropertyAccessTrait
         );
     }
 
-    protected function emitDynamicPropertyFetchWrite(Expr\PropertyFetch $expr, string $value, ?PropertyWriteTarget $target = null): string
-    {
+    protected function emitDynamicPropertyFetchWrite(
+        Expr\PropertyFetch $expr,
+        string $value,
+        ?PropertyWriteTarget $target = null,
+        bool $integerWrite = false,
+    ): string {
         $cache = $this->isIdExpr($expr->name) && !$this->isNativePropertyAccess($expr)
             ? ($this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache())
             : null;
@@ -435,8 +451,8 @@ trait PropertyAccessTrait
             return 'typephp_write_checked_callback(' . $object . ', ' . $member . ', ' . $value . ', '
                 . $this->getLexicalPropertyScope() . ')';
         }
-        $direct = $cache !== null && $this->hasVar($value) && $this->getVarType($value) === Type::VAR
-            ? $this->resolveDirectMagicPropertyAccess($expr, $object, '__set')
+        $direct = $cache !== null && ($integerWrite || ($this->hasVar($value) && $this->getVarType($value) === Type::VAR))
+            ? $this->resolveDirectMagicPropertyAccess($expr, $object, '__set', $integerWrite)
             : null;
         if ($direct !== null) {
             $property = $this->propertyNameToStr($expr->name, literal: true);
@@ -445,8 +461,7 @@ trait PropertyAccessTrait
                 : 'nullptr';
             return 'typephp_write_magic_property_direct('
                 . $object . ', ' . $property . ', ' . $value . ', ' . $scope . ', '
-                . $direct['classEntry'] . ', ' . $cache . ', [&]() {'
-                . $direct['function'] . '(' . $object . ', ' . $property . ', ' . $value . '); })';
+                . $direct['classEntry'] . ', ' . $cache . ', ' . $direct['function'] . ')';
         }
         if ($this->canEmitDynamicPropertyTarget($target)) {
             return $this->emitDynamicPropertyTargetWrite($target, $value, $cache);
@@ -1673,7 +1688,7 @@ trait PropertyAccessTrait
         if ($directMagic !== null) {
             $getProperty = 'typephp_read_magic_property_direct('
                 . $objectVar . ', ' . $id . ', ' . $directMagic['classEntry'] . ', '
-                . $this->getPropertyAccessCache() . ', [&]() {'
+                . ($this->localLoopCallCache('php::PropertyCacheSlot') ?? $this->getPropertyAccessCache()) . ', [&]() {'
                 . ' return ' . $directMagic['function'] . '(' . $objectVar . ', ' . $id . '); })';
         } elseif ($this->isNativePropertyAccess($expr)) {
             $getProperty = $objectVar . '.attr(' . $id . ', ' . $this->escapeAttrMode($update) . ')';

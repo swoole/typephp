@@ -34,7 +34,10 @@ final class GuardedBuiltinExpressionsTest extends BaseTest
         self::assertStringNotContainsString('typephp_call_cached(', $fast);
         self::assertStringContainsString('typephp_call_cached(', $ordinary);
         self::assertSame(2, substr_count($fast, 'typephp_strtok('));
-        foreach (['php::detail::sumColumn(', 'php::detail::countFilteredIntegers(', 'typephp_strtok('] as $helper) {
+        foreach ([
+            'php::detail::sumColumn(', 'php::detail::countFilteredIntegers(', 'typephp_strtok(',
+            'php::detail::reduceIntegers(', 'php::detail::keysForIntegerValue(', 'typephp_substr_replace_length(',
+        ] as $helper) {
             self::assertStringContainsString($helper, $fast);
             self::assertStringNotContainsString($helper, $ordinary);
         }

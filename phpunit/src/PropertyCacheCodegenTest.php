@@ -78,6 +78,7 @@ final class PropertyCacheCodegenTest extends BaseTest
         self::assertStringContainsString('.attr(name, php::AttrMode::Get)', $code);
         self::assertStringContainsString('typephp_write_property_scoped(object, name, value', $code);
         self::assertSame(1, substr_count($code, 'typephp_read_magic_property_direct('));
-        self::assertSame(1, substr_count($code, 'typephp_write_magic_property_direct('));
+        self::assertSame(2, substr_count($code, 'typephp_write_magic_property_direct('));
+        self::assertStringContainsString('typephp_fetch_nested_dim(', $code);
     }
 }

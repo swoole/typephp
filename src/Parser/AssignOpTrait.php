@@ -283,7 +283,10 @@ trait AssignOpTrait
                 [$cache, $object, $member] = $site;
                 return $cache . '.write(' . $object . ', ' . $member . ', ' . $rightExpr . ')';
             }
-            return $this->emitDynamicPropertyFetchWrite($left, $rightExpr, $target);
+            return $this->emitDynamicPropertyFetchWrite(
+                $left, $rightExpr, $target,
+                $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($right),
+            );
         }
 
         $tmp = $this->genTmpVarName();

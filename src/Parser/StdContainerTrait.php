@@ -412,7 +412,7 @@ trait StdContainerTrait
             'kind=' . $info['kind'],
             'decl=' . $info['decl'],
             'type=' . $info['type'],
-            'class=' . ($info['class'] ?? ''),
+            'class=' . strtolower(ltrim($info['class'] ?? '', '\\')),
         ];
         if (isset($info['keyType'])) {
             $parts[] = 'keyType=' . $info['keyType'];
@@ -1319,7 +1319,16 @@ trait StdContainerTrait
         } else {
             $class = $this->getNamespacedClassName($class);
         }
-        return $this->getClassDef($class)?->getNamespacedName(false) ?? strtolower($class);
+        $classDef = $this->getClassDef($class);
+        if ($classDef !== null) {
+            return $classDef->getNamespacedName(false);
+        }
+        // ClassDefs are prepared file by file, while a parameter in an earlier
+        // file may already name a class declared later. The Native declaration
+        // catalog is built up front and carries the canonical PHP name, so use
+        // it to keep container type keys stable across translation units.
+        $declared = $this->nativeClassDeclarations[strtolower(ltrim($class, '\\'))] ?? null;
+        return $declared ?? strtolower($class);
     }
 
     protected function convertStdValueExpr(array $info, NodeAbstract $expr): string

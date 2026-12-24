@@ -822,7 +822,9 @@ trait MethodCallTrait
             if (!$this->hasVar($object)) {
                 $this->errorUndefinedVariable($expr->var);
             }
-            if ($this->isTypedObject($object)) {
+            if ($this->isNativeObjectVar($object)) {
+                $class = $this->getNativeObjectVarClass($object);
+            } elseif ($this->isTypedObject($object)) {
                 $class = $this->getObjectType($object);
             } elseif ($object === 'this_') {
                 // $this is statically typed as the current class inside a constructor/method, so abstract methods and other by-reference parameter signatures can be resolved

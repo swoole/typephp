@@ -412,7 +412,7 @@ trait StdContainerTrait
             'kind=' . $info['kind'],
             'decl=' . $info['decl'],
             'type=' . $info['type'],
-            'class=' . strtolower(ltrim($info['class'] ?? '', '\\')),
+            'class=' . ($info['class'] ?? ''),
         ];
         if (isset($info['keyType'])) {
             $parts[] = 'keyType=' . $info['keyType'];

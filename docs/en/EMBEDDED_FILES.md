@@ -142,10 +142,33 @@ embedded-files:
 Directories are scanned recursively and all regular files are archived. JSON,
 YAML, templates, and other non-PHP resources retain their original bytes.
 
-Read embedded resources through their original paths:
+Read embedded resources through their original paths, but **pay close attention
+to the `__DIR__` base path**:
+
+> **Important: `__DIR__` is the directory of the current PHP source file, not
+> the project root.**
+> `embedded-files` paths are resolved from the directory of the outermost
+> project YAML (the project root), whereas `__DIR__` continues to refer to the
+> original directory of the source file after AOT compilation. Only an entry
+> script located in the project root can write
+> `__DIR__ . '/resources/app.json'` directly. When reading an embedded resource
+> from a source file in a subdirectory such as `src/`, **use
+> `__DIR__ . '/../...'` to step back to the project root**; otherwise the
+> program fails at runtime with
+> `file_get_contents(.../src/resources/app.json): Failed to open stream: operation failed`.
+
+In project-root `app.php`:
 
 ```php
-$config = file_get_contents(__DIR__ . '/resources/app.json');
+$config = file_get_contents(__DIR__ . '/resources/app.json'); // correct: source file is at the root
+```
+
+In subdirectory `src/main.php` (`resources` in `embedded-files` is rooted at
+the project root):
+
+```php
+$config = file_get_contents(__DIR__ . '/../resources/app.json'); // correct: step back to the root
+// $config = file_get_contents(__DIR__ . '/resources/app.json'); // wrong: resolves to src/resources/app.json
 ```
 
 Embedded files are read-only. Logs, caches, uploads, and databases belong in a

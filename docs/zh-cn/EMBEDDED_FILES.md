@@ -128,10 +128,26 @@ embedded-files:
 目录会被递归扫描，其中的所有普通文件都会进入归档。除 PHP 文件外，JSON、YAML、
 模板和其他资源也会按原始字节保存。
 
-运行时可以使用原来的路径读取已嵌入文件：
+运行时可以使用原来的路径读取已嵌入文件，但**必须特别注意 `__DIR__` 的路径基准**：
+
+> **重要：`__DIR__` 是当前 PHP 源文件所在目录，不是项目根目录。**
+> `embedded-files` 的相对路径以最外层项目 YAML 所在目录（项目根）为基准登记内嵌文件；
+> 而 `__DIR__` 在 AOT 编译后仍指向该源文件原本所在的目录。只有位于项目根目录的入口脚本
+> 才能直接写 `__DIR__ . '/resources/app.json'`。在 `src/` 等子目录的源文件中读取项目根下的
+> 内嵌资源时，**必须用 `__DIR__ . '/../...'` 回退到项目根**，否则运行时会报
+> `file_get_contents(.../src/resources/app.json): Failed to open stream: operation failed`。
+
+项目根目录的 `app.php`：
 
 ```php
-$config = file_get_contents(__DIR__ . '/resources/app.json');
+$config = file_get_contents(__DIR__ . '/resources/app.json'); // 正确：源文件在项目根
+```
+
+子目录的 `src/main.php`（`embedded-files` 中的 `resources` 以项目根为基准）：
+
+```php
+$config = file_get_contents(__DIR__ . '/../resources/app.json'); // 正确：回退一级到项目根
+// $config = file_get_contents(__DIR__ . '/resources/app.json'); // 错误：会拼成 src/resources/app.json
 ```
 
 内嵌文件是只读的。程序产生的日志、缓存、上传文件和数据库应写入单独的运行时数据

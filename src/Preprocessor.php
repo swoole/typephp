@@ -1797,6 +1797,16 @@ abstract class Preprocessor extends CompilerBase
         if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);
             $functionDef->integerLeafCallback = $this->canCallPackedLeaf($v, $functionDef);
+            if ($functionDef->integerLeafCallback && $functionDef->returnType === Type::VAR) {
+                $body = $v->stmts[0]->expr;
+                if ($body instanceof Node\Expr\BinaryOp && $body->left instanceof Node\Expr\Variable
+                    && $body->right instanceof Node\Expr\Variable) {
+                    $positions = $this->getFunctionArgNameIndex($functionDef);
+                    $functionDef->integerBinaryLeaf = [
+                        $body->getOperatorSigil(), $positions[$body->left->name], $positions[$body->right->name],
+                    ];
+                }
+            }
             foreach ($functionDef->argInfoList as $argument) {
                 if (!$argument->byRef && !$argument->variadic && $argument->declaredClass !== '' && $argument->phpName !== '') {
                     $argument->borrowedNativeFields = NativeObjectStackPromotionAnalyzer::borrowedFields(

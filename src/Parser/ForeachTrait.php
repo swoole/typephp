@@ -116,11 +116,6 @@ trait ForeachTrait
             }
             $slot = $this->addTmpVar(Type::VAR);
             $write = $this->parseForeachItemAsList($slot, $node->valueVar->items);
-            $budget = 16;
-            if (!$this->isWasiTarget() && ($targets = $this->packedListTargets($node->valueVar, $budget)) !== null) {
-                $write = $this->getIndent() . "if (!typephp_unpack_scalars({$slot}, {$targets})) {" . PHP_EOL
-                    . $write . $this->getIndent() . '}' . PHP_EOL;
-            }
             return [$slot, $write];
         }
 
@@ -178,6 +173,19 @@ trait ForeachTrait
         $direct = $snapshotType === Type::ARRAY || $snapshotType === Type::VAR;
         [$key, $keyWrite] = $this->parseForeachKeyBinding($node, $iterator);
         [$value, $valueWrite] = $this->parseForeachValueBinding($node, $iterator);
+        $budget = 16;
+        if ($node->valueVar instanceof Expr\List_ && !$this->isWasiTarget()
+            && ($targets = $this->packedListTargets($node->valueVar, $budget)) !== null) {
+            $fallback = $this->indentStr . str_replace(PHP_EOL, PHP_EOL . $this->indentStr, rtrim($valueWrite)) . PHP_EOL;
+            if ($snapshotType === Type::ARRAY && !$node->keyVar) {
+                $step = $this->getIndent() . "if (!typephp_try_unpack_next({$iterator}, {$value}, {$targets})) {" . PHP_EOL
+                    . $this->getIndent(2) . "if (!{$iterator}.nextPackedValue({$value})) break;" . PHP_EOL
+                    . $fallback . $this->getIndent() . '}' . PHP_EOL;
+                return ['true', $step];
+            }
+            $valueWrite = $this->getIndent() . "if (!typephp_unpack_scalars({$value}, {$targets})) {" . PHP_EOL
+                . $fallback . $this->getIndent() . '}' . PHP_EOL;
+        }
 
         if ($node->byRef && !$node->keyVar && $node->valueVar instanceof Expr\Variable
             && is_string($node->valueVar->name) && !$this->isWasiTarget()) {

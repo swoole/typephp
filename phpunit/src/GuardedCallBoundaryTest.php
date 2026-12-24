@@ -13,6 +13,13 @@ final class GuardedCallBoundaryTest extends BaseTest
         $translator->prepareFile($source);
         $code = file_get_contents($translator->convertFile($source));
 
+        self::assertSame(2, substr_count($code, '[](php::Int p0, php::Int p1)'));
+        self::assertStringContainsString('return php::Var(p0) + p1;', $code);
+        self::assertStringContainsString('return php::Var(p1) - p0;', $code);
+        self::assertSame(1, preg_match('/php_integercalls\([^\n]+\) \{(.*?)\n\}/s', $code, $body));
+        self::assertSame(2, substr_count($body[1], 'php_difference('));
+        self::assertSame(1, substr_count($body[1], 'php_scalarleaf('));
+
         self::assertSame(1, substr_count($code, 'typephp_throw_to_catch('));
         self::assertStringContainsString('typephp_throw_to_catch(typephp_exception_failleaf())', $code);
         self::assertStringContainsString('php::throwException(typephp_exception_failleaf())', $code);

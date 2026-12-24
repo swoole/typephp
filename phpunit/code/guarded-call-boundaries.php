@@ -1,6 +1,11 @@
 <?php
 
 function scalarLeaf($left, $right) { return $left + $right; }
+function difference($left, $right = 2) { return $right - $left; }
+function integerCalls(int $i, mixed $m): array {
+    return [scalarLeaf($i, 3), difference(right: 7, left: $i),
+        scalarLeaf($m, 3), difference($i), difference($i++, 7)];
+}
 function observedLeaf($left, $right) { return scalarLeaf($left, $right); }
 function failLeaf() { throw new DomainException('failure'); }
 function callFailure(string $name, array $args): void {

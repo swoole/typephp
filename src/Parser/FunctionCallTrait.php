@@ -352,6 +352,25 @@ trait FunctionCallTrait
             . $this->getIndent() . '} else { ' . $local . ' = ' . $result . '; }';
     }
 
+    // Use the normal argument binder, including named argument reordering. A
+    // Variant on the left preserves PHP's promotion to double on overflow.
+    private function inlineIntegerBinaryLeaf(Expr\FuncCall $call, FunctionDef $function): ?string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
+            || $function->sourceFile !== $this->file || count($call->args) !== count($function->argInfoList)) {
+            return null;
+        }
+        $params = [];
+        foreach ($call->args as $index => $arg) {
+            if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || !$this->isNativeIntegerValue($arg->value)) {
+                return null;
+            }
+            $params[] = 'php::Int p' . $index;
+        }
+        [$op, $left, $right] = $function->integerBinaryLeaf;
+        return '[](' . implode(', ', $params) . ') { return php::Var(p' . $left . ') ' . $op . ' p' . $right . '; }';
+    }
+
     /** A callback that can throw, inspect its caller or enter PHP needs the Zend frame. */
     protected function canCallPackedLeaf(Node\Stmt\Function_ $node, FunctionDef $function): bool
     {
@@ -632,6 +651,9 @@ trait FunctionCallTrait
                     if ($functionDef->integerReferenceUpdate !== null
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
                         return $update;
+                    }
+                    if ($functionDef->integerBinaryLeaf !== null) {
+                        $callee = $this->inlineIntegerBinaryLeaf($expr, $functionDef) ?? $callee;
                     }
                     $call = $callee . '(' . $this->parseNativeCallArgs($expr->args, $nativeFn) . ')';
                     if (!$expr->getAttribute(self::ATTR_MULTI_RETURN_IMPL, false)) {

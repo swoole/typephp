@@ -89,6 +89,7 @@ final class ArraySnapshotForeachTest extends BaseTest
     {
         $code = $this->generate();
         $list = $this->body($code, 'snapshotList');
+        self::assertStringContainsString('typephp_try_unpack_next(', $list);
         self::assertStringContainsString('.nextPackedValue(tmp_var_', $list);
         self::assertSame(2, substr_count($list, 'typephp_read_dim_into('));
         $assignment = $this->body($code, 'snapshotAssignment');

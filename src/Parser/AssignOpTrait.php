@@ -745,6 +745,19 @@ trait AssignOpTrait
                     || $this->isNativeObjectVar($leftName)
                     || $this->hasScopeGlobalVar($leftName)
                     || $this->hasStaticVar($leftName);
+                if (!$allowed && $this->getVarType($leftName) === Type::VAR) {
+                    // `$x = null;` registers a php::Var local. Rejecting the later
+                    // Native assignment with the generic array/property/mixed message
+                    // hides the real cause and the idiomatic fix.
+                    $this->fatalError(
+                        $left,
+                        'Cannot assign Native object `' . $rightClass . '` to local variable `$' . $leftName
+                        . '` initialized as a dynamic/mixed value (for example with `null`); '
+                        . 'Native objects must keep a typed variable. Initialize `$' . $leftName
+                        . '` from a typed Native value, or return `?' . $rightClass
+                        . '` from the selection helper and return the matching element directly',
+                    );
+                }
                 if ($allowed && ($this->hasScopeGlobalVar($leftName) || $this->hasStaticVar($leftName))) {
                     $this->promoteGlobalOrStaticToNativeObject($leftName, $rightClass, $right);
                 }

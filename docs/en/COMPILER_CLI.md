@@ -8,7 +8,7 @@ TypePHP provides Bash completion that is kept in sync with the current compiler 
 source <(./tpc --generate-completion=bash)
 ```
 
-When developing from the source repository, you can also run `source completions/tpc.bash` directly.
+When developing from the source repository, you can also run `source tools/completions/tpc.bash` directly.
 
 To install it for the current user and have it auto-loaded in subsequent Bash sessions:
 
@@ -31,7 +31,7 @@ The completion supports build options, WASM profiles, build modes, PHP/C++ versi
 project YAML, Python source files, and directory arguments. Everything after `--` is treated as arguments of the compiled program itself, and the completer
 does not interpret them as `tpc` arguments anymore.
 
-Release packages ship a pre-generated `completions/tpc.bash`. This file is produced by the same generator, with unit
+Release packages ship a pre-generated `tools/completions/tpc.bash`. This file is produced by the same generator, with unit
 tests ensuring it matches the output of `./tpc --generate-completion=bash`.
 
 This document is kept in sync with `src/Translator.php::showUsage()`. Usage:

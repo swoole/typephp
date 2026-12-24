@@ -5254,10 +5254,10 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         $builtin = strtolower(ltrim($ctorClassName, '\\'));
         if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget() && $expr->class instanceof Node\Name
-            && in_array($builtin, ['reflectionclass', 'exception', 'error', 'arrayobject', 'arrayiterator'], true)
+            && in_array($builtin, ['reflectionclass', 'reflectionfunction', 'exception', 'error', 'arrayobject', 'arrayiterator'], true)
             && $this->isInternalClass($ctorClassName)
             && count($args) <= match ($builtin) {
-                'reflectionclass' => 1,
+                'reflectionclass', 'reflectionfunction' => 1,
                 'arrayiterator' => 2,
                 default => 3,
             }

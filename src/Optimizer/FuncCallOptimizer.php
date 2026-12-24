@@ -367,7 +367,8 @@ trait FuncCallOptimizer
             'in_array'           => ['handler' => 'genInArray'],
 
             'array_keys'         => ['handler' => 'genArrayKeys', 'mixedUnaryType' => Type::ARRAY],
-            'array_sum'          => ['handler' => 'genColumnSum'],
+            'array_sum'          => ['handler' => 'genArrayReduction'],
+            'array_product'      => ['handler' => 'genArrayReduction'],
             'strtok'             => ['handler' => 'genStringToken'],
             'array_key_exists'   => ['handler' => 'genArrayKeyExists'],
             'round'              => ['handler' => 'genRound'],
@@ -664,13 +665,13 @@ trait FuncCallOptimizer
             }
         }
 
-        if ($name === 'method_exists' && !$this->isWasiTarget() && !$this->isNanoMode()
+        if (($name === 'method_exists' || $name === 'property_exists') && !$this->isWasiTarget() && !$this->isNanoMode()
             && $this->usesNativeScalarStorage(Type::BOOL) && $this->isContextBuiltinCall($expr, $name, 2, 2)
             && $this->isStableStringSelection($className = $expr->args[0]->value)
             && $this->isStableStringSelection($method = $expr->args[1]->value)
             && ($slot = $this->localLoopCallCache('TypePhpClassNameCache')) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-            return 'typephp_class_method_exists(' . $this->builtinResolver($name) . ', '
+            return 'typephp_class_' . $name . '(' . $this->builtinResolver($name) . ', '
                 . $this->parseExprAsValue($className) . ', ' . $this->parseExprAsValue($method) . ', ' . $slot . ')';
         }
 
@@ -679,7 +680,7 @@ trait FuncCallOptimizer
             && ($object = $expr->args[0]->value) instanceof Node\Expr\Variable && is_string($object->name)
             && ($this->isPureCompositionValue($object, Type::OBJECT)
                 || $this->isPlainMixedLocal($object, $this->parseIdentifier($object)))
-            && $this->isPureCompositionValue($className = $expr->args[1]->value, Type::STR)
+            && $this->isStableStringSelection($className = $expr->args[1]->value)
             && $this->context->getMaterializedExpression($object) === null
             && $this->context->getMaterializedExpression($className) === null
             && ($slot = $this->localLoopCallCache('TypePhpClassNameCache')) !== null) {
@@ -1589,7 +1590,9 @@ trait FuncCallOptimizer
                 // Only the key may invoke a handler. The second argument is a
                 // stable local whose value is inspected after that read.
                 $key = $this->mixedReadValue($index);
-                if ($key === null && $mixed && ($this->isPureCompositionValue($index, Type::STR)
+                if ($key === null && $index instanceof Node\Expr\Ternary && $this->isStableStringSelection($index)) {
+                    $key = $this->parseExprAsValue($index);
+                } elseif ($key === null && $mixed && ($this->isPureCompositionValue($index, Type::STR)
                     || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureCompositionValue($index, Type::INT)))) {
                     $key = $this->getArg($e, 0);
                 }

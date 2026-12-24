@@ -1326,7 +1326,8 @@ trait PropertyAccessTrait
                     $array = $this->parseIdentifier($var->var);
                     $dim = $this->parseIdentifier($var->dim);
                     if (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
-                        && $this->getDirectArrayOperandType($var->dim, $dim) === Type::INT) {
+                        && ($this->getDirectArrayOperandType($var->dim, $dim) === Type::INT
+                            || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($var->dim)))) {
                         $lines[] = 'typephp_unset_index(' . $array . ', ' . $dim . ');';
                     } else {
                         $lines[] = $array . '.offsetUnset(' . $dim . ');';

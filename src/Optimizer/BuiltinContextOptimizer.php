@@ -177,16 +177,20 @@ trait BuiltinContextOptimizer
     protected function genPregMatch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 3)
-            || !$expr->args[0]->value instanceof Node\Scalar\String_
-            || ($subject = $this->stringBuiltinOperand($expr->args[1]->value, true)) === null) {
+            || !$expr->args[0]->value instanceof Node\Scalar\String_) {
             return false;
         }
-        $output = '';
+        $source = $expr->args[1]->value;
+        $concat = $source instanceof Expr\BinaryOp\Concat && $this->context->getMaterializedExpression($source) === null
+            && $this->usesNativeScalarStorage(Type::INT)
+            && ($this->isStableStringOperand($source->left) || $this->isPureNativeIntegerExpression($source->left))
+            && ($this->isStableStringOperand($source->right) || $this->isPureNativeIntegerExpression($source->right));
+        $local = null;
         if (isset($expr->args[2])) {
             $matches = $expr->args[2]->value;
             if (!$matches instanceof Expr\Variable || !is_string($matches->name)
                 || $this->isSuperGlobal($matches->name) || $matches->name === 'this'
-                || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR)
+                || (!$concat && !$this->isPureCompositionValue($source, Type::STR))
                 || $this->context->getMaterializedExpression($matches) !== null) {
                 return false;
             }
@@ -195,8 +199,12 @@ trait BuiltinContextOptimizer
                 || $this->hasScopeGlobalVar($local) || $this->hasStaticVar($local))) {
                 return false;
             }
-            $output = ', ' . $this->parseArgRefVar($expr->args[2], $local);
         }
+        $subject = $concat ? $this->parseExprAsValue($source) : $this->stringBuiltinOperand($source, true);
+        if ($subject === null) {
+            return false;
+        }
+        $output = $local === null ? '' : ', ' . $this->parseArgRefVar($expr->args[2], $local);
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
         return 'typephp_preg_match(' . $this->getFuncPtr($name) . ', '
@@ -1352,14 +1360,25 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
+    private function isStableStringOperand(Expr $value): bool
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return false;
+        }
+        return $this->isPureCompositionValue($value, Type::STR)
+            || ($value instanceof Expr\ClassConstFetch && $value->class instanceof Node\Name
+                && !$value->class->isSpecialClassName() && $value->name instanceof Node\Identifier
+                && $value->name->name === 'class');
+    }
+
     private function isStableStringSelection(Expr $value): bool
     {
         return $this->context->getMaterializedExpression($value) === null
-            && ($this->isPureCompositionValue($value, Type::STR)
+            && ($this->isStableStringOperand($value)
                 || ($value instanceof Expr\Ternary && $value->if !== null
                     && $this->isPureNativeIntegerExpression($value->cond)
-                    && $this->isPureCompositionValue($value->if, Type::STR)
-                    && $this->isPureCompositionValue($value->else, Type::STR)));
+                    && $this->isStableStringOperand($value->if)
+                    && $this->isStableStringOperand($value->else)));
     }
 
     protected function genStringToken(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -1420,6 +1439,55 @@ trait BuiltinContextOptimizer
         }
         $parts[] = new Node\Scalar\String_($text . '}');
         return $this->tryIntegerConcat($parts);
+    }
+
+    protected function genArrayReduction(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if ($this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($expr, $name, 1, 1)) {
+            return false;
+        }
+        $input = $expr->args[0]->value;
+        if ($this->context->getMaterializedExpression($input) !== null) {
+            return false;
+        }
+        if ($input instanceof Expr\Variable && $this->isPureCompositionValue($input, Type::ARRAY)
+            && $this->getTypedArrayDefinition($input) === null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            return 'typephp_array_reduce_int<' . $this->escapeBool($name === 'array_product') . '>('
+                . $this->builtinResolver($name) . ', ' . $this->parseExpr($input) . ')';
+        }
+        if ($name !== 'array_sum' || !$input instanceof Expr\FuncCall || $input->getAttribute('typephpAsync')) {
+            return false;
+        }
+        $operation = match (true) {
+            $this->isContextBuiltinCall($input, 'array_slice', 2, 3) => 'slice',
+            $this->isContextBuiltinCall($input, 'array_fill_keys', 2, 2) => 'fill_keys',
+            $this->isContextBuiltinCall($input, 'array_pad', 3, 3) => 'pad',
+            default => null,
+        };
+        if ($operation === null) {
+            return $this->genColumnSum($name, $expr, $config);
+        }
+        $source = $input->args[0]->value;
+        if (!$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
+            || $this->getTypedArrayDefinition($source) !== null
+            || $this->context->getMaterializedExpression($source) !== null) {
+            return false;
+        }
+        $bounds = array_slice($input->args, 1);
+        foreach ($bounds as $arg) {
+            if (!$this->isSimpleIntegerOperand($arg->value) && !$this->isPureNativeIntegerExpression($arg->value)) {
+                return false;
+            }
+        }
+        $args = [$this->builtinResolver($name), $this->builtinResolver('array_' . $operation),
+            $this->parseExpr($source)];
+        foreach ($bounds as $arg) {
+            $args[] = $this->parseExpr($arg->value);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        return 'typephp_sum_' . $operation . '(' . implode(', ', $args) . ')';
     }
 
     protected function genColumnSum(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -1799,6 +1867,14 @@ trait BuiltinContextOptimizer
 
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
+        if (!$this->isNanoMode() && ($this->isContextBuiltinCall($value, 'implode', 2, 2)
+                || $this->isContextBuiltinCall($value, 'join', 2, 2))
+            && $this->isStableStringSelection($glue = $value->args[0]->value)
+            && ($pieces = $value->args[1]->value) instanceof Expr\Variable
+            && $this->context->getMaterializedExpression($pieces) === null
+            && $this->isPureCompositionValue($pieces, Type::ARRAY) && $this->getTypedArrayDefinition($pieces) === null) {
+            return 'typephp_implode_length(' . $this->parseExprAsValue($glue) . ', ' . $this->parseExpr($pieces) . ')';
+        }
         if (!$this->isNanoMode() && $this->isContextBuiltinCall($value, 'strpbrk', 2, 2)
             && ($characters = $value->args[1]->value) instanceof Node\Scalar\String_ && $characters->value !== ''
             && $this->context->getMaterializedExpression($characters) === null
@@ -1845,12 +1921,32 @@ trait BuiltinContextOptimizer
             && ($subject instanceof Expr\BinaryOp\Concat || $this->isPureCompositionValue($subject, Type::STR))) {
             return 'static_cast<php::Int>((' . $this->parseExprAsValue($subject) . ').length())';
         }
+        if (!$this->isNanoMode() && $this->isContextBuiltinCall($value, 'str_replace', 3, 3)
+            && $this->isStableStringSelection($search = $value->args[0]->value)
+            && $this->isStableStringSelection($subject = $value->args[2]->value)
+            && ($this->isStableStringSelection($replace = $value->args[1]->value)
+                || ($replace instanceof Expr\Cast\String_ && $this->context->getMaterializedExpression($replace) === null
+                    && $this->isPureNativeIntegerExpression($replace->expr)))) {
+            return 'typephp_replace_length(' . $this->parseExprAsValue($search) . ', '
+                . $this->parseExprAsValue($replace) . ', ' . $this->parseExprAsValue($subject) . ')';
+        }
         return null;
     }
 
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\Cast\String_ && ($key = $value->expr) instanceof Expr\FuncCall
+            && !$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)
+            && !$key->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
+            && $this->context->getMaterializedExpression($key) === null && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
+            && (($last = $this->isContextBuiltinCall($key, 'array_key_last', 1, 1))
+                || $this->isContextBuiltinCall($key, 'array_key_first', 1, 1))
+            && ($array = $key->args[0]->value) instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
+            && $this->context->getMaterializedExpression($array) === null && $this->getTypedArrayDefinition($array) === null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'typephp_array_key_length<' . $this->escapeBool($last) . '>(' . $this->parseExpr($array) . ')';
+        }
         if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
             && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)

@@ -73,6 +73,9 @@ trait DefaultArgumentGenerator
             if ($this->isImportedFunction($func)) {
                 continue;
             }
+            // A literal default needs no source header, so the definition
+            // cannot rely on the declaration to supply library visibility.
+            $prefix = $this->isBuildModeLib() && $func->exported ? 'TYPEPHP_SYMBOL_EXPORT ' : '';
             foreach ($func->argInfoList as $argumentIndex => $argInfo) {
                 if (!$this->shouldGenerateDefaultArgumentHelper($argInfo)) {
                     continue;
@@ -80,7 +83,7 @@ trait DefaultArgumentGenerator
 
                 $type = $this->getDefaultArgumentHelperType($argInfo);
                 $helper = $this->getDefaultArgumentHelperName($nativeName, $argumentIndex);
-                $code .= $type . ' ' . $helper . "() {\n";
+                $code .= $prefix . $type . ' ' . $helper . "() {\n";
 
                 $plan = $argInfo->arrayInitPlan;
                 if ($plan && $plan->requiresRuntimeInit()) {

@@ -134,6 +134,7 @@ PHP);
 
         $compiler = $this->convertProject([$provider, $main]);
         $extension = $this->extensionCode();
+        self::assertStringContainsString("\nphp::Int php_withdefault_arg_0_default_value() {", $extension);
         $providerHeader = basename($compiler->getDeclarationHeaderFile($provider));
         $mainHeader = basename($compiler->getDeclarationHeaderFile($main));
         self::assertStringNotContainsString(
@@ -146,6 +147,25 @@ PHP);
             $extension,
             'a scalar default without symbol references needs no declaration header',
         );
+    }
+
+    public function testLibraryExportsDefaultHelpersWithoutIncludingTheFunctionHeader(): void
+    {
+        $library = $this->writeSource('library.php', <<<'PHP'
+<?php
+function scale(int $x, int $factor = 2): int { return $x * $factor; }
+function collect(int ...$values): array { return $values; }
+#[NoExport]
+function internalScale(int $factor = 3): int { return $factor; }
+PHP);
+
+        $compiler = $this->convertProject([$library], CompilerTest::BUILD_MODE_LIB);
+        $extension = $this->extensionCode();
+        $header = basename($compiler->getDeclarationHeaderFile($library));
+        self::assertStringNotContainsString('#include <' . $header . '>', $extension);
+        self::assertStringContainsString('TYPEPHP_SYMBOL_EXPORT php::Int php_scale_arg_1_default_value() {', $extension);
+        self::assertStringContainsString('TYPEPHP_SYMBOL_EXPORT php::Array php_collect_arg_0_default_value() {', $extension);
+        self::assertStringContainsString("\nphp::Int php_internalscale_arg_0_default_value() {", $extension);
     }
 
     public function testExtensionIncludesConstantHeaderForInlinedClassConstantDefault(): void
@@ -255,7 +275,7 @@ PHP);
         return $file;
     }
 
-    private function convertProject(array $files, string $target = 'extdefault'): CompilerTest
+    private function convertProject(array $files, string $mode = CompilerTest::BUILD_MODE_BIN): CompilerTest
     {
         global $translator;
 
@@ -263,7 +283,8 @@ PHP);
         // Exercise the same on-disk stable-ID registry used by real builds.
         $reflection = new ReflectionClass($compiler);
         $reflection->getProperty('forTest')->setValue($compiler, false);
-        $compiler->setTargetName($target);
+        $compiler->setBuildMode($mode);
+        $compiler->setTargetName($this->directory . '/extdefault');
         $this->invoke($compiler, 'setBuildDir', $this->buildDirectory);
         $translator = $compiler;
         $compiler->addFiles([$this->directory]);

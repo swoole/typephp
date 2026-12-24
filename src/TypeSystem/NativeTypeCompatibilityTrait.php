@@ -237,7 +237,10 @@ trait NativeTypeCompatibilityTrait
                     "Argument `{$argName}` must be a native object of type `{$declaredClass}`"
                 );
             }
-            if ($this->isNativeEnum($declaredClass)) {
+            if ($this->isNativeEnum($declaredClass)
+                || ($arg->value instanceof Node\Expr\ArrayDimFetch
+                    && $this->isStdContainerExpr($arg->value)
+                    && $this->isNativeObjectClass($argumentClass))) {
                 // Keep the typed value even for a std container subscript.
                 // parseArg() otherwise converts object elements to php::Object.
                 return $this->parseOrderedOperand($arg->value, false);

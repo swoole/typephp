@@ -11,6 +11,7 @@ This directory contains compiler implementation, compatibility, build-mode, and 
 - [Compiler CLI](COMPILER_CLI.md): current CLI arguments and project configuration.
 - [Compilation Modes](COMPILATION_MODES.md): binary, extension, library modes.
 - [Quick Start](QUICKSTART.md): the minimal compile flow.
+- [tpi Installer Guide](TPI_INSTALLER.md): build and install PHP, PHPX, Swoole, phpy, and `tpc` from source.
 - [Embedding PHP Dependencies in an Executable](EMBEDDED_FILES.md): release setup, Composer autoload, build requirements, and caching for `embedded-files`.
 - [Compile-time Functions](COMPILE_TIME_FUNCTIONS.md): `std::any()`, `std::ref()`, `std::expected()`, `std::unexpected()`, and keyword methods.
 - [Native Types](NATIVE_TYPES.md), [High-Precision Types](HIGH_PRECISION_TYPES.md), [Std Containers](STD_CONTAINERS.md).

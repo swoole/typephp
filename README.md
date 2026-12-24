@@ -216,6 +216,22 @@ php bin/tpc.php --help
 may point to the PHP embed prefix; it must contain `bin/php-config`, PHP headers,
 and `lib/libphp.so` on Unix-like systems.
 
+### Using the tpi installer
+
+On Linux and macOS, the `tpi` release asset (for example `tpi-linux-x64` or
+`tpi-darwin-arm64`) builds and installs PHP, common extensions, Swoole, PHPX,
+`phpy`, and `tpc` from source:
+
+```bash
+curl -fL https://github.com/swoole/typephp/releases/latest/download/tpi-linux-x64 -o tpi
+chmod +x tpi
+./tpi --dry-run
+./tpi
+```
+
+See the [tpi Installer Guide](docs/en/TPI_INSTALLER.md) for options, TUI keys,
+environment variables, and configuration details.
+
 ### PHP runtime selection
 
 Binary mode uses the Embed SAPI and the host `libphp` by default. If that library
@@ -918,6 +934,7 @@ rules and a PHPT whenever runtime output or diagnostics are observable.
 
 - [TypePHP glossary](docs/en/GLOSSARY.md) — classes, objects, containers and runtime terminology
 - [Quick Start](docs/en/QUICKSTART.md) — minimal compilation flow
+- [tpi Installer Guide](docs/en/TPI_INSTALLER.md) — install PHP, PHPX, Swoole, phpy, and `tpc`
 - [Embedded PHP dependencies](docs/en/EMBEDDED_FILES.md) — package Composer vendor and runtime resources in an executable
 - [Change log](CHANGELOG.md) — breaking changes and pre-1.0 upgrade notes
 - [Compilation modes](docs/en/COMPILATION_MODES.md) — `bin`, `ext`, `lib`

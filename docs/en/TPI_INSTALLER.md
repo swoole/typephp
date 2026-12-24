@@ -1,0 +1,161 @@
+# tpi — TypePHP Installer Guide
+
+`tpi` is TypePHP's TUI installer, with source in [`tools/installer`](../../tools/installer). It is written in pure Go (CGO disabled, statically linked) and builds a complete local development environment from source on Linux and macOS: system dependencies, compiler toolchain, PHP / `libphp.so`, `libphpx.so`, optional PHP extensions, `phpy`, and the self-hosted TypePHP compiler `tpc`.
+
+> Windows is not supported by `tpi` (it prints a hint to use prebuilt `.dll` files); on Windows, use the `tpc_v*_windows_x64_*.zip` archives from [GitHub Releases](https://github.com/swoole/typephp/releases).
+>
+> `tpi` sets up a **local development environment**. It is separate from `php-builder`, the compiler feature that builds a private PHP runtime for a project; see [PHP builder](LIBPHP_INSTALLER.md).
+
+## Getting tpi
+
+### Download from GitHub Release
+
+Starting with v0.11.1, each release ships four platform binaries alongside the `tpc_*` packages, all covered by `SHA256SUMS`:
+
+| Asset | Platform |
+|---|---|
+| `tpi-linux-x64` | Linux x86-64 |
+| `tpi-linux-arm64` | Linux ARM64 |
+| `tpi-darwin-x64` | macOS x86-64 |
+| `tpi-darwin-arm64` | macOS Apple Silicon |
+
+```bash
+# Linux x64 example
+curl -fL https://github.com/swoole/typephp/releases/latest/download/tpi-linux-x64 -o tpi
+curl -fL https://github.com/swoole/typephp/releases/latest/download/SHA256SUMS -o SHA256SUMS
+grep ' tpi-linux-x64$' SHA256SUMS | sha256sum -c -
+chmod +x tpi
+./tpi --version
+```
+
+### Build from source
+
+Requires Go 1.24.2+ (see `tools/installer/go.mod`):
+
+```bash
+cd tools/installer
+make VERSION=v0.11.1 build
+./tpi --version
+go test -p 1 ./...
+```
+
+The `Makefile` enforces `CGO_ENABLED=0` and `-p 1`; `VERSION` is embedded in `--version` output and the configuration version field.
+
+## Command-line options
+
+```bash
+tpi [options]
+```
+
+| Option | Description |
+|---|---|
+| `--version` | Print version and exit |
+| `--dry-run` | Print commands without downloading or installing |
+| `--yes` | Non-interactive install of all components (including `phpy`) |
+| `--no-sudo` | Do not use `sudo` (requires write access or root) |
+| `--job N` | Build parallelism, defaults to CPU count |
+| `--lang zh\|en` | UI language; defaults to `TPI_LANG`, then Chinese |
+| `--php-version 8.4\|8.5\|8.6` | Target PHP version, default `8.5` |
+| `--zts` | Enable ZTS PHP (`--enable-zts`) and Swoole thread support |
+
+Preview before installing:
+
+```bash
+./tpi --dry-run --php-version 8.5
+```
+
+## Interactive UI
+
+Without `--yes`, `tpi` opens a full-screen Bubble Tea TUI with three areas: **Components**, **Configuration**, and **Actions**.
+
+| Key | Action |
+|---|---|
+| `j` / `k` or `↑` / `↓` | Move cursor |
+| `Tab` | Switch focus between components and configuration |
+| `←` / `→` | Move between option controls and extension columns |
+| `Space` / `Enter` | Toggle components/extensions; edit an option or run an action in the sidebar |
+| `a` / `c` | Select all / clear component checkboxes |
+| `l` | Toggle Chinese / English |
+| `1` / `2` / `3` | On the confirmation screen: Start Installation / Clean PHP Build / Clean Source Packages |
+| `Esc` | Cancel input or go back |
+| `G` / `End` | Jump to the latest log during or after installation |
+| `q` / `Ctrl+C` | Quit (cancels a running installation) |
+
+Selecting **Start Installation** shows a confirmation screen with a final configuration preview and cleanup actions. If administrator privileges are required, `tpi` prompts for the `sudo` password (never echoed or saved).
+
+## Environment variables and configuration
+
+Defaults are read from the environment on startup:
+
+| Variable | Description |
+|---|---|
+| `TPI_PREFIX` / `TPI_INSTALL_DIR` | Install root, default `~/.typephp` |
+| `TPI_PROXY` / `HTTPS_PROXY` / `https_proxy` | HTTP(S) proxy; `TPI_GITHUB_MIRROR` overrides GitHub archive URLs |
+| `TPI_JOB` | Build parallelism |
+| `TPI_PHP_VERSION` | Target PHP version |
+| `TPI_PHP_ZTS` | `1` / `true` / `yes` enables ZTS |
+| `TPI_SWOOLE_ENABLED` | `0` / `false` disables Swoole |
+| `TPI_SWOOLE_OPTIONS` | Override Swoole configure flags (comma or whitespace separated) |
+| `TPI_STATIC_EXTENSIONS` / `TPI_PHP_EXTENSIONS` / `TPI_PECL_EXTENSIONS` | Override static/dynamic extension flags or names |
+| `TPI_LANG` | `zh` or `en` |
+
+Choosing **Start Installation** saves selections to `~/.config/tpi/config.json` (`0600`), and installation logs go to `~/.config/tpi/tpi.log` (truncated when it exceeds 4 MiB).
+
+**Precedence**: a saved `config.json` overrides environment variables and CLI options such as `--job` and `--php-version`; `--yes`, `--dry-run`, `--no-sudo`, and `--lang` always apply, and `--zts` is applied after the saved config. If a CLI option appears to be ignored, inspect or remove `~/.config/tpi/config.json`.
+
+## Components and directory layout
+
+`tpi` runs seven components in a fixed order (selectable individually):
+
+1. **System Libraries** — headers and libraries via `apt-get` / `dnf` / `yum` / `brew`
+2. **Compiler Toolchain** — `gcc` / `g++` / `clang` / `cmake` / `make` / `pkg-config`
+3. **`libphp.so`** — built from php-src with common static extensions (including `bcmath`, `mbstring`, `curl`, `openssl`, `pdo_mysql`, `pdo_pgsql`, plus `opcache` on PHP 8.5+) and Swoole built in; `io_uring` is off by default, other Swoole options are configurable
+4. **`libphpx.so`** — PHPX C++ runtime from `swoole/phpx`
+5. **PHP Extensions** — default extensions are static in `libphp.so`; selected extras (php-src / PECL) load as `.so` via `tpi-extensions.ini`
+6. **`phpy`** — Python bridge, requires Python Embed headers (`python3-dev` / `Python.h` and `libpython`)
+7. **`tpc` compiler** — self-hosted build from `swoole/typephp` source
+
+Layout after installation:
+
+```text
+<installDir>/
+├── php-<PHPVersion>/                 PHP prefix (configure --prefix)
+│   └── etc/php/conf.d/tpi-extensions.ini
+└── src/                              source and archive cache
+    ├── php-src.tar.gz / php-src/
+    ├── phpx.tar.gz / phpx/
+    ├── swoole-src.tar.gz / swoole-src/
+    ├── phpy.tar.gz / phpy/
+    ├── typephp.tar.gz / typephp/
+    ├── composer.phar
+    └── pecl/<name>/
+```
+
+Archives are verified with companion `.sha256` files and cached across runs; failed downloads are retried up to three times.
+
+## Common examples
+
+```bash
+# Interactive selection of components and extensions
+./tpi
+
+# Non-interactive install of PHP 8.5 with all components
+./tpi --yes --php-version 8.5 --job 4
+
+# Enable ZTS and Swoole thread support
+./tpi --zts --php-version 8.5
+
+# Custom install directory and proxy
+TPI_PREFIX=/opt/typephp TPI_PROXY=socks5h://127.0.0.1:1080 ./tpi --yes
+
+# English UI
+./tpi --lang en
+```
+
+## Troubleshooting
+
+- **Windows is unsupported**: use the prebuilt release archives instead.
+- **Missing `Python.h` / `libpython`**: install `python3-dev` (or the distribution's Python development package) before enabling `phpy`, or leave it unchecked.
+- **sudo fails**: ensure the user can run `sudo`, or run as root with `--no-sudo`.
+- **Re-download sources**: choose **Clean Source Packages** (`3`) on the confirmation screen, or remove the corresponding archive and `.sha256` under `<installDir>/src`.
+- **CLI options appear ignored**: check `~/.config/tpi/config.json`, whose saved values override environment variables and CLI options.

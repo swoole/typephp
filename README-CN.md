@@ -191,6 +191,20 @@ php bin/tpc.php --help
 embed 安装前缀；在类 Unix 系统中，该目录应包含 `bin/php-config`、PHP 头文件和
 `lib/libphp.so`。
 
+### 使用 tpi 安装器
+
+Linux 与 macOS 可使用随 Release 分发的 `tpi`（如 `tpi-linux-x64`、`tpi-darwin-arm64`）
+从源码一键安装 PHP、常用扩展、Swoole、PHPX、`phpy` 与 `tpc`：
+
+```bash
+curl -fL https://github.com/swoole/typephp/releases/latest/download/tpi-linux-x64 -o tpi
+chmod +x tpi
+./tpi --dry-run
+./tpi
+```
+
+完整参数、TUI 按键、环境变量与配置说明见 [tpi 安装器使用教程](docs/zh-cn/TPI_INSTALLER.md)。
+
 ### PHP 运行时选择
 
 二进制模式默认使用 Embed SAPI 和宿主机 `libphp`。找不到该库时，交互式构建会询问
@@ -831,6 +845,7 @@ GitHub Actions 会在 PHP 8.4 和 8.5 上分别运行 PHPUnit 与自举 PHPT。�
 
 - [TypePHP 术语表](docs/zh-cn/GLOSSARY.md) —— 类、对象、容器与运行时
 - [快速入门](docs/zh-cn/QUICKSTART.md) —— 最小编译流程
+- [tpi 安装器使用教程](docs/zh-cn/TPI_INSTALLER.md) —— 安装 PHP、PHPX、Swoole、phpy 与 `tpc`
 - [内嵌 PHP 依赖](docs/zh-cn/EMBEDDED_FILES.md) —— 将 Composer vendor 和运行时资源打包进可执行文件
 - [变更记录](CHANGELOG.md) —— 破坏性变更与 1.0 前升级说明
 - [编译模式](docs/zh-cn/COMPILATION_MODES.md) —— `bin`、`ext`、`lib`

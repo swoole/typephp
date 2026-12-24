@@ -4,7 +4,7 @@
  * Win32 Hello World - Console Version (With Console)
  * This example demonstrates a console application with message boxes
  * 
- * Compile with: php ../../cli.php build --mode=bin hello-console.php
+ * Compile with: php ../../bin/tpc.php hello-console.php
  */
 
 function main()

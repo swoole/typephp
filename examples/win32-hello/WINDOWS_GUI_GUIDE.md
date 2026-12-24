@@ -12,7 +12,7 @@
 
 **使用方法：**
 ```bash
-php cli.php build --mode=bin --no-console your-app.php
+php ../../bin/tpc.php --no-console your-app.php
 ```
 
 **实现位置：** 
@@ -69,7 +69,7 @@ date_default_timezone_set('Asia/Shanghai');
 cd examples/win32-hello
 
 # 编译为带控制台的程序（默认）
-php ../../cli.php build --mode=bin hello-win.php
+php ../../bin/tpc.php hello-win.php
 
 # 运行程序（显示控制台和消息框）
 .\hello-win.exe
@@ -79,7 +79,7 @@ php ../../cli.php build --mode=bin hello-win.php
 
 ```bash
 # 使用 --no-console 参数编译纯 GUI 程序
-php ../../cli.php build --mode=bin --no-console hello-win.php
+php ../../bin/tpc.php --no-console hello-win.php
 
 # 运行程序（只显示消息框，无控制台）
 .\hello-win.exe
@@ -130,7 +130,7 @@ php ../../cli.php build --mode=bin --no-console hello-win.php
 
 | 特性 | 控制台模式 (默认) | 窗口模式 (`--no-console`) |
 |------|------------------|-------------------------|
-| 编译命令 | `php cli.php build app.php` | `php cli.php build --no-console app.php` |
+| 编译命令 | `php bin/tpc.php app.php` | `php bin/tpc.php --no-console app.php` |
 | 链接选项 | `/SUBSYSTEM:CONSOLE` | `/SUBSYSTEM:WINDOWS` |
 | 控制台窗口 | ✅ 显示 | ❌ 隐藏 |
 | echo/print | ✅ 可用 | ❌ 不可用 |
@@ -145,14 +145,14 @@ php ../../cli.php build --mode=bin --no-console hello-win.php
 
 ```bash
 # 默认编译，显示控制台
-php cli.php build --mode=bin app.php
+php ../../bin/tpc.php app.php
 ```
 
 ### 发布时（不带控制台，纯 GUI）
 
 ```bash
 # 使用 --no-console 参数
-php cli.php build --mode=bin --no-console app.php
+php ../../bin/tpc.php --no-console app.php
 ```
 
 ### 在 project.yml 中配置

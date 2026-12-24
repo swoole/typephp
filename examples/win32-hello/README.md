@@ -14,7 +14,7 @@
 
 **编译命令：**
 ```bash
-php ../../cli.php build --mode=bin hello-console.php
+php ../../bin/tpc.php hello-console.php
 ```
 
 **运行效果：**
@@ -34,7 +34,7 @@ php ../../cli.php build --mode=bin hello-console.php
 
 **编译命令：**
 ```bash
-php ../../cli.php build --mode=bin --no-console hello-gui.php
+php ../../bin/tpc.php --no-console hello-gui.php
 ```
 
 **运行效果：**
@@ -54,7 +54,7 @@ php ../../cli.php build --mode=bin --no-console hello-gui.php
 
 **编译命令：**
 ```bash
-php ../../cli.php build --mode=bin --no-console debug-test.php
+php ../../bin/tpc.php --no-console debug-test.php
 ```
 
 **使用方法：**
@@ -74,10 +74,10 @@ php ../../cli.php build --mode=bin --no-console debug-test.php
 **编译命令：**
 ```bash
 # Windows
-php ../../cli.php build --mode=bin --sanitize=address --no-console asan-test.php
+php ../../bin/tpc.php --sanitize=address --no-console asan-test.php
 
 # Linux/macOS
-php ../../cli.php build --mode=bin --sanitize=address,undefined asan-test.php
+php ../../bin/tpc.php --sanitize=address,undefined asan-test.php
 ```
 
 **使用方法：**
@@ -99,10 +99,10 @@ php ../../cli.php build --mode=bin --sanitize=address,undefined asan-test.php
 **编译命令：**
 ```bash
 # 启用调试模式（自动禁用优化 + 生成调试信息）
-php ../../cli.php build --mode=bin --debug-info --no-console debug-mode-test.php
+php ../../bin/tpc.php -d --no-console debug-mode-test.php
 
 # 结合 AddressSanitizer
-php ../../cli.php build --mode=bin --debug-info --sanitize=address --no-console debug-mode-test.php
+php ../../bin/tpc.php -d --sanitize=address --no-console debug-mode-test.php
 ```
 
 **使用方法：**
@@ -181,7 +181,7 @@ date_default_timezone_set('Asia/Shanghai');
 cd examples/win32-hello
 
 # 编译
-php ../../cli.php build --mode=bin hello-console.php
+php ../../bin/tpc.php hello-console.php
 
 # 运行
 .\hello-console.exe
@@ -194,7 +194,7 @@ php ../../cli.php build --mode=bin hello-console.php
 cd examples/win32-hello
 
 # 编译（使用 --no-console 参数）
-php ../../cli.php build --mode=bin --no-console hello-gui.php
+php ../../bin/tpc.php --no-console hello-gui.php
 
 # 运行
 .\hello-gui.exe
@@ -231,16 +231,16 @@ php ../../cli.php build --mode=bin --no-console hello-gui.php
 
 ```bash
 # 优化级别
-php cli.php build -O2 app.php
+php bin/tpc.php -O2 app.php
 
 # 指定输出文件名
-php cli.php build -o myapp app.php
+php bin/tpc.php -o myapp app.php
 
 # 启用调试信息
-php cli.php build --debug-info app.php
+php bin/tpc.php -d app.php
 
 # 并行编译
-php cli.php build -j 8 app.php
+php bin/tpc.php -j 8 app.php
 ```
 
 ---
@@ -269,18 +269,18 @@ A: 这通常是由于 CRT 库冲突导致的。解决方法：
 
 1. **重新编译**（编译器已自动添加 `/NODEFAULTLIB` 选项）
    ```bash
-   php ../../cli.php build --mode=bin --no-console your-app.php
+   php ../../bin/tpc.php --no-console your-app.php
    ```
 
 2. **清理构建目录**
    ```bash
    Remove-Item -Recurse -Force build/
-   php ../../cli.php build --mode=bin --no-console your-app.php
+   php ../../bin/tpc.php --no-console your-app.php
    ```
 
 3. **使用调试测试程序**
    ```bash
-   php ../../cli.php build --mode=bin --no-console debug-test.php
+   php ../../bin/tpc.php --no-console debug-test.php
    .\debug-test.exe
    # 查看 debug-test.log 文件
    ```

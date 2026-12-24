@@ -4,7 +4,7 @@
  * Win32 Hello World - GUI Version (No Console)
  * This example demonstrates a pure GUI application without console window
  * 
- * Compile with: php ../../cli.php build --mode=bin --no-console hello-gui.php
+ * Compile with: php ../../bin/tpc.php --no-console hello-gui.php
  */
 
 function main()

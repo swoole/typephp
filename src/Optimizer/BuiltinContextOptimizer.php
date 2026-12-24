@@ -1903,6 +1903,13 @@ trait BuiltinContextOptimizer
         return 'typephp_substr_replace_length(' . implode(', ', $args) . ')';
     }
 
+    private function genMixedStrlen(string $resolver, string $operand): ?string
+    {
+        // An empty operand means lowering failed; emitting `typephp_mixed_strlen(resolver, )`
+        // would produce invalid C++ instead of falling back to the ordinary call.
+        return $operand === '' ? null : 'typephp_mixed_strlen(' . $resolver . ', ' . $operand . ')';
+    }
+
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
         if (!$this->isNanoMode() && ($this->isContextBuiltinCall($value, 'implode', 2, 2)
@@ -1928,16 +1935,18 @@ trait BuiltinContextOptimizer
             && $arg->value instanceof Expr\Variable && $this->context->getMaterializedExpression($arg->value) === null) {
             foreach (['reset', 'end', 'current', 'next', 'prev'] as $cursor) {
                 if ($this->isContextBuiltinCall($value, $cursor, 1, 1)
-                    && ($read = $this->genLocalArrayBuiltin($cursor, $value, [])) !== false) {
-                    return 'typephp_mixed_strlen(' . $this->builtinResolver('strlen') . ', ' . $read . ')';
+                    && ($read = $this->genLocalArrayBuiltin($cursor, $value, [])) !== false
+                    && ($call = $this->genMixedStrlen($this->builtinResolver('strlen'), $read)) !== null) {
+                    return $call;
                 }
             }
             foreach (['array_key_first', 'array_key_last'] as $key) {
                 if ($this->isContextBuiltinCall($value, $key, 1, 1)
                     && $this->isPureCompositionValue($arg->value, Type::ARRAY)
-                    && $this->getTypedArrayDefinition($arg->value) === null) {
-                    return 'typephp_mixed_strlen(' . $this->builtinResolver('strlen') . ', php::fn::' . $key
-                        . '(' . $this->parseExpr($arg->value) . '))';
+                    && $this->getTypedArrayDefinition($arg->value) === null
+                    && ($call = $this->genMixedStrlen($this->builtinResolver('strlen'),
+                        'php::fn::' . $key . '(' . $this->parseExpr($arg->value) . ')')) !== null) {
+                    return $call;
                 }
             }
             if ($this->isContextBuiltinCall($value, 'gettype', 1, 1)) {
@@ -2053,13 +2062,15 @@ trait BuiltinContextOptimizer
             if ($value instanceof Expr\StaticCall && $value->class instanceof Expr\Variable
                 && $value->name instanceof Node\Identifier && !$value->args && !$value->getAttribute('typephpAsync')
                 && $this->context->getMaterializedExpression($value) === null
-                && $this->detectTypeOfExpr($value) === Type::VAR) {
+                && $this->detectTypeOfExpr($value) === Type::VAR
+                && ($call = $this->genMixedStrlen($this->builtinResolver($name), $this->parseExprAsValue($value))) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-                return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $this->parseExprAsValue($value) . ')';
+                return $call;
             }
-            if (($read = $this->mixedReadValue($value)) !== null) {
+            if (($read = $this->mixedReadValue($value)) !== null
+                && ($call = $this->genMixedStrlen($this->builtinResolver($name), $read)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-                return 'typephp_mixed_strlen(' . $this->builtinResolver($name) . ', ' . $read . ')';
+                return $call;
             }
         }
         return $this->genTrimConsumer($name, $expr, $config);

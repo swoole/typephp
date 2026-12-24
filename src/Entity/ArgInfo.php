@@ -30,6 +30,14 @@ class ArgInfo
     /** Original declaration AST; lowered to $default only in the convert phase. */
     public ?Expr $defaultExpr = null;
     public ?Expr $defaultValue = null;
+    /**
+     * Symbols emitted by the generated default-value helper, recorded while
+     * lowering the default expression. Extension translation units include
+     * only the declaration headers for these symbols.
+     *
+     * @var list<string>
+     */
+    public array $defaultDependencySymbols = [];
     public string $class = '';
 
     /**

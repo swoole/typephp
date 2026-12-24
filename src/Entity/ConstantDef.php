@@ -26,6 +26,14 @@ class ConstantDef
     /** C++ initializer type, retained independently of the initializer AST. */
     public ?string $loweredType = null;
     /**
+     * Symbols referenced by the lowered initializer expression. When a scalar
+     * constant is inlined into another expression, these dependencies are
+     * re-recorded in the consumer's capture context.
+     *
+     * @var list<string>
+     */
+    public array $dependencySymbols = [];
+    /**
      * True when lowering this constant's initializer materialized temporaries
      * (tmp_var_N) into the local scope. Those temporaries only exist inside
      * arrayExpr's prelude, so the value string must never be inlined into a

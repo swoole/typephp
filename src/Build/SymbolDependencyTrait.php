@@ -13,6 +13,8 @@ trait SymbolDependencyTrait
     private array $symbolUseIndex = [];
     /** @var array<string, string> Global/static slot => actual first declaring PHP file. */
     private array $globalVarDeclInFile = [];
+    /** @var list<list<string>> Active captures for per-expression dependency tracking. */
+    private array $symbolUseCaptures = [];
 
     protected function recordSymbolUse(string $file, string $symbol): void
     {
@@ -21,6 +23,21 @@ trait SymbolDependencyTrait
             $this->symbolCallInFile[$file][] = $symbol;
             $this->symbolUseIndex[$file][$key] = true;
         }
+        foreach ($this->symbolUseCaptures as $index => $_) {
+            $this->symbolUseCaptures[$index][] = $symbol;
+        }
+    }
+
+    protected function beginSymbolUseCapture(): void
+    {
+        $this->symbolUseCaptures[] = [];
+    }
+
+    /** @return list<string> */
+    protected function endSymbolUseCapture(): array
+    {
+        $symbols = array_pop($this->symbolUseCaptures) ?? [];
+        return array_values(array_unique($symbols));
     }
 
     protected function clearFileSymbolUses(string $file): void

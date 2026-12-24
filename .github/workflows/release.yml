@@ -121,9 +121,38 @@ jobs:
           find dist -type f \( -name '*.tar.gz' -o -name '*.zip' \) \
               -exec cp '{}' release-assets/ \;
           test "$(find release-assets -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)" -eq 8
+          ls -lh release-assets
+
+      - name: Checkout installer source
+        uses: actions/checkout@v4
+        with:
+          path: installer-src
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: installer-src/installer/go.mod
+          cache-dependency-path: installer-src/installer/go.sum
+
+      - name: Build tpi installer assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CGO_ENABLED=0
+          LDFLAGS="-s -w -X main.version=${GITHUB_REF_NAME} -X github.com/swoole/typephp/installer/internal/config.Version=${GITHUB_REF_NAME}"
+          for spec in "linux amd64 tpi-linux-x64" "linux arm64 tpi-linux-arm64" "darwin amd64 tpi-darwin-x64" "darwin arm64 tpi-darwin-arm64"; do
+              read -r goos goarch name <<<"${spec}"
+              (cd installer-src/installer && GOOS="${goos}" GOARCH="${goarch}" go build -p 1 -trimpath -tags "netgo,osusergo" -ldflags "${LDFLAGS}" -o "../../release-assets/${name}" .)
+          done
+          test "$(find release-assets -maxdepth 1 -type f -name 'tpi-*' | wc -l)" -eq 4
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
           (
               cd release-assets
-              sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+              sha256sum ./*.tar.gz ./*.zip ./tpi-* > SHA256SUMS
           )
           ls -lh release-assets
 

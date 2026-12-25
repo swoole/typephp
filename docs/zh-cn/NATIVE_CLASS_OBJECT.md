@@ -260,7 +260,7 @@ final class InvalidContext
 
 `string`、`array`、Zend Object、Stream 和 mixed 字段仍然直接位于 C++ `struct` 的固定偏移处。它们持有的底层 zval 或 zend 对象由 PHPX RAII 类型管理，但属性读取不需要属性哈希表、object handler 或 ZendVM 分派。
 
-定宽标量名称只适用于 Native Class 属性（包括 promoted 构造参数），用于选择字段存储，不会引入新的 PHP 表达式类型，必须是直接声明，不能与 nullable 或复合类型组合。布局仍遵循 C++ 的自然对齐和尾部填充，TypePHP 不生成 packed class。仅包含标量字段且没有多态机制的 Native Class，其 payload 布局和尺寸与生成的 C++ class 一致；Native Heap 的 GC header 位于 payload 之前，不计入 C++ 对象尺寸。
+定宽标量名称只适用于 `#[Native]` 类的属性声明与 promoted 构造参数，用于选择字段存储，不会引入新的 PHP 表达式类型，必须是直接声明，不能与 nullable 或复合类型组合。此边界之外——普通类属性、函数或方法的参数与返回类型、局部变量、容器元素类型等——这些名称不会被识别为定宽整数，而是按普通类名处理（生成 `php::Object` 和 Zend 类类型信息），因此不会得到定宽整数语义，也不应当这样使用。布局仍遵循 C++ 的自然对齐和尾部填充，TypePHP 不生成 packed class。仅包含标量字段且没有多态机制的 Native Class，其 payload 布局和尺寸与生成的 C++ class 一致；Native Heap 的 GC header 位于 payload 之前，不计入 C++ 对象尺寸。
 
 定宽字段的读写通过普通 C++ 赋值完成，底层使用隐式转换，不生成窄化花括号初始化。`uint64` 字段存为 `uint64_t`，但 `php::Int` 是有符号 64 位整数，无法无损表达 `[2^63, 2^64 - 1]` 区间的 PHP 表达式，且负数写入无符号字段后按二进制补码回读会得到负值。溢出、截断和符号解释的风险由开发者自行承担；需要完整无符号 64 位语义时请使用其他存储方案。
 

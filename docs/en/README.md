@@ -37,6 +37,7 @@ This directory contains compiler implementation, compatibility, build-mode, and 
 - [C++ Namespaces, Prefixes, and Symbol ABI](CPP_SYMBOL_NAMING.md): responsibility boundaries and conflict rules for `typephp_`, `php::`, `typephp_<project>`, and user callables `php_`.
 - [Zend Object Creation and Property Default Value Initialization](OBJECT_CREATION.md): the `gen_stub.php` default property table, trigger conditions for custom `create_object`, execution flow, and performance boundaries.
 - [Native Class Object Design](NATIVE_CLASS_OBJECT.md) and [Implementation Acceptance Matrix](NATIVE_CLASS_IMPLEMENTATION_AUDIT.md).
+- [C++ Native Class Fields Design](CXX_NATIVE_CLASS.md): `#[CxxInclude]` / `#[CxxType]` opaque fields, constant defaults, and `.stub.php` + `.cpp` split (design draft).
 - [PHP 8.4 Property Hook Integration Design](PROPERTY_HOOKS.md): compile-time lowering, Zend Hook metadata, object introspection, and PHPX ABI boundaries.
 - [Interface Property Hook Implementation Plan](INTERFACE_PROPERTY_HOOKS.md): interface property contracts, compile-time variance checks, and PHP 8.4 abstract Hook metadata.
 - [Build Speed Research](AOT_BUILD_SPEED_RESEARCH.md)

@@ -198,6 +198,64 @@ final class NativeClassValidationTest extends \BaseTest
         self::assertStringNotContainsString('uint64_t promoted{', $code);
     }
 
+    public function testFixedWidthLoweringOnlyAppliesToNativePropertiesAndPromotedParams(): void
+    {
+        $source = <<<'PHP'
+<?php
+class OrdinaryBoundary
+{
+    public uint64 $plain;
+}
+#[Native]
+final class NativeBoundary
+{
+    public uint64 $field;
+    public function __construct(public uint64 $promoted, uint64 $notPromoted) {}
+    public function method(uint64 $arg): uint64 { return $arg; }
+}
+PHP;
+        $parser = (new \TypePhp\Syntax\ParserFactory())->createForNewestSupportedVersion();
+        $statements = $parser->parse($source);
+        self::assertIsArray($statements);
+
+        $ordinary = $statements[0];
+        $native = $statements[1];
+        self::assertInstanceOf(\PhpParser\Node\Stmt\Class_::class, $ordinary);
+        self::assertInstanceOf(\PhpParser\Node\Stmt\Class_::class, $native);
+
+        \TypePhp\Transform\NativeClassAttributeLowering::lower($ordinary);
+        \TypePhp\Transform\NativeClassAttributeLowering::lower($native);
+        self::assertFalse(\TypePhp\Transform\NativeClassAttributeLowering::isNative($ordinary));
+        self::assertTrue(\TypePhp\Transform\NativeClassAttributeLowering::isNative($native));
+
+        // Visitor::enterNode() invokes lowerClass() only for #[Native] classes.
+        \TypePhp\Transform\NativePropertyTypeLowering::lowerClass($native);
+
+        $ordinaryProperty = $ordinary->stmts[0];
+        $nativeProperty = $native->stmts[0];
+        $constructor = $native->stmts[1];
+        $method = $native->stmts[2];
+        self::assertInstanceOf(\PhpParser\Node\Stmt\Property::class, $ordinaryProperty);
+        self::assertInstanceOf(\PhpParser\Node\Stmt\Property::class, $nativeProperty);
+        self::assertInstanceOf(\PhpParser\Node\Stmt\ClassMethod::class, $constructor);
+        self::assertInstanceOf(\PhpParser\Node\Stmt\ClassMethod::class, $method);
+
+        self::assertSame('uint64', $ordinaryProperty->type->toString());
+        self::assertSame('', \TypePhp\Transform\NativePropertyTypeLowering::getStorageType($ordinaryProperty));
+        self::assertSame('int', $nativeProperty->type->toString());
+        self::assertSame('uint64_t', \TypePhp\Transform\NativePropertyTypeLowering::getStorageType($nativeProperty));
+
+        $promoted = $constructor->params[0];
+        $notPromoted = $constructor->params[1];
+        self::assertSame('int', $promoted->type->toString());
+        self::assertSame('uint64_t', \TypePhp\Transform\NativePropertyTypeLowering::getStorageType($promoted));
+        self::assertSame('uint64', $notPromoted->type->toString());
+        self::assertSame('', \TypePhp\Transform\NativePropertyTypeLowering::getStorageType($notPromoted));
+        self::assertSame('uint64', $method->params[0]->type->toString());
+        self::assertSame('', \TypePhp\Transform\NativePropertyTypeLowering::getStorageType($method->params[0]));
+        self::assertSame('uint64', $method->returnType->toString());
+    }
+
     public function testRejectsInheritanceAcrossObjectModels(): void
     {
         $this->expectException(TestError::class);

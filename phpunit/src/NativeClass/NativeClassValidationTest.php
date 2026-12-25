@@ -175,13 +175,27 @@ final class NativeClassValidationTest extends \BaseTest
         self::assertStringNotContainsString('php::setStaticProperty("NativeStaticProperty"', $module);
     }
 
-    public function testRejectsUint64Property(): void
+    public function testAllowsUint64PropertyWithImplicitConversion(): void
     {
-        $this->expectException(\TypePhp\Exception\SyntaxError::class);
-        $this->expectExceptionMessage(
-            'Native property type `uint64` is not supported because it cannot be represented by php::Int',
-        );
-        $this->compile('native-class-uint64-property.php');
+        global $translator;
+
+        $compiler = \TypePhp\CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $translator = $compiler;
+        $source = __DIR__ . '/../../code/native-class-uint64-property.php';
+        $compiler->addFiles([$source]);
+        $compiler->prepareFile($source);
+        $headerFile = $compiler->getIncludeDir() . '/php_native_cpp_class_func_decl.h';
+        $compiler->genFunctionDeclarations($headerFile);
+        $cppFile = $compiler->convertFile($source);
+
+        $header = file_get_contents($headerFile);
+        $code = file_get_contents($cppFile);
+        self::assertIsString($header);
+        self::assertIsString($code);
+        self::assertStringContainsString('uint64_t value = 0;', $header);
+        self::assertStringContainsString('uint64_t promoted = 0;', $header);
+        self::assertStringNotContainsString('uint64_t value{', $code);
+        self::assertStringNotContainsString('uint64_t promoted{', $code);
     }
 
     public function testRejectsInheritanceAcrossObjectModels(): void

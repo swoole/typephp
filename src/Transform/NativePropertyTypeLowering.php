@@ -29,11 +29,8 @@ final class NativePropertyTypeLowering
         'uint8' => ['php' => 'int', 'cpp' => 'uint8_t'],
         'uint16' => ['php' => 'int', 'cpp' => 'uint16_t'],
         'uint32' => ['php' => 'int', 'cpp' => 'uint32_t'],
+        'uint64' => ['php' => 'int', 'cpp' => 'uint64_t'],
         'float32' => ['php' => 'float', 'cpp' => 'float'],
-    ];
-
-    private const array UNSUPPORTED_TYPES = [
-        'uint64' => 'it cannot be represented by php::Int',
     ];
 
     public static function lowerClass(Stmt\Class_ $class): void
@@ -64,13 +61,6 @@ final class NativePropertyTypeLowering
         Node $declaration,
         Node\ComplexType|Node\Identifier|Node\Name|null $type,
     ): Node\ComplexType|Node\Identifier|Node\Name|null {
-        $unsupportedType = self::findType($type, self::UNSUPPORTED_TYPES);
-        if ($unsupportedType !== null) {
-            throw new SyntaxError(
-                "Native property type `{$unsupportedType}` is not supported because "
-                    . self::UNSUPPORTED_TYPES[$unsupportedType],
-            );
-        }
         $fixedType = self::findFixedType($type);
         if ($fixedType === null) {
             return $type;

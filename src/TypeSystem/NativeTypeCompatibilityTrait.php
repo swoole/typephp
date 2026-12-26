@@ -40,7 +40,7 @@ trait NativeTypeCompatibilityTrait
         // runtime check must be retained as a fallback.
         $class = ltrim($class, '\\');
         $expected = ltrim($expected, '\\');
-        if (strcasecmp($class, $expected) === 0) {
+        if ($this->isSameClassName($class, $expected)) {
             return true;
         }
 

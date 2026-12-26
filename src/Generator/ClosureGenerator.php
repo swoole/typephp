@@ -737,11 +737,16 @@ trait ClosureGenerator
             . $position . ', ' . $this->genIntegerLiteral($literal) . ')) { return php::Var(nullptr); }' . PHP_EOL;
     }
 
-    private function doGenClosure(Expr\ArrowFunction|Expr\Closure $expr, array $params, array $uses = []): string
-    {
+    private function doGenClosure(
+        Expr\ArrowFunction|Expr\Closure $expr,
+        array $params,
+        array $uses = [],
+        string $thread = '',
+        bool $threadInstance = false,
+    ): string {
         // A block is an internal, parameterless task with a dynamic result.
         // It never needs a user-visible std::func signature.
-        $signature = $expr->getAttribute(AsyncLowering::BLOCK) ? null : $this->closureSignature($expr);
+        $signature = $thread !== '' || $expr->getAttribute(AsyncLowering::BLOCK) ? null : $this->closureSignature($expr);
         // Closure signatures flow through the same declaration validation in
         // parseTypeDecl() as named functions (e.g. callable inside an
         // intersection or DNF member). Bare class names are skipped here: the
@@ -836,7 +841,7 @@ trait ClosureGenerator
         // closures expose a direct Zend handler with a statically shared signature.
         $compiled = !$isGenerator;
         $nativeReturn = $compiled ? $this->getClosureDeclaredStorage($expr->returnType)['type'] : Type::VAR;
-        if (!in_array($nativeReturn, [Type::INT, Type::FLOAT, Type::BOOL], true)
+        if ($thread !== '' || !in_array($nativeReturn, [Type::INT, Type::FLOAT, Type::BOOL], true)
             || $this->getNativeType($nativeReturn) !== $nativeReturn) {
             $nativeReturn = null;
         }
@@ -844,12 +849,24 @@ trait ClosureGenerator
         $closureMagicName = $this->getClosureMagicName($expr);
         $oriContext = $this->context;
         $closureContext = new FunctionContext();
-        if ($compiled) {
+        if ($thread !== '') {
+            $closureContext->inThreadEntry = true;
+            $closureContext->closureBodies = new ClosureBodies($tmpVar . '_thread_bodies');
+        } elseif ($compiled) {
             // Do not recursively embed a handler and a return-value lambda in
             // every enclosing handler. MSVC exhausts its compiler stack (#209).
             $closureContext->closureBodies = $oriContext->closureBodies ?? new ClosureBodies($tmpVar . '_bodies');
         }
-        $body = $this->withFunctionContext($closureContext, function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext, $compiled, $nativeReturn): string {
+        $requiredArgCount = 0;
+        foreach ($params as $position => $param) {
+            if ($param->variadic || ($thread === '' && $param->default !== null)) {
+                break;
+            }
+            if ($param->default === null) {
+                $requiredArgCount = $position + 1;
+            }
+        }
+        $body = $this->withFunctionContext($closureContext, function () use ($expr, $params, $uses, $isGenerator, $closureMagicName, $oriContext, $compiled, $nativeReturn, $requiredArgCount): string {
             $code = '';
             $this->context->inClosure = true;
             $this->context->closureNativeReturnType = $nativeReturn;
@@ -869,16 +886,11 @@ trait ClosureGenerator
             }
             $this->indentLevel++;
 
-            $requiredArgCount = 0;
-            foreach ($params as $param) {
-                if ($param->variadic || $param->default !== null) {
-                    break;
-                }
-                $requiredArgCount++;
-            }
-
+            $threadEntry = $this->context->inThreadEntry;
             $hasVariadic = $params !== [] && $params[array_key_last($params)]->variadic;
-            $code .= $this->genParameterCountCheck($requiredArgCount, count($params), $hasVariadic);
+            if (!$threadEntry) {
+                $code .= $this->genParameterCountCheck($requiredArgCount, count($params), $hasVariadic);
+            }
             if ($compiled && $expr instanceof Expr\Closure) {
                 $code .= $this->genClosureReferenceUpdate($expr);
             }
@@ -888,7 +900,8 @@ trait ClosureGenerator
                 $phpName = is_string($param->var->name) ? $param->var->name : $this->unescapeVarName($var);
                 if ($param->variadic) {
                     $code .= $this->getIndent() . Type::ARRAY . ' ' . $var . ';' . PHP_EOL;
-                    $code .= $this->getIndent() . 'for (uint32_t i = ' . $i . '; i < php::getCallArgNum(); i++) {' . PHP_EOL;
+                    $count = $threadEntry ? '_typephp_argc' : 'php::getCallArgNum()';
+                    $code .= $this->getIndent() . 'for (uint32_t i = ' . $i . '; i < ' . $count . '; i++) {' . PHP_EOL;
                     $this->indentLevel++;
                     $code .= $this->getIndent() . $var . '.appendValue(php::getCallArg(i));' . PHP_EOL;
                     $this->indentLevel--;
@@ -909,9 +922,13 @@ trait ClosureGenerator
                     $code .= $this->getIndent() . Type::REF . ' ' . $var . ' = ' . $argExpr . ';' . PHP_EOL;
                     $this->addArgument($var, Type::REF);
                 } else {
-                    $argExpr = $param->default === null
-                        ? 'php::getCallArg(' . $i . ')'
-                        : 'php::getCallArg(' . $i . ', ' . $this->parseParamDefaultValue($param->default) . ')';
+                    $argExpr = 'php::getCallArg(' . $i . ')';
+                    if ($param->default !== null) {
+                        $default = $this->parseParamDefaultValue($param->default);
+                        $argExpr = $threadEntry
+                            ? '(_typephp_argc > ' . $i . ' ? ' . $argExpr . ' : php::Var(' . $default . '))'
+                            : 'php::getCallArg(' . $i . ', ' . $default . ')';
+                    }
                     [$input, $initialization, $borrowed] = $this->prepareClosureParameterStorage($param, $i, $compiled);
                     if ($borrowed) {
                         $argExpr = 'php::getCallArgView(' . $i . ')';
@@ -968,6 +985,12 @@ trait ClosureGenerator
             $this->context->inClosure = false;
             return $code;
         });
+        if ($thread !== '') {
+            return $this->renderThreadHandler(
+                $thread, $requiredArgCount, count($uses), $threadInstance,
+                $closureContext->closureBodies->render(), $body,
+            );
+        }
         if ($compiled) {
             $bodies = $closureContext->closureBodies;
             $method = $bodies->add($nativeReturn ?? Type::VAR, $contextRequired, $body);
@@ -1257,7 +1280,9 @@ trait ClosureGenerator
 
     private function genClosureParamTypeCheck(Node\Param $param, string $var, string $phpName, int $index, bool $variadic): string
     {
-        if (!$param->byRef
+        // Unlike ordinary compiled closures, thread entries have no Zend
+        // closure signature performing the scalar variadic checks for us.
+        if (!$this->context->inThreadEntry && !$param->byRef
             && !$param->type instanceof NullableType
             && !$param->type instanceof UnionType
             && !$param->type instanceof IntersectionType

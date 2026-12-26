@@ -598,7 +598,7 @@ jobs:
               throw "Windows Nano GUI executable is not linked with the Windows GUI subsystem:`n$guiHeaders"
           }
 
-      - name: Test async language features
+      - name: Test async and thread language features
         id: async-tests
         uses: ./.github/actions/compiler-phpt
         with:

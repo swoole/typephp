@@ -64,6 +64,7 @@ if ($value->instanceOf(User::class)) {
 
 | 名称 | 作用 | 主要限制 |
 | --- | --- | --- |
+| [`std::thread($entry, ...$args)`](STD_THREAD_DESIGN.md) | 将内联匿名函数或箭头函数编译为具名入口，启动工作线程并返回 `Std\Thread`。 | bin Embed、PHP ZTS 和 Swoole 6.3.x（至少 6.3.2）。禁止引用传递。 |
 | `std::int($value)` | 显式创建 native int 表达式。 | 需要 1 个值参数。 |
 | `std::float($value)` | 显式创建 native float 表达式。 | 需要 1 个值参数。 |
 | `std::bool($value)` | 显式创建 native bool 表达式。 | 需要 1 个值参数。 |

@@ -220,6 +220,27 @@ PHP);
         self::assertTrue($this->invoke($changed, 'shouldRegeneratePhpFile', $file));
     }
 
+    public function testThreadEntrypointsSurviveCacheHitsAndDisappearWhenRemoved(): void
+    {
+        $file = $this->directory . '/worker.php';
+        file_put_contents($file, '<?php function main(): void { std::thread(static fn() => 1)->join(); }');
+        $this->convertProject(bin: true);
+        $entries = $this->metadata($file)['threadEntries'];
+        self::assertCount(1, $entries);
+
+        $warm = $this->convertProject(bin: true);
+        self::assertFalse($this->invoke($warm, 'shouldRegeneratePhpFile', $file));
+        $module = file_get_contents($warm->genExtension());
+        self::assertSame(1, substr_count($module, 'ZEND_RAW_FENTRY("' . $entries[0] . '"'));
+        self::assertStringContainsString('ZEND_MOD_REQUIRED("swoole")', $module);
+
+        file_put_contents($file, '<?php function main(): void {}');
+        $plain = $this->convertProject(bin: true);
+        $module = file_get_contents($plain->genExtension());
+        self::assertStringNotContainsString($entries[0], $module);
+        self::assertStringNotContainsString('ZEND_MOD_REQUIRED("swoole")', $module);
+    }
+
     public function testAsyncBlockLineShiftInvalidatesReleaseBuild(): void
     {
         $file = $this->directory . '/async.php';

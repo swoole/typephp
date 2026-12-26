@@ -306,6 +306,9 @@ trait IncrementalCompilationTrait
                 continue;
             }
             $this->incrementalFileMetadata[$file] = $metadata;
+            if (!empty($metadata['threadEntries'])) {
+                $this->threadEntries[$file] = $metadata['threadEntries'];
+            }
             $this->incrementalTranslationUnits[$file] = (bool) ($metadata['emitsTranslationUnit'] ?? false);
             $statistics = $metadata['statistics'] ?? [];
             if (is_array($statistics)) {
@@ -434,6 +437,7 @@ trait IncrementalCompilationTrait
                     ?? ($previous['statistics'] ?? []),
                 'globals' => $this->globalVarsInFile[$path] ?? [],
                 'nativeStaticInitializers' => $initializers,
+                'threadEntries' => $this->threadEntries[$path] ?? [],
             ];
         }
         $this->getIncrementalBuildState()->save(
@@ -559,6 +563,7 @@ trait IncrementalCompilationTrait
             'translator' => self::VERSION,
             'php' => $this->phpVersion,
             'mode' => $this->buildMode,
+            'threads' => $this->usesThreads,
             'nano' => $this->isNanoMode(),
             'nanoPolicy' => $this->isNanoPolicyMode(),
             'wasi' => $this->isWasiTarget(),
@@ -601,7 +606,7 @@ trait IncrementalCompilationTrait
 
         $sourceDirectory = dirname(__DIR__);
         $root = dirname($sourceDirectory);
-        $sources = [];
+        $sources = [$root . '/native/thread_runtime.inc'];
         foreach (self::ASYNC_SOURCES as $paths) {
             foreach ($paths as $path) {
                 $sources[] = $root . '/native/' . $path;

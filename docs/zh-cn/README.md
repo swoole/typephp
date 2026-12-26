@@ -31,6 +31,7 @@
 - [泛型容器契约与存储](TYPE_ANNOTATIONS.md)
 - [普通 Std 容器的运行时初始化](STD_CONTAINER_INITIALIZATION.md)
 - [强类型函数与闭包](STD_FUNC_DESIGN.md)
+- [std::thread 多线程设计](STD_THREAD_DESIGN.md) 介绍 AOT 线程入口、按值传递和 Swoole 共享资源。
 - [后端中立 IR](BACKEND_NEUTRAL_IR.md)
 - [TypePHP WASM 技术方案与实施计划](TYPEPHP_WASM_IMPLEMENTATION_PLAN.md)
 - [构建 TypePHP WASI 程序](WASI_BUILD.md)

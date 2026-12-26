@@ -6,7 +6,7 @@ namespace TypePhp\Build;
 trait PreparedProjectCacheTrait
 {
     private const array PREPARED_PROJECT_FIELDS = [
-        'symbols', 'preparedFileAsts', 'asyncComponents', 'constants', 'symbolDeclInFile', 'symbolCallInFile',
+        'symbols', 'preparedFileAsts', 'asyncComponents', 'usesThreads', 'constants', 'symbolDeclInFile', 'symbolCallInFile',
         'classMethodOverride', 'classSubClasses', 'internalFunctions',
         'stdTypeMap', 'nativeClassDeclarations', 'nativeEnumDeclarations', 'nativeGlobalObjects', 'nativeGlobalTypeResolver',
         'globalVars', 'globalVarsInFile', 'globalVarDeclInFile', 'linkLibs',

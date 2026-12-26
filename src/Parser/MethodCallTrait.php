@@ -1744,6 +1744,9 @@ trait MethodCallTrait
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
+        if (\TypePhp\Transform\ThreadValidationVisitor::isFactory($expr)) {
+            return $this->genThreadCall($expr);
+        }
         if (($enum = $this->nativeEnumTarget($expr->class)) !== '') {
             return $this->parseNativeEnumCall($expr, $enum);
         }

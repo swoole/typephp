@@ -1,5 +1,6 @@
 <?php
 
+#[Native]
 function checkEvents(int $actual, int $expected): void
 {
     if ($actual !== $expected) {
@@ -34,7 +35,15 @@ function main(): void
     checkEvents($counter->collect(false), 0);
     checkEvents($counter->collect(true), 213);
     echo "lifetime ok\n";
-    $reader = new NativeReader(38);
+    try {
+        NativeReader::checked(value: -1);
+        throw new LogicException("Expected a C++ exception");
+    } catch (RuntimeException $e) {
+        if ($e->getMessage() !== "invalid static argument") {
+            throw $e;
+        }
+    }
+    $reader = new NativeReader(NativeReader::checked());
     $readers = std::map<string, NativeReader>();
     $readers['user'] = $reader;
     var_dump($readers['user']->read());

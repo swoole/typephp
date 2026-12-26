@@ -41,6 +41,13 @@ php::Int php_nativecounter::add(php::Int delta) {
 
 php_nativereader::php_nativereader(php::Int value) : lib::Reader<int, 4>(value) {}
 
+php::Int php_nativereader::checked(php::Int value) {
+    if (value < 0) {
+        throw std::runtime_error("invalid static argument");
+    }
+    return value;
+}
+
 php::Int php_nativereader::read() {
     if (value == 0) {
         throw std::runtime_error("empty");

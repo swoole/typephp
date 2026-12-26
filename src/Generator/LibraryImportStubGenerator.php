@@ -208,6 +208,10 @@ final class LibraryImportStubGenerator
         foreach ($node->attrGroups as $groupIndex => $group) {
             foreach ($group->attrs as $attributeIndex => $attribute) {
                 $definition = CompileTimeAttributeRegistry::get(CompileTimeAttribute::resolvedName($attribute));
+                // Imported functions must retain their direct-only ABI.
+                if ($node instanceof Node\Stmt\Function_ && CompileTimeAttribute::is($attribute, 'Native')) {
+                    continue;
+                }
                 if ($definition !== null && !$definition['preserve_in_library_stub']) {
                     unset($group->attrs[$attributeIndex]);
                 }

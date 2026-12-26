@@ -23,7 +23,7 @@ final class NativeClassAttributeLowering extends NodeVisitorAbstract
 
     public static function lower(Node $node): void
     {
-        if (!$node instanceof Node\Stmt\Class_ && !$node instanceof Node\Stmt\Enum_) {
+        if (!$node instanceof Node\Stmt\Class_ && !$node instanceof Node\Stmt\Enum_ && !$node instanceof Node\Stmt\Function_) {
             return;
         }
         if (CompileTimeAttribute::consume($node, 'Native')) {
@@ -33,7 +33,7 @@ final class NativeClassAttributeLowering extends NodeVisitorAbstract
 
     public static function isNative(Node $node): bool
     {
-        return ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Enum_)
+        return ($node instanceof Node\Stmt\Class_ || $node instanceof Node\Stmt\Enum_ || $node instanceof Node\Stmt\Function_)
             && $node->getAttribute(self::ATTRIBUTE, false) === true;
     }
 }

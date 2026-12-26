@@ -558,7 +558,7 @@ trait TypedArrayTrait
 
     protected function functionRequiresNativeAbi(\TypePhp\Entity\FunctionDef $function): bool
     {
-        return $function->containerReturn !== null || $function->callbackReturn !== null
+        return $function->nativeOnly || $function->containerReturn !== null || $function->callbackReturn !== null
             || $this->functionUsesNativeObject($function) || $this->functionUsesTypedParameters($function);
     }
 }

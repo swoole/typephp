@@ -4283,8 +4283,15 @@ CODE;
 
     public function isNativeFunctionForStub(string $function): bool
     {
-        return $this->hasFunction($function)
-            && $this->functionRequiresNativeAbi($this->getFunction($function));
+        // gen_stub passes a PHP name, while the symbol table uses the C++ name.
+        $name = ltrim($function, '\\');
+        $symbol = $this->escapeNamespace($name);
+        if (!$this->hasFunction($symbol)) {
+            return false;
+        }
+        $definition = $this->getFunction($symbol);
+        return !$definition->method && strcasecmp($definition->getNamespacedName(), $name) === 0
+            && $this->functionRequiresNativeAbi($definition);
     }
 
     public function isNativeMethodForStub(string $class, string $method): bool
@@ -7715,7 +7722,8 @@ CODE;
             return '';
         }
 
-        if ($this->class) {
+        $nativeStaticMethod = $this->classDef?->nativeObject && $v instanceof Node\Stmt\ClassMethod && $v->isStatic();
+        if ($this->class && !$nativeStaticMethod) {
             if ($this->classDef->nativeEnum) {
                 $this->addArgument('this_', $this->nativeEnumType($this->classDef));
                 $this->addNativeObject('this_', $this->classDef->getNamespacedName(false));
@@ -7876,7 +7884,7 @@ CODE;
                 . ') {' . PHP_EOL;
         }
         $this->indentLevel++;
-        $preamble = $nativeClassMethod
+        $preamble = $nativeClassMethod && !$nativeStaticMethod
             ? $this->getIndent() . 'auto &this_ = *this;' . PHP_EOL
             : '';
         $preamble .= $this->genDegradedArgumentLocals();
@@ -9944,16 +9952,13 @@ CODE;
     private function installComposedTraitMethod(Node\Stmt\ClassMethod $methodStmt): void
     {
         $name = $methodStmt->name->toString();
-        $this->assertNativeMagicMethodSupported($methodStmt, $name);
+        $this->assertNativeMethodSupported($methodStmt, $name);
         $this->assertEnumMayIncludeMethod($methodStmt, $name);
         if ($this->classDef->hasMethod($name) || $this->classDef->hasAbstractMethod($name)) {
             return;
         }
 
         $flags = $this->parseModifiers($methodStmt->flags);
-        if ($this->classDef->nativeObject && ($flags & Modifiers::STATIC)) {
-            $this->fatalError($methodStmt, 'Native class static methods are not supported');
-        }
         $methodDef = new MethodDef($flags, $name);
         $methodDef->node = $methodStmt;
         $methodDef->traitOrigin = (string) $methodStmt->getAttribute(self::TRAIT_ORIGIN_ATTRIBUTE, '');

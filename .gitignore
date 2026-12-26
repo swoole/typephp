@@ -2,6 +2,7 @@
 /.cproject
 /.project
 /.settings
+/.vscode
 /logs
 /build
 /vendor

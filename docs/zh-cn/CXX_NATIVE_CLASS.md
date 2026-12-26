@@ -180,11 +180,24 @@ php::Str php_cppnativeclass::run(php::Int x) {
 
 ### 3.1 Stub 方法
 
+两种 stub 都支持 `public static function limit(int $value): int {}`。以 Native 类 `Reader` 为例，TPC 在生成的类中声明 `static php::Int limit(php::Int value);`，在源文件中实现时省略 `static`。调用 `Reader::limit(42)` 无需构造 `Reader`，并沿用实例方法的 C++ 异常转换机制。
+
+```cpp
+// reader.cpp
+#include <php_reader.h>
+
+php::Int php_reader::limit(php::Int value) {
+    return value < 0 ? 0 : value;
+}
+```
+
 两类 Native stub 中的具体方法均以空方法体声明，TPC 不生成这些方法的实现。参数和返回值沿用现有 stub 的显式 ABI 类型及构造、析构方法的签名规则。`#[CxxType]` 不能修饰参数或返回值。方法名和参数声明复用 Native ABI 的名称映射及 `getNativeMethodParameterDeclarations()`，外部实现以生成头为准。
 
 **普通 Native stub** 保留普通类的构造和析构流程。声明了 `__construct` 或 `__destruct` 时，由 `.cpp` 实现对应的 Native 成员方法。TPC 把字段初始化和调用这些方法的内部辅助代码放在头文件中。开发者不需要重写普通类的 C++ 构造或销毁逻辑。
 
 **C++ Native Class** 将 `__construct` 映射为 C++ 构造函数 `T(args...)`，没有第二个可调用的 `__construct` 成员。禁止 PHP 显式重调构造函数。省略 `__construct` 时，头文件声明 `T()`，开发者在 `.cc` 中定义，可在类外写 `T::T() = default`。若声明 `__destruct()`，开发者另行实现 `void T::__destruct()`，详见第 4 节。库模式沿用 `#[NoExport]` 约束，一期不发布外部类 ABI。
+
+本地 stub 函数、实例方法和静态方法都可以接收和返回具体 Native Object，C++ 签名使用有类型的指针。含 Native Object 的 Std 容器目前不能用作本地 stub 的参数或返回值。详见[逐项验证结果与编译诊断](NATIVE_CLASS_OBJECT.md#91-native-调用验证)。
 
 ### 3.2 `#[CxxInclude]` 与头文件
 

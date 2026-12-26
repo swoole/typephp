@@ -556,6 +556,40 @@ trait MethodCallTrait
         return self::PREFIX . $native . '(this_)';
     }
 
+    /** Native classes have no Zend class entry, including for scoped calls. */
+    private function parseNativeScopedCall(Expr\StaticCall $expr, string $class, bool $lexical): string
+    {
+        if (!$this->isIdExpr($expr->name)) {
+            $this->fatalError($expr, 'Dynamic method names are not supported for Native classes');
+        }
+        if ($expr->isFirstClassCallable()) {
+            $this->fatalError($expr, 'Native object methods cannot be converted to Zend closures');
+        }
+        $method = $this->parseIdentifier($expr->name);
+        if (strtolower($method) === '__destruct') {
+            $this->fatalError($expr, 'Explicit calls to native object destructors are not supported');
+        }
+        $native = $this->getNativeMethod($expr, $class, $method);
+        if ($native === false) {
+            $this->fatalError($expr, "Native class `{$class}` has no method `{$method}()`");
+        }
+        $function = $this->getFunction($native);
+        $owner = $this->getClass($function->declaringClass);
+        $static = $owner->getMethod($method)->flags & Modifiers::STATIC;
+        if (!$static && (!$lexical || !$this->methodDef || ($this->methodDef->flags & Modifiers::STATIC))) {
+            $this->fatalError($expr, "Non-static Native method `{$class}::{$method}()` cannot be called statically");
+        }
+        if ($this->shouldUseDynamicCallForNativeArgs($native, $expr->args)) {
+            $this->fatalError($expr, 'Native methods cannot use argument unpacking that requires dynamic dispatch');
+        }
+        $expr->setAttribute('nativeCall', $native);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getNativeCallResultStorageType($function));
+        $call = ($static ? '' : 'this_.') . $this->getNativeObjectCppName($owner) . '::'
+            . $this->getNativeObjectMethodCppName($method) . '('
+            . $this->parseNativeCallArgs($expr->args, $native, materializeTrailingDefaults: true) . ')';
+        return $this->externalNativeCall($owner, $call, $method);
+    }
+
     protected function parseParentMethodCall(Expr\StaticCall $expr): string
     {
         if (!$this->classDef->extends) {
@@ -563,25 +597,7 @@ trait MethodCallTrait
         }
         $parentClass = $this->classDef->extends;
         if ($this->classDef->nativeObject) {
-            if (!$this->isIdExpr($expr->name)) {
-                $this->fatalError($expr, 'Dynamic parent method calls are not supported for native objects');
-            }
-            $method = $this->parseIdentifier($expr->name);
-            if (strtolower($method) === '__destruct') {
-                $this->fatalError($expr, 'Explicit calls to native object destructors are not supported');
-            }
-            $nativeFunc = $this->getNativeMethod($expr, $parentClass, $method);
-            if ($nativeFunc === false) {
-                $this->fatalError($expr, "Native parent class `{$parentClass}` has no method `{$method}()`");
-            }
-            $call = 'this_.' . $this->getNativeObjectCppName($parentClass) . '::'
-                . $this->getNativeObjectMethodCppName($method) . '('
-                . $this->parseNativeCallArgs(
-                    $expr->args,
-                    $nativeFunc,
-                    materializeTrailingDefaults: true,
-                ) . ')';
-            return $this->externalNativeCall($this->getClass($parentClass), $call, $method);
+            return $this->parseNativeScopedCall($expr, $parentClass, true);
         }
         $staticCall = false;
         if ($this->isIdExpr($expr->name)) {
@@ -1867,9 +1883,12 @@ trait MethodCallTrait
                 $directStaticCall = true;
             }
         } elseif ($this->isVarExpr($expr->name)) {
+            $resolvedClass = $class === 'self' ? $this->getFullClassName() : $this->getNamespacedClassName($class);
+            if ($this->isNativePointerClass($resolvedClass)) {
+                $this->fatalError($expr, 'Dynamic method names are not supported for Native classes');
+            }
             $staticCallMethod = $this->methodNameToStr($expr->name, literal: true);
             if ($class !== 'self') {
-                $resolvedClass = $this->getNamespacedClassName($class);
                 $staticCallTarget = $this->getLocalClassEntryPtr($resolvedClass);
             }
             $fn = 'php::concat({' . $this->identifierToStr($expr->class) . ', "::", ' . $staticCallMethod . '})';
@@ -1894,6 +1913,9 @@ trait MethodCallTrait
             }
 
             _do_call:
+            if ($this->isNativePointerClass($class)) {
+                return $this->parseNativeScopedCall($expr, $class, $self);
+            }
             $method = $this->parseIdentifier($expr->name);
             if ($canUseDirectCallScope && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
                 && strcasecmp(ltrim($class, '\\'), 'WeakReference') === 0 && strcasecmp($method, 'create') === 0

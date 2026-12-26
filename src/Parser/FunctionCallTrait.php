@@ -476,7 +476,7 @@ trait FunctionCallTrait
             return null;
         }
         $function = $this->getFunction($native);
-        if (!$function->integerLeafCallback || !$function->exported || $function->sourceFile !== $this->file
+        if ($function->nativeOnly || !$function->integerLeafCallback || !$function->exported || $function->sourceFile !== $this->file
             || strcasecmp($name, $function->getNamespacedName()) !== 0) {
             return null;
         }
@@ -638,6 +638,9 @@ trait FunctionCallTrait
                 }
                 $this->checkNativeCallArgs($expr, $functionDef, $expr->args, $resolvedTarget);
                 if ($this->shouldUseDynamicCallForNativeArgs($nativeFn, $expr->args)) {
+                    if ($this->functionRequiresNativeAbi($functionDef)) {
+                        $this->fatalError($expr, 'Native ABI functions cannot use argument unpacking that requires dynamic dispatch');
+                    }
                     return $this->genRuntimeFunctionCall($this->getFuncPtr($resolvedTarget), $expr->args, $resolvedTarget);
                 }
                 try {

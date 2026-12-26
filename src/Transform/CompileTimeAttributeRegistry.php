@@ -79,7 +79,8 @@ final class CompileTimeAttributeRegistry
             ];
         };
 
-        $add('Native', [self::TARGET_NAMED_CLASS, self::TARGET_ENUM], 'Native can only be applied to named classes or enums', self::ARGUMENTS_NONE, self::PHASE_PREPROCESS, false);
+        $add('Native', [self::TARGET_NAMED_CLASS, self::TARGET_ENUM, self::TARGET_FUNCTION],
+            'Native can only be applied to named classes, enums or functions', self::ARGUMENTS_NONE, self::PHASE_PREPROCESS, false);
         $add('CxxInclude', [self::TARGET_NAMED_CLASS], 'CxxInclude requires a named Native stub class', self::ARGUMENTS_CXX_INCLUDE, self::PHASE_PREPROCESS, false);
         $add('CxxExtends', [self::TARGET_NAMED_CLASS], 'CxxExtends requires a named Native stub class', self::ARGUMENTS_CXX_TYPE, self::PHASE_PREPROCESS, false);
         $add('CxxType', [self::TARGET_DECLARED_PROPERTY], 'CxxType requires a declared instance property', self::ARGUMENTS_CXX_TYPE, self::PHASE_PREPROCESS, false);

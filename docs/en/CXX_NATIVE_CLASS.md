@@ -180,11 +180,24 @@ php::Str php_cppnativeclass::run(php::Int x) {
 
 ### 3.1 Stub methods
 
+Both stub forms support `public static function limit(int $value): int {}`. For a Native class `Reader`, TPC declares `static php::Int limit(php::Int value);` in the generated class. Implement it in the source file without repeating `static`. A call to `Reader::limit(42)` uses the same C++ exception adapter as an instance call and constructs no `Reader`.
+
+```cpp
+// reader.cpp
+#include <php_reader.h>
+
+php::Int php_reader::limit(php::Int value) {
+    return value < 0 ? 0 : value;
+}
+```
+
 Declare concrete methods in both kinds of Native stub with empty bodies. TPC never generates implementations for those methods. Parameters and return values follow the existing explicit stub ABI types and signature rules for constructors and destructors. `#[CxxType]` cannot annotate parameters or return values. Method names and parameter declarations reuse the Native ABI name mapping and `getNativeMethodParameterDeclarations()`. External definitions must match the generated header.
 
 **Ordinary Native stubs** retain ordinary construction and destruction. When a stub declares `__construct` or `__destruct`, the `.cpp` file defines the corresponding Native member method. TPC places field initialization and the internal helpers that invoke those methods in the header. Developers need not reimplement ordinary C++ construction or destruction.
 
 **C++ Native Classes** map `__construct` to the C++ constructor `T(args...)`. There is no second callable `__construct` member. PHP cannot explicitly call the constructor again. If the stub omits `__construct`, the header declares `T()` and the developer defines it in `.cc`, optionally as `T::T() = default` outside the class. If the stub declares `__destruct()`, the developer separately implements `void T::__destruct()` as described in Section 4. Library mode retains the `#[NoExport]` constraint. Phase 1 does not publish an external class ABI.
+
+Local stub functions, instance methods and static methods can take and return concrete Native Objects as typed C++ pointers. Local stubs currently reject Std containers of Native Objects as both parameters and return values. See the [verification results and compiler diagnostics](NATIVE_CLASS_OBJECT.md#91-native-call-verification).
 
 ### 3.2 `#[CxxInclude]` and headers
 

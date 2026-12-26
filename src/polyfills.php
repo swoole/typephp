@@ -6,7 +6,7 @@
  * @contact  service@swoole.com
  */
 
-#[Attribute(Attribute::TARGET_CLASS)]
+#[Attribute(Attribute::TARGET_CLASS | Attribute::TARGET_FUNCTION)]
 final readonly class Native
 {
 }

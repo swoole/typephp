@@ -429,17 +429,27 @@ trait NativeClassSupportTrait
         'backedenum' => true,
     ];
 
-    protected function assertNativeMagicMethodSupported(NodeAbstract $node, string $method): void
+    protected function assertNativeMethodSupported(Node\Stmt\ClassMethod $node, string $method): void
     {
-        if (!$this->classDef?->nativeObject
-            || !isset(self::UNSUPPORTED_NATIVE_MAGIC_METHODS[strtolower($method)])
-        ) {
+        if (!$this->classDef?->nativeObject) {
             return;
         }
-        $this->fatalError(
-            $node,
-            "Native classes do not support dynamic magic method `{$method}()`",
-        );
+        $name = strtolower($method);
+        if (isset(self::UNSUPPORTED_NATIVE_MAGIC_METHODS[$name])) {
+            $this->fatalError($node, "Native classes do not support dynamic magic method `{$method}()`");
+        }
+        if ($node->isStatic()) {
+            if (in_array($name, ['__construct', '__destruct', '__clone', '__tostring', '__invoke'], true)) {
+                $this->fatalError($node, "Native method `{$method}()` cannot be static");
+            }
+            $receiver = (new \PhpParser\NodeFinder())->findFirst(
+                $node->stmts ?? [],
+                static fn (Node $expr): bool => $expr instanceof Node\Expr\Variable && $expr->name === 'this',
+            );
+            if ($receiver !== null) {
+                $this->fatalError($receiver, 'Cannot use $this in a static Native method');
+            }
+        }
     }
 
     /**
@@ -2398,7 +2408,8 @@ trait NativeClassSupportTrait
                 if ($function === null) {
                     continue;
                 }
-                $code .= '    ' . $this->getNativeMethodReturnCppType($function)
+                $code .= '    ' . (($method->flags & Modifiers::STATIC) ? 'static ' : '')
+                    . $this->getNativeMethodReturnCppType($function)
                     . ' ' . $this->getNativeObjectMethodCppName($method->name) . '('
                     . $this->getNativeMethodParameterDeclarations($function) . ');' . PHP_EOL;
             }

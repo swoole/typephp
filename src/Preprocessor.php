@@ -1783,6 +1783,10 @@ abstract class Preprocessor extends CompilerBase
         }
 
         $functionDef = new FunctionDef($fnName, $returnType, $this->namespace);
+        $functionDef->nativeOnly = $v instanceof Node\Stmt\Function_ && NativeClassAttributeLowering::isNative($v);
+        if ($functionDef->nativeOnly && !$this->namespace && strcasecmp($fnName, self::ENTRY_FUNCTION) === 0) {
+            $this->fatalCompileTimeAttribute($v, 'Native', 'main() cannot be #[Native] because it initializes the Zend call stack');
+        }
         $functionDef->mustUse = (bool) $v->getAttribute(FunctionAttributeLowering::MUST_USE_ATTRIBUTE, false);
         $functionDef->immutable = (bool) $v->getAttribute(FunctionAttributeLowering::IMMUTABLE_ATTRIBUTE, false);
         $functionDef->overrideRequired = (bool) $v->getAttribute(FunctionAttributeLowering::OVERRIDE_ATTRIBUTE, false);
@@ -1813,6 +1817,9 @@ abstract class Preprocessor extends CompilerBase
         $functionDef->returnTypeUndeclared = $v->returnType === null;
         $functionDef->returnsByRef = $v->byRef;
         if ($this->containsYield($v)) {
+            if ($functionDef->nativeOnly) {
+                $this->fatalError($v, 'Native functions cannot be generators because yield requires a Zend closure');
+            }
             $this->prepareGeneratorFunction($v, $functionDef);
         }
 
@@ -3204,7 +3211,7 @@ abstract class Preprocessor extends CompilerBase
         $name = $this->getMethodName($v);
         $this->method = $name;
         $this->assertKeywordMethodMayBeDeclared($v, $name, $this->classDef->nativeObject);
-        $this->assertNativeMagicMethodSupported($v, $name);
+        $this->assertNativeMethodSupported($v, $name);
         $this->assertEnumMayIncludeMethod($v, $name);
         $flags = $this->parseModifiers($v->flags);
         $keywordName = KeywordMethodNameNormalizer::canonicalName($name);
@@ -3221,9 +3228,6 @@ abstract class Preprocessor extends CompilerBase
         if ($class instanceof Node\Stmt\Enum_ && $abstract) {
             $enumName = $this->classDef->getNamespacedName(false);
             $this->fatalError($v, "Enum method {$enumName}::{$name}() must not be abstract");
-        }
-        if ($this->classDef->nativeObject && ($flags & Modifiers::STATIC)) {
-            $this->fatalError($v, 'Native class static methods are not supported');
         }
         if (!$abstract) {
             $this->methodDef = new MethodDef($flags, $name);

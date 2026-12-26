@@ -268,11 +268,23 @@ PHP;
         $this->compile('native-class-zend-inheritance.php');
     }
 
-    public function testRejectsStaticMethod(): void
+    public function testNativeStaticMethodHasNoReceiverOrZendWrapper(): void
     {
-        $this->expectException(TestError::class);
-        $this->expectExceptionMessage('Native class static methods are not supported');
-        $this->compile('native-class-static-method.php');
+        global $translator;
+        $translator = \TypePhp\CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/native-class-static-method.php';
+        $translator->addFiles([$source]);
+        $translator->prepareFile($source);
+        $header = $translator->getIncludeDir() . '/php_static_native_decl.h';
+        $translator->genFunctionDeclarations($header);
+        $code = file_get_contents($translator->convertFile($source));
+        self::assertStringContainsString('static void create();', file_get_contents($header));
+        self::assertStringContainsString('void php_nativewithstaticmethod::create()', $code);
+        self::assertStringContainsString('php_nativewithstaticmethod::create();', $code);
+        self::assertStringNotContainsString('auto &this_', $code);
+        self::assertStringContainsString('php_directonly(', $code);
+        self::assertStringNotContainsString('ZEND_FUNCTION(directonly)', $code);
+        self::assertStringNotContainsString('ZEND_FN(directonly)', file_get_contents($translator->genExtension()));
     }
 
     public function testRejectsReadonlyPropertyUntilNativeWriteStateIsImplemented(): void
@@ -826,10 +838,8 @@ PHP;
         ], array_keys($constant->getValue()));
     }
 
-    public function testRejectsStaticMethodInjectedByTrait(): void
+    public function testAcceptsStaticMethodInjectedByTrait(): void
     {
-        $this->expectException(TestError::class);
-        $this->expectExceptionMessage('Native class static methods are not supported');
         $this->compile('native-class-trait-static-method.php');
     }
 

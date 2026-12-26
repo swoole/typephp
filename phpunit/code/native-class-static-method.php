@@ -7,3 +7,15 @@ class NativeWithStaticMethod
     {
     }
 }
+
+#[Native]
+function directOnly(int $n): int
+{
+    NativeWithStaticMethod::create();
+    return $n;
+}
+
+function main(): void
+{
+    echo directOnly(42);
+}

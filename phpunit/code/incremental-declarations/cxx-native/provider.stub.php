@@ -12,6 +12,7 @@ class NativeCounter
 class NativeReader
 {
     public function __construct(int $value) {}
+    public static function checked(int $value = 38): int {}
     public function read(): int {}
     public function __destruct() {}
 }

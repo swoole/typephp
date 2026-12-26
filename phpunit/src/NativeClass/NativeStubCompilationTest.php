@@ -24,6 +24,7 @@ class Store {
     public int $count = 2;
     public function __construct(int $capacity) {}
     public function size(): int {}
+    public static function capacity(int $size = 4): int {}
 }
 
 #[Native, CxxExtends("lib::Reader<int, 4>")]
@@ -53,6 +54,74 @@ PHP;
             unlink($input);
             unlink($declaration);
         }
+    }
+
+    public function testStaticStubCallUsesExternalAdapterAndNoReceiver(): void
+    {
+        global $translator;
+        $code = $this->translate('function main(): void { echo Store::capacity(); }', childFirst: true);
+        $layout = new \ReflectionMethod($translator, 'genNativeObjectDeclarations');
+        $header = $layout->invoke($translator, null, $translator->getClassDef('Store'));
+        self::assertStringContainsString('static php::Int capacity(', $header);
+        self::assertStringContainsString('typephp_cxx_call("php_store::capacity"', $code);
+        self::assertStringContainsString('return php_store::capacity(', $code);
+        self::assertStringNotContainsString('php::call(', $code);
+    }
+
+    /** @dataProvider invalidDirectCalls */
+    public function testRejectsDynamicNativeCall(string $body, string $error): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage($error);
+        $this->translate('#[Native] function restricted(int $x): int { return $x; } function main(): void { '
+            . $body . ' }');
+    }
+
+    public static function invalidDirectCalls(): array
+    {
+        return [
+            ['Store::size();', 'cannot be called statically'],
+            ['$m = "capacity"; Store::$m();', 'Dynamic method names'],
+            ['$f = Store::capacity(...);', 'cannot be converted to Zend closures'],
+            ['$f = restricted(...);', 'cannot be converted to Zend closures'],
+            ['$args = [1]; restricted(...$args);', 'requires dynamic dispatch'],
+            ['$args = [1]; Store::capacity(...$args);', 'requires dynamic dispatch'],
+        ];
+    }
+
+    public function testNativeEntryCannotBypassZendStackInitialization(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('main() cannot be #[Native]');
+        $this->translate('#[Native] function main(): void {}');
+    }
+
+    public function testNamespacedNativeFunctionIsExcludedFromArginfo(): void
+    {
+        global $translator;
+        $code = $this->translate('namespace Math; #[\Native] function add(int $x): int { return $x + 1; }');
+        self::assertTrue($translator->isNativeFunctionForStub('Math\add'));
+        self::assertStringContainsString('php_math__add(', $code);
+        self::assertStringNotContainsString('ZEND_FUNCTION(', $code);
+    }
+
+    /** @dataProvider invalidStaticDeclarations */
+    public function testInvalidStaticDeclaration(string $source, string $error): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage($error);
+        $this->translate($source);
+    }
+
+    public static function invalidStaticDeclarations(): array
+    {
+        return [
+            ['#[Native] class A { public static function f(): void { echo $this->x; } }', 'Cannot use $this'],
+            ['#[Native] class A { public static function __construct() {} }', 'cannot be static'],
+            ['#[Native] class A { private static function f(): void {} } function main(): void { A::f(); }', 'not accessible'],
+            ['#[Native] class A { public static function f(): void {} } function main(): void { A::missing(); }', 'has no method'],
+            ['#[Native] function gen() { yield 1; }', 'Native functions cannot be generators'],
+        ];
     }
 
     public function testMixedStubsUseDistinctLayoutsAndDirectCalls(): void

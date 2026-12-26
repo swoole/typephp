@@ -13,3 +13,8 @@ class NativeTraitStaticMethod
 {
     use NativeStaticMethodTrait;
 }
+
+function main(): void
+{
+    echo NativeTraitStaticMethod::value();
+}

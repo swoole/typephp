@@ -28,6 +28,8 @@ class FunctionDef
     public string $params = '';
     public string $namespace;
     public bool $method = false;
+    /** Explicit #[Native] free function, including signatures with only scalar types. */
+    public bool $nativeOnly = false;
     /** Abstract method contract; it has metadata/default helpers but no C++ body symbol. */
     public bool $abstractMethod = false;
     /** Fully-qualified declaring class for methods; empty for free functions. */

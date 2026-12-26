@@ -20,7 +20,7 @@ This capability is not an automatic optimization mode for ordinary classes, nor 
 ## 2. Design Goals
 
 1. Properties have a fixed memory layout and can be accessed directly as C++ fields.
-2. Methods continue to compile into the existing `php_*` C++ free functions, whose first parameter is the concrete Native struct's `this_`.
+2. Instance methods compile to C++ member functions. Static methods compile to C++ `static` members without a receiver.
 3. No `zend_class_entry`, Zend object handlers, or Zend method wrapper functions are generated.
 4. No `zend_call_function()` is performed, and no ZendVM dynamic dispatch is used.
 5. The object handle occupies only one machine word; no `std::shared_ptr` or atomic reference counting is used.
@@ -77,7 +77,35 @@ class Child extends Base {}
 ```
 
 `#[Native]` is the formal explicit declaration for Native Class Object. Ordinary classes without this attribute continue into the existing ZendVM Object compilation flow.
-This attribute may only be used on a named `class`; Interface, Trait, and Enum cannot be declared as Native. A Trait may still be injected into a Native Class during the convert phase, but the Trait itself does not form a Native runtime type.
+`#[Native]` applies to named classes, [enums](NATIVE_ENUM.md), and named functions. Interfaces and traits cannot carry the attribute. A Native class can use a trait, including its static methods.
+
+### Static methods and Native functions
+
+```php
+#[Native]
+class Scale
+{
+    public static function twice(int $value): int
+    {
+        return $value * 2;
+    }
+}
+
+#[Native]
+function calculate(int $n): int
+{
+    return Scale::twice($n);
+}
+
+function main(): void
+{
+    echo calculate(21); // 42
+}
+```
+
+TPC resolves `Scale::twice()`, `self::` and `parent::` at compile time and checks visibility and arguments. Static methods have no `$this`. Late static binding via `static::` and dynamic method names are unsupported.
+
+`#[Native]` gives a function a direct C++ entry even when all its parameters and its result are scalars. It has no Zend wrapper or function-table entry. `function_exists('calculate')` and `is_callable('calculate')` return `false`. Conversion to a Zend closure, generators and argument unpacking that needs runtime dispatch are rejected. The global `main()` must remain a regular function to initialize the Zend call stack.
 
 ## 5. Generated C++ Structure
 
@@ -87,9 +115,8 @@ The above code is approximately generated as:
 struct php_app__point {
     php::Float x;
     php::Float y;
+    php::Float length();
 };
-
-php::Float php_app__point__length(php_app__point &this_);
 ```
 
 A Native Class with no parent, no subclasses, and no override methods contains:
@@ -101,10 +128,11 @@ A Native Class with no parent, no subclasses, and no override methods contains:
 - no Zend object header.
 - no property name table or method name table.
 
-When it does not participate in override dispatch, the Native struct contains only fields and generates no C++ member functions. Instance methods in PHP source continue to use TypePHP's current functional ABI:
+The instance method definition and its call use the C++ receiver:
 
 ```cpp
-php::Float php_app__point__length(php_app__point &this_) {
+php::Float php_app__point::length() {
+    auto &this_ = *this;
     return php::fn::sqrt(this_.x * this_.x + this_.y * this_.y);
 }
 ```
@@ -112,18 +140,10 @@ php::Float php_app__point__length(php_app__point &this_) {
 Calls are generated as:
 
 ```cpp
-php_app__point__length(*point);
+point->length();
 ```
 
-The caller performs one null check before dereferencing, and the `php_*` method function may assume `this_` is valid. Ordinary instance methods uniformly use a writable `native_struct &this_`; the ABI does not differ depending on whether the method body mutates properties.
-
-This rule yields the following benefits:
-
-- Fully reuses the current `php_*` method symbol naming and Native Call mechanism.
-- Argument evaluation order, default arguments, type checks, and exception boundaries continue through the existing function generation logic.
-- Native structs that do not participate in inheritance dispatch contain no vtable or member function declarations.
-- All Native structs can be forward-declared and have their fields defined first, then method functions generated uniformly.
-- Getter, Setter, Property Hook, and magic methods can be uniformly lowered into the same kind of free function.
+The caller checks a nullable receiver before dereferencing it. A static call such as `php_scale::twice(21)` requires no receiver or virtual slot. Both forms use the same argument evaluation, default values and type checks.
 
 Native methods generate no Zend method wrapper and are not registered with the ZendVM. The `php_*` symbols of ordinary PHP classes and Native Classes must still go through the existing compiled symbol conflict detection.
 
@@ -821,6 +841,69 @@ function maybeBar(?Point $point): void
 
 Both use the `php_app__point *` C++ ABI, but the contracts differ: `bar()` rejects `nullptr` before executing the first user statement; `maybeBar()` accepts `nullptr`. This entry guarantee only constrains the incoming value; the function may still reassign its own local pointer slot to `null` internally, without changing the caller's variable slot.
 
+### 9.1 Native call verification
+
+**Native Objects work as both parameters and return values.** Native functions and methods implemented in PHP also accept Std containers of Native Objects. Local `.stub.php` declarations cannot currently accept these containers, and all call forms reject container returns with Native elements.
+
+| Implementation and call form | Object parameter | Object return | Container parameter | Container return |
+| --- | --- | --- | --- | --- |
+| PHP `#[Native]` function | Pass | Pass | Pass | GC restriction |
+| PHP Native instance method | Pass | Pass | Pass | GC restriction |
+| PHP Native static method | Pass | Pass | Pass | GC restriction |
+| C++ `#[Native]` function | Pass | Pass | Stub restriction | GC restriction |
+| Ordinary Native stub instance method | Pass | Pass | Stub restriction | GC restriction |
+| Ordinary Native stub static method | Pass | Pass | Stub restriction | GC restriction |
+| C++ Native Class instance method | Pass | Pass | Stub restriction | GC restriction |
+| C++ Native Class static method | Pass | Pass | Stub restriction | GC restriction |
+
+Both container columns cover separate checks for `std::vector<Item>`, `std::array<Item, [2]>`, `std::map<string, Item>` and `std::orderedMap<string, Item>`. All four gave the same results. `std::list<Item>` and `std::dict<string, Item>` use PHP arrays and cannot hold Native Objects, so neither works as a parameter or return type.
+
+- **Pass** means the program compiled, linked and ran on Ubuntu 24.04 under WSL with GCC 13.3 and PHP 8.5.13. Two runs used an ordinary Native class and a C++ Native Class with a `#[CxxType]` field as `Item`. Each run checked 8 object round trips by mutating the original through the returned pointer and 12 container writes by checking the replaced element in the caller.
+- **Stub restriction** occurs when TPC checks a local stub signature. The generic parameter lowers to an internal attribute that the explicit ABI type check does not yet recognize. For parameter `$x` the diagnostic is `No type for x`. The legacy `#[StdMap]` syntax has been removed.
+- **GC restriction** occurs when TPC checks the return type. Container parameters borrow the owner's C++ storage and GC root. TPC has no mechanism to transfer or create a GC root for a returned container. Even a direct `return $items;` triggers `Containers holding Native objects cannot escape their GC root through a return`.
+
+Here the instance method passes the same map to a static method, which forwards it to a Native function. Each call returns the object stored in the map. The program prints `int(42)` twice.
+
+```php
+<?php
+#[Native]
+class Item
+{
+    public int $value = 0;
+}
+
+#[Native]
+function lookup(std::map<string, Item> $items): Item
+{
+    return $items['user'];
+}
+
+#[Native]
+class Catalog
+{
+    public function put(std::map<string, Item> $items, Item $item): Item
+    {
+        $items['user'] = $item;
+        return self::get($items);
+    }
+
+    public static function get(std::map<string, Item> $items): Item
+    {
+        return lookup($items);
+    }
+}
+
+function main(): void
+{
+    $items = std::map<string, Item>();
+    $catalog = new Catalog();
+    $item = new Item();
+    $result = $catalog->put($items, $item);
+    $result->value = 42;
+    var_dump($items['user']->value, $item->value);
+}
+```
+
 ## 10. ZendVM Boundary
 
 Native Object has no corresponding `zval` representation, so it can only be passed to parameters that explicitly accept the same Native Class or its Native base class. Interface is only used to validate Native Class declaration contracts and cannot serve as a carrier for Native Object parameters, properties, variables, or return values.
@@ -846,7 +929,7 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Local variables and Native Class instance and static properties of types `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete Native Class as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
-For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods can pass the container through `std::array<T, N>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
+For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods implemented in PHP can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
 
 ```php
 #[Native]
@@ -1344,7 +1427,7 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | Box holding Native Object | Not supported |
 | Local Std Container holding Native Object | Only supports function top-level local variables and concrete Native class value types; the container Root Frame participates in GC tracing |
 | Native Class static Std Container | Per-request storage and tracing of Native elements, indexed access and direct calls |
-| Passing a Std Container with Native elements | Direct calls with exactly matching container types use C++ references |
+| Passing a Std Container with Native elements | PHP implementations accept exactly matching types by C++ reference. See section 9.1 for local stub and return restrictions. |
 | Native Class property circular references | Supported, pointer fields plus Native tracing GC |
 | TypePHP global/static local | Supported; ZTS uses thread-local request roots, RSHUTDOWN cleanup |
 | `$GLOBALS` access to Native global | Literal or compile-time-evaluable string constants map to the same C++ slot; dynamic keys do not support Native Object |

@@ -316,6 +316,30 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeMapProjectionUsesCallerStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Entry { public int $value = 0; }
+#[Native] function project(std::map<uint16,Entry> $items): std::vector<Entry> {
+    return $items->values();
+}
+#[Native] function one(std::map<uint16,Entry> $items): Entry {
+    $saved = $items->values();
+    return $saved->last();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('typephp_result = php::stdMapProjection<php::StdVector<php_entry *>, false>', $code);
+            self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
+            self::assertStringContainsString('php::stdEndpoint<true>(saved_ref)', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('toStdContainer', $code);
+            self::assertStringNotContainsString('StdContainerBox', $code);
+        });
+    }
+
     public function testNativeContainerResultUsesCallerStorage(): void
     {
         $this->withSource(<<<'PHP'
@@ -448,11 +472,37 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'clear during iteration' => [$local . 'foreach ($v as $x) { $v->clear(); } }', 'structurally modify'];
         foreach (['pop()', 'remove(0)'] as $method) {
             yield "$method during iteration" => [$local . 'foreach ($v as $x) { $v->' . $method . '; } }', 'structurally modify'];
-            yield "$method on map" => ['function f(std::map<int,int> $m) { $m->' . $method . '; }', 'requires std::vector'];
+            yield "$method on array" => ['function f(std::array<int,2> $a) { $a->' . $method . '; }', 'requires std::vector'];
         }
         foreach (['count(1)', 'copy(1)', 'keyExists()', 'getOrDefault(1)', 'pop(1)', 'remove()'] as $method) {
             yield "arity $method" => [$local . '$v->' . $method . '; }', 'positional argument'];
         }
+        foreach (['push(1)', 'insert(0, 1)', 'resize(3)'] as $method) {
+            yield "$method during iteration" => [$local . 'foreach ($v as $x) { $v->' . $method . '; } }', 'structurally modify'];
+        }
+        foreach (['push()', 'insert(0)', 'resize()', 'first(0)', 'last(1)', 'capacity(2)', 'fill()'] as $method) {
+            yield "arity $method" => [$local . '$v->' . $method . '; }', 'positional argument'];
+        }
+        foreach (['push("v")', 'insert(0, "v")', 'fill("v")'] as $method) {
+            yield "wrong value $method" => [$local . '$v->' . $method . '; }', 'value must have type'];
+        }
+        foreach (['insert("1", 2)', 'resize(2.5)'] as $method) {
+            yield "wrong size or index $method" => [$local . '$v->' . $method . '; }', 'key must have type'];
+        }
+        $map = 'function f(std::map<uint16,float32> $m) { ';
+        foreach (['insert(1, 3.5)', 'remove(0)'] as $method) {
+            yield "map $method during iteration" => [$map . 'foreach ($m as $x) { $m->' . $method . '; } }', 'structurally modify'];
+        }
+        yield 'map insert key' => [$map . '$m->insert("key", 2.0); }', 'key must have type'];
+        yield 'map insert value' => [$map . '$m->insert(2, "value"); }', 'value must have type'];
+        yield 'map remove key' => [$map . '$m->remove(false); }', 'key must have type'];
+        yield 'map push' => [$map . '$m->push(10); }', 'requires std::vector'];
+        yield 'map first' => [$map . '$m->first(); }', 'requires std::vector'];
+        yield 'vector keys' => [$local . '$v->keys(); }', 'requires std::map'];
+        yield 'array resize' => ['function f(std::array<int,2> $a) { $a->resize(1); }', 'requires std::vector'];
+        yield 'projection key width' => ['function take(std::vector<int16> $v) {} ' . $map . 'take($m->keys()); }', 'matching std container'];
+        yield 'projection value width' => ['function take(std::vector<float> $v) {} ' . $map . 'take($m->values()); }', 'matching std container'];
+        yield 'native projection cannot escape' => ['#[Native] class Entry {} function f(std::map<int,Entry> $m) { $x = std::any($m->values()); }', 'Native'];
         yield 'wrong contains value' => [$local . '$v->contains("1"); }', 'value must have type'];
         yield 'wrong fallback' => [$local . '$v->getOrDefault(0, "1"); }', 'value must have type'];
         yield 'wrong list fallback' => ['function f(std::list<int> $v) { $v->getOrDefault(0, "a"); }', 'value must have type'];
@@ -462,6 +512,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed copy' => [$local . '$copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
         yield 'typed list copy' => ['function f(std::list<int> $v) { $copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
         $native = '#[Native] class A {} #[Native] class B {} function f(std::vector<A> $items) { ';
+        yield 'wrong native push' => [$native . '$items->push(new B()); }', 'native class'];
+        yield 'wrong native fill' => [$native . '$items->fill(new B()); }', 'native class'];
+        yield 'wrong native insert' => [$native . '$items->insert(0, new B()); }', 'native class'];
         yield 'wrong native needle' => [$native . '$items->contains(new B()); }', 'native class'];
         yield 'wrong native default' => [$native . '$items->getOrDefault(0, new B()); }', 'native class'];
         yield 'native copy cannot escape' => [$native . '$x = std::any($items->copy()); }', 'Native'];

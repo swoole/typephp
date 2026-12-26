@@ -144,6 +144,60 @@ echo $v->count();   // 1
 - `remove(int $index): T` removes and returns the indexed element, shifting later elements one position toward the front. This takes O(n) time in the worst case. A negative or out-of-range index throws `OutOfBoundsException`.
 - Both methods shorten the Vector. `unset($v[$index])` resets the slot and preserves the length. During iteration, calling `pop()` or `remove()` on the same Vector is forbidden, even through an alias.
 
+### Writing to a Vector and filling arrays
+
+```php
+$v = std::vector<uint16>();
+$v->reserve(8);
+$v->push(10);
+$v->push(30);
+$v->insert(1, 20);    // [10, 20, 30]
+echo $v->first();     // 10
+echo $v->last();      // 30
+$v->resize(5);        // [10, 20, 30, 0, 0]
+$v->fill(7);          // [7, 7, 7, 7, 7]
+echo $v->count();     // 5
+var_dump($v->capacity() >= 8); // true
+```
+
+- `push(T $value): void` is equivalent to `$v[] = $value`. `insert(int $index, T $value): void` shifts later elements one position to the right. Inserting at `count()` appends an element. A negative index or an index greater than `count()` throws `OutOfBoundsException`.
+- `resize(int $size): void` changes the length. Shrinking drops trailing elements. Growing adds default values such as `0` for integers and `null` for Native object slots. A negative size throws `ValueError`.
+- `capacity(): int` returns the number of elements that fit in the allocated space. `reserve()` reserves space while keeping the current length. Capacity can exceed the requested amount.
+- During iteration, do not call `push()`, `insert()` or `resize()` on the same Vector.
+
+Vector and fixed Array both support `first()`, `last()` and `fill()`. The first two read an endpoint without changing the length and throw `UnderflowException` on an empty container. `fill(T $value): void` replaces all existing elements and evaluates its argument once. Passing an object makes every slot refer to that same object.
+
+For multidimensional Arrays, `first()` and `last()` return independent row copies. `fill()` fills every dimension. You can also fill a single row.
+
+```php
+$grid = std::array<int16, [2, 3]>();
+$grid->fill(-1);
+$grid[1]->fill(9);
+echo $grid->first()->last(); // -1
+echo $grid[1][2];            // 9
+```
+
+### Inserting, removing and extracting map entries
+
+```php
+$scores = std::orderedMap<string, float32>();
+var_dump($scores->insert('bob', 90.5)); // true
+var_dump($scores->insert('bob', 80.0)); // false
+$scores->insert('alice', 95.0);
+$names = $scores->keys();     // std::vector<string>
+$points = $scores->values();  // std::vector<float32>
+echo $names->first();         // alice
+echo $points->last();         // 90.5
+var_dump($scores->remove('bob')); // true
+var_dump($scores->remove('bob')); // false
+```
+
+For Map and OrderedMap, `insert(K $key, T $value): bool` inserts only if the key is missing. An existing key keeps its value and the call returns `false`. Use `$scores[$key] = $value` to overwrite an entry. `remove(K $key): bool` reports whether it removed the key. Both methods are forbidden during iteration.
+
+`keys()` and `values()` create independent `std::vector<K>` and `std::vector<T>` results in iteration order. OrderedMap sorts by key. Map has no guaranteed order. Leave the map unchanged between calls to match up keys and values by index. Both operations take O(n) time and extra space. Use `foreach` for a single pass.
+
+Results retain fixed-width storage. Check ranges before inserting, as a converted key may coincide with an existing key. For Native objects, `values()` copies references and preserves object identity. Receive or pass the result as a matching typed Vector.
+
 ### How do I clear a container?
 
 ```php

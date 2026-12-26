@@ -2892,7 +2892,7 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->getCoalesceObjectClass($expr);
         }
         if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier
-            && in_array(strtolower($expr->name->name), ['getordefault', 'pop', 'remove'], true)
+            && in_array(strtolower($expr->name->name), ['getordefault', 'pop', 'remove', 'first', 'last'], true)
             && ($container = $this->stdMethodReceiver($expr)) !== null) {
             return $this->stdMethodResultType($expr, $container) === Type::OBJECT ? ($container['class'] ?? '') : '';
         }

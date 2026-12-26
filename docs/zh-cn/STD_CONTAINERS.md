@@ -144,6 +144,60 @@ echo $v->count();   // 1
 - `remove(int $index): T` 取出指定位置的元素，把后续元素向前移动一位，最坏时间复杂度为 O(n)。下标为负数或超出范围时抛出 `OutOfBoundsException`。
 - 两个方法都会缩短 Vector。`unset($v[$index])` 只重置该位置，长度不变。遍历期间不能对同一个 Vector 调用 `pop()` 或 `remove()`，即使通过另一个变量访问也一样。
 
+### 写入 Vector 和填充数组
+
+```php
+$v = std::vector<uint16>();
+$v->reserve(8);
+$v->push(10);
+$v->push(30);
+$v->insert(1, 20);    // [10, 20, 30]
+echo $v->first();     // 10
+echo $v->last();      // 30
+$v->resize(5);        // [10, 20, 30, 0, 0]
+$v->fill(7);          // [7, 7, 7, 7, 7]
+echo $v->count();     // 5
+var_dump($v->capacity() >= 8); // true
+```
+
+- `push(T $value): void` 等价于 `$v[] = $value`。`insert(int $index, T $value): void` 在指定位置插入，后续元素向后移动。允许在 `count()` 处追加。下标为负数或大于 `count()` 时抛出 `OutOfBoundsException`。
+- `resize(int $size): void` 改变长度。缩短时移除尾部元素，增长时用元素类型的默认值补齐，例如整数为 `0`，原生对象槽为 `null`。负长度抛出 `ValueError`。
+- `capacity(): int` 返回已分配空间能容纳的元素数。`reserve()` 预留空间，保留原长度。实际容量可能大于申请值。
+- 遍历期间不能对同一个 Vector 调用 `push()`、`insert()` 或 `resize()`。
+
+Vector 和定长 Array 都支持 `first()`、`last()` 和 `fill()`。前两个方法读取首尾元素，保留原长度，容器为空时抛出 `UnderflowException`。`fill(T $value): void` 覆盖所有已有元素，参数只计算一次。传入对象时，所有位置指向同一个对象。
+
+多维 Array 的 `first()` 和 `last()` 返回独立的行副本，`fill()` 填充所有维度。也可以只填充指定的一行。
+
+```php
+$grid = std::array<int16, [2, 3]>();
+$grid->fill(-1);
+$grid[1]->fill(9);
+echo $grid->first()->last(); // -1
+echo $grid[1][2];            // 9
+```
+
+### 插入、删除和提取 Map 数据
+
+```php
+$scores = std::orderedMap<string, float32>();
+var_dump($scores->insert('bob', 90.5)); // true
+var_dump($scores->insert('bob', 80.0)); // false
+$scores->insert('alice', 95.0);
+$names = $scores->keys();     // std::vector<string>
+$points = $scores->values();  // std::vector<float32>
+echo $names->first();         // alice
+echo $points->last();         // 90.5
+var_dump($scores->remove('bob')); // true
+var_dump($scores->remove('bob')); // false
+```
+
+Map 和 OrderedMap 的 `insert(K $key, T $value): bool` 只在键不存在时插入。键已存在时返回 `false` 并保留原值。需要覆盖时使用 `$scores[$key] = $value`。`remove(K $key): bool` 返回是否删除了该键。遍历期间不能调用这两个方法。
+
+`keys()` 和 `values()` 分别按遍历顺序生成独立的 `std::vector<K>` 和 `std::vector<T>`。OrderedMap 按键排序，Map 不保证顺序。两次提取之间请保持容器不变，以便按下标对应键和值。两种操作都需要 O(n) 时间和额外空间，逐项处理时可直接使用 `foreach`。
+
+结果保留定宽存储类型。插入前请检查取值范围，转换后的键可能与已有键相同。原生对象的 `values()` 仅复制对象引用，保持对象身份，仍需使用匹配的强类型 Vector 接收或传递。
+
 ### 如何清空容器
 
 ```php

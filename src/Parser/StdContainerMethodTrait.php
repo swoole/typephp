@@ -13,7 +13,9 @@ trait StdContainerMethodTrait
     private const array STD_METHOD_ARITY = [
         'count' => 0, 'isempty' => 0, 'copy' => 0,
         'keyexists' => 1, 'contains' => 1, 'getordefault' => 2,
-        'pop' => 0, 'remove' => 1,
+        'pop' => 0, 'remove' => 1, 'push' => 1, 'insert' => 2,
+        'first' => 0, 'last' => 0, 'fill' => 1, 'resize' => 1, 'capacity' => 0,
+        'keys' => 0, 'values' => 0,
     ];
 
     /** Resolve the receiver without emitting code or evaluating its arguments. */
@@ -35,8 +37,11 @@ trait StdContainerMethodTrait
         if ($info === null) {
             return null;
         }
-        // Preserve the optional strict flag of the existing PHP array method.
-        if (!isset($info['decl']) && $method === 'contains' && count($call->args) === 2) {
+        // Keep the existing PHP array methods (including push, keys and values)
+        // and the optional strict flag of contains() on List and Dict.
+        if (!isset($info['decl']) && (!in_array($method, [
+            'count', 'isempty', 'keyexists', 'contains', 'getordefault', 'copy', 'pop', 'remove',
+        ], true) || ($method === 'contains' && count($call->args) === 2))) {
             return null;
         }
         return $info;
@@ -45,7 +50,18 @@ trait StdContainerMethodTrait
     private function stdMethodContainerResult(Expr\MethodCall $call, array $info): ?array
     {
         $method = strtolower($call->name->name);
-        if ($method === 'getordefault' && $info['kind'] === 'array') {
+        if ($method === 'keys' || $method === 'values') {
+            if (!isset($info['keyType']) || !isset($info['decl'])) {
+                return null;
+            }
+            $info = $this->stdVectorInfo($method === 'keys' ? [
+                'type' => $info['keyType'], 'class' => null,
+                'valueStorage' => $info['keyStorage'] ?? null,
+            ] : [
+                'type' => $info['type'], 'class' => $info['class'],
+                'valueStorage' => $info['valueStorage'] ?? null,
+            ]);
+        } elseif (in_array($method, ['first', 'last', 'getordefault'], true) && $info['kind'] === 'array') {
             $info = $this->getNestedStdArrayInfo($info, 1);
             if ($info === null) {
                 return null;
@@ -69,10 +85,14 @@ trait StdContainerMethodTrait
     private function stdMethodResultType(Expr\MethodCall $call, array $info): string
     {
         return match (strtolower($call->name->name)) {
-            'count' => Type::INT,
+            'count', 'capacity' => Type::INT,
+            'push', 'resize', 'fill' => Type::VOID,
+            'insert' => $info['kind'] === 'vector' ? Type::VOID : Type::BOOL,
+            'remove' => $info['kind'] === 'vector' ? $info['type'] : Type::BOOL,
+            'keys', 'values' => Type::VAR,
             'isempty', 'keyexists', 'contains' => Type::BOOL,
             'copy' => isset($info['decl']) ? Type::VAR : Type::ARRAY,
-            'getordefault' => count($info['dimensions'] ?? []) > 1 ? Type::VAR : $info['type'],
+            'first', 'last', 'getordefault' => count($info['dimensions'] ?? []) > 1 ? Type::VAR : $info['type'],
             default => $info['type'],
         };
     }
@@ -89,10 +109,20 @@ trait StdContainerMethodTrait
                 $this->fatalError($call, 'Container methods require positional arguments');
             }
         }
-        if ($method === 'pop' || $method === 'remove') {
-            if ($info['kind'] !== 'vector') {
-                $this->fatalError($call, "$method() requires std::vector");
-            }
+        $kind = $info['kind'];
+        $allowed = match ($method) {
+            'push', 'pop', 'resize', 'capacity' => ['vector'],
+            'first', 'last', 'fill' => ['vector', 'array'],
+            'keys', 'values' => ['map', 'ordered_map'],
+            'insert', 'remove' => ['vector', 'map', 'ordered_map'],
+            default => null,
+        };
+        if ($allowed !== null && !in_array($kind, $allowed, true)) {
+            $kinds = str_replace('ordered_map', 'orderedMap', implode(' or std::', $allowed));
+            $this->fatalError($call, "$method() requires std::$kinds");
+        }
+        $structural = in_array($method, ['push', 'pop', 'insert', 'remove', 'resize'], true);
+        if ($structural || $method === 'fill') {
             $this->assertImmutableMutationTarget($call->var);
         }
         $type = $this->stdMethodResultType($call, $info);
@@ -100,7 +130,10 @@ trait StdContainerMethodTrait
         if (!isset($info['decl'])) {
             return $this->parseTypedArrayMethod($call, $method, $info);
         }
-        $emit = function (string $name) use ($call, $method, $info): string {
+        $emit = function (string $name) use ($call, $method, $info, $structural): string {
+            if ($structural) {
+                $this->assertStdContainerStructureMutable($call, $name);
+            }
             $ref = $call->var instanceof Expr\ArrayDimFetch
                 ? $this->parseStdArrayDimFetch($call->var) : $this->stdContainerRef($name);
             if ($method === 'count' || $method === 'isempty') {
@@ -109,17 +142,48 @@ trait StdContainerMethodTrait
             if ($method === 'copy') {
                 return $this->emitStdMethodContainerResult($call, $info, $ref);
             }
-            if ($method === 'pop' || $method === 'remove') {
-                $this->assertStdContainerStructureMutable($call, $name);
-                $index = $method === 'pop' ? '' : $this->stdIndex($info, $call->args[0]->value);
-                return $this->promoteStdValue($info, "$ref.$method($index)");
+            if ($method === 'keys' || $method === 'values') {
+                $vector = $this->stdMethodContainerResult($call, $info);
+                $keys = $method === 'keys' ? 'true' : 'false';
+                $source = "php::stdMapProjection<{$vector['decl']}, $keys>($ref)";
+                return $this->emitStdMethodContainerResult($call, $vector, $source);
+            }
+            if ($method === 'capacity') {
+                return "static_cast<php::Int>($ref.capacity())";
+            }
+            if ($method === 'first' || $method === 'last') {
+                $last = $method === 'last' ? 'true' : 'false';
+                $result = "php::stdEndpoint<$last>($ref)";
+                $row = $this->stdMethodContainerResult($call, $info);
+                return $row === null ? $this->promoteStdValue($info, $result)
+                    : $this->emitStdMethodContainerResult($call, $row, $result);
+            }
+            if ($method === 'pop') {
+                return $this->promoteStdValue($info, "$ref.pop()");
+            }
+            if ($method === 'push' || $method === 'fill') {
+                $item = $this->stdMethodValue($info, $call->args[0]->value);
+                if ($method === 'push') {
+                    return "$ref.push_back($item)";
+                }
+                $element = $this->getStdContainerElementType($this->stdValueStorage($info), $info['class']);
+                return "php::stdFill<$element>($ref, $item)";
             }
             if ($method !== 'contains') {
                 $key = $this->stdIndex($info, $call->args[0]->value);
                 if ($method === 'keyexists') {
                     return "php::stdKeyExists($ref, $key)";
                 }
+                if ($method === 'resize' || $method === 'remove') {
+                    $result = "$ref.$method($key)";
+                    return $method === 'remove' && $info['kind'] === 'vector'
+                        ? $this->promoteStdValue($info, $result) : $result;
+                }
                 $key = $this->snapshotContainerKey($info, $key);
+                if ($method === 'insert') {
+                    $item = $this->stdMethodValue($info, $call->args[1]->value);
+                    return "$ref.insert($key, $item)";
+                }
             }
             $value = $call->args[$method === 'contains' ? 0 : 1]->value;
             $row = $info['kind'] === 'array' ? $this->getNestedStdArrayInfo($info, 1) : null;
@@ -133,12 +197,7 @@ trait StdContainerMethodTrait
                     : $this->parseStdContainerCopyExpr($value);
                 $element = $row['decl'];
             } else {
-                $this->assertExprCanBeUsedAsValue($value, 'container method argument');
-                if (!$this->isNativeObjectClass($info['class'] ?? '')
-                    && $this->isNativeObjectClass($this->detectClassOfExpr($value))) {
-                    $this->fatalError($value, 'Native objects require a matching Native container');
-                }
-                $item = $this->convertStdValueExpr($info, $value);
+                $item = $this->stdMethodValue($info, $value);
                 $element = $this->getStdContainerElementType($this->stdValueStorage($info), $info['class']);
             }
             if ($method === 'contains') {
@@ -153,6 +212,16 @@ trait StdContainerMethodTrait
         }
         $name = $this->stdContainerOperand($call->var);
         return $name !== null ? $emit($name) : $this->withTemporaryContainer([$call->var, $info, []], $emit);
+    }
+
+    private function stdMethodValue(array $info, Expr $value): string
+    {
+        $this->assertExprCanBeUsedAsValue($value, 'container method argument');
+        if (!$this->isNativeObjectClass($info['class'] ?? '')
+            && $this->isNativeObjectClass($this->detectClassOfExpr($value))) {
+            $this->fatalError($value, 'Native objects require a matching Native container');
+        }
+        return $this->convertStdValueExpr($info, $value);
     }
 
     private function emitStdMethodContainerResult(Expr\MethodCall $call, array $info, string $source): string

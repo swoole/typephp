@@ -869,23 +869,23 @@ function maybeBar(?Point $point): void
 
 ### 9.1 Native 调用验证
 
-**Native Object 可以作为参数和返回值。** 含 Native Object 的 Std 容器可以传给用 PHP 编写的 Native 函数和方法。当前本地 `.stub.php` 无法声明这类参数，所有调用形式都禁止返回这类容器。
+**Native Object 可以作为参数和返回值。含 Native Object 的 Std 容器可以作为参数传递，当前禁止返回整个容器。** PHP 和本地 C++ stub 采用相同的强类型参数规则。
 
 | 实现与调用形式 | 对象参数 | 对象返回值 | 容器参数 | 容器返回值 |
 | --- | --- | --- | --- | --- |
 | PHP `#[Native]` 函数 | 通过 | 通过 | 通过 | GC 限制 |
 | PHP Native 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
 | PHP Native 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
-| C++ `#[Native]` 函数 | 通过 | 通过 | stub 限制 | GC 限制 |
-| 普通 Native stub 实例方法 | 通过 | 通过 | stub 限制 | GC 限制 |
-| 普通 Native stub 静态方法 | 通过 | 通过 | stub 限制 | GC 限制 |
-| C++ Native Class 实例方法 | 通过 | 通过 | stub 限制 | GC 限制 |
-| C++ Native Class 静态方法 | 通过 | 通过 | stub 限制 | GC 限制 |
+| C++ `#[Native]` 函数 | 通过 | 通过 | 通过 | GC 限制 |
+| 普通 Native stub 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
+| 普通 Native stub 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
+| C++ Native Class 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
+| C++ Native Class 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
 
 容器两列逐一验证了 `std::vector<Item>`、`std::array<Item, [2]>`、`std::map<string, Item>` 和 `std::orderedMap<string, Item>`。四种结果一致。`std::list<Item>` 和 `std::dict<string, Item>` 底层使用 PHP 数组，不能容纳 Native Object，参数和返回值均不可用。
 
-- **通过** 表示在 WSL Ubuntu 24.04、GCC 13.3、PHP 8.5.13 下编译、链接并运行。分别用普通 Native 类和带 `#[CxxType]` 字段的 C++ Native 类作为 `Item`。每轮通过返回的指针修改原对象，并在调用方检查被替换的容器元素，共验证 8 次对象往返和 12 次容器写入。
-- **stub 限制** 发生在 TPC 解析本地 stub 签名时。泛型参数被转换为内部属性，检查显式 ABI 类型时尚未识别该属性。参数名为 `$x` 时报告 `No type for x`。旧的 `#[StdMap]` 语法已移除。
+- **通过** 表示在 WSL Ubuntu 24.04、GCC 13.3、PHP 8.5.13 下编译、链接并运行。分别用普通 Native 类和带 `#[CxxType]` 字段的 C++ Native 类作为 `Item`。每轮通过返回的指针修改原对象，并在调用方检查被替换的容器元素，共验证 8 次对象往返和 32 次容器写入。
+- **容器参数** 使用 C++ 引用，例如 `php::StdMap<php::Str, php_item *> &`。类型必须完全一致。调用方保留所有权，C++ 实现不得在调用结束后继续保存或使用该引用。
 - **GC 限制** 发生在 TPC 检查返回类型时。容器参数借用持有者的 C++ 存储和 GC 根。当前没有为返回的容器转移或新建 GC 根的机制。即使直接 `return $items;`，也会报 `Containers holding Native objects cannot escape their GC root through a return`。
 
 下面的实例方法将同一个 Map 传给静态方法，静态方法再传给 Native 函数。各层都返回 Map 中的对象。运行后两次输出 `int(42)`。
@@ -930,6 +930,12 @@ function main(): void
 }
 ```
 
+### 9.2 容器按值返回的可行性（原型）
+
+当前可以让调用方创建容器，把它作为强类型参数传入，由被调用方写入结果。未来若支持 `$items = makeItems();`，编译器可以将它转换成相同的操作。调用方先分配结果容器并登记 `NativeContainerRootFrame`，再把隐藏的 C++ 输出引用传给被调用方。在源容器的 GC 根失效之前复制容器内容。这样两个容器的增删互不影响，元素仍指向同一批对象。
+
+在四种容器的 C++ 原型中，清空源容器并退出函数后强制触发 GC，结果容器中的对象保持可达。结果容器离开作用域后，析构和对象复活检查通过。原型只验证了调用方持有结果的生命周期。正式支持返回语法前还需处理嵌套调用的临时结果、异常退出和 `finally` 覆盖返回值时的 GC 根清理。
+
 ## 10. ZendVM 边界
 
 Native Object 没有对应的 `zval` 表示，因此只能传给明确接受相同 Native Class或其 Native 基类的参数。Interface 只用于校验 Native Class 的声明契约，不能作为 Native Object 的参数、属性、变量或返回值 carrier。
@@ -959,7 +965,7 @@ Native Class 作为元素类型，并保存该类或其 Native 子类。普通 P
 仍然不能保存 Native Object。
 
 含 Native 元素的局部容器由创建它的函数顶层局部变量持有。编译器为它生成 C++ 存储和
-容器 GC 根。直接调用由 PHP 实现的函数或方法时，可以用 `std::array<T, [N]>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、
+容器 GC 根。直接调用函数或方法时，可以用 `std::array<T, [N]>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、
 元素类和数组各维大小完全匹配。参数不写 `&`。
 
 ```php
@@ -1493,7 +1499,7 @@ $json = json_encode($nativeObject->toArray());
 | Box 保存 Native Object | 不支持 |
 | 局部 Std Container 保存 Native Object | 仅支持函数顶层局部变量和具体 Native class value type；容器 Root Frame 参与 GC tracing |
 | Native Class 静态 Std Container | 每个请求独立初始化并跟踪 Native 元素，支持下标访问和直接传参 |
-| 传递含 Native 元素的 Std Container | PHP 实现的函数和方法按完全匹配的 C++ 引用接收。本地 stub 参数和容器返回值的限制见第 9.1 节 |
+| 传递含 Native 元素的 Std Container | PHP 和本地 C++ stub 均按完全匹配的 C++ 引用接收，不能返回整个容器，见第 9.1 节 |
 | Native Class 属性循环引用 | 支持，指针字段加 Native tracing GC |
 | TypePHP global/static local | 支持；ZTS 使用 thread-local request roots，RSHUTDOWN 清理 |
 | `$GLOBALS` 访问 Native global | 字面量或编译期可求值的字符串常量映射到同一 C++ slot；动态键不支持 Native Object |

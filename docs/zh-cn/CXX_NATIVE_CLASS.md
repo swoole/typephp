@@ -197,7 +197,7 @@ php::Int php_reader::limit(php::Int value) {
 
 **C++ Native Class** 将 `__construct` 映射为 C++ 构造函数 `T(args...)`，没有第二个可调用的 `__construct` 成员。禁止 PHP 显式重调构造函数。省略 `__construct` 时，头文件声明 `T()`，开发者在 `.cc` 中定义，可在类外写 `T::T() = default`。若声明 `__destruct()`，开发者另行实现 `void T::__destruct()`，详见第 4 节。库模式沿用 `#[NoExport]` 约束，一期不发布外部类 ABI。
 
-本地 stub 函数、实例方法和静态方法都可以接收和返回具体 Native Object，C++ 签名使用有类型的指针。含 Native Object 的 Std 容器目前不能用作本地 stub 的参数或返回值。详见[逐项验证结果与编译诊断](NATIVE_CLASS_OBJECT.md#91-native-调用验证)。
+本地 stub 函数、实例方法和静态方法都可以接收和返回具体 Native Object，C++ 签名使用有类型的指针。含 Native Object 的 Std 容器可以作为参数传递。例如，`std::map<string, Reader> $items` 对应 `php::StdMap<php::Str, php_reader *> &items`。该引用仅在调用期间有效。可以返回其中的对象，不能返回整个容器。详见[逐项验证结果与编译诊断](NATIVE_CLASS_OBJECT.md#91-native-调用验证)。
 
 ### 3.2 `#[CxxInclude]` 与头文件
 

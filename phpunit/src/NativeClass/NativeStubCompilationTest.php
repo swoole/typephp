@@ -68,6 +68,24 @@ PHP;
         self::assertStringNotContainsString('php::call(', $code);
     }
 
+    public function testNativeContainerParameterRequiresExactStubContract(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('Expected a matching Native std container');
+        $this->translate(
+            'function main(): void { $v = std::array<Item, [3]>(); Store::load($v); }',
+            '#[Native] class Item {}
+             #[Native] class Store { public static function load(std::array<Item, [2]> $v): void {} }',
+        );
+    }
+
+    public function testLocalStubStillRequiresAnExplicitParameterType(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('No type for items');
+        $this->translate('function main(): void {}', '#[Native] function load($items): void {}');
+    }
+
     /** @dataProvider invalidDirectCalls */
     public function testRejectsDynamicNativeCall(string $body, string $error): void
     {
@@ -246,6 +264,8 @@ PHP;
     {
         return [
             ['public function f(): int { return 1; }', 'empty bodies'],
+            ['public function items(): std::map<string, Bad> {}', 'cannot escape their GC root'],
+            ['public function set(std::list<Bad> $items): void {}', 'Typed PHP arrays cannot hold Native objects'],
             ['#[CxxType("int")] public $class;', 'reserved C++ field'],
             ['#[CxxType("std::array<int, 3>")] public $data = [1];', 'length must match'],
             ['#[CxxType("std::string")] public $data = null;', 'Expected a string default'],

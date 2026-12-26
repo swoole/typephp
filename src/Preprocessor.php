@@ -1522,11 +1522,6 @@ abstract class Preprocessor extends CompilerBase
             }
             $phpName = $param->var->name;
             $name = $this->escapeVarName($phpName);
-            // Local stubs define C++ native functions and require explicit ABI types.
-            // Generated external stubs may preserve an untyped PHP declaration as php::Var.
-            if ($this->stubFile && $this->stubImportLibrary === '' && !$param->type) {
-                throw new \RuntimeException('No type for ' . $phpName);
-            }
             // Constructor property promotion syntax
             if ($param->isPromoted()) {
                 if (!$this->classDef or !$this->methodDef or $this->methodDef->name !== '__construct') {
@@ -1582,6 +1577,13 @@ abstract class Preprocessor extends CompilerBase
                     $type = Type::VAR;
                 }
                 $argInfo->undeclared = false;
+            }
+            // Generic syntax lowers to an attribute. A Native container already
+            // has an explicit C++ reference ABI even though the PHP type is absent.
+            if ($this->stubFile && $this->stubImportLibrary === '' && !$param->type
+                && !$this->isStdContainerType($type)
+            ) {
+                throw new \RuntimeException('No type for ' . $phpName);
             }
             $argInfo->name = $name;
             $argInfo->phpName = $phpName;

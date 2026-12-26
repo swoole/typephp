@@ -39,6 +39,22 @@ php::Int php_nativecounter::add(php::Int delta) {
     return value += delta;
 }
 
+void php_storereader(php::StdMap<php::Str, php_nativereader *> &items, php_nativereader *reader) {
+    items.offsetSet(php::Str("user", 4), reader);
+}
+
+php::Int php_nativecounter::readfirst(php::StdVector<php_nativereader *> &items) {
+    return items.offsetGet(0)->read();
+}
+
+php_nativereader *php_nativereader::fromarray(php::StdArray<php_nativereader *, 2> &items) {
+    return items.offsetGet(1);
+}
+
+void php_nativereader::save(php::StdOrderedMap<php::Int, php_nativereader *> &items) {
+    items.offsetSet(1, this);
+}
+
 php_nativereader::php_nativereader(php::Int value) : lib::Reader<int, 4>(value) {}
 
 php::Int php_nativereader::checked(php::Int value) {

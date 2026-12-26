@@ -45,7 +45,16 @@ function main(): void
     }
     $reader = new NativeReader(NativeReader::checked());
     $readers = std::map<string, NativeReader>();
-    $readers['user'] = $reader;
+    $ordered = std::orderedMap<int, NativeReader>();
+    $reader->save($ordered);
+    $pair = std::array<NativeReader, [2]>();
+    $pair[1] = $ordered[1];
+    storeReader($readers, NativeReader::fromArray($pair));
+    $vector = std::vector<NativeReader>();
+    $vector[] = $readers['user'];
+    if ($counter->readFirst($vector) !== $reader->read()) {
+        throw new LogicException("Unexpected Native container element");
+    }
     var_dump($readers['user']->read());
     try {
         $bad = new NativeReader(-1);

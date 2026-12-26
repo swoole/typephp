@@ -1,11 +1,15 @@
 <?php
 
 #[Native]
+function storeReader(std::map<string, NativeReader> $items, NativeReader $reader): void {}
+
+#[Native]
 class NativeCounter
 {
     public int $value = 10;
     public function add(int $delta): int {}
     public function collect(bool $release): int {}
+    public function readFirst(std::vector<NativeReader> $items): int {}
 }
 
 #[Native, CxxInclude(["reader.h"]), CxxExtends("lib::Reader<int, 4>")]
@@ -13,6 +17,8 @@ class NativeReader
 {
     public function __construct(int $value) {}
     public static function checked(int $value = 38): int {}
+    public static function fromArray(std::array<NativeReader, [2]> $items): NativeReader {}
+    public function save(std::orderedMap<int, NativeReader> $items): void {}
     public function read(): int {}
     public function __destruct() {}
 }

@@ -843,23 +843,23 @@ Both use the `php_app__point *` C++ ABI, but the contracts differ: `bar()` rejec
 
 ### 9.1 Native call verification
 
-**Native Objects work as both parameters and return values.** Native functions and methods implemented in PHP also accept Std containers of Native Objects. Local `.stub.php` declarations cannot currently accept these containers, and all call forms reject container returns with Native elements.
+**Native Objects work as parameters and return values. Std containers of Native Objects work as parameters only.** PHP implementations and local C++ stubs use the same strongly typed parameter rules.
 
 | Implementation and call form | Object parameter | Object return | Container parameter | Container return |
 | --- | --- | --- | --- | --- |
 | PHP `#[Native]` function | Pass | Pass | Pass | GC restriction |
 | PHP Native instance method | Pass | Pass | Pass | GC restriction |
 | PHP Native static method | Pass | Pass | Pass | GC restriction |
-| C++ `#[Native]` function | Pass | Pass | Stub restriction | GC restriction |
-| Ordinary Native stub instance method | Pass | Pass | Stub restriction | GC restriction |
-| Ordinary Native stub static method | Pass | Pass | Stub restriction | GC restriction |
-| C++ Native Class instance method | Pass | Pass | Stub restriction | GC restriction |
-| C++ Native Class static method | Pass | Pass | Stub restriction | GC restriction |
+| C++ `#[Native]` function | Pass | Pass | Pass | GC restriction |
+| Ordinary Native stub instance method | Pass | Pass | Pass | GC restriction |
+| Ordinary Native stub static method | Pass | Pass | Pass | GC restriction |
+| C++ Native Class instance method | Pass | Pass | Pass | GC restriction |
+| C++ Native Class static method | Pass | Pass | Pass | GC restriction |
 
 Both container columns cover separate checks for `std::vector<Item>`, `std::array<Item, [2]>`, `std::map<string, Item>` and `std::orderedMap<string, Item>`. All four gave the same results. `std::list<Item>` and `std::dict<string, Item>` use PHP arrays and cannot hold Native Objects, so neither works as a parameter or return type.
 
-- **Pass** means the program compiled, linked and ran on Ubuntu 24.04 under WSL with GCC 13.3 and PHP 8.5.13. Two runs used an ordinary Native class and a C++ Native Class with a `#[CxxType]` field as `Item`. Each run checked 8 object round trips by mutating the original through the returned pointer and 12 container writes by checking the replaced element in the caller.
-- **Stub restriction** occurs when TPC checks a local stub signature. The generic parameter lowers to an internal attribute that the explicit ABI type check does not yet recognize. For parameter `$x` the diagnostic is `No type for x`. The legacy `#[StdMap]` syntax has been removed.
+- **Pass** means the program compiled, linked and ran on Ubuntu 24.04 under WSL with GCC 13.3 and PHP 8.5.13. Two runs used an ordinary Native class and a C++ Native Class with a `#[CxxType]` field as `Item`. Each run checked 8 object round trips by mutating the original through the returned pointer and 32 container writes by checking the replaced element in the caller.
+- **Container parameters** use C++ references such as `php::StdMap<php::Str, php_item *> &`. Types must match exactly. The caller retains ownership. C++ implementations must not keep the reference after the call.
 - **GC restriction** occurs when TPC checks the return type. Container parameters borrow the owner's C++ storage and GC root. TPC has no mechanism to transfer or create a GC root for a returned container. Even a direct `return $items;` triggers `Containers holding Native objects cannot escape their GC root through a return`.
 
 Here the instance method passes the same map to a static method, which forwards it to a Native function. Each call returns the object stored in the map. The program prints `int(42)` twice.
@@ -904,6 +904,12 @@ function main(): void
 }
 ```
 
+### 9.2 Returning containers by value (prototype)
+
+Today the caller can create the container and pass it as a typed parameter for the callee to fill. A future implementation of `$items = makeItems();` could lower it to the same operation. The caller would allocate result storage, register a `NativeContainerRootFrame` and pass a hidden C++ output reference. The callee would copy the contents while the source container is still rooted. Insertions and removals would be independent, and both containers would point to the same objects.
+
+For each of the four containers, a C++ prototype cleared the source and forced GC after the callee returned. The result kept the objects alive. Finalization and resurrection checks passed after the result went out of scope. This verifies the lifetime of caller-owned results. Return syntax still needs rules for temporary results in nested calls, exceptional exits and root cleanup when `finally` overrides a return.
+
 ## 10. ZendVM Boundary
 
 Native Object has no corresponding `zval` representation, so it can only be passed to parameters that explicitly accept the same Native Class or its Native base class. Interface is only used to validate Native Class declaration contracts and cannot serve as a carrier for Native Object parameters, properties, variables, or return values.
@@ -929,7 +935,7 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Local variables and Native Class instance and static properties of types `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete Native Class as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
-For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods implemented in PHP can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
+For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
 
 ```php
 #[Native]
@@ -1427,7 +1433,7 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | Box holding Native Object | Not supported |
 | Local Std Container holding Native Object | Only supports function top-level local variables and concrete Native class value types; the container Root Frame participates in GC tracing |
 | Native Class static Std Container | Per-request storage and tracing of Native elements, indexed access and direct calls |
-| Passing a Std Container with Native elements | PHP implementations accept exactly matching types by C++ reference. See section 9.1 for local stub and return restrictions. |
+| Passing a Std Container with Native elements | PHP implementations and local C++ stubs accept exactly matching types by C++ reference. Returning the container is unsupported. See section 9.1. |
 | Native Class property circular references | Supported, pointer fields plus Native tracing GC |
 | TypePHP global/static local | Supported; ZTS uses thread-local request roots, RSHUTDOWN cleanup |
 | `$GLOBALS` access to Native global | Literal or compile-time-evaluable string constants map to the same C++ slot; dynamic keys do not support Native Object |

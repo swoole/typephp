@@ -197,7 +197,7 @@ Declare concrete methods in both kinds of Native stub with empty bodies. TPC nev
 
 **C++ Native Classes** map `__construct` to the C++ constructor `T(args...)`. There is no second callable `__construct` member. PHP cannot explicitly call the constructor again. If the stub omits `__construct`, the header declares `T()` and the developer defines it in `.cc`, optionally as `T::T() = default` outside the class. If the stub declares `__destruct()`, the developer separately implements `void T::__destruct()` as described in Section 4. Library mode retains the `#[NoExport]` constraint. Phase 1 does not publish an external class ABI.
 
-Local stub functions, instance methods and static methods can take and return concrete Native Objects as typed C++ pointers. Local stubs currently reject Std containers of Native Objects as both parameters and return values. See the [verification results and compiler diagnostics](NATIVE_CLASS_OBJECT.md#91-native-call-verification).
+Local stub functions, instance methods and static methods can take and return concrete Native Objects as typed C++ pointers. A container parameter such as `std::map<string, Reader> $items` maps to `php::StdMap<php::Str, php_reader *> &items`. The reference is valid only during the call. A stub can return an element but cannot return the whole container. See the [verification results and compiler diagnostics](NATIVE_CLASS_OBJECT.md#91-native-call-verification).
 
 ### 3.2 `#[CxxInclude]` and headers
 

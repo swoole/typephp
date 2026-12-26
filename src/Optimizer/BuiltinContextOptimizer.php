@@ -32,6 +32,18 @@ trait BuiltinContextOptimizer
                 && $this->context->getMaterializedExpression($call) === null
             ) {
                 $search = $call;
+                if ($this->canOptimizeRowBuiltins() && $this->rowCall($search, 'strpbrk', 2, 2)
+                    && ($mask = $search->args[1]->value) instanceof Node\Scalar\String_ && $mask->value !== ''
+                    && $this->context->getMaterializedExpression($mask) === null
+                    && ($input = $this->stringBuiltinOperand($search->args[0]->value, true)) !== null) {
+                    // Only absence matters. An empty mask must still raise ValueError.
+                    $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                    return '[](const php::Var &input, const php::Str &mask) -> bool { '
+                        . 'if (!input.isString()) return php::same(php::call(' . $this->getFuncPtr('strpbrk')
+                        . ', php::VarList{input, mask}), php::false_); auto *s = Z_STR_P(input.unwrap_ptr()); '
+                        . 'return std::string_view(ZSTR_VAL(s), ZSTR_LEN(s)).find_first_of(mask.data(), 0, mask.length()) '
+                        . '== std::string_view::npos; }(' . $input . ', ' . $this->parseIdentifier($mask) . ')';
+                }
                 if ($call instanceof Expr\MethodCall && $call->name instanceof Node\Identifier
                     && $this->canonicalUniversalMethodName($call->name->toString()) === 'search'
                 ) {
@@ -2203,8 +2215,11 @@ trait BuiltinContextOptimizer
             && ($args = $this->getArrayProbeArguments($value->left)) !== null
         ) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_strlen_dim_or(' . $this->getFuncPtr($name) . ', '
-                . strlen($value->right->value) . ', ' . $args . ')';
+            $length = strlen($value->right->value);
+            $fn = $this->getFuncPtr($name);
+            return $this->rowByteProbe($value->left, 'return i >= 0 ? 1 : ' . $length . ';',
+                'typephp_strlen_dim_or(' . $fn . ', ' . $length . ', base, key, offset)', Type::INT)
+                ?? 'typephp_strlen_dim_or(' . $fn . ', ' . $length . ', ' . $args . ')';
         }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, $name, 1, 1)) {

@@ -438,6 +438,9 @@ trait FuncCallOptimizer
     {
         $config = $this->getFuncCallConfig()[$name] ?? null;
         if ($config === null) {
+            if ($name === 'strspn' || $name === 'strcspn') {
+                return $this->rowBuiltin($name, $expr) ?? false;
+            }
             return false;
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, null);
@@ -542,7 +545,7 @@ trait FuncCallOptimizer
         }
 
         if (in_array($name, ['count', 'strlen', 'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv',
-            'floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite'], true)
+            'floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite', 'strcmp', 'strcasecmp'], true)
             && ($row = $this->rowBuiltin($name, $expr)) !== null) {
             return $row;
         }
@@ -1411,6 +1414,15 @@ trait FuncCallOptimizer
     protected function genOrd(string $name, Node\Expr\FuncCall $expr, array $config): string|false
     {
         $access = $expr->args[0]->value ?? null;
+        if ($access instanceof Node\Expr\ArrayDimFetch && $access->var instanceof Node\Expr\ArrayDimFetch
+            && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 1, 1)
+            && ($byte = $this->rowByteProbe($access,
+                'if (i >= 0) return static_cast<unsigned char>(Z_STRVAL_P(field)[i]);',
+                'php::call(' . $this->getFuncPtr($name)
+                . ', php::VarList{typephp_copy_nested_dim(offset, base, php::Str(key))}).toInt()', Type::INT)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return $byte;
+        }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $access instanceof Node\Expr\ArrayDimFetch && $access->dim !== null
             && $access->var instanceof Node\Expr\Variable && $this->isContextBuiltinCall($expr, $name, 1, 1)

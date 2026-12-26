@@ -69,6 +69,9 @@ trait RowBuiltinOptimizer
         if ($name === 'in_array') {
             return $this->strictRowMembership($call, $name);
         }
+        if (in_array($name, ['strspn', 'strcspn', 'strcmp', 'strcasecmp'], true)) {
+            return $this->rowStringScan($call, $name);
+        }
         if ($name === 'intdiv') {
             // Positive divisors exclude zero and PHP_INT_MIN / -1. Preserve
             // Zend's argument checks and coercions for every non-integer.
@@ -114,12 +117,85 @@ trait RowBuiltinOptimizer
             return null;
         }
         if ($name === 'count') {
-            return $this->rowCount($call, $arg);
+            return $this->rowCall($arg, 'explode', 2, 3)
+                ? $this->rowSplitLength($call, $arg) : $this->rowCount($call, $arg);
         }
         if ($name === 'strlen') {
+            $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
+            if ($token instanceof Expr\ArrayDimFetch && $this->rowCall($token->var, 'explode', 2, 3)
+                && $this->context->getMaterializedExpression($token) === null
+                && $token->dim instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($token->dim)) {
+                if ($token->dim->value === 0 && $token === $arg) {
+                    return $this->rowSplitLength($call, $token->var, 0);
+                }
+                if ($token !== $arg && $arg->right instanceof Node\Scalar\String_
+                    && $this->context->getMaterializedExpression($arg->right) === null) {
+                    return $this->rowSplitLength($call, $token->var, $token->dim->value, strlen($arg->right->value));
+                }
+            }
             return $this->rowKeyLength($call, $arg);
         }
         return $this->rowReduction($call, $name, $arg);
+    }
+
+    /** Borrow a string only while its consumer cannot re-enter PHP. */
+    private function rowStringResult(Expr\FuncCall $call, Expr $source, string $body): ?string
+    {
+        $input = null;
+        if (($key = $this->rowFieldKey($source, $input)) === null) {
+            return null;
+        }
+        return $this->guardedRowResult($call, Type::INT, $input,
+            'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); '
+            . 'if (!field || Z_TYPE_P(field) != IS_STRING) return fallback(); '
+            . 'auto *s = Z_STR_P(field); ' . $body);
+    }
+
+    private function rowStringScan(Expr\FuncCall $call, string $name): ?string
+    {
+        if (count($call->args) !== 2 || !$call->args[0]->value instanceof Expr\ArrayDimFetch
+            || !($literal = $call->args[1]->value) instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($literal) !== null) {
+            return null;
+        }
+        $body = 'const auto &text = ' . $this->parseIdentifier($literal) . '; ';
+        if ($name === 'strcmp' || $name === 'strcasecmp') {
+            $body .= 'return zend_binary_' . $name . '(ZSTR_VAL(s), ZSTR_LEN(s), text.data(), text.length());';
+        } else {
+            $find = $name === 'strspn' ? 'find_first_not_of' : 'find_first_of';
+            $body .= 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); auto pos = bytes.' . $find
+                . '(text.data(), 0, text.length()); return pos == std::string_view::npos ? bytes.size() : pos;';
+        }
+        return $this->rowStringResult($call, $call->args[0]->value, $body);
+    }
+
+    /** Count tokens or consume the length of either half of a two-way split. */
+    private function rowSplitLength(
+        Expr\FuncCall $call, Expr\FuncCall $split, ?int $index = null, int $missing = 0,
+    ): ?string
+    {
+        if (!$split->args[1]->value instanceof Expr\ArrayDimFetch
+            || !($delimiter = $split->args[0]->value) instanceof Node\Scalar\String_
+            || $delimiter->value === '' || $this->context->getMaterializedExpression($delimiter) !== null) {
+            return null;
+        }
+        $limit = $split->args[2]->value ?? null;
+        if ($limit !== null && (!$limit instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($limit))) {
+            return null;
+        }
+        $sep = $this->parseIdentifier($delimiter);
+        if ($index === null) {
+            $body = 'return php::fn::explodeCount(' . $sep . ', php::Str(s)'
+                . ($limit ? ', ' . $this->parseIdentifier($limit) : '') . ');';
+        } elseif (($index === 0 && ($limit === null || $limit->value >= 2))
+            || ($index === 1 && $limit?->value === 2)) {
+            $body = 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); const auto &sep = ' . $sep . '; '
+                . 'auto pos = bytes.find(sep.data(), 0, sep.length()); return pos == std::string_view::npos ? '
+                . ($index === 0 ? 'bytes.size() : pos' : $missing . ' : bytes.size() - pos - sep.length()') . ';';
+        } else {
+            return null;
+        }
+        return $this->rowStringResult($call, $split->args[1]->value, $body);
     }
 
     private function rowReduction(Expr\FuncCall $call, string $name, Expr $arg): ?string

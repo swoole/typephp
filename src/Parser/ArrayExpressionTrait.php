@@ -237,6 +237,27 @@ trait ArrayExpressionTrait
         return $root . ', ' . implode(', ', array_reverse($keys));
     }
 
+    /**
+     * Probe $row['field'][$i] without invoking ArrayAccess. Only a real string
+     * can skip the original nested read, including its missing-key semantics.
+     */
+    private function rowByteProbe(NodeAbstract $read, string $body, string $fallback, string $type = Type::BOOL): ?string
+    {
+        $input = null;
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\ArrayDimFetch
+            || !$read->dim || !$this->canOptimizeRowBuiltins() || !$this->isSimpleIntegerOperand($read->dim)
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->getTypedArrayAccessDefinition($read) !== null
+            || ($key = $this->rowFieldKey($read->var, $input)) === null) {
+            return null;
+        }
+        return '[&](php::Var &base, zend_string *key, php::Int offset) -> ' . $type . ' { '
+            . 'const auto *field = php::detail::probeDim(base.unwrap_ptr(), key); '
+            . 'if (field && Z_TYPE_P(field) == IS_STRING) { '
+            . 'const auto i = php::String::normalizeOffset(offset, Z_STRLEN_P(field)); ' . $body . ' } '
+            . 'return ' . $fallback . '; }(' . $input . ', ' . $key . ', ' . $this->parseExpr($read->dim) . ')';
+    }
+
     /** @return array{string, string}|null A stable local and a pure integer offset. */
     protected function mixedStringOffsetOperands(Expr\ArrayDimFetch $read): ?array
     {
@@ -253,6 +274,18 @@ trait ArrayExpressionTrait
 
     protected function mixedStringOffsetTest(Expr\ArrayDimFetch $read, ?Node\Scalar\String_ $literal = null): ?string
     {
+        if ($read->var instanceof Expr\ArrayDimFetch) {
+            if ($literal === null) {
+                return $this->rowByteProbe($read, 'return i >= 0;', 'typephp_isset_dim(base, key, offset)');
+            }
+            if (strlen($literal->value) !== 1 || $this->context->getMaterializedExpression($literal) !== null) {
+                return null;
+            }
+            return $this->rowByteProbe($read,
+                'if (i >= 0) return static_cast<unsigned char>(Z_STRVAL_P(field)[i]) == ' . ord($literal->value) . ';',
+                'php::sameString(typephp_copy_nested_dim(offset, base, php::Str(key)), '
+                . $this->parseIdentifier($literal) . ')');
+        }
         if (($literal !== null && strlen($literal->value) !== 1)
             || ($operands = $this->mixedStringOffsetOperands($read)) === null) {
             return null;
@@ -290,6 +323,12 @@ trait ArrayExpressionTrait
             }
             $result ??= $this->addTmpVar(Type::VAR);
             $expr->setAttribute('chainOpResult', $result);
+            if (($byte = $this->rowByteProbe($expr,
+                'if (i < 0) { ' . $result . ' = nullptr; return false; } '
+                . $result . ' = php::Str(ZSTR_CHAR(static_cast<unsigned char>(Z_STRVAL_P(field)[i]))); return true;',
+                'typephp_fetch_dim(' . $result . ', base, key, offset)')) !== null) {
+                return $byte;
+            }
             return 'typephp_fetch_dim(' . $result . ', ' . $args . ')';
         }
         [$array, $key, $exactStringKey] = $operands;

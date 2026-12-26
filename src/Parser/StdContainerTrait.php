@@ -23,6 +23,8 @@ use TypePhp\Syntax\GenericLowering;
 
 trait StdContainerTrait
 {
+    use StdContainerMethodTrait;
+
     /** @return array{?array, ?array} C++ container or typed PHP array. */
     protected function parseContainerDeclaration(Node\Param|Node\Stmt\Property $node): array
     {

@@ -101,6 +101,49 @@ Currently supported:
 
 Their goal is not to fully replace PHP Array, but to be used in performance-sensitive, structurally stable, and clearly-typed code paths.
 
+### Looking up and copying elements
+
+Vector, Array, Map, OrderedMap, List and Dict support the following methods. `K` is the key type and `T` is the element type. Vector, Array and List take `int` indices.
+
+| Method | Behavior |
+| --- | --- |
+| `count(): int` | Returns the number of entries. For a multidimensional Array, it returns the outer length. |
+| `isEmpty(): bool` | Equivalent to `count() === 0`. A fixed Array keeps every slot after `clear()`. |
+| `keyExists(K $key): bool` | Checks whether a key or index exists. An existing slot containing `null` counts as present. |
+| `contains(T $value): bool` | Scans values using strict comparison. For Map and OrderedMap, use `keyExists()` to search keys. |
+| `getOrDefault(K $key, T $default): T` | Returns the default only for a missing key or an out-of-range index. It never inserts an entry. |
+| `copy()` | Returns an independent container with the same keys, element type and fixed array shape. |
+
+```php
+$scores = std::map<string, uint16>(['alice' => 90]);
+$backup = $scores->copy();
+$scores->clear();
+var_dump($scores->isEmpty(), $backup->count());       // true, 1
+var_dump($backup->keyExists('alice'));                 // true
+var_dump($backup->contains(90));                       // true
+echo $backup->getOrDefault('bob', 0);                  // 0
+```
+
+Like other method calls, `getOrDefault()` evaluates all arguments, including the default expression even when the key exists. A List may have gaps, so lookups check the actual keys. Each element of a multidimensional Array is a row. A row passed to `contains()` or used as a default must match the element type and remaining dimensions.
+
+Keys and values follow the same type checks and conversions as writes. Known mismatches fail at compile time. Invalid dynamic arguments throw `TypeError`. Conversions to fixed-width integers or `float32` can lose precision, change sign or overflow. Check the range yourself. Reads expose PHP `int` or `float` values.
+
+`copy()` duplicates the container structure. List and Dict use PHP array copy-on-write. Object elements keep their identity, and `contains()` compares objects by identity. Changing an object's properties through the copy affects the original object. Removing an entry from the copy leaves the original container intact. A copy containing Native objects still requires a matching typed destination and cannot be converted to `any`.
+
+### Taking elements out of a Vector
+
+```php
+$v = std::vector<int>([10, 20, 30]);
+echo $v->remove(1); // 20
+echo $v[1];         // 30
+echo $v->pop();     // 30
+echo $v->count();   // 1
+```
+
+- `pop(): T` removes and returns the last element in O(1) time. An empty Vector throws `UnderflowException`.
+- `remove(int $index): T` removes and returns the indexed element, shifting later elements one position toward the front. This takes O(n) time in the worst case. A negative or out-of-range index throws `OutOfBoundsException`.
+- Both methods shorten the Vector. `unset($v[$index])` resets the slot and preserves the length. During iteration, calling `pop()` or `remove()` on the same Vector is forbidden, even through an alias.
+
 ### How do I clear a container?
 
 ```php

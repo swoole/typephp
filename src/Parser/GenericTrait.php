@@ -446,6 +446,11 @@ trait GenericTrait
         if ($expr->isPartialFunctionApplication() || $expr->hasAttribute(GenericLowering::FACTORY)) {
             return null;
         }
+        if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier
+            && in_array(strtolower($expr->name->name), ['copy', 'getordefault'], true)
+            && ($receiver = $this->stdMethodReceiver($expr)) !== null) {
+            return $this->stdMethodContainerResult($expr, $receiver);
+        }
         return $this->resolveCalledFunctionDef($expr)?->containerReturn;
     }
 

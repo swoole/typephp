@@ -2891,6 +2891,11 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($expr instanceof Expr\BinaryOp\Coalesce) {
             return $this->getCoalesceObjectClass($expr);
         }
+        if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier
+            && in_array(strtolower($expr->name->name), ['getordefault', 'pop', 'remove'], true)
+            && ($container = $this->stdMethodReceiver($expr)) !== null) {
+            return $this->stdMethodResultType($expr, $container) === Type::OBJECT ? ($container['class'] ?? '') : '';
+        }
         if ($expr instanceof Expr\MethodCall && $this->isNamedMethod($expr->name)) {
             $keywordType = $this->findKeywordMethod($this->parseIdentifier($expr->name));
             if ($keywordType !== null && $keywordType !== Type::OBJECT) {
@@ -4048,6 +4053,9 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->detectTypeOfExpr($expr->expr);
         }
         if ($expr instanceof Expr\MethodCall && $this->isNamedMethod($expr->name)) {
+            if (($container = $this->stdMethodReceiver($expr)) !== null) {
+                return $this->stdMethodResultType($expr, $container);
+            }
             $keywordType = $this->findKeywordMethod($this->parseIdentifier($expr->name));
             if ($keywordType !== null) {
                 return $keywordType;

@@ -42,6 +42,8 @@ function main(): void
 
 普通数组中的引用元素会按转换时的值复制。之后修改外部变量不会改变 List 或 Dict 中的元素。对象仍然指向同一个实例。没有引用元素时，数组继续使用写时复制。
 
+List 和 Dict 也支持 `count()`、`isEmpty()`、`keyExists()`、`contains()`、`getOrDefault()` 和 `copy()`。详见[查询和复制容器](STD_CONTAINERS.md#查询和复制容器)。
+
 用 `$list->clear()` 或 `$dict->clear()` 清空数据。不能用 `unset($list)` 删除容器变量。写入 `foreach ($rows as $list[])` 时，每个值都必须符合元素类型。写入指定下标时还会检查键。已知类型不匹配会导致编译错误，动态键或值不匹配会抛出 `TypeError`。
 
 静态键和值须匹配声明。动态键在运行时严格检查。`any` 值允许动态类型。局部变量的复制和引用赋值传递相同契约。按引用调用要求双方的泛型类型完全一致。

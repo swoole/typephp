@@ -751,6 +751,9 @@ trait MethodCallTrait
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
             return $this->parseNativeEnumCall($expr, $enum);
         }
+        if (($container = $this->stdMethodReceiver($expr)) !== null) {
+            return $this->parseStdMethod($expr, $container);
+        }
         if ($expr->name instanceof Node\Identifier && strcasecmp($expr->name->name, 'clear') === 0
             && $this->isFixedContainerBinding($expr->var)) {
             return $this->parseContainerClear($expr);

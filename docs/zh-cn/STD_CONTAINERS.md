@@ -101,6 +101,49 @@ Swoole AOT 提供 `std` 容器，用来表达“这个容器的结构和元素�
 
 它们的目标不是完全替代 PHP Array，而是用于性能敏感、结构稳定、类型明确的代码路径。
 
+### 查询和复制容器
+
+Vector、Array、Map、OrderedMap、List 和 Dict 都支持以下方法。`K` 表示键类型，`T` 表示元素类型。Vector、Array 和 List 使用 `int` 下标。
+
+| 方法 | 行为 |
+| --- | --- |
+| `count(): int` | 返回当前元素数。多维 Array 返回第一维长度。 |
+| `isEmpty(): bool` | 等价于 `count() === 0`。定长 Array 调用 `clear()` 后仍保留所有位置。 |
+| `keyExists(K $key): bool` | 判断键或下标是否存在。即使值为 `null`，已存在的位置也返回 `true`。 |
+| `contains(T $value): bool` | 逐个严格比较元素值。Map 和 OrderedMap 查的是值，查键用 `keyExists()`。 |
+| `getOrDefault(K $key, T $default): T` | 仅在键不存在或下标越界时返回默认值，不插入元素。 |
+| `copy()` | 返回同类型的独立容器，保留键、元素类型和定长数组的形状。 |
+
+```php
+$scores = std::map<string, uint16>(['alice' => 90]);
+$backup = $scores->copy();
+$scores->clear();
+var_dump($scores->isEmpty(), $backup->count());       // true, 1
+var_dump($backup->keyExists('alice'));                 // true
+var_dump($backup->contains(90));                       // true
+echo $backup->getOrDefault('bob', 0);                  // 0
+```
+
+`getOrDefault()` 和普通方法一样，调用前会计算所有参数。即使键存在，默认值表达式也会执行。List 可以有不连续的下标，查找时以实际存在的键为准。多维 Array 的元素是一整行，传给 `contains()` 或作为默认值的行必须匹配元素类型和剩余维度。
+
+键和元素沿用写入时的类型检查与转换规则。已知类型不匹配会编译失败，动态值类型不匹配会抛出 `TypeError`。定宽整数和 `float32` 在转换时可能丢失精度、改变符号或溢出，请自行保证取值范围。读取结果按 PHP 的 `int` 或 `float` 使用。
+
+`copy()` 复制容器结构，List 和 Dict 使用 PHP 数组的写时复制。对象元素仍指向同一对象，`contains()` 也按对象身份判断。修改副本中的对象属性，原容器可见，删除副本中的元素则不影响原容器。包含原生对象的副本仍须使用匹配的强类型容器接收，不能转为 `any`。
+
+### 从 Vector 取出并删除元素
+
+```php
+$v = std::vector<int>([10, 20, 30]);
+echo $v->remove(1); // 20
+echo $v[1];         // 30
+echo $v->pop();     // 30
+echo $v->count();   // 1
+```
+
+- `pop(): T` 取出末尾元素，时间复杂度为 O(1)。空 Vector 抛出 `UnderflowException`。
+- `remove(int $index): T` 取出指定位置的元素，把后续元素向前移动一位，最坏时间复杂度为 O(n)。下标为负数或超出范围时抛出 `OutOfBoundsException`。
+- 两个方法都会缩短 Vector。`unset($v[$index])` 只重置该位置，长度不变。遍历期间不能对同一个 Vector 调用 `pop()` 或 `remove()`，即使通过另一个变量访问也一样。
+
 ### 如何清空容器
 
 ```php

@@ -42,6 +42,8 @@ function main(): void
 
 Conversion takes a snapshot of each referenced element. Assigning a new value to the external variable leaves the List or Dict unchanged. Objects keep their identity. Arrays without references retain copy-on-write sharing.
 
+List and Dict also support `count()`, `isEmpty()`, `keyExists()`, `contains()`, `getOrDefault()` and `copy()`. See [looking up and copying elements](STD_CONTAINERS.md#looking-up-and-copying-elements).
+
 Use `$list->clear()` or `$dict->clear()` to remove all entries. The compiler rejects `unset($list)`. In `foreach ($rows as $list[])`, each value must match the element type. Indexed writes also check the key. Known mismatches are compile errors. A bad dynamic key or value throws `TypeError`.
 
 Statically typed keys and values must match the declaration. Dynamic keys undergo strict runtime checks. A value type of `any` permits dynamic values. Local copies and reference assignments preserve the contract. Passing by reference requires identical generic types.

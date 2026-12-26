@@ -309,7 +309,7 @@ trait CallArgumentGenerator
                 if ($sourceIndex < $lastHoistingSourceIndex
                     && $arg instanceof Node\Arg
                     && !$arg->unpack
-                    && $this->isSnapshotableVariableRead($arg->value)
+                    && $this->shouldSnapshotCallOperand($arg->value)
                 ) {
                     $paramInfo = $sourceArgIndex === $variadicArgIndex
                         ? $functionDef->argInfoList[$variadicArgIndex]
@@ -1160,11 +1160,21 @@ trait CallArgumentGenerator
         int $argIndex,
         int $lastHoistingArgIndex,
     ): string {
-        if ($argIndex < $lastHoistingArgIndex && $this->isSnapshotableVariableRead($arg->value)) {
+        if ($argIndex < $lastHoistingArgIndex && $this->shouldSnapshotCallOperand($arg->value)) {
             $expr = $this->parseOrderedOperand($arg->value, false, true);
             return $this->materializeCallArgValue($arg->value, $expr);
         }
         return $this->parseCallArgValue($arg);
+    }
+
+    private function shouldSnapshotCallOperand(Expr $value): bool
+    {
+        // A later pop/remove can invalidate a previously read slot before the call.
+        // Native pointers are materialized separately by the Native argument path.
+        return $this->isSnapshotableVariableRead($value)
+            || ($value instanceof Expr\ArrayDimFetch && $this->isStdContainerExpr($value)
+                && $this->getStdArrayDimFetchContainerInfo($value) === null
+                && !$this->isNativeObjectClass($this->detectClassOfExpr($value)));
     }
 
     protected function materializeCallArgValue(NodeAbstract $value, string $expr): string

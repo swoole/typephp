@@ -291,6 +291,31 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeContainerMethodsUseTypedStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Item { public int $id = 0; }
+#[Native] function take(std::vector<Item> $items): Item {
+    $saved = $items->copy();
+    if ($saved->contains($items[0])) {
+        return $saved->remove(0);
+    }
+    return $items->pop();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
+            self::assertStringContainsString('saved_ref = items_ref', $code);
+            self::assertStringContainsString('php::stdContains<php_item *>', $code);
+            self::assertStringContainsString('saved_ref.remove(', $code);
+            self::assertStringContainsString('items_ref.pop()', $code);
+            self::assertStringNotContainsString('StdContainerBox', $code);
+            self::assertStringNotContainsString('toStdContainer', $code);
+        });
+    }
+
     public function testNativeContainerResultUsesCallerStorage(): void
     {
         $this->withSource(<<<'PHP'
@@ -421,6 +446,25 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'recovered binding' => ['function f($x) { $v = $x->toStdVector<int>(); $v = 1; }', 'bindings cannot be replaced'];
         yield 'clear argument' => [$local . '$v->clear(1); }', 'takes no arguments'];
         yield 'clear during iteration' => [$local . 'foreach ($v as $x) { $v->clear(); } }', 'structurally modify'];
+        foreach (['pop()', 'remove(0)'] as $method) {
+            yield "$method during iteration" => [$local . 'foreach ($v as $x) { $v->' . $method . '; } }', 'structurally modify'];
+            yield "$method on map" => ['function f(std::map<int,int> $m) { $m->' . $method . '; }', 'requires std::vector'];
+        }
+        foreach (['count(1)', 'copy(1)', 'keyExists()', 'getOrDefault(1)', 'pop(1)', 'remove()'] as $method) {
+            yield "arity $method" => [$local . '$v->' . $method . '; }', 'positional argument'];
+        }
+        yield 'wrong contains value' => [$local . '$v->contains("1"); }', 'value must have type'];
+        yield 'wrong fallback' => [$local . '$v->getOrDefault(0, "1"); }', 'value must have type'];
+        yield 'wrong list fallback' => ['function f(std::list<int> $v) { $v->getOrDefault(0, "a"); }', 'value must have type'];
+        yield 'wrong keyExists key' => ['function f(std::map<uint8,int> $v) { $v->keyExists("a"); }', 'key must have type'];
+        yield 'wrong remove index' => [$local . '$v->remove("1"); }', 'key must have type'];
+        yield 'wrong row shape' => ['function f(std::array<int,[2,3]> $m) { $row = std::array<int,2>(); $m->contains($row); }', 'matching array row'];
+        yield 'typed copy' => [$local . '$copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
+        yield 'typed list copy' => ['function f(std::list<int> $v) { $copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
+        $native = '#[Native] class A {} #[Native] class B {} function f(std::vector<A> $items) { ';
+        yield 'wrong native needle' => [$native . '$items->contains(new B()); }', 'native class'];
+        yield 'wrong native default' => [$native . '$items->getOrDefault(0, new B()); }', 'native class'];
+        yield 'native copy cannot escape' => [$native . '$x = std::any($items->copy()); }', 'Native'];
         yield 'foreach dict index' => ['function f(array $raw) { $d = std::dict<string,int>(); foreach ($raw as $d[0]) {} }', 'key must have type'];
         yield 'foreach dict key target' => ['function f(array $raw) { $d = std::dict<int,int>(); foreach ($raw as $d["x"] => $v) {} }', 'key must have type'];
         yield 'foreach typed source' => ['function f(std::list<int> $src) { $d = std::list<string>(); foreach ($src as $d[]) {} }', 'value must have type'];

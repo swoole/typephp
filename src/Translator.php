@@ -3010,8 +3010,14 @@ CODE;
             default => $this->getNativeCompileCommandOptions($language),
         };
         if (($this->isGeneratedProjectSource($sourceFile)
-                || isset($this->nanoRuntimeSources[$sourceFile]))
+                || isset($this->nanoRuntimeSources[$sourceFile])
+                || $this->isExternalNativeSource($sourceFile))
             && isset($options['forced_include'])) {
+            // Generated translation units include their declaration headers
+            // themselves. Project-provided native sources include <phpx.h> and
+            // the Windows SDK headers in their own order; forcing the library
+            // declaration header before them breaks that order (for example
+            // UIAutomationClient.h loses the `interface` macro).
             $values = $options->toArray();
             unset($values['forced_include']);
             $options = new CompileOptions($values);

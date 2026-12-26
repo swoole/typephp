@@ -316,6 +316,10 @@ trait MethodCallTrait
         if ($exactReceiver || isset($this->context->exactObjects[$object]) || $this->isFinalClass($class)
             || ($declaration->flags & (Modifiers::FINAL | Modifiers::PRIVATE))) {
             $target = $declaration;
+        } elseif ($this->isBuildModeLib()) {
+            // Consumers can override methods outside the library's class graph.
+            // Keep this mode-dependent decision out of the cached analysis.
+            return false;
         } else {
             $target = $analysis->uniqueImplementation($class, $method);
         }

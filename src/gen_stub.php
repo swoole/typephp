@@ -2726,7 +2726,10 @@ class EvaluatedValue
                         return $allConstInfos[$fqcnName]->getValue($allConstInfos)->value;
                     }
                     return normalizeConstExprValue(
-                        getTranslator()->getClassConstValue($expr, $class, $constName, ClassInfo::$currentClass)
+                        // The class name is already fully qualified; pass it as
+                        // absolute so a stale translator namespace cannot be
+                        // prefixed again while a multi-namespace stub is parsed.
+                        getTranslator()->getClassConstValue($expr, '\\' . ltrim($class, '\\'), $constName, ClassInfo::$currentClass)
                     );
                 } else {
                     $constName = $expr->name->__toString();
@@ -5699,9 +5702,13 @@ function parseFunctionLike(
             }
 
             if ($param->default instanceof Expr\ClassConstFetch && $param->default->class->toLowerString() === "self") {
+                // The resolver rewrites `self` to the fully-qualified class name.
+                // Keep it absolute: a stale translator namespace from an earlier
+                // source file would otherwise be prefixed a second time when the
+                // stub declares classes from several namespaces (library stubs).
                 $defaultValue = getTranslator()->getClassConstValue(
                     $func,
-                    $name->className->name,
+                    '\\' . ltrim($name->className->name, '\\'),
                     $param->default->name->name,
                     ClassInfo::$currentClass,
                 );

@@ -19,6 +19,8 @@ use TypePhp\Exception\TestError;
 use TypePhp\Metadata\Constants;
 use TypePhp\Platform\Macos;
 use TypePhp\Platform\Windows;
+use TypePhp\StubGenerator\ClassInfo;
+use TypePhp\StubGenerator\FileInfo;
 use TypePhp\Type;
 
 /**
@@ -2879,6 +2881,53 @@ YAML);
             $flags = $this->getPropertyValue('compilerBackend')->buildCompileOptions($options->toArray());
             $this->assertStringContainsString('-fvisibility=hidden', $flags);
             $this->assertStringContainsString('-include', $flags);
+        }
+    }
+
+    public function testLibraryNativeSourceControlsItsOwnHeaderOrder(): void
+    {
+        $this->compiler->setBuildMode(CompilerBase::BUILD_MODE_LIB);
+        $this->compiler->setTargetName('native_headers');
+        $source = $this->testDir . '/widget.cc';
+        file_put_contents($source, "#include <UIAutomationClient.h>\n#include <phpx.h>\n");
+
+        $options = $this->invokeMethod('getSourceCompileCommandOptions', $source, null);
+        self::assertArrayNotHasKey('forced_include', $options->toArray());
+        self::assertContains('TYPEPHP_NATIVE_HEADERS_EXPORTS=1', $options['user_defines']);
+    }
+
+    public function testLibraryStubSelfConstantsIgnorePreviousNamespace(): void
+    {
+        $code = <<<'PHP'
+<?php
+/** @import-library */
+namespace First {
+    class Options { public const int VALUE = 11; }
+}
+namespace Second {
+    class Options {
+        public const int VALUE = 22;
+        public const int ALIAS = self::VALUE;
+        public function run(int $value = self::VALUE): void {}
+    }
+}
+PHP;
+        $file = $this->testDir . '/options.stub.php';
+        file_put_contents($file, $code);
+        $this->compiler->addFiles([$file]);
+        $this->compiler->prepareFile($file);
+        $this->setPropertyValue('namespace', 'First');
+
+        $stub = FileInfo::parseStubFile($code, $this->compiler->getPhpVersion(), $file);
+        $options = $stub->classInfos[1];
+        self::assertSame('22', $options->funcInfos[0]->args[0]->defaultValue);
+        // Exercise the translator fallback when the constant isn't in the local map.
+        $previous = ClassInfo::$currentClass;
+        try {
+            ClassInfo::$currentClass = $options->name->toString();
+            self::assertSame(22, $options->constInfos[1]->getValue([])->value);
+        } finally {
+            ClassInfo::$currentClass = $previous;
         }
     }
 

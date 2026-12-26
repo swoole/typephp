@@ -5,6 +5,8 @@ namespace TypePhp\Build;
 /** Split complete code-generation entities, never lexically parse C++ bodies. */
 trait TranslationUnitSplitTrait
 {
+    private const SPLIT_GROUP_BYTES = 384 * 1024;
+
     private bool $splitTranslationUnitsEnabled = false;
     /** @var list<string> */
     private array $generatedMethodBodies = [];
@@ -43,23 +45,32 @@ trait TranslationUnitSplitTrait
         if ($this->splitTranslationUnitsEnabled && strlen($code) >= 2 * 1024 * 1024) {
             $groups = [];
             $group = '';
+            $primaryHelpers = 0;
+            $remaining = '';
+            $offset = 0;
             foreach ($this->generatedMethodBodies as $body) {
-                // Keep small helpers together in the primary TU, retaining
-                // useful inlining; move only large, complete method entities.
-                if (strlen($body) < 8192) {
+                // Thousands of small methods and Zend wrappers can together be
+                // much larger than the methods already moved into parts.
+                $length = strlen($body);
+                if ($length < 8192 && $primaryHelpers + $length <= self::SPLIT_GROUP_BYTES) {
+                    $primaryHelpers += $length;
                     continue;
                 }
-                $position = strpos($code, $body);
+                // Entities are recorded in emission order. Copy the gaps once
+                // instead of rebuilding the whole translation unit per method.
+                $position = strpos($code, $body, $offset);
                 if ($position === false) {
                     continue;
                 }
-                $code = substr_replace($code, '', $position, strlen($body));
-                if ($group !== '' && strlen($group) + strlen($body) > 384 * 1024) {
+                $remaining .= substr($code, $offset, $position - $offset);
+                $offset = $position + $length;
+                if ($group !== '' && strlen($group) + $length + 1 > self::SPLIT_GROUP_BYTES) {
                     $groups[] = $group;
                     $group = '';
                 }
                 $group .= $body . "\n";
             }
+            $code = $remaining . substr($code, $offset);
             if ($group !== '') {
                 $groups[] = $group;
             }

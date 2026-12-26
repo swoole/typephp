@@ -74,6 +74,37 @@ final class TranslationUnitSplitTest extends TestCase
         self::assertFileDoesNotExist($parts[0]);
     }
 
+    public function testManySmallMethodsAndWrappersCannotOverfillPrimaryUnit(): void
+    {
+        $primary = $this->invoke('getCppFile', $this->source);
+        $entities = [];
+        $padding = str_repeat('// body' . "\n", 700);
+        foreach (['void helper_%d()', 'ZEND_METHOD(Example, helper_%d)'] as $signature) {
+            for ($i = 0; $i < 200; $i++) {
+                $entities[] = sprintf($signature, $i) . " {\n" . $padding . "}\n";
+            }
+        }
+        $this->set('splitTranslationUnitsEnabled', true);
+        $this->set('generatedMethodBodies', $entities);
+        $source = "// prefix\n" . implode("\n", $entities) . "// suffix\n";
+        $remaining = $this->invoke('splitLargeTranslationUnit', $source, $primary, false);
+        self::assertLessThan(400 * 1024, strlen($remaining));
+        self::assertStringStartsWith("// prefix\n", $remaining);
+        self::assertStringEndsWith("// suffix\n", $remaining);
+        self::assertStringNotContainsString('ZEND_METHOD(', $remaining);
+        $combined = $remaining;
+        foreach ($this->invoke('getSplitTranslationUnits', $this->source) as $part) {
+            $combined .= file_get_contents($part);
+        }
+        self::assertSame(count($entities), substr_count($combined, 'helper_'));
+        $offset = 0;
+        foreach ($entities as $index => $entity) {
+            $position = strpos($combined, $entity, $offset);
+            self::assertNotFalse($position, "Missing or reordered entity $index");
+            $offset = $position + strlen($entity);
+        }
+    }
+
     public function testStandaloneConversionIsNotSilentlySplit(): void
     {
         $primary = $this->invoke('getCppFile', $this->source);

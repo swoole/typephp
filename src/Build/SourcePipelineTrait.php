@@ -464,6 +464,7 @@ trait SourcePipelineTrait
         );
         $sources = [$output];
         $embeddedArchive = EmbeddedArchive::empty($archive);
+        $renderer = new EmbeddedTableRenderer();
         if ($this->embeddedFiles !== [] || $opcodeFiles !== []) {
             $embeddedArchive = (new EmbeddedArchiveBuilder())->build(
                 $archive,
@@ -475,12 +476,7 @@ trait SourcePipelineTrait
                 $this->embeddedArchiveFile = $archive;
             } else {
                 $assembly = $this->getBuildDir() . '/embedded-files-' . $this->targetName . '.S';
-                $quotedArchive = json_encode($archive, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-                $section = $this->isMacos() ? '__TEXT,__const' : '.rodata';
-                $symbol = $this->isMacos()
-                    ? '_typephp_embedded_archive_start' : 'typephp_embedded_archive_start';
-                $asmCode = "# archive-sha256: {$embeddedArchive->hash}\n.section {$section}\n.globl {$symbol}\n.p2align 4\n{$symbol}:\n.incbin {$quotedArchive}\n";
-                $this->writeFile($assembly, $asmCode);
+                $this->writeFile($assembly, $renderer->renderAssembly($embeddedArchive, $this->isMacos()));
                 $this->generatedProjectSources[$assembly] = true;
                 $sources[] = $assembly;
             }
@@ -493,7 +489,7 @@ trait SourcePipelineTrait
 
         $this->writeFile(
             $output,
-            (new EmbeddedTableRenderer())->render(
+            $renderer->render(
                 $embeddedArchive,
                 $phpVersion,
                 $this->isWindows(),

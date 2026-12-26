@@ -29,6 +29,18 @@ final class InternalParentExtensionCodegenTest extends BaseTest
 class InternalParentChild extends ArrayObject
 {
 }
+
+interface InternalParentIterator extends RecursiveIterator
+{
+}
+
+class InternalParentValue implements JsonSerializable
+{
+    public function jsonSerialize(): mixed
+    {
+        return 1;
+    }
+}
 PHP);
 
         global $translator;
@@ -42,6 +54,9 @@ PHP);
 
         $extension = file_get_contents($compiler->genExtension());
 
+        // The parent and the extended interface both require SPL during MINIT.
+        self::assertSame(1, substr_count($extension, 'ZEND_MOD_REQUIRED("SPL")'));
+        self::assertSame(1, substr_count($extension, 'ZEND_MOD_REQUIRED("json")'));
         self::assertStringContainsString(
             'static zend_class_entry *php_class_entry_ArrayObject = nullptr;',
             $extension,

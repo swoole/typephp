@@ -70,6 +70,18 @@ final class EmbeddedArchiveBuilderTest extends TestCase
         self::assertSame(['@typephp:anon:test' => [10, 10]], $updated->opcodeIndex);
     }
 
+    public function testEmbeddedAssemblyMarksOnlyElfStacksNonExecutable(): void
+    {
+        $archive = new EmbeddedArchive('/tmp/a b.bin', 'hash', ['file' => [0, 4]], []);
+        $renderer = new EmbeddedTableRenderer();
+        $elf = $renderer->renderAssembly($archive, false);
+        self::assertStringContainsString(".section .rodata\n.globl typephp_embedded_archive_start\n", $elf);
+        self::assertStringEndsWith(".incbin \"/tmp/a b.bin\"\n.section .note.GNU-stack,\"\",%progbits\n", $elf);
+        $mac = $renderer->renderAssembly($archive, true);
+        self::assertStringContainsString(".section __TEXT,__const\n.globl _typephp_embedded_archive_start\n", $mac);
+        self::assertStringNotContainsString('.note.GNU-stack', $mac);
+    }
+
     public function testTableRendererKeepsPlatformSpecificArchiveAccessSymmetric(): void
     {
         $archive = new EmbeddedArchive(

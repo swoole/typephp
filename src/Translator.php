@@ -2079,9 +2079,16 @@ CODE;
             $code .= '}' . PHP_EOL;
         }
 
-        // Only declared dependencies and required language runtimes belong
-        // in the Zend module table. General inference is specific to php-builder.
+        // MINIT must resolve internal bases before registering derived classes.
+        // Request-time uses of other internal symbols remain php-builder only.
         $extensionDependencies = $this->getExtensionDependencies();
+        $seen = [];
+        foreach ($extensionDependencies as $dependency) {
+            $seen[strtolower($dependency)] = true;
+        }
+        foreach ($this->classCeList as $ce) {
+            $this->appendExtensionDependency($extensionDependencies, $seen, $this->classCeInfo[$ce]['extension'] ?? null);
+        }
         if ($extensionDependencies === []) {
             $moduleHeader = '    STANDARD_MODULE_HEADER,';
         } else {
@@ -4572,7 +4579,7 @@ CODE;
     {
         $code = '';
         foreach ($this->classCeList as $ce) {
-            $info = $this->classCeInfo[$ce] ?? $this->getInternalCeInfo($ce);
+            $info = $this->classCeInfo[$ce];
             $code .= "{$ce} = {$info['func']}({$info['args']});\n";
             $classDef = !empty($info['classDef']) ? $info['classDef'] : null;
 
@@ -5584,15 +5591,18 @@ CODE;
         return $this->projectYamlLoader;
     }
 
-    protected function getInternalCeInfo(string $ce): array
+    protected function getInternalCeInfo(string $name): array
     {
-        // This metadata is consumed only by genClassPropertyInit() in MINIT to
-        // register compiled classes against internal parents/interfaces. It is
-        // deliberately separate from both persistentClassMap (module-lifetime
-        // lazy call-site cache) and classMap (request-lifetime dynamic cache).
+        // Preserve the PHP name here. A C++ symbol cannot distinguish namespace
+        // separators from underscores. Never autoload user code for metadata.
+        $name = ltrim($name, '\\');
+        $reflection = class_exists($name, false) || interface_exists($name, false)
+            ? Reflection::getClass($name)
+            : null;
         return [
             'func' => 'php::getInternalClassEntrySafe',
-            'args' => '"' . substr($ce, strlen(self::PREFIX . 'class_entry_')) . '"',
+            'args' => $this->genCharPtr($name, true),
+            'extension' => $reflection !== null && $reflection->isInternal() ? $reflection->getExtensionName() : null,
         ];
     }
 
@@ -5718,6 +5728,7 @@ CODE;
                 $tmpCe = self::PREFIX . 'class_entry_' . $this->escapeCeName($parent);
                 // A non-existent interface is likely a built-in interface
                 if (!$this->hasInterface($parent)) {
+                    $this->classCeInfo[$tmpCe] = $this->getInternalCeInfo($parent);
                     $sorter->add($tmpCe);
                 }
                 $deps[] = $tmpCe;
@@ -5743,6 +5754,7 @@ CODE;
                 // A non-existent parent is likely a built-in class
                 $tmpCe = $this->getParentClassCe($classDef);
                 if (!$this->hasClass($parent)) {
+                    $this->classCeInfo[$tmpCe] = $this->getInternalCeInfo($parent);
                     $sorter->add($tmpCe);
                 }
                 $deps[] = $tmpCe;
@@ -5753,6 +5765,7 @@ CODE;
                 foreach ($implements as $interface) {
                     $tmpCe = self::PREFIX . 'class_entry_' . $this->escapeCeName($interface);
                     if (!$this->hasInterface($interface)) {
+                        $this->classCeInfo[$tmpCe] = $this->getInternalCeInfo($interface);
                         $sorter->add($tmpCe);
                     }
                     $deps[] = $tmpCe;
@@ -7351,6 +7364,10 @@ CODE;
     {
         $code = '';
         foreach ($methodCodes as $methodCode) {
+            // Record the final emission order after trait composition and overrides.
+            if ($this->splitTranslationUnitsEnabled && !$this->classDef->nativeObject && $methodCode !== '') {
+                $this->generatedMethodBodies[] = $methodCode;
+            }
             $code .= $methodCode . PHP_EOL;
         }
         $code .= PHP_EOL;
@@ -7618,7 +7635,11 @@ CODE;
                 if ($this->functionRequiresNativeAbi($methodDef->functionDef)) {
                     continue;
                 }
-                $cppCode .= $this->genMethodWrapper($classDef, $methodDef);
+                $wrapper = $this->genMethodWrapper($classDef, $methodDef);
+                if ($this->splitTranslationUnitsEnabled) {
+                    $this->generatedMethodBodies[] = $wrapper;
+                }
+                $cppCode .= $wrapper;
             }
         }
 
@@ -9771,9 +9792,6 @@ CODE;
             // only run in the implementation phase.
             $this->checkParentMethodCanBeOverridden($v, $name);
             $methodCodes[$name] = $this->parseFunction($v);
-            if ($this->splitTranslationUnitsEnabled && !$this->classDef->nativeObject && $methodCodes[$name] !== '') {
-                $this->generatedMethodBodies[] = $methodCodes[$name];
-            }
         } elseif ($this->classDef->trait === null
             && !is_string($v->getAttribute(self::TRAIT_ORIGIN_ATTRIBUTE))
             && $this->classDef->hasAbstractMethod($name)

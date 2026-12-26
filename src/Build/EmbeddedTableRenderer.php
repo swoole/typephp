@@ -10,6 +10,18 @@ namespace TypePhp\Build;
 
 final class EmbeddedTableRenderer
 {
+    public function renderAssembly(EmbeddedArchive $archive, bool $macos): string
+    {
+        $path = json_encode($archive->path, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $section = $macos ? '__TEXT,__const' : '.rodata';
+        $symbol = $macos ? '_typephp_embedded_archive_start' : 'typephp_embedded_archive_start';
+        $code = "# archive-sha256: {$archive->hash}\n.section {$section}\n.globl {$symbol}\n"
+            . ".p2align 4\n{$symbol}:\n.incbin {$path}\n";
+        // Without an explicit stack note, ELF linkers may give the entire
+        // executable an executable stack even though this object is data only.
+        return $macos ? $code : $code . ".section .note.GNU-stack,\"\",%progbits\n";
+    }
+
     public function render(
         EmbeddedArchive $archive,
         string $phpVersion,

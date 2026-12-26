@@ -299,7 +299,7 @@ trait MethodCallTrait
             return false;
         }
 
-        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols, $this->isBuildModeLib());
+        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols);
         $declaration = $analysis->resolve($class, $method);
         if ($declaration === null) {
             // Preserve inherited internal-method and magic dispatch handling.
@@ -316,6 +316,10 @@ trait MethodCallTrait
         if ($exactReceiver || isset($this->context->exactObjects[$object]) || $this->isFinalClass($class)
             || ($declaration->flags & (Modifiers::FINAL | Modifiers::PRIVATE))) {
             $target = $declaration;
+        } elseif ($this->isBuildModeLib()) {
+            // Consumers can override methods outside the library's class graph.
+            // Keep this mode-dependent decision out of the cached analysis.
+            return false;
         } else {
             $target = $analysis->uniqueImplementation($class, $method);
         }
@@ -1371,7 +1375,7 @@ trait MethodCallTrait
             }
         }
 
-        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols, $this->isBuildModeLib());
+        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols);
         $targets = [];
         foreach ($analysis->declaringClasses($method) as $candidate) {
             $name = $candidate->getNamespacedName(false);

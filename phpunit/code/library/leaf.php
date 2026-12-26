@@ -22,8 +22,15 @@ class NonEmptyBase
     public function getCount(): int { return $this->count; }
 }
 
-// Overrides must belong to the library's compilation, so its method bodies
-// see the complete hierarchy before choosing native or dynamic dispatch.
+// Only the consumer overrides this hook. The library sees a single implementation.
+class ConsumerBase
+{
+    public int $count = 0;
+    protected function hook(): void {}
+    public function run(): void { $this->hook(); }
+    public function getCount(): int { return $this->count; }
+}
+
 class Derived extends Base
 {
     protected function hook(): void { $this->count += 1; }

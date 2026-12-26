@@ -52,6 +52,22 @@ final class MethodDispatchProofTest extends BaseTest
         }
     }
 
+    public function testSwitchingModesReusesOnlyTheClassGraph(): void
+    {
+        global $translator;
+        $translator = $compiler = CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $source = TYPEPHP_ROOT_PATH . '/phpunit/code/devirtualization-proof.php';
+        $compiler->addFiles([$source]);
+        $compiler->prepareFile($source);
+
+        foreach ([CompilerBase::BUILD_MODE_BIN, CompilerBase::BUILD_MODE_LIB, CompilerBase::BUILD_MODE_BIN] as $mode) {
+            $compiler->setBuildMode($mode);
+            $body = $this->body(file_get_contents($compiler->convertFile($source)), 'branch__current');
+            $expected = $mode === CompilerBase::BUILD_MODE_LIB ? 'typephp_call_method_' : 'php_dispatchproof__root__value(';
+            self::assertStringContainsString($expected, $body, $mode);
+        }
+    }
+
     private function generatedCode(string $mode): string
     {
         global $translator;

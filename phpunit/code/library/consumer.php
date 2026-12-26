@@ -5,7 +5,7 @@ namespace LibraryLifecycle {
         public function act(): void { echo "hook\n"; }
     }
 
-    class ConsumerDerived extends Base
+    class ConsumerDerived extends ConsumerBase
     {
         protected function hook(): void { $this->count += 1; }
     }

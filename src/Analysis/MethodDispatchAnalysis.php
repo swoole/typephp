@@ -7,13 +7,7 @@ use TypePhp\Entity\ClassDef;
 use TypePhp\Entity\MethodDef;
 use TypePhp\Symbol\SymbolRepository;
 
-/**
- * Method targets in the complete compilation's closed class hierarchy.
- *
- * A library build (`-m lib`) is open world: consumers can extend exported
- * classes and override methods this compilation never sees, so no non-final
- * method has a proven unique implementation there.
- */
+/** Method targets in the complete compilation's closed class hierarchy. */
 final class MethodDispatchAnalysis
 {
     /** @var array<string, ClassDef> Keyed by normalized PHP names, not escaped C++ symbols. */
@@ -29,7 +23,7 @@ final class MethodDispatchAnalysis
     /** @var array<string, list<ClassDef>> */
     private array $declaringClasses = [];
 
-    public function __construct(SymbolRepository $symbols, private readonly bool $openWorld = false)
+    public function __construct(SymbolRepository $symbols)
     {
         foreach ($symbols->classes() as $class) {
             $this->classes[self::classKey($class->getNamespacedName(false))] = $class;
@@ -83,14 +77,6 @@ final class MethodDispatchAnalysis
         $key = $class . '::' . strtolower($method);
         if (array_key_exists($key, $this->uniqueMethods)) {
             return $this->uniqueMethods[$key];
-        }
-        // A library build (`-m lib`) is extended by consumers this compilation
-        // cannot see. "No subclass here" therefore proves nothing: a consumer
-        // may override the method and the direct call would silently skip it.
-        // Final classes/methods and private methods are still safe; the caller
-        // selects those before reaching this method.
-        if ($this->openWorld) {
-            return $this->uniqueMethods[$key] = null;
         }
         $target = null;
         foreach ($this->possibleReceivers($class) as $receiver) {

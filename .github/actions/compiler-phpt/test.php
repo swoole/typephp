@@ -35,14 +35,18 @@ if (PHP_OS_FAMILY === 'Windows') {
 
 // Run the negative case and the driver-dependent cases in the same worker
 // pool. The rest of the compiler suite must not see the Swoole extension.
-$missing = 'tests/compiler/async/missing-engine.phpt';
-$tests = glob('tests/compiler/async/*.phpt');
-if (count($tests) < 2 || !in_array($missing, $tests, true)) {
-    throw new RuntimeException('Missing async PHPT fixtures');
-}
+$tests = [];
 $iniByTest = [];
-foreach ($tests as $test) {
-    $iniByTest[realpath($test)] = $test === $missing ? $scan : $scan . PATH_SEPARATOR . dirname($ini);
+foreach (['async', 'thread'] as $suite) {
+    $missing = "tests/compiler/$suite/missing-engine.phpt";
+    $fixtures = glob("tests/compiler/$suite/*.phpt");
+    if (count($fixtures) < 2 || !in_array($missing, $fixtures, true)) {
+        throw new RuntimeException("Missing $suite PHPT fixtures");
+    }
+    foreach ($fixtures as $test) {
+        $tests[] = $test;
+        $iniByTest[realpath($test)] = $test === $missing ? $scan : $scan . PATH_SEPARATOR . dirname($ini);
+    }
 }
 putenv('TYPEPHP_TEST_INI_MAP=' . json_encode($iniByTest, JSON_THROW_ON_ERROR));
 
@@ -66,17 +70,17 @@ if ($exit !== 0) {
     exit($exit);
 }
 
-// The harness permits skips elsewhere, but all async tests must pass.
+// The harness permits skips elsewhere, but both Swoole suites must pass.
 foreach (file($report, FILE_IGNORE_NEW_LINES) as $line) {
     [$status, $path] = explode("\t", $line, 2);
     $path = realpath($path);
     if (isset($iniByTest[$path])) {
         if ($status !== 'PASSED') {
-            throw new RuntimeException("Unexpected async PHPT result: $line");
+            throw new RuntimeException("Unexpected Swoole PHPT result: $line");
         }
         unset($iniByTest[$path]);
     }
 }
 if ($iniByTest) {
-    throw new RuntimeException('Missing async results: ' . implode(', ', array_keys($iniByTest)));
+    throw new RuntimeException('Missing Swoole results: ' . implode(', ', array_keys($iniByTest)));
 }

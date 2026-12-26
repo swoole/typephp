@@ -52,7 +52,12 @@ final class CompilerProjectConfigurationTest extends TestCase
         $development = $loader->load($root . '/project.yml');
         $release = $loader->load($root . '/project-release.yml');
 
-        $embedded = ['./native/embedded_opcode_compiler.cc', './native/async_runtime.inc', './native/async'];
+        $embedded = [
+            './native/embedded_opcode_compiler.cc',
+            './native/async_runtime.inc',
+            './native/thread_runtime.inc',
+            './native/async',
+        ];
         $this->assertSame($embedded, $development['embedded-files'] ?? null);
         $this->assertArrayNotHasKey('optimize', $development);
         $this->assertSame([...$embedded, './vendor', './parser/upstream/lib', './parser/src'], $release['embedded-files'] ?? null);

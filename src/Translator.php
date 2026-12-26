@@ -1393,6 +1393,19 @@ class Translator extends Preprocessor
             $code .= '}' . PHP_EOL;
         }
 
+        $threadSymbols = [];
+        if ($this->usesThreads) {
+            foreach ($this->threadEntries as $entries) {
+                foreach ($entries as $symbol) {
+                    if (isset($threadSymbols[$symbol]) || $this->hasFunction($symbol)) {
+                        throw new \RuntimeException('Conflicting thread entry: ' . $symbol);
+                    }
+                    $threadSymbols[$symbol] = $symbol;
+                }
+            }
+            sort($threadSymbols, SORT_STRING);
+            $code .= $this->threadDeclarations($threadSymbols);
+        }
         $projectNamespace = $this->getProjectNamespace();
         foreach ($importLibraries as $library) {
             $code .= 'extern "C" TYPEPHP_SYMBOL_IMPORT zend_result typephp_' . $library
@@ -1652,6 +1665,14 @@ CODE;
         }
 
         $projectFunctions = '';
+        if ($threadSymbols !== []) {
+            $code .= "ZEND_BEGIN_ARG_INFO_EX(arginfo_typephp_thread, 0, 0, 0)\n"
+                . "    ZEND_ARG_VARIADIC_INFO(0, slots)\nZEND_END_ARG_INFO()\n";
+            foreach ($threadSymbols as $symbol) {
+                $projectFunctions .= '    ZEND_RAW_FENTRY("' . $symbol . '", ZEND_FN(' . $symbol
+                    . '), arginfo_typephp_thread, ZEND_ACC_STRICT_TYPES, NULL, NULL)' . PHP_EOL;
+            }
+        }
         foreach ($this->symbols->functions() as $functionDef) {
             if ($functionDef->attributeFactory) {
                 continue;
@@ -1692,6 +1713,9 @@ CODE;
         // minit begin
         $releaseAstConstantFns = array_unique($this->releaseAstConstantFns);
         $code .= 'PHP_MINIT_FUNCTION(' . $this->getModuleName() . ') {' . PHP_EOL;
+        if ($this->usesThreads) {
+            $code .= 'if (!typephp_thread::startup()) { return FAILURE; }' . PHP_EOL;
+        }
         if ($releaseAstConstantFns !== [] && $this->isBuildModeExt()) {
             // Lifecycle contract for persistent AST class constants: Zend's
             // internal-class teardown (destroy_zend_class) only tolerates them
@@ -4299,7 +4323,8 @@ CODE;
             ...$globalHeaders,
             ...$declarationHeaders,
             ...$this->localHeaders,
-        ]) . $this->renderGlobalDeclarationsForSource($this->file);
+        ]) . $this->renderGlobalDeclarationsForSource($this->file)
+            . ($this->usesThreads ? $this->threadDeclarations(array_keys($this->threadBodies)) : '');
     }
 
     private function renderGlobalDeclarationsForSource(string $sourceFile): string
@@ -5617,6 +5642,7 @@ CODE;
 
     protected function doConvert(string $phpCode): string
     {
+        $this->threadBodies = [];
         $this->generatedMethodBodies = [];
         $this->climate->info('convert: ' . $this->getRelativePath($this->file));
 
@@ -5694,6 +5720,8 @@ CODE;
             $cppCode .= $this->genFunctionWrapper($functionDef);
         }
 
+        $this->threadEntries[$this->file] = array_keys($this->threadBodies);
+        $cppCode .= implode('', $this->threadBodies);
         $constDataCode = '';
         foreach ($this->constData as $name => $data) {
             $constDataCode .= 'static const unsigned char ' . $name . '[] = {' . $data . '};' . PHP_EOL;

@@ -195,7 +195,7 @@ runs:
         output="$("${smoke_binary}")"
         test "${output}" = '${{ inputs.smoke-output }}'
 
-    - name: Test async language features
+    - name: Test async and thread language features
       uses: ./.github/actions/compiler-phpt
       with:
         php-version: ${{ inputs.php-version }}

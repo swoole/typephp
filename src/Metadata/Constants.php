@@ -120,6 +120,8 @@ class Constants
         'pipe',
         'errno', // Linux error code
         'this_', // phpx keywords
+        'vars_',
+        '_typephp_argc',
         'fake_scope_guard',
     ];
 

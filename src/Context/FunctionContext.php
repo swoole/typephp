@@ -179,6 +179,7 @@ class FunctionContext
     /** True when the innermost enclosing breakable construct is a switch, not a loop. */
     public bool $breakableIsSwitch = false;
     public bool $inClosure = false;
+    public bool $inThreadEntry = false;
 
     /** Lexical PHP closure name; null for named functions, including generated callbacks. */
     public ?string $closureMagicName = null;
@@ -268,6 +269,7 @@ class FunctionContext
         $this->inLoop = false;
         $this->inContinuableLoop = false;
         $this->inClosure = false;
+        $this->inThreadEntry = false;
         $this->closureMagicName = null;
         $this->closureReturnTypeCheck = null;
         $this->closureReturnTypeStr = '';

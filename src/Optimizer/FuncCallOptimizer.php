@@ -1864,6 +1864,9 @@ trait FuncCallOptimizer
 
     protected function genFuncGetArgs(string $name, Node\Expr\FuncCall $expr, array $config): string
     {
+        if ($this->context->inThreadEntry) {
+            return 'typephp_thread::arguments(_typephp_argc)';
+        }
         $this->warningUndefinedBehavior($expr);
         $funcDef = $this->functionDef;
         $list = [];
@@ -1882,6 +1885,9 @@ trait FuncCallOptimizer
 
     protected function genFuncGetArg(string $name, Node\Expr\FuncCall $expr, array $config): string
     {
+        if ($this->context->inThreadEntry) {
+            return 'typephp_thread::argument(_typephp_argc, ' . $this->getArg($expr, 0) . ')';
+        }
         $this->warningUndefinedBehavior($expr);
         $position = $expr->args[0]->value;
         if ($this->isScalarInt($position)) {
@@ -1904,6 +1910,9 @@ trait FuncCallOptimizer
 
     protected function genFuncNumArgs(string $name, Node\Expr\FuncCall $expr, array $config): string
     {
+        if ($this->context->inThreadEntry) {
+            return 'static_cast<php::Int>(_typephp_argc)';
+        }
         $this->warningUndefinedBehavior($expr);
         $funcDef = $this->functionDef;
         foreach ($funcDef->argInfoList as $i => $argInfo) {

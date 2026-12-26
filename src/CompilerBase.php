@@ -55,6 +55,7 @@ use TypePhp\Generator\PlaceHolderGenerator;
 use TypePhp\Generator\PropertyPromotion;
 use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Generator\Symbol;
+use TypePhp\Generator\ThreadGenerator;
 use TypePhp\Generator\TypeCheckGenerator;
 use TypePhp\Generator\Utils;
 use TypePhp\Immutable\ImmutableSupportTrait;
@@ -166,6 +167,7 @@ abstract class CompilerBase implements PropertyAccessContext
     use AnonClassGenerator;
     use CallArgumentGenerator;
     use ClosureGenerator;
+    use ThreadGenerator;
     use FiberGenerator;
     use PlaceHolderGenerator;
     use ParameterCountCheckGenerator;
@@ -508,6 +510,9 @@ abstract class CompilerBase implements PropertyAccessContext
     protected array $preparedFileAsts = [];
     /** @var array<string, true> Required TypePHP async runtime components. */
     protected array $asyncComponents = [];
+    protected bool $usesThreads = false;
+    /** @var array<string, list<string>> */
+    protected array $threadEntries = [];
     protected bool $traitDeclarationsComposed = false;
     protected bool $declarationExpressionsFinalized = false;
     protected bool $methodOverrideFlagsFinalized = false;
@@ -1375,7 +1380,7 @@ abstract class CompilerBase implements PropertyAccessContext
         // Derive the driver requirement from the prepared AST on both fresh
         // and cached builds. Explicit dependencies keep their order and spelling.
         $dependencies = $this->extensionDependencies;
-        if ($this->asyncComponents !== []) {
+        if ($this->usesThreads || $this->asyncComponents !== []) {
             foreach ($dependencies as $extension) {
                 if (strcasecmp($extension, 'swoole') === 0) {
                     return $dependencies;
@@ -2796,6 +2801,9 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function detectClassOfExpr(NodeAbstract $expr): string
     {
+        if ($expr instanceof Expr\StaticCall && \TypePhp\Transform\ThreadValidationVisitor::isFactory($expr)) {
+            return 'Std\\Thread';
+        }
         if ($this->nativeEnumDeclarations && ($enum = $this->nativeEnumExpressionClass($expr)) !== '') {
             return $enum;
         }
@@ -3102,7 +3110,7 @@ abstract class CompilerBase implements PropertyAccessContext
         // determined concrete mismatch.
         $class = ltrim($class, '\\');
         $expected = ltrim($expected, '\\');
-        if (strcasecmp($class, $expected) === 0) {
+        if ($this->isSameClassName($class, $expected)) {
             return true;
         }
 
@@ -4012,6 +4020,9 @@ abstract class CompilerBase implements PropertyAccessContext
             return Type::VAR;
         }
         if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
+            return Type::OBJECT;
+        }
+        if ($expr instanceof Expr\StaticCall && \TypePhp\Transform\ThreadValidationVisitor::isFactory($expr)) {
             return Type::OBJECT;
         }
         if ($expr instanceof Expr\StaticCall && $expr->hasAttribute('typephpAsync')) {
@@ -5583,13 +5594,16 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function parseExit(Expr\Exit_ $node): string
     {
+        // A worker may call exit from any compiled helper. Leave request
+        // teardown to Swoole rather than terminating the entire process.
+        $exit = $this->usesThreads ? 'typephp_thread::exitRequest' : 'php::aotExit';
         if (!$node->expr) {
-            return 'php::aotExit()';
+            return $exit . '()';
         }
         $status = $this->isNativeObjectClass($this->detectClassOfExpr($node->expr))
             ? $this->parseExprToString($node->expr)
             : $this->parseExprAsValue($node->expr);
-        return 'php::aotExit(' . $status . ')';
+        return $exit . '(' . $status . ')';
     }
 
     protected function parseStatic(Node\Stmt\Static_ $v): string
@@ -6271,7 +6285,13 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function isSameClassName(string $classA, string $classB): bool
     {
-        return strcasecmp(ltrim($classA, '\\'), ltrim($classB, '\\')) === 0;
+        $classA = ltrim($classA, '\\');
+        $classB = ltrim($classB, '\\');
+        if (strcasecmp($classA, $classB) === 0) {
+            return true;
+        }
+        return $this->usesThreads
+            && $this->canonicalThreadClass($classA) === $this->canonicalThreadClass($classB);
     }
 
     protected function isSameOrSubclassOf(string $class, string $parent): bool

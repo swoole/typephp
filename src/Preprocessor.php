@@ -30,6 +30,7 @@ use TypePhp\Transform\NativeClassAttributeLowering;
 use TypePhp\Transform\NativePropertyTypeLowering;
 use TypePhp\Transform\NanoSyntaxValidationVisitor;
 use TypePhp\Transform\PrinterLowering;
+use TypePhp\Transform\ThreadValidationVisitor;
 use TypePhp\Transform\ArrayableLowering;
 use TypePhp\Transform\ClassFieldSelection;
 use TypePhp\Transform\FunctionAttributeLowering;
@@ -509,6 +510,10 @@ abstract class Preprocessor extends CompilerBase
 
             $traverser = new NodeTraverser();
             $traverser->addVisitor(new NameResolver(null, ['replaceNodes' => false]));
+            $threads = new ThreadValidationVisitor(
+                fn (Node $node, string $message) => $this->fatalError($node, $message),
+            );
+            $traverser->addVisitor($threads);
             $traverser->addVisitor(new KeywordMethodNameNormalizer());
             if ($this->isNanoPolicyMode()) {
                 $traverser->addVisitor(new NanoSyntaxValidationVisitor(
@@ -531,6 +536,13 @@ abstract class Preprocessor extends CompilerBase
                 $stmts = $this->requireStatementList($traverser->traverse($ast));
             } catch (\PhpParser\Error $error) {
                 $this->fatalPhpParserError($error);
+            }
+            if ($threads->firstUse !== null) {
+                if (!$this->isBuildModeBin() || !$this->hasSapi('embed') || $this->isSapiBuild()
+                    || $this->isNanoPolicyMode() || $this->isWasiTarget()) {
+                    $this->fatalError($threads->firstUse, 'Threads require bin mode with the Zend embed SAPI');
+                }
+                $this->usesThreads = true;
             }
             // Keep the resolved declaration AST until convert. Defaults and
             // constants are validated here, but their C++ expressions are not

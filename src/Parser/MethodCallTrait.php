@@ -737,12 +737,12 @@ trait MethodCallTrait
             return $this->parseNullsafeExpr($expr);
         }
         if (($bufferMethod = $this->directBufferMethod($expr)) !== null) {
-            $args = [$this->parseIdentifier($expr->var)];
+            $bufferArgs = [$this->parseIdentifier($expr->var)];
             foreach ($expr->args as $arg) {
-                $args[] = $this->parseExprAsValue($arg->value);
+                $bufferArgs[] = $this->parseExprAsValue($arg->value);
             }
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $bufferMethod[1]);
-            return 'php::buffer::' . $bufferMethod[0] . '(' . implode(', ', $args) . ')';
+            return 'php::buffer::' . $bufferMethod[0] . '(' . implode(', ', $bufferArgs) . ')';
         }
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
             return $this->parseNativeEnumCall($expr, $enum);

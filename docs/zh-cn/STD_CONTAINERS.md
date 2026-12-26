@@ -202,6 +202,55 @@ Map 和 OrderedMap 的 `insert(K $key, T $value): bool` 只在键不存在时插
 
 结果保留定宽存储类型。插入前请检查取值范围，转换后的键可能与已有键相同。原生对象的 `values()` 仅复制对象引用，保持对象身份，仍需使用匹配的强类型 Vector 接收或传递。
 
+### 查找、切片和排序
+
+```php
+$v = std::vector<int>([10, 20, 30, 40, 50]);
+echo $v->indexOf(20);     // 1
+echo $v->swapRemove(1);   // 20
+// [10, 50, 30, 40]
+$v->sort();               // [10, 30, 40, 50]
+$tail = $v->slice(-2);    // [40, 50]
+$v->reverse();            // [50, 40, 30, 10]
+echo $tail->first();      // 40
+```
+
+- Vector 的 `swapRemove(int $index): T` 用末尾元素补位，返回被删除的元素。耗时 O(1)，可能改变顺序。下标越界时抛出 `OutOfBoundsException`。需要保序时使用 `remove()`。
+- Vector 和 Array 的 `indexOf(T $value): int` 按 `contains()` 的规则查找，返回第一个匹配位置，未找到返回 `-1`。`reverse(): void` 原地反转。多维 Array 按第一维查找和反转整行。
+- Vector 和一维 Array 的 `slice(int $offset, int $length): std::vector<T>` 返回独立的强类型 Vector。省略长度时取到末尾。负偏移从末尾起算，负长度表示排除末尾的相应数量，超出范围返回空 Vector 或截取有效部分。
+- Vector 和一维 Array 的 `sort(): void` 原地稳定升序排序，支持数字、布尔值和字符串。字符串按字节比较。对象需要传入比较函数。比较函数接收两个元素，返回负整数、零、正整数分别表示前者在前、顺序不变、后者在前。
+
+```php
+$v = std::vector<int>([1, 3, 2]);
+$v->sort(fn(int $a, int $b): int => $b <=> $a);
+echo $v->first(); // 3
+```
+
+### 用强类型回调筛选、映射和累加
+
+```php
+$numbers = std::vector<uint8>([1, 2, 3, 4]);
+$scores = $numbers
+    ->filter(fn(int $n): bool => $n > 2)
+    ->map(fn(int $n): int => $n * 100);
+$total = $scores->reduce(fn(int $sum, int $n): int => $sum + $n, 0);
+echo $total; // 700
+```
+
+| 方法 | 回调签名 | 结果 |
+| --- | --- | --- |
+| `filter($predicate)` | `std::func<(T): bool>` | 保留返回 `true` 的元素及原存储类型。 |
+| `map($transform)` | `std::func<(T): U>` | 用每次调用的返回值构建元素类型为 `U` 的新容器。 |
+| `reduce($combine, $initial)` | `std::func<(A, T): A>` | 从初始值开始，依次传入累计值和当前元素，返回最终累计值。空容器直接返回初始值。 |
+
+Vector 和一维 Array 的 `filter()`、`map()` 返回新的 Vector。Map 和 OrderedMap 返回同种映射容器，保留键及其存储类型，回调只接收值。`reduce()` 按遍历顺序处理，结果依赖顺序时请使用有序容器。List 和 Dict 沿用 PHP 数组方法。
+
+可传入闭包或签名已知的 `std::func`。编译器检查参数个数、参数类型和返回类型，不接受引用参数。`reduce()` 的初始值、累计参数和返回类型必须一致。定宽整数回调使用 `int`，`float32` 使用 `float`。示例中的筛选结果保留 `uint8`，映射结果为 `std::vector<int>`，可以保存 `300` 和 `400`。
+
+原生对象按身份查找，切片和筛选保留原对象引用。回调签名中出现原生类时，编译器直接传递原生对象。含原生对象的结果仍需匹配的强类型容器。非空原生对象参数遇到 `null` 槽位会抛出 `Error`。
+
+避免在回调中修改源容器。遍历或执行回调期间不能通过别名改变源 Vector 或映射容器的结构。比较函数抛出异常时，排序不会提交新的顺序，回调自身的副作用仍然保留。
+
 ### 如何清空容器
 
 ```php

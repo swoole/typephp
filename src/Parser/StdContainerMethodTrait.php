@@ -10,12 +10,16 @@ use TypePhp\Type;
 /** Built-in methods shared by C++ Std containers and typed PHP arrays. */
 trait StdContainerMethodTrait
 {
+    use StdContainerAlgorithmTrait;
+
     private const array STD_METHOD_ARITY = [
         'count' => 0, 'isempty' => 0, 'copy' => 0,
         'keyexists' => 1, 'contains' => 1, 'getordefault' => 2,
         'pop' => 0, 'remove' => 1, 'push' => 1, 'insert' => 2,
         'first' => 0, 'last' => 0, 'fill' => 1, 'resize' => 1, 'capacity' => 0,
         'keys' => 0, 'values' => 0,
+        'swapremove' => 1, 'indexof' => 1, 'reverse' => 0, 'sort' => 0, 'slice' => 1,
+        'filter' => 1, 'map' => 1, 'reduce' => 2,
     ];
 
     /** Resolve the receiver without emitting code or evaluating its arguments. */
@@ -50,7 +54,9 @@ trait StdContainerMethodTrait
     private function stdMethodContainerResult(Expr\MethodCall $call, array $info): ?array
     {
         $method = strtolower($call->name->name);
-        if ($method === 'keys' || $method === 'values') {
+        if (in_array($method, ['filter', 'map', 'slice'], true)) {
+            $info = $this->stdAlgorithmResult($call, $info);
+        } elseif ($method === 'keys' || $method === 'values') {
             if (!isset($info['keyType']) || !isset($info['decl'])) {
                 return null;
             }
@@ -85,7 +91,10 @@ trait StdContainerMethodTrait
     private function stdMethodResultType(Expr\MethodCall $call, array $info): string
     {
         return match (strtolower($call->name->name)) {
-            'count', 'capacity' => Type::INT,
+            'count', 'capacity', 'indexof' => Type::INT,
+            'reverse', 'sort' => Type::VOID,
+            'slice', 'filter', 'map' => Type::VAR,
+            'reduce' => $this->stdAlgorithmSignature($call, $info)['result'],
             'push', 'resize', 'fill' => Type::VOID,
             'insert' => $info['kind'] === 'vector' ? Type::VOID : Type::BOOL,
             'remove' => $info['kind'] === 'vector' ? $info['type'] : Type::BOOL,
@@ -101,8 +110,11 @@ trait StdContainerMethodTrait
     {
         $method = strtolower($call->name->name);
         $arity = self::STD_METHOD_ARITY[$method];
-        if ($call->isFirstClassCallable() || count($call->args) !== $arity) {
-            $this->fatalError($call, "{$call->name}() expects $arity positional argument(s)");
+        $optional = $method === 'sort' || $method === 'slice';
+        if ($call->isFirstClassCallable() || (count($call->args) !== $arity
+            && (!$optional || count($call->args) !== $arity + 1))) {
+            $expected = $optional ? $arity . ' or ' . ($arity + 1) : (string) $arity;
+            $this->fatalError($call, "{$call->name}() expects $expected positional argument(s)");
         }
         foreach ($call->args as $arg) {
             if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null) {
@@ -111,8 +123,8 @@ trait StdContainerMethodTrait
         }
         $kind = $info['kind'];
         $allowed = match ($method) {
-            'push', 'pop', 'resize', 'capacity' => ['vector'],
-            'first', 'last', 'fill' => ['vector', 'array'],
+            'push', 'pop', 'resize', 'capacity', 'swapremove' => ['vector'],
+            'first', 'last', 'fill', 'reverse', 'sort', 'slice', 'indexof' => ['vector', 'array'],
             'keys', 'values' => ['map', 'ordered_map'],
             'insert', 'remove' => ['vector', 'map', 'ordered_map'],
             default => null,
@@ -121,7 +133,7 @@ trait StdContainerMethodTrait
             $kinds = str_replace('ordered_map', 'orderedMap', implode(' or std::', $allowed));
             $this->fatalError($call, "$method() requires std::$kinds");
         }
-        $structural = in_array($method, ['push', 'pop', 'insert', 'remove', 'resize'], true);
+        $structural = in_array($method, ['push', 'pop', 'insert', 'remove', 'resize', 'swapremove', 'reverse', 'sort'], true);
         if ($structural || $method === 'fill') {
             $this->assertImmutableMutationTarget($call->var);
         }
@@ -136,6 +148,13 @@ trait StdContainerMethodTrait
             }
             $ref = $call->var instanceof Expr\ArrayDimFetch
                 ? $this->parseStdArrayDimFetch($call->var) : $this->stdContainerRef($name);
+            if (in_array($method, ['reverse', 'sort', 'slice', 'filter', 'map', 'reduce'], true)) {
+                return $this->emitStdAlgorithm($call, $info, $ref, $method);
+            }
+            if ($method === 'swapremove') {
+                $index = $this->stdIndex($info, $call->args[0]->value);
+                return $this->promoteStdValue($info, "$ref.swapRemove($index)");
+            }
             if ($method === 'count' || $method === 'isempty') {
                 return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
             }
@@ -169,7 +188,7 @@ trait StdContainerMethodTrait
                 $element = $this->getStdContainerElementType($this->stdValueStorage($info), $info['class']);
                 return "php::stdFill<$element>($ref, $item)";
             }
-            if ($method !== 'contains') {
+            if (in_array($method, ['getordefault', 'keyexists', 'resize', 'remove', 'insert'], true)) {
                 $key = $this->stdIndex($info, $call->args[0]->value);
                 if ($method === 'keyexists') {
                     return "php::stdKeyExists($ref, $key)";
@@ -185,7 +204,7 @@ trait StdContainerMethodTrait
                     return "$ref.insert($key, $item)";
                 }
             }
-            $value = $call->args[$method === 'contains' ? 0 : 1]->value;
+            $value = $call->args[$method === 'getordefault' ? 1 : 0]->value;
             $row = $info['kind'] === 'array' ? $this->getNestedStdArrayInfo($info, 1) : null;
             if ($row !== null) {
                 $actual = $this->getStdContainerExprInfo($value) ?? $this->boxedContract($value);
@@ -199,6 +218,9 @@ trait StdContainerMethodTrait
             } else {
                 $item = $this->stdMethodValue($info, $value);
                 $element = $this->getStdContainerElementType($this->stdValueStorage($info), $info['class']);
+            }
+            if ($method === 'indexof') {
+                return "php::stdIndexOf<$element>($ref, $item)";
             }
             if ($method === 'contains') {
                 return "php::stdContains<$element>($ref, $item)";

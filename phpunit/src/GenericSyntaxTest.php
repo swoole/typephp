@@ -340,6 +340,27 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeContainerAlgorithmsKeepTypedResults(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Item { public int $id = 0; }
+#[Native] function select(std::vector<Item> $items): std::vector<Item> {
+    return $items->filter(fn(Item $i): bool => $i->id > 0)->map(fn(Item $i): Item => $i)->slice(0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php::stdTransform<php::StdVector<php_item *>, php_item *, true, true>', $code);
+            self::assertStringContainsString('php::stdTransform<php::StdVector<php_item *>, php_item *, false, true>', $code);
+            self::assertStringContainsString('typephp_result = php::stdSlice<php_item *>', $code);
+            self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+            self::assertStringNotContainsString('StdContainerBox', $code);
+        });
+    }
+
     public function testNativeContainerResultUsesCallerStorage(): void
     {
         $this->withSource(<<<'PHP'
@@ -503,6 +524,30 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'projection key width' => ['function take(std::vector<int16> $v) {} ' . $map . 'take($m->keys()); }', 'matching std container'];
         yield 'projection value width' => ['function take(std::vector<float> $v) {} ' . $map . 'take($m->values()); }', 'matching std container'];
         yield 'native projection cannot escape' => ['#[Native] class Entry {} function f(std::map<int,Entry> $m) { $x = std::any($m->values()); }', 'Native'];
+        foreach (['swapRemove(0)', 'sort()', 'reverse()'] as $method) {
+            yield "$method during iteration" => [$local . 'foreach ($v as $x) { $v->' . $method . '; } }', 'structurally modify'];
+        }
+        foreach (['slice()', 'slice(1, 2, 3)', 'indexOf()', 'sort(1, 2)', 'filter()', 'swapRemove()'] as $method) {
+            yield "arity $method" => [$local . '$v->' . $method . '; }', 'positional argument'];
+        }
+        foreach (['slice("0")', 'slice(1, 1.5)', 'swapRemove(true)'] as $method) {
+            yield "wrong algorithm index $method" => [$local . '$v->' . $method . '; }', 'key must have type'];
+        }
+        yield 'wrong indexOf needle' => [$local . '$v->indexOf("a"); }', 'value must have type'];
+        yield 'vector filter type' => [$local . '$v->filter(fn(string $s): bool => true); }', 'matching std::func'];
+        yield 'vector filter predicate' => [$local . '$v->filter(fn(int $n): int => $n); }', 'return type'];
+        yield 'vector map unknown' => [$local . '$m = $v->map($raw); }', 'matching std::func'];
+        yield 'vector map void' => [$local . '$m = $v->map(function(int $n): void {}); }', 'matching std::func'];
+        yield 'vector map by reference' => [$local . '$m = $v->map(function(int &$n): int { return $n; }); }', 'matching std::func'];
+        yield 'vector reduce initial' => [$local . '$v->reduce(fn(int $a, int $b): int => $a, ""); }', 'matching std::func'];
+        yield 'vector reduce result' => [$local . '$v->reduce(fn(int $a, int $b): string => "", 1); }', 'return type'];
+        yield 'sort comparator' => [$local . '$v->sort(fn(int $a, int $b): bool => $a < $b); }', 'return type'];
+        yield 'sort arity' => [$local . '$v->sort(fn(int $x): int => $x); }', 'matching std::func'];
+        yield 'map cannot reverse' => [$map . '$m->reverse(); }', 'requires std::vector'];
+        yield 'array cannot swap remove' => ['function f(std::array<int,3> $a) { $a->swapRemove(0); }', 'requires std::vector'];
+        yield 'matrix slicing' => ['function f(std::array<int,[2,2]> $a) { $rows = $a->slice(1); }', 'one-dimensional'];
+        yield 'typed map result' => [$local . '$r = $v->map(fn(int $n): string => "x"); $r->push(1); }', 'value must have type'];
+        yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
         yield 'wrong contains value' => [$local . '$v->contains("1"); }', 'value must have type'];
         yield 'wrong fallback' => [$local . '$v->getOrDefault(0, "1"); }', 'value must have type'];
         yield 'wrong list fallback' => ['function f(std::list<int> $v) { $v->getOrDefault(0, "a"); }', 'value must have type'];
@@ -512,6 +557,10 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed copy' => [$local . '$copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
         yield 'typed list copy' => ['function f(std::list<int> $v) { $copy = $v->copy(); $copy[] = "s"; }', 'value must have type'];
         $native = '#[Native] class A {} #[Native] class B {} function f(std::vector<A> $items) { ';
+        yield 'native sort needs comparator' => [$native . '$items->sort(); }', 'requires a comparator'];
+        yield 'native filter wrong class' => [$native . '$items->filter(fn(B $b): bool => true); }', 'parameter class'];
+        yield 'native slice cannot escape' => [$native . '$x = std::any($items->slice(0)); }', 'Native'];
+        yield 'native map cannot escape' => [$native . '$x = std::any($items->map(fn(A $a): A => $a)); }', 'Native'];
         yield 'wrong native push' => [$native . '$items->push(new B()); }', 'native class'];
         yield 'wrong native fill' => [$native . '$items->fill(new B()); }', 'native class'];
         yield 'wrong native insert' => [$native . '$items->insert(0, new B()); }', 'native class'];

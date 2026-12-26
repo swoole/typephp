@@ -202,6 +202,55 @@ For Map and OrderedMap, `insert(K $key, T $value): bool` inserts only if the key
 
 Results retain fixed-width storage. Check ranges before inserting, as a converted key may coincide with an existing key. For Native objects, `values()` copies references and preserves object identity. Receive or pass the result as a matching typed Vector.
 
+### Searching, slicing and sorting
+
+```php
+$v = std::vector<int>([10, 20, 30, 40, 50]);
+echo $v->indexOf(20);     // 1
+echo $v->swapRemove(1);   // 20
+// [10, 50, 30, 40]
+$v->sort();               // [10, 30, 40, 50]
+$tail = $v->slice(-2);    // [40, 50]
+$v->reverse();            // [50, 40, 30, 10]
+echo $tail->first();      // 40
+```
+
+- Vector's `swapRemove(int $index): T` fills the gap with the last element and returns the removed element. It takes O(1) time and can change the order. An invalid index throws `OutOfBoundsException`. Use `remove()` to keep the order.
+- On Vector and Array, `indexOf(T $value): int` uses the same comparison as `contains()` and returns the first matching index or `-1`. `reverse(): void` reverses the sequence in place. On multidimensional Arrays these methods search or reverse whole rows along the first dimension.
+- On Vector and one-dimensional Array, `slice(int $offset, int $length): std::vector<T>` returns an independent typed Vector. Omit the length to take the rest. A negative offset counts from the end. A negative length excludes that many trailing elements. Out-of-range slices return the available portion or an empty Vector.
+- On Vector and one-dimensional Array, `sort(): void` performs a stable, ascending sort in place for numbers, booleans and strings. Strings use byte order. Objects require a comparator. Pass two elements to the comparator and return a negative integer, zero or a positive integer to place the first before the second, keep their relative order or place the second first.
+
+```php
+$v = std::vector<int>([1, 3, 2]);
+$v->sort(fn(int $a, int $b): int => $b <=> $a);
+echo $v->first(); // 3
+```
+
+### Filtering, mapping and reducing with typed callbacks
+
+```php
+$numbers = std::vector<uint8>([1, 2, 3, 4]);
+$scores = $numbers
+    ->filter(fn(int $n): bool => $n > 2)
+    ->map(fn(int $n): int => $n * 100);
+$total = $scores->reduce(fn(int $sum, int $n): int => $sum + $n, 0);
+echo $total; // 700
+```
+
+| Method | Callback signature | Result |
+| --- | --- | --- |
+| `filter($predicate)` | `std::func<(T): bool>` | Keeps elements for which the predicate returns `true`, preserving their storage type. |
+| `map($transform)` | `std::func<(T): U>` | Builds a new container with element type `U` from the callback results. |
+| `reduce($combine, $initial)` | `std::func<(A, T): A>` | Passes the accumulator and each element to the callback in turn. Returns the final accumulator, or the initial value for an empty container. |
+
+For Vector and one-dimensional Array, `filter()` and `map()` return new Vectors. Map and OrderedMap preserve their container kind, keys and key storage. The callback receives only the value. `reduce()` follows iteration order, so use an ordered container when order matters. List and Dict keep their PHP array methods.
+
+Pass a closure or a `std::func` with a known signature. The compiler checks arity, parameter types and return type. Reference parameters are unsupported. In `reduce()`, the initial value, accumulator parameter and return type must agree. Use `int` for fixed-width integer parameters and `float` for `float32`. In the example, filtering preserves `uint8`. Mapping produces a `std::vector<int>` that can hold `300` and `400`.
+
+Native objects compare by identity. Slicing and filtering keep references to the original objects. A callback with a Native class in its signature receives Native objects directly. Results containing Native objects still require a matching typed container. Passing a `null` slot to a non-null Native object parameter throws `Error`.
+
+Avoid modifying the source in a callback. Structural changes to the source Vector or map are forbidden during iteration and callbacks, including through aliases. If a comparator throws, the sort leaves the order intact. Side effects of the callback itself remain.
+
 ### How do I clear a container?
 
 ```php

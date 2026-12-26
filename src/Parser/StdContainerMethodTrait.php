@@ -68,10 +68,13 @@ trait StdContainerMethodTrait
                 'valueStorage' => $info['valueStorage'] ?? null,
             ]);
         } elseif (in_array($method, ['first', 'last', 'getordefault'], true) && $info['kind'] === 'array') {
-            $info = $this->getNestedStdArrayInfo($info, 1);
-            if ($info === null) {
+            // A one-dimensional array returns an element. Preserve null
+            // until the check, before assigning to the array-typed parameter.
+            $row = $this->getNestedStdArrayInfo($info, 1);
+            if ($row === null) {
                 return null;
             }
+            $info = $row;
         } elseif ($method !== 'copy') {
             return null;
         }

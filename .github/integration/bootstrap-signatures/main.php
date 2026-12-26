@@ -120,6 +120,10 @@ function main(): void
     if ($items->count() !== 2) {
         throw new RuntimeException('Unexpected universal method result');
     }
+    $endpoints = std::array<int, 2>([17, 23]);
+    if ($endpoints->first() !== 17 || $endpoints->last() !== 23) {
+        throw new RuntimeException('Expected scalar endpoints from a one-dimensional Std array');
+    }
     $context = new BootstrapPropertyAccessContext();
     $pending = new BootstrapPendingItems();
     $pending->enqueue(17, $context);

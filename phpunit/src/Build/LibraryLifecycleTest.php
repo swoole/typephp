@@ -107,7 +107,7 @@ final class LibraryLifecycleTest extends TestCase
 
             self::assertSame(0, $result['status'], $result['output']);
             self::assertSame(
-                str_repeat("overrides=1,1\nhook\nhook\nglobal=ready\nstatic=8\n", 3),
+                str_repeat("overrides=1,1\nconsumer-override=1\nhook\nhook\nglobal=ready\nstatic=8\n", 3),
                 $result['output'],
             );
 
@@ -125,7 +125,7 @@ final class LibraryLifecycleTest extends TestCase
                 $environment,
             );
             self::assertSame(0, $result['status'], $result['output']);
-            self::assertSame("overrides=1,1\nhook\nhook\nglobal=ready\nstatic=8\n", $result['output']);
+            self::assertSame("overrides=1,1\nconsumer-override=1\nhook\nhook\nglobal=ready\nstatic=8\n", $result['output']);
         } finally {
             $this->removeDirectory($directory);
         }

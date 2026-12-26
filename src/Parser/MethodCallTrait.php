@@ -299,7 +299,7 @@ trait MethodCallTrait
             return false;
         }
 
-        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols);
+        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols, $this->isBuildModeLib());
         $declaration = $analysis->resolve($class, $method);
         if ($declaration === null) {
             // Preserve inherited internal-method and magic dispatch handling.
@@ -1371,7 +1371,7 @@ trait MethodCallTrait
             }
         }
 
-        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols);
+        $analysis = $this->methodDispatchAnalysis ??= new MethodDispatchAnalysis($this->symbols, $this->isBuildModeLib());
         $targets = [];
         foreach ($analysis->declaringClasses($method) as $candidate) {
             $name = $candidate->getNamespacedName(false);

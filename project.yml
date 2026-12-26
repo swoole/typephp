@@ -26,7 +26,7 @@ ext-deps:
 # 仅在 Windows 平台编译 bin 模式时生效
 resource:
   # 图标文件路径（相对于 project.yml 所在目录，也支持绝对路径）
-  icon: swoole-logo.ico
+  icon: typephp-logo.ico
   # 版本信息
   version-info:
     file-version: 0.12.0.1112

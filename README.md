@@ -2,7 +2,12 @@
 
 <div align="center">
 
-# TypePHP
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="typephp-logo.svg#dark">
+    <img src="typephp-logo.svg" width="300" alt="TypePHP">
+  </picture>
+</h1>
 
 **A native AOT compiler for PHP**
 

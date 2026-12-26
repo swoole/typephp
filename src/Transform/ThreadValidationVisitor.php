@@ -36,7 +36,9 @@ final class ThreadValidationVisitor extends NodeVisitorAbstract
         if (!$node instanceof Expr\StaticCall || !self::isFactory($node)) {
             return null;
         }
-        $this->firstUse ??= $node;
+        if ($this->firstUse === null) {
+            $this->firstUse = $node;
+        }
         $first = $node->args[0] ?? null;
         if ($node->isPartialFunctionApplication() || !$first instanceof Node\Arg || $first->unpack
             || !($first->value instanceof Expr\Closure || $first->value instanceof Expr\ArrowFunction)) {
@@ -98,7 +100,9 @@ final class ThreadValidationVisitor extends NodeVisitorAbstract
             foreach (is_array($value) ? $value : [$value] as $child) {
                 if ($child instanceof Node) {
                     $use = self::instanceUse($child, $error, $blocked);
-                    $instance ??= $use;
+                    if ($instance === null) {
+                        $instance = $use;
+                    }
                 }
             }
         }

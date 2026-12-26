@@ -277,7 +277,11 @@ trait FiberGenerator
         }
         foreach ($functionDef->argInfoList as $argInfo) {
             if ($argInfo->property) {
-                $code .= $this->getIndent() . $this->genPropertyPromotion($argInfo);
+                // Promotion runs in the factory, outside the generator body's
+                // scope declarations. Resolve the class at the write site.
+                $code .= $this->getIndent() . $this->withoutLocalClassEntryHoisting(
+                    fn() => $this->genPropertyPromotion($argInfo),
+                );
             }
         }
 

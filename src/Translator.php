@@ -7832,6 +7832,14 @@ CODE;
             : '';
         $preamble .= $this->genDegradedArgumentLocals();
         $preamble .= $stdParameterBindings;
+        // Promote the constructor's class entry before scope declarations so
+        // promoted-property writes reuse the function-local class entry slot.
+        foreach ($this->functionDef->argInfoList as $argInfo) {
+            if ($argInfo->property && $this->class !== '' && !$this->classDef?->nativeObject) {
+                $this->getLocalClassEntryPtr($this->getFullClassName());
+                break;
+            }
+        }
         $preamble .= $this->genScopeVarDecl();
         $preamble .= $this->genNativeObjectParameterChecks($this->functionDef);
         // Runtime union/nullable parameter type checks

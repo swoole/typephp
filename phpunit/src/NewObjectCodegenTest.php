@@ -178,6 +178,18 @@ final class NewObjectCodegenTest extends \BaseTest
         self::assertStringNotContainsString('php::toObject(typephp_new_promoted_object(', $code);
     }
 
+    public function testPromotedPropertiesShareTheConstructorClassEntry(): void
+    {
+        $code = $this->compileFixture();
+        self::assertSame(1, preg_match('/\bphp_promotedrowcodegen____construct\([^)]*\) \{(.*?)\n\}/s', $code, $match));
+        $body = $match[1];
+        self::assertSame(1, substr_count($body, 'get_persistent_class('));
+        self::assertSame(1, preg_match('/zend_class_entry \*(\w+) = get_persistent_class\(/', $body, $entry));
+        foreach (['number', 'label'] as $property) {
+            self::assertStringContainsString(', ' . $property . ', ' . $entry[1] . ', get_property_cache(', $body);
+        }
+    }
+
     public function testImportingAnArrayElementValidatesTheBorrowedObjectBeforeCopying(): void
     {
         $code = $this->compileFixture();

@@ -309,6 +309,12 @@ class Constants
             'required'    => false,
             'multiple'    => true,
         ],
+        'tree-shaking' => [
+            'longPrefix'  => 'tree-shaking',
+            'description' => 'Prune unreachable PHP files in an embed executable',
+            'required'    => false,
+            'noValue'     => true,
+        ],
         'no-progress' => [
             'longPrefix'  => 'no-progress',
             'description' => 'Disable progress bar, output per-file compilation progress line by line',

@@ -75,6 +75,7 @@ bin/tpc.php app.php --dry --build-dir /tmp/typephp-build
 | `-f`, `--force` | 忽略 phpx misc 对象缓存，强制重新编译。 |
 | `--build-dir <dir>` | 生成的 C++ 和中间产物目录。 |
 | `--dry` | 只生成 C++，跳过编译与链接。 |
+| `--tree-shaking` | 从全局 `main()` 开始裁剪不可达的 PHP 文件。默认关闭，仅支持普通 `bin` + `embed`。 |
 | `--format` | 对生成代码运行 clang-format。 |
 | `--no-progress` | 不显示进度条，逐文件输出进度。 |
 | `--no-color` | 禁用彩色输出。 |
@@ -104,6 +105,26 @@ php-builder:
 `php-builder.zts` 和 `php-builder.debug` 接受 `on` / `off`，省略时分别默认采用
 宿主的 `PHP_ZTS` / `PHP_DEBUG`。目标与编译器的 PHP major/minor、ZTS、DEBUG
 必须一致，否则报错；release（补丁）版本不同只警告。详见 [PHP builder](LIBPHP_INSTALLER.md)。
+
+### 文件级可达性裁剪
+
+使用 `bin/tpc.php project.yml --tree-shaking --dry --job 1` 可以先检查生成的 C++ 清单。
+去掉 `--dry` 即可编译和链接。只有显式传入 `--tree-shaking` 才读取以下可选规则。
+
+```yaml
+tree-shaking:
+  scope: [./framework]
+  keep: [./framework/Events/Callbacks.php]
+  report: true
+```
+
+`scope` 限定可裁剪范围，省略时覆盖所有普通 PHP 源文件。范围外的文件和 `keep`
+指定的文件或目录会连同依赖保留。路径相对项目文件解析，不能恢复已被 `ignore` 排除的文件。
+一个文件中的所有方法都参与依赖分析。遇到无法确定的动态调用或外部原生入口时会回退到全量构建。
+
+裁剪构建使用 `<build-dir>/.typephp-tree-shaking/<target>/`。开启 `report` 后，
+可在该目录的 `reports/reachability.json` 中查看保留路径、裁剪清单和回退原因。
+详见[文件级可达性裁剪设计](FILE_LEVEL_TREE_SHAKING.md)。
 
 ## 目标和工具链
 

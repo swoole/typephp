@@ -10,6 +10,10 @@ namespace TypePhp\Build;
 
 use Ajaxray\AnsiKit\AnsiTerminal;
 use Ajaxray\AnsiKit\Components\Progressbar;
+use TypePhp\Analysis\Reachability\FileReachabilityAnalyzer;
+use TypePhp\Analysis\Reachability\ReachabilityCache;
+use TypePhp\Analysis\Reachability\ReachabilityOptions;
+use TypePhp\Analysis\Reachability\ReachabilityResult;
 use TypePhp\Backend\CompilerFactory;
 use TypePhp\Exception\SyntaxError;
 use TypePhp\Exception\Unsupported;
@@ -22,6 +26,11 @@ use TypePhp\Platform\Windows;
 trait SourcePipelineTrait
 {
     use PreparedProjectCacheTrait;
+
+    private mixed $treeShakingRules = [];
+    private ?ReachabilityOptions $treeShakingOptions = null;
+    private ?ReachabilityResult $treeShakingResult = null;
+    private ?string $treeShakingBuildRoot = null;
 
     /** @var list<string> PHP files selected by embedded-files. */
     private array $embeddedPhpFiles = [];
@@ -523,6 +532,25 @@ trait SourcePipelineTrait
         // Command-line values have the highest precedence and therefore apply
         // only after a YAML project has loaded all included configuration.
         $this->applyCommandLineArguments();
+        // CLImate's defined() also scans program arguments after "--".
+        if ($this->climate->arguments->get('tree-shaking')) {
+            if (!$this->isBuildModeBin() || $this->sapiTargets !== ['embed']
+                || $this->isNanoPolicyMode() || $this->isWasiTarget()) {
+                $this->error('--tree-shaking requires bin mode with only the embed SAPI (no Nano or WASI)');
+            }
+            try {
+                $this->treeShakingOptions = new ReachabilityOptions($this->treeShakingRules, dirname($projectPath));
+            } catch (\InvalidArgumentException $exception) {
+                $this->error($exception->getMessage());
+            }
+            // Switch before --force and before any runtime or generated source is prepared.
+            $this->treeShakingBuildRoot ??= $this->getBuildDir();
+            $directory = $this->treeShakingBuildRoot . '/.typephp-tree-shaking';
+            $this->setBuildDir($directory . '/' . $this->targetName);
+            if (!is_file($directory . '/.generated')) {
+                AtomicFile::write($directory . '/.generated', "TypePHP build directory\n");
+            }
+        }
         $this->validateLoadedProjectConfiguration();
         if ($this->sapiEntryFile !== null) {
             $files = array_values(array_diff($files, [$this->sapiEntryFile]));
@@ -629,11 +657,20 @@ trait SourcePipelineTrait
     {
         $files = $this->getFiles($path);
         $this->prepareBuildEnvironment();
+        return $this->prepareProjectSources($files);
+    }
+
+    /** @param list<string> $files @return list<string> */
+    private function prepareProjectSources(array $files): array
+    {
         // A recursive source directory may contain a previous build.
         $runtimeDir = realpath($this->getBuildDir() . '/cache/runtime');
         if ($runtimeDir !== false) {
             $files = array_values(array_filter($files, static fn (string $file): bool =>
                 dirname(realpath($file) ?: $file) !== $runtimeDir));
+        }
+        if ($this->treeShakingOptions !== null) {
+            $files = $this->selectReachableFiles($files, $this->treeShakingOptions);
         }
         $preparedKey = $this->preparedProjectKey($files);
         if (!$this->restorePreparedProject($preparedKey)) {
@@ -643,6 +680,30 @@ trait SourcePipelineTrait
             $files = array_merge($files, $this->materializeAsyncRuntime());
         }
         return $this->finalizePreparedProject($files);
+    }
+
+    /** @param list<string> $files @return list<string> */
+    private function selectReachableFiles(array $files, ReachabilityOptions $options): array
+    {
+        $cache = new ReachabilityCache(
+            $this->getAstCache(),
+            $this->getBuildDir() . '/cache/reachability',
+            $this->getIncrementalGeneratorFingerprint(),
+            $this->climate->arguments->defined('force'),
+        );
+        try {
+            $result = (new FileReachabilityAnalyzer($cache, $options))->analyze(
+                $files, $this->embeddedPhpFiles, $this->projectObjectFiles !== [] || $this->linkLibs !== [],
+            );
+            if ($options->report) {
+                $result->writeReport($this->getBuildDir());
+            }
+        } catch (\InvalidArgumentException | \RuntimeException $exception) {
+            $this->error($exception->getMessage());
+        }
+        $this->output($result->summary(), 'lightBlue');
+        $this->treeShakingResult = $result;
+        return $result->files;
     }
 
     private const array ASYNC_SOURCES = [
@@ -1392,6 +1453,9 @@ trait SourcePipelineTrait
         }
         if ($this->isNanoMode() && $this->isBuildModeBin()) {
             $sourceFiles[] = $this->genNanoEntrypoint();
+        }
+        if ($this->treeShakingResult !== null) {
+            $this->treeShakingResult->verify($this->getSymbolUsesByFile());
         }
         $this->getStableIdRegistry()->flush();
         $this->saveIncrementalCompilationState($files);

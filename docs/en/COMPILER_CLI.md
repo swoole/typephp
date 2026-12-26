@@ -75,6 +75,7 @@ bin/tpc.php app.php --dry --build-dir /tmp/typephp-build
 | `-f`, `--force` | Ignore the phpx misc object cache and force recompilation. |
 | `--build-dir <dir>` | Directory for generated C++ and intermediate artifacts. |
 | `--dry` | Only generate C++, skipping compilation and linking. |
+| `--tree-shaking` | Prune unreachable PHP files starting at global `main()`. Off by default. Only supported for a regular `bin` target with the embed SAPI alone. |
 | `--format` | Run clang-format on the generated code. |
 | `--no-progress` | Do not show the progress bar; output progress per file. |
 | `--no-color` | Disable colored output. |

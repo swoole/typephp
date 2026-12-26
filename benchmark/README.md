@@ -26,6 +26,9 @@ content hashes so changes to those inputs remain visible.
 
 - `bench.php` and `micro_bench.php` are the original general workloads moved
   from `examples/`.
+- [gui-tree-shaking/](gui-tree-shaking/README.md) compares cold build time,
+  generated C++ files and executable size with file-level tree shaking on and
+  off, and checks the simulated GUI event stream against Zend PHP.
 - `bridge/` measures calls, property operations, and container operations that
   cross the generated-code/PHPX/Zend boundary.
 - `dynamic-call/` measures monomorphic and polymorphic runtime callables so

@@ -1,0 +1,7 @@
+name: gui_demo
+build-mode: bin
+sources:
+  - ./app
+  - ./framework
+tree-shaking:
+  report: true

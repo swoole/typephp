@@ -460,6 +460,7 @@ class Translator extends Preprocessor
             ['--no-literal-strings', 'Disable literal string optimization'],
             ['--php-version <ver>', 'Accepted PHP language version (8.4-8.5, default: 8.5)'],
             ['--proxy <url>', 'Proxy URL used for network transfers'],
+            ['--tree-shaking', 'Prune unreachable PHP files (bin with embed only, off by default)'],
             ['--no-progress', 'Print one compilation line per file instead of a progress bar'],
             ['--no-console', 'Hide the console window (Windows GUI applications only)'],
             ['--sanitize <type>', 'Enable a sanitizer such as address or undefined'],
@@ -3450,7 +3451,8 @@ CODE;
 
     private function getLinkCacheMetadataFile(string $targetFile): string
     {
-        return $this->getBuildDir() . DIRECTORY_SEPARATOR . 'cache'
+        // Both modes overwrite the same executable. Only the last link command can be a hit.
+        return ($this->treeShakingBuildRoot ?? $this->getBuildDir()) . DIRECTORY_SEPARATOR . 'cache'
             . DIRECTORY_SEPARATOR . 'link' . DIRECTORY_SEPARATOR
             . basename($targetFile) . '.typephp-link-cache';
     }
@@ -5127,6 +5129,9 @@ CODE;
     {
         $cfg = $this->getProjectYamlLoader()->load($path);
         $projectDir = dirname($path);
+        if ($this->climate->arguments->get('tree-shaking') && array_key_exists('tree-shaking', $cfg)) {
+            $this->treeShakingRules = $cfg['tree-shaking'];
+        }
 
         if (array_key_exists('version', $cfg)) {
             if (!is_string($cfg['version']) || trim($cfg['version']) === '') {

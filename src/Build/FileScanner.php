@@ -129,13 +129,15 @@ class FileScanner
 
         // SPL passes the current entry, key, and inner iterator. Keep the full
         // signature because compiled callbacks validate their argument count.
+        // Do not rediscover a previous opt-in build when switching back to a normal build.
         return new \RecursiveCallbackFilterIterator(
             $iterator,
             fn(
                 \SplFileInfo $entry,
                 mixed $_key,
                 mixed $_iterator,
-            ): bool => !$this->closesLoop($entry),
+            ): bool => !($entry->getFilename() === '.typephp-tree-shaking'
+                && is_file($entry->getPathname() . '/.generated')) && !$this->closesLoop($entry),
         );
     }
 

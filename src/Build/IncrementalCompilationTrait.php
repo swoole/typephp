@@ -559,6 +559,10 @@ trait IncrementalCompilationTrait
     private function getIncrementalGeneratorFingerprint(): string
     {
         $context = hash_init('sha256');
+        if ($this->treeShakingResult !== null) {
+            // A changed closed class hierarchy can alter dispatch even in unchanged bodies.
+            hash_update($context, $this->treeShakingResult->fingerprint());
+        }
         hash_update($context, serialize([
             'translator' => self::VERSION,
             'php' => $this->phpVersion,

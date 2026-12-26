@@ -26,7 +26,7 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--php", default="php")
     parser.add_argument("--workload", choices=("array-hotpaths", "row-batches", "string-batches", "row-functions",
-                                              "object-rows", "row-predicates"),
+                                              "object-rows", "row-predicates", "numeric-batches"),
                         default="array-hotpaths")
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--rounds", type=int, default=9)

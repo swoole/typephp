@@ -248,6 +248,11 @@ trait UnaryExpressionTrait
             }
         }
         $code = $this->parseExprAsValue($expr->expr);
+        if ($type === Type::VAR && $this->canOptimizeRowBuiltins() && $this->isPlainMixedLocal($expr->expr, $code)) {
+            $number = 'Z_LVAL_P(' . $code . '.unwrap_ptr())';
+            return '(' . $code . '.isInt() && ' . $number . ' != ZEND_LONG_MIN'
+                . ' ? php::Var(-' . $number . ') : -(' . $code . '))';
+        }
         if (Type::getReferencedType($type) === Type::BOOL) {
             return '-(' . $this->convertIntExpr($code) . ')';
         }

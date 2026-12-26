@@ -1390,6 +1390,14 @@ trait AssignOpTrait
     /** Preserve the original dynamic operation for non-integers and overflow. */
     private function guardIntegerSum(Expr $right, string $left, string $fallback): string
     {
+        if ($right instanceof Expr\BinaryOp && $this->context->getMaterializedExpression($right) === null
+            && ($bit = $this->localBitExpression($right->left, $right->right, $right->getOperatorSigil())) !== null) {
+            // The input and literal are pure. On overflow only the ordinary
+            // addition may convert the promoted result to the fixed local.
+            $sum = $this->addTmpVar(Type::INT);
+            return '(' . $bit[0] . '.isInt() && !php::detail::intAddOverflow(' . $left . ', ' . $bit[1]
+                . ', &' . $sum . ') ? ' . $sum . ' : ' . $fallback . ')';
+        }
         if (!$right instanceof Expr\BinaryOp\Plus || $this->isWasiTarget()) {
             return $fallback;
         }
@@ -1702,6 +1710,8 @@ trait AssignOpTrait
                     if (!$this->isWasiTarget() && $rightType === Type::VAR
                         && ($node->expr instanceof Expr\FuncCall || $node->expr instanceof Expr\MethodCall
                             || $node->expr instanceof Expr\ArrayDimFetch
+                            || ($this->canOptimizeRowBuiltins() && ($node->expr instanceof Expr\Ternary
+                                || $node->expr instanceof Expr\BinaryOp\Mod || $node->expr instanceof Expr\BinaryOp\Spaceship))
                             || ($node->expr instanceof Expr\BinaryOp\Coalesce && $node->expr->getAttribute(self::ATTR_OWNED_RESULT))
                             || $node->expr instanceof Expr\ClassConstFetch
                             || ($operand !== null && $node->expr instanceof Expr\PropertyFetch))) {

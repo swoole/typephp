@@ -35,15 +35,22 @@ trait RowBuiltinOptimizer
      * The probe must not invoke PHP or modify a value. Compile the normal
      * expression once, including its ordered temporaries, for all misses.
      */
-    private function guardedRowResult(Expr\FuncCall $call, string $type, string $input, string $body): string
+    private function guardedRowResult(
+        Expr\FuncCall $call, string $type, string $input, string $body, bool $integer = false,
+    ): string
     {
         $ordinary = clone $call;
         $ordinary->setAttribute('rowBuiltinFallback', true);
         [$result, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
+        if ($integer && $type === Type::INT) {
+            $result = $this->convertIntExpr($result);
+        }
         $tmp = $this->genTmpVarName();
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $type);
-        return '[](const php::Var &row, auto fallback) -> ' . $type . ' { '
-            . 'if (!row.isArray()) return fallback(); [[maybe_unused]] auto *table = row.array(); ' . $body
+        $guard = $integer
+            ? 'if (!row.isInt()) return fallback(); php::Int n = Z_LVAL_P(row.unwrap_ptr()); '
+            : 'if (!row.isArray()) return fallback(); [[maybe_unused]] auto *table = row.array(); ';
+        return '[](const php::Var &row, auto fallback) -> ' . $type . ' { ' . $guard . $body
             . ' }(' . $input . ', [&]() -> ' . $type . ' {' . PHP_EOL
             . $this->formatCapturedStmtLines($before)
             . $this->getIndent() . $type . ' ' . $tmp . ' = ' . $result . ';' . PHP_EOL
@@ -59,6 +66,17 @@ trait RowBuiltinOptimizer
         }
         if ($name === 'in_array') {
             return $this->strictRowMembership($call, $name);
+        }
+        if ($name === 'intdiv') {
+            // Positive divisors exclude zero and PHP_INT_MIN / -1. Preserve
+            // Zend's argument checks and coercions for every non-integer.
+            if (count($call->args) !== 2 || !($divisor = $call->args[1]->value) instanceof Node\Scalar\Int_
+                || $divisor->value <= 0 || !$this->isNativeIntegerValue($divisor)
+                || ($local = $this->rowLocal($call->args[0]->value)) === null) {
+                return null;
+            }
+            return $this->guardedRowResult($call, Type::INT, $local,
+                'return n / ' . $this->parseIdentifier($divisor) . ';', integer: true);
         }
         if ($name === 'abs' || (($name === 'min' || $name === 'max') && count($call->args) === 2)) {
             return $this->rowFieldMath($call, $name);
@@ -257,13 +275,17 @@ trait RowBuiltinOptimizer
             $steps[] = 'if (n ' . ($min ? '>' : '<') . ' ' . $limit . ') n = ' . $limit . '; ';
             $node = $value;
         }
+        $bounds = implode('', array_reverse($steps)) . 'return n;';
+        if (($local = $this->rowLocal($node)) !== null) {
+            return $this->guardedRowResult($call, Type::VAR, $local, $bounds, integer: true);
+        }
         if (($key = $this->rowFieldKey($node, $input)) === null) {
             return null;
         }
         return $this->guardedRowResult($call, Type::VAR, $input,
             'auto field = typephp_integer_dim(php::detail::probeDim(row.unwrap_ptr(), ' . $key . ')); '
             . 'if (!field.valid) return fallback(); php::Int n = field.value; '
-            . implode('', array_reverse($steps)) . 'return n;');
+            . $bounds);
     }
 
     private function rowKeyLength(Expr\FuncCall $call, Expr $arg): ?string

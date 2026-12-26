@@ -374,6 +374,26 @@ trait BinaryOpTrait
         };
     }
 
+    /** @return array{string, string}|null Mixed local and expression valid when it holds an integer. */
+    private function localBitExpression(NodeAbstract $left, NodeAbstract $right, string $op): ?array
+    {
+        if (!$right instanceof Node\Scalar\Int_ || !$left instanceof Expr\Variable
+            || !in_array($op, ['&', '|', '^', '<<', '>>'], true) || !$this->canOptimizeRowBuiltins()
+            || !$this->isNativeIntegerValue($right) || ($local = $this->rowLocal($left)) === null) {
+            return null;
+        }
+        // Stay within the word size of every target, and shift unsigned bits
+        // to the left so negative inputs cannot cause signed overflow.
+        if (($op === '<<' || $op === '>>') && ($right->value < 0 || $right->value >= 32)) {
+            return null;
+        }
+        $number = 'Z_LVAL_P(' . $local . '.unwrap_ptr())';
+        if ($op === '<<') {
+            $number = 'static_cast<zend_ulong>(' . $number . ')';
+        }
+        return [$local, 'static_cast<php::Int>(' . $number . ' ' . $op . ' ' . $this->parseIdentifier($right) . ')'];
+    }
+
     private function emitDynamicNumericBinaryOp(
         string $left,
         string $right,
@@ -387,6 +407,15 @@ trait BinaryOpTrait
         // the operator. Other dynamic operands may still be aliases.
         $leftField = $this->canSnapshotField($leftNode);
         $lhs = $leftField ? $left : $this->captureDynamicOperand($left);
+        if ($comparison && $storage === Type::INT && $rightNode instanceof Node\Scalar\Int_
+            && $leftNode instanceof Expr\Variable && $this->canOptimizeRowBuiltins()
+            && $this->isPlainMixedLocal($leftNode, $left)) {
+            return 'typephp_order_field(' . $this->fieldOperation($op) . ', ' . $right . ', ' . $left . ')';
+        }
+        if (($bit = $this->localBitExpression($leftNode, $rightNode, $op)) !== null) {
+            return '(' . $bit[0] . '.isInt() ? php::Var(' . $bit[1] . ') : '
+                . $this->emitDynamicBinaryOp($left, $right, $op) . ')';
+        }
         if (($comparison && in_array($storage, [Type::INT, Type::FLOAT], true))
             || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
             $captured = '((' . $lhs . ') ' . $op . ' (' . $right . '))';
@@ -408,7 +437,13 @@ trait BinaryOpTrait
             && $this->isPlainMixedLocal($leftNode, $left) && $this->isPlainMixedLocal($rightNode, $right);
         if (($localPair || ($leftField && ($rightField || $this->isPlainMixedLocal($rightNode, $right))))
             && ($operation = $this->fieldOperation($op)) !== null) {
-            return 'typephp_numeric_field(' . $lhs . ', ' . $rhs . ', ' . $operation . ')';
+            $dynamic = 'typephp_numeric_field(' . $lhs . ', ' . $rhs . ', ' . $operation . ')';
+            if ($localPair && $this->canOptimizeRowBuiltins()) {
+                // PHPX's integer overload checks overflow before promoting to double.
+                return '(' . $left . '.isInt() && ' . $right . '.isInt() ? (' . $left . ' ' . $op
+                    . ' Z_LVAL_P(' . $right . '.unwrap_ptr())) : ' . $dynamic . ')';
+            }
+            return $dynamic;
         }
         return '((' . $lhs . ') ' . $op . ' (' . $rhs . '))';
     }
@@ -2207,6 +2242,13 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpSpaceship(Expr\BinaryOp\Spaceship $expr): string
     {
+        if ($this->canOptimizeRowBuiltins() && $expr->right instanceof Node\Scalar\Int_
+            && $this->isNativeIntegerValue($expr->right) && ($local = $this->rowLocal($expr->left)) !== null) {
+            $right = $this->parseIdentifier($expr->right);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return '(' . $local . '.isInt() ? typephp_compare_integers(Z_LVAL_P(' . $local . '.unwrap_ptr()), '
+                . $right . ') : php::compare(' . $local . ', ' . $right . '))';
+        }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isNativeIntegerValue($expr->left)
             && $this->isNativeIntegerValue($expr->right)) {

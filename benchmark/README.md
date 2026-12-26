@@ -70,6 +70,8 @@ content hashes so changes to those inputs remain visible.
   arithmetic, conditional reads, nested fields and method calls.
 - [row-predicates/](row-predicates/README.md) checks 24 conditions used to
   filter rows, including strict membership, comparisons and fallback values.
+- [numeric-batches/](numeric-batches/README.md) compares 24 numeric loops
+  covering arithmetic, bitwise operations, shifts and integer bounds.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

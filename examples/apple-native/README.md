@@ -122,8 +122,8 @@ export TYPEPHP_IOS_BUNDLE_IDENTIFIER='your.provisioned.bundle.identifier'
 sh examples/apple-native/package-ios-app.sh
 ```
 
-The package includes iPhone icon sizes generated from the repository's
-`swoole-logo.svg`. To regenerate them after changing the logo, install FFmpeg
+The package includes iPhone icons generated from the square TypePHP mark in
+`ios-assets/AppIcon.svg`. To regenerate them, install FFmpeg with SVG support
 and run:
 
 ```sh

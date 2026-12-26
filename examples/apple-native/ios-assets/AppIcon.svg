@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg"
-     width="1024" height="1024" viewBox="0 0 1024 1024">
+     width="1024" height="1024" viewBox="0 0 40 40">
     <!-- iOS applies the platform corner mask; the source artwork stays square. -->
-    <rect width="1024" height="1024" fill="#e8f7ff"/>
-    <circle cx="512" cy="512" r="410" fill="#ffffff" opacity="0.94"/>
+    <rect width="40" height="40" fill="#215BF2"/>
+    <path fill="#fff" d="M7 8H33L30 13H23V32H17V13H10Z"/>
+    <path fill="#8DF3ED" d="M11 16L4 23L11 30L14 27L10 23L14 19Z M29 16L36 23L29 30L26 27L30 23L26 19Z"/>
 </svg>

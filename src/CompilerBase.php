@@ -2565,8 +2565,14 @@ abstract class CompilerBase implements PropertyAccessContext
             switch ($class) {
                 case 'Stmt_Expression':
                     $v->expr->setAttribute(self::ATTR_STATEMENT_EXPRESSION, true);
-                    $this->assertMustUseResultIsConsumed($v->expr);
-                    if ($this->inGeneratorBody && $v->expr instanceof Expr\Yield_) {
+                    $discarded = $this->resolveDiscardedCall($v->expr);
+                    if (isset($discarded->containerReturn['nativeResult'])) {
+                        // Keep side effects and release the unused result even on throw.
+                        $result = $this->withTemporaryContainer(
+                            [$v->expr, $discarded->containerReturn, []],
+                            static fn(string $ref): string => "(void) $ref",
+                        ) . ';';
+                    } elseif ($this->inGeneratorBody && $v->expr instanceof Expr\Yield_) {
                         $result = $this->parseYieldStmt($v->expr);
                     } elseif ($this->inGeneratorBody && $v->expr instanceof Expr\YieldFrom) {
                         $result = $this->parseYieldFromStmt($v->expr);
@@ -2721,7 +2727,7 @@ abstract class CompilerBase implements PropertyAccessContext
         return implode(PHP_EOL, $lines);
     }
 
-    protected function assertMustUseResultIsConsumed(NodeAbstract $expr): void
+    protected function resolveDiscardedCall(NodeAbstract $expr): ?FunctionDef
     {
         $functionDef = $this->resolveCalledFunctionDef($expr);
         if ($functionDef?->mustUse) {
@@ -2737,13 +2743,14 @@ abstract class CompilerBase implements PropertyAccessContext
                 $expr->getStartLine(),
             ));
         }
+        return $functionDef;
     }
 
     protected function resolveCalledFunctionDef(NodeAbstract $expr): ?FunctionDef
     {
         if ($expr instanceof Expr\FuncCall && $expr->name instanceof Node\Name) {
-            $name = $this->parseIdentifier($expr->name);
-            $native = $this->findNativeFunction($name);
+            $target = $this->resolveStaticFunctionCallTarget($expr->name);
+            $native = $this->findNativeFunction($target['nativeLookup']);
             return $native ? $this->getFunction($native) : null;
         }
         if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier) {
@@ -3255,6 +3262,9 @@ abstract class CompilerBase implements PropertyAccessContext
     {
         if ($v->expr !== null) {
             $this->assertImmutableObjectDoesNotEscape($v->expr, 'a return value');
+        }
+        if (!$this->context->inClosure && isset($this->functionDef->containerReturn['nativeResult'])) {
+            return $this->parseContainerReturn($v, $this->functionDef->containerReturn);
         }
         if ($v->expr !== null && $this->isVarExpr($v->expr)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects(
@@ -6883,7 +6893,7 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($this->shouldCheckClosureReturnType()) {
             return $this->genClosureCheckedReturn(self::VALUE_NULL);
         }
-        if ($this->functionDef->returnType === Type::VOID) {
+        if ($this->functionDef->returnType === Type::VOID || isset($this->functionDef->containerReturn['nativeResult'])) {
             return '';
         }
         if ($this->isNativeCallback($this->functionDef->callbackReturn)) {

@@ -3853,11 +3853,12 @@ CODE;
                     $list[] = $arg;
                 }
             }
+            if (($result = $this->nativeContainerResultType($func)) !== null) {
+                array_unshift($list, $result . ' &typephp_result');
+            }
             $params = implode(', ', $list);
             $functionAttribute = $this->getFunctionOptimizationAttribute($func);
-            $returnType = $func->returnsByRef
-                ? Type::REF
-                : ($this->nativeCallbackType($func->callbackReturn) ?? $this->getNativeObjectReturnType($func) ?? $func->returnType);
+            $returnType = $this->getNativeMethodReturnCppType($func);
             $code .= $functionDeclarationPrefix . $functionAttribute . $returnType . ' ' . self::PREFIX . $name . '(' . $params . ');' . PHP_EOL;
             if ($func->throwFactory) {
                 $code .= 'php::Object typephp_exception_' . $name . '(' . $params . ');' . PHP_EOL;
@@ -7847,6 +7848,9 @@ CODE;
             : ($this->functionDef->returnsByRef
                 ? Type::REF
                 : ($this->nativeCallbackType($this->functionDef->callbackReturn) ?? $this->getNativeObjectReturnType($this->functionDef) ?? $this->getReturnType()));
+        if ($this->nativeContainerResultType($this->functionDef) !== null) {
+            $cppReturnType = Type::VOID;
+        }
         $nativeName = self::PREFIX . $name;
         $nativeClassMethod = $this->classDef?->nativeObject === true;
         $functionAttribute = $this->getFunctionOptimizationAttribute($this->functionDef);

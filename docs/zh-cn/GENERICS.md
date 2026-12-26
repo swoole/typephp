@@ -11,14 +11,14 @@ TypePHP AOT 源文件支持内置容器和回调签名的泛型写法。直接�
 | 类型 | 局部变量与传参 | 返回 | Zend Class 属性 | Native Class 属性 | 从动态值恢复 |
 | --- | --- | --- | --- | --- | --- |
 | 普通 Array、Vector、Map、OrderedMap | 持有 Box，传参共享内容 | 共享 Box | Box | 直接持有 C++ 字段 | 四个对应的 Box 转换方法 |
-| 含 Native Object 的上述四种容器 | 局部容器登记 GC 根，按 C++ 引用传参 | 禁止 | 禁止 | 直接持有 C++ 字段 | 禁止 |
+| 含 Native Object 的上述四种容器 | 局部容器登记 GC 根，按 C++ 引用传参 | Native 函数和方法按值返回 | 禁止 | 直接持有 C++ 字段 | 禁止 |
 | List、Dict | Zend Array，按值写时复制，允许显式 `&` | 写时复制 | Zend Array | Zend Array | 检查实际键和值 |
 | 只含 PHP 值和 Zend Class 的 Func | 保留静态签名 | 同签名 | Closure | Closure | `toStdFunc` 校验并恢复 |
 | 参数或返回值含 Native Class 的 Func | 只在 AOT 中传递 | 同签名 | 禁止 | 原生回调字段 | 禁止 |
 
 - **看元素类型，不看持有者。** Native Class 持有的 `std::vector<int>` 仍是普通 Std 容器。只有存放 Native Object 的四种 C++ 容器才叫 Native Container。List 和 Dict 都不能保存 Native Object。
 - **看声明，不只看存储。** `std::list<int>` 和 `std::dict<int, int>` 都用 Zend Array，但只有前者能省略键追加。`std::vector<User>` 与 `std::vector<Admin>` 不能互换，即使 `Admin` 继承 `User`。单个元素或回调实参可以是声明类的子类实例。
-- **看传递方式。** Native Container 传参时借用原容器，因此不能返回。签名中含 Native Class 的回调可以通过同签名的 AOT 函数返回。这类回调只允许按值捕获普通 PHP 值，需要的原生对象通过参数传入。Zend Class 和接口的方法签名都应禁止此类回调。
+- **看传递方式。** Native Container 传参时借用原容器。`#[Native]` 函数和 Native 类的方法可以[按值返回容器](NATIVE_CLASS_OBJECT.md#92-容器按值返回)，元素保持对象身份。签名中含 Native Class 的回调可以通过同签名的 AOT 函数返回。这类回调只允许按值捕获普通 PHP 值，需要的原生对象通过参数传入。Zend Class 和接口的方法签名都应禁止此类回调。
 - **不嵌套。** 容器、回调的类型实参都不能再写泛型。多维定长数组写维度列表。需要一组同签名回调时，用类属性承载签名，再把该类的实例放入容器。类本身也要符合上表的存储限制。
 
 ## 什么时候检查类型
@@ -156,7 +156,7 @@ Zend Class 和 Native Class 都会自动初始化容器属性。每个新对象�
 - 具名函数和方法的各条正常路径必须显式返回匹配类型。可直接返回泛型构造表达式、同类型参数、已定型的局部变量或另一匹配的调用结果。复杂控制流若无法证明所有分支均已返回，需要在末尾显式返回。
 - 普通 Std 容器在传参和返回时按值传递 Box，共享底层 C++ 容器。函数内修改元素对调用者可见。返回传入的容器后，通过返回值修改元素也会影响原容器，详见[双向修改示例](TYPE_ANNOTATIONS.md#传参和返回)。接收返回值时，在函数顶层用一条独立赋值声明新局部变量。
 - `std::list` 和 `std::dict` 在按值传参和返回时保留 PHP 数组的写时复制。上例中 `append_id()` 显式使用 `&`，因此追加操作会修改调用者的数组。
-- 含 Native Object 的 [Native Container](GLOSSARY.md) 可由局部变量、Native Class 的实例属性或静态属性持有。实例属性由所属对象追踪。可以按现有规则传参，首版禁止通过返回值转移 GC 根。
+- 含 Native Object 的 [Native Container](GLOSSARY.md) 可由局部变量、Native Class 的实例属性或静态属性持有。实例属性由所属对象追踪。按值返回时，调用方为结果容器登记独立的 GC 根。
 - 声明泛型返回值或强类型回调参数的函数与方法仅供 TypePHP 静态解析的调用使用。生成器、匿名函数和箭头函数不能在自己的参数或返回位置声明泛型。普通闭包仍可作为 `std::func` 的实现。
 
 ## 强类型回调

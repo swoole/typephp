@@ -24,7 +24,7 @@ Properties include instance and static fields. Parameters and results refer to s
 | Type | Local and parameter storage | Return | Zend property | Native property | Recovery |
 | --- | --- | --- | --- | --- | --- |
 | Ordinary Array, Vector, Map, OrderedMap | Share the Box across calls | Shared Box | Box | Direct C++ field | Matching Box conversion |
-| The same containers holding Native objects | Rooted locals and borrowed C++ parameters | Forbidden | Forbidden | Direct C++ field | Forbidden |
+| The same containers holding Native objects | Rooted locals and borrowed C++ parameters | By value in Native functions and methods | Forbidden | Direct C++ field | Forbidden |
 | List, Dict | Zend Array, copy-on-write or explicit `&` | Copy-on-write | Zend Array | Zend Array | Check keys and values |
 | Func with PHP values and Zend classes | Keep the signature | Same signature | Closure | Closure | `toStdFunc` |
 | Func with a Native parameter or result | AOT only | Same signature | Forbidden | Native callable field | Forbidden |
@@ -33,7 +33,7 @@ Zend and Native classes initialize container properties automatically. Each new 
 
 An empty container is ready to use, so `isset()` returns `true`. Use `empty()` or `count()` to check whether it has any elements.
 
-A Native Container holds Native objects. A Native class can also own ordinary containers and Zend objects. A List or Dict always uses Zend Array storage. A Native Container cannot outlive its owner through a return. A callback naming a Native class can be returned through a matching signature. It may only capture ordinary PHP values by value.
+A Native Container holds Native objects. A Native class can also own ordinary containers and Zend objects. A List or Dict always uses Zend Array storage. A `#[Native]` function or Native Class method can [return a container by value](NATIVE_CLASS_OBJECT.md#92-returning-containers-by-value). The caller owns a separate container and GC root. Its elements point to the original objects. A callback naming a Native class can be returned through a matching signature. It may only capture ordinary PHP values by value.
 
 ## Construction and conversion
 
@@ -52,7 +52,7 @@ Match container kind, keys, elements, class names and dimensions. Resolve import
 
 Declare `std::func<(User, int &): User>` on a parameter, result or property. Initialize it with an anonymous function, arrow function or matching callback. Parameter order, types, reference markers and result must match. Calling the callback accepts subclass instances. A callback naming a Native class cannot appear in a Zend class method signature or pass through `mixed`, PHP arrays or `toStdFunc`. See [callback design](STD_FUNC_DESIGN.md).
 
-Known declaration and call mismatches are compile-time errors. At dynamic boundaries a wrong Box, element type or callback signature throws `TypeError`. A wrong input shape for an Array or Vector throws `ValueError`. Following [PHP strict typing](https://www.php.net/manual/en/language.types.declarations.php#language.types.declarations.strict), an integer element can widen to `float`. Other scalar conversions require an explicit cast. Keys must match exactly. An entire `std::vector<int>` cannot substitute for a `std::vector<float>`. Indexed operations on a named Zend property or a returned container evaluate the receiver once and retain its Box for the operation. See the [boundary audit](../zh-cn/GENERIC_AUDIT.md).
+Known declaration and call mismatches are compile-time errors. At dynamic boundaries a wrong Box, element type or callback signature throws `TypeError`. A wrong input shape for an Array or Vector throws `ValueError`. Following [PHP strict typing](https://www.php.net/manual/en/language.types.declarations.php#language.types.declarations.strict), an integer element can widen to `float`. Other scalar conversions require an explicit cast. Keys must match exactly. An entire `std::vector<int>` cannot substitute for a `std::vector<float>`. Indexed operations on a named Zend property or a returned boxed container evaluate the receiver once and retain its Box for the operation. See the [boundary audit](../zh-cn/GENERIC_AUDIT.md).
 
 ## Syntax limits
 

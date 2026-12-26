@@ -658,7 +658,8 @@ trait FunctionCallTrait
                     if ($functionDef->integerBinaryLeaf !== null) {
                         $callee = $this->inlineIntegerBinaryLeaf($expr, $functionDef) ?? $callee;
                     }
-                    $call = $callee . '(' . $this->parseNativeCallArgs($expr->args, $nativeFn) . ')';
+                    $args = $this->parseNativeCallArgs($expr->args, $nativeFn);
+                    $call = $callee . '(' . $this->nativeResultArguments($expr, $functionDef, $args) . ')';
                     if (!$expr->getAttribute(self::ATTR_MULTI_RETURN_IMPL, false)) {
                         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getNativeCallResultStorageType($functionDef));
                     }

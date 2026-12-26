@@ -1541,21 +1541,32 @@ trait StdContainerTrait
     }
 
     /**
-     * Scope the Box and its borrowed reference to the consuming expression or loop.
+     * Scope the owner and its borrowed reference to the consuming expression or loop.
      * @param callable(string): string $consume
      */
     protected function withTemporaryContainer(array $access, callable $consume, bool $loop = false): string
     {
         [$base, $info] = $access;
-        [$value, $before, $after] = $this->parseExprWithCapturedStmts($base);
-        $info = $this->addStdTypeId($info);
         $owner = $this->genTmpVarName();
-        $ref = $this->genTmpVarName();
+        $code = ($loop ? '{' : '[&]() {') . PHP_EOL;
+        if (isset($info['nativeResult'])) {
+            $ref = $owner . '_ref';
+            [$value, $before, $after] = $this->captureStmtLines(
+                fn() => $this->writeNativeContainerResult($base, $info, $ref),
+            );
+            $code .= $this->getIndent() . $this->genNativeStdContainerLocal($owner, $info) . PHP_EOL
+                . $this->formatCapturedStmtLines($before)
+                . $this->getIndent() . $value . ';' . PHP_EOL . $this->formatCapturedStmtLines($after);
+        } else {
+            [$value, $before, $after] = $this->parseExprWithCapturedStmts($base);
+            $info = $this->addStdTypeId($info);
+            $ref = $this->genTmpVarName();
+            $code .= $this->formatCapturedStmtLines($before)
+                . $this->getIndent() . "php::Var $owner = php::copyValue($value);" . PHP_EOL . $this->formatCapturedStmtLines($after)
+                . $this->getIndent() . "if (UNEXPECTED(!$owner.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL
+                . $this->getIndent() . "auto &$ref = php::toStdContainer<{$info['decl']}>($owner, {$info['typeId']});" . PHP_EOL;
+        }
         $this->context->registerStdAccessor($ref, $info, $ref);
-        $code = ($loop ? '{' : '[&]() {') . PHP_EOL . $this->formatCapturedStmtLines($before)
-            . $this->getIndent() . "php::Var $owner = php::copyValue($value);" . PHP_EOL . $this->formatCapturedStmtLines($after)
-            . $this->getIndent() . "if (UNEXPECTED(!$owner.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL
-            . $this->getIndent() . "auto &$ref = php::toStdContainer<{$info['decl']}>($owner, {$info['typeId']});" . PHP_EOL;
         [$result, $pre, $post] = $this->captureStmtLines(fn() => $consume($ref));
         $code .= $this->formatCapturedStmtLines($pre);
         if ($loop) {

@@ -630,6 +630,14 @@ trait AssignOpTrait
         bool $resultUnused = false,
     ): string {
         $this->assertImmutableMutationTarget($left, true);
+        if ($left->getAttribute('pendingFinallyReturn') && !$this->context->inClosure
+            && isset($this->functionDef->containerReturn['nativeResult'])) {
+            $name = $this->parseIdentifier($left);
+            $info = $this->functionDef->containerReturn;
+            $info['pendingReturn'] = true;
+            $this->registerStdStorage($name, $info);
+            return $this->writeNativeContainerResult($right, $info, $this->stdContainerRef($name));
+        }
         if (($enum = $this->nativeEnumCasesClass($right)) !== '') {
             return $this->bindNativeEnumCases($left, $enum, $resultUnused);
         }

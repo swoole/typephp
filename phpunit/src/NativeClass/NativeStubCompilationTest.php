@@ -264,7 +264,7 @@ PHP;
     {
         return [
             ['public function f(): int { return 1; }', 'empty bodies'],
-            ['public function items(): std::map<string, Bad> {}', 'cannot escape their GC root'],
+            ['public function items(): std::dict<string, Bad> {}', 'Typed PHP arrays cannot hold Native objects'],
             ['public function set(std::list<Bad> $items): void {}', 'Typed PHP arrays cannot hold Native objects'],
             ['#[CxxType("int")] public $class;', 'reserved C++ field'],
             ['#[CxxType("std::array<int, 3>")] public $data = [1];', 'length must match'],

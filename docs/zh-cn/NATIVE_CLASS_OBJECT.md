@@ -869,24 +869,24 @@ function maybeBar(?Point $point): void
 
 ### 9.1 Native 调用验证
 
-**Native Object 可以作为参数和返回值。含 Native Object 的 Std 容器可以作为参数传递，当前禁止返回整个容器。** PHP 和本地 C++ stub 采用相同的强类型参数规则。
+**Native Object 及包含它的四种 Std 容器都可以作为参数和返回值。** 容器参数按引用传递，容器返回值按值复制。
 
 | 实现与调用形式 | 对象参数 | 对象返回值 | 容器参数 | 容器返回值 |
 | --- | --- | --- | --- | --- |
-| PHP `#[Native]` 函数 | 通过 | 通过 | 通过 | GC 限制 |
-| PHP Native 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
-| PHP Native 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
-| C++ `#[Native]` 函数 | 通过 | 通过 | 通过 | GC 限制 |
-| 普通 Native stub 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
-| 普通 Native stub 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
-| C++ Native Class 实例方法 | 通过 | 通过 | 通过 | GC 限制 |
-| C++ Native Class 静态方法 | 通过 | 通过 | 通过 | GC 限制 |
+| PHP `#[Native]` 函数 | 通过 | 通过 | 通过 | 通过 |
+| PHP Native 实例方法 | 通过 | 通过 | 通过 | 通过 |
+| PHP Native 静态方法 | 通过 | 通过 | 通过 | 通过 |
+| C++ `#[Native]` 函数 | 通过 | 通过 | 通过 | 通过 |
+| 普通 Native stub 实例方法 | 通过 | 通过 | 通过 | 通过 |
+| 普通 Native stub 静态方法 | 通过 | 通过 | 通过 | 通过 |
+| C++ Native Class 实例方法 | 通过 | 通过 | 通过 | 通过 |
+| C++ Native Class 静态方法 | 通过 | 通过 | 通过 | 通过 |
 
 容器两列逐一验证了 `std::vector<Item>`、`std::array<Item, [2]>`、`std::map<string, Item>` 和 `std::orderedMap<string, Item>`。四种结果一致。`std::list<Item>` 和 `std::dict<string, Item>` 底层使用 PHP 数组，不能容纳 Native Object，参数和返回值均不可用。
 
-- **通过** 表示在 WSL Ubuntu 24.04、GCC 13.3、PHP 8.5.13 下编译、链接并运行。分别用普通 Native 类和带 `#[CxxType]` 字段的 C++ Native 类作为 `Item`。每轮通过返回的指针修改原对象，并在调用方检查被替换的容器元素，共验证 8 次对象往返和 32 次容器写入。
+- **通过** 表示在 WSL Ubuntu 24.04、GCC 13.3、PHP 8.5.13 下编译、链接并运行。两轮分别使用普通 Native 类和含 `#[CxxType]` 字段的 C++ Native 类作为 `Item`。每轮检查 8 种调用的对象往返和 32 种容器参数、返回值组合。
 - **容器参数** 使用 C++ 引用，例如 `php::StdMap<php::Str, php_item *> &`。类型必须完全一致。调用方保留所有权，C++ 实现不得在调用结束后继续保存或使用该引用。
-- **GC 限制** 发生在 TPC 检查返回类型时。容器参数借用持有者的 C++ 存储和 GC 根。当前没有为返回的容器转移或新建 GC 根的机制。即使直接 `return $items;`，也会报 `Containers holding Native objects cannot escape their GC root through a return`。
+- **容器返回值** 必须在 `#[Native]` 函数或 Native 类的方法上显式声明。容器种类、键类型、元素类及定长数组的各维大小必须完全匹配。
 
 下面的实例方法将同一个 Map 传给静态方法，静态方法再传给 Native 函数。各层都返回 Map 中的对象。运行后两次输出 `int(42)`。
 
@@ -930,11 +930,41 @@ function main(): void
 }
 ```
 
-### 9.2 容器按值返回的可行性（原型）
+### 9.2 容器按值返回
 
-当前可以让调用方创建容器，把它作为强类型参数传入，由被调用方写入结果。未来若支持 `$items = makeItems();`，编译器可以将它转换成相同的操作。调用方先分配结果容器并登记 `NativeContainerRootFrame`，再把隐藏的 C++ 输出引用传给被调用方。在源容器的 GC 根失效之前复制容器内容。这样两个容器的增删互不影响，元素仍指向同一批对象。
+沿用上例的 `Item`。向副本添加、替换或删除元素不会改变源容器。两个容器内指向同一对象的元素共享属性修改。
 
-在四种容器的 C++ 原型中，清空源容器并退出函数后强制触发 GC，结果容器中的对象保持可达。结果容器离开作用域后，析构和对象复活检查通过。原型只验证了调用方持有结果的生命周期。正式支持返回语法前还需处理嵌套调用的临时结果、异常退出和 `finally` 覆盖返回值时的 GC 根清理。
+```php
+#[Native]
+function snapshot(std::map<string, Item> $items): std::map<string, Item>
+{
+    return $items;
+}
+
+function inspect(Item $item): void
+{
+    $source = std::map<string, Item>();
+    $source['user'] = $item;
+    $copy = snapshot($source);
+    $copy['user']->value = 42;
+    $source->clear();
+    var_dump(count($source), count($copy), $item->value);
+    // int(0), int(1), int(42)
+}
+```
+
+调用方先分配结果容器并登记 `NativeContainerRootFrame`，再通过隐藏的 C++ 输出引用接收结果。返回过程保留对象身份，不克隆 Native 对象。TPC 为 PHP 实现生成以下代码。
+
+| 返回来源 | 生成的 C++ 示例 | 成本 |
+| --- | --- | --- |
+| 函数顶层退出时独占的 Vector、Map 或 OrderedMap | `typephp_result = std::move(items_ref);` | 转移底层存储，通常为 O(1) |
+| 顶层直接返回另一个调用 | `php_build(typephp_result, item);` | 复用调用方结果槽，中间层不复制元素 |
+| 借入参数或对象属性 | `typephp_result = items_ref;` | O(n)，复制容器条目，保留源容器 |
+| 定长 Array | `typephp_result = grid_ref;` | O(n)，内嵌存储逐项赋值 |
+
+`try` 中的返回值在进入 `finally` 前单独保存，清理代码仍可读写源容器。若继续返回，动态容器的快照可以移动到结果槽。若嵌套调用可能抛出异常，TPC 使用独立的临时结果，调用成功后才交给外层，避免 `catch` 返回时混入先前写入的条目。
+
+用新的函数顶层局部变量接收结果，或直接将结果传给签名匹配的参数、从另一 Native 函数返回。整个过程保持静态类型，不经过 Box 或 ZendVM。参见[运行测试](../../tests/compiler/native-class/container-returns.phpt)和[强制 GC 测试](../../phpunit/code/incremental-declarations/cxx-native/consumer.php)。
 
 ## 10. ZendVM 边界
 
@@ -1020,7 +1050,7 @@ function main(): void
 
 编译器拒绝 `$map->toAny()`、`std::any($map)` 和 Box 转换。`std::list<T>`、`std::dict<K, V>`
 底层使用 PHP 数组，即使值类型为 `any` 也不能存入 `$map`。容器不能存入
-global、函数内 static 变量或 Zend 类属性，不能返回、捕获、取 PHP 引用或传入 ZendVM 动态调用。
+global、函数内 static 变量或 Zend 类属性，不能捕获、取 PHP 引用或传入 ZendVM 动态调用。
 
 任何跨越 ZendVM 边界的行为都应在编译期抛出 FatalError。编译器不得静默装箱或降级，因为这会使性能模型不可预测。
 
@@ -1499,7 +1529,7 @@ $json = json_encode($nativeObject->toArray());
 | Box 保存 Native Object | 不支持 |
 | 局部 Std Container 保存 Native Object | 仅支持函数顶层局部变量和具体 Native class value type；容器 Root Frame 参与 GC tracing |
 | Native Class 静态 Std Container | 每个请求独立初始化并跟踪 Native 元素，支持下标访问和直接传参 |
-| 传递含 Native 元素的 Std Container | PHP 和本地 C++ stub 均按完全匹配的 C++ 引用接收，不能返回整个容器，见第 9.1 节 |
+| 传递含 Native 元素的 Std Container | PHP 和本地 C++ stub 均按完全匹配的 C++ 引用接收，返回时复制容器并保留元素身份，见第 9.2 节 |
 | Native Class 属性循环引用 | 支持，指针字段加 Native tracing GC |
 | TypePHP global/static local | 支持；ZTS 使用 thread-local request roots，RSHUTDOWN 清理 |
 | `$GLOBALS` 访问 Native global | 字面量或编译期可求值的字符串常量映射到同一 C++ slot；动态键不支持 Native Object |

@@ -183,6 +183,18 @@ trait NativeTypeCompatibilityTrait
             $this->argInfoAcceptsCallable($argInfo),
         );
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
+            if ($arg->value instanceof Node\Expr\CallLike
+                && isset($this->calledContainerReturn($arg->value)['nativeResult'])) {
+                $name = $this->genTmpVarName();
+                $this->registerStdStorage($name, $argInfo->stdContainer);
+                $slot = $this->stdContainerRef($name);
+                // A loop may re-enter the same call site after a stub threw
+                // with a partially populated output slot.
+                $this->addBeforeStmtLine($this->clearStdStorage($name) . ';');
+                $this->addBeforeStmtLine($this->writeNativeContainerResult($arg->value, $argInfo->stdContainer, $slot) . ';');
+                $this->addAfterStmtLine($this->clearStdStorage($name) . ';');
+                return $slot;
+            }
             // The owning local, Native instance or request slot keeps the contents rooted
             // through forwarding. Mutable containers require an exact match.
             $var = $this->stdContainerOperand($arg->value);

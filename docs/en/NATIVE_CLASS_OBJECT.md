@@ -843,24 +843,24 @@ Both use the `php_app__point *` C++ ABI, but the contracts differ: `bar()` rejec
 
 ### 9.1 Native call verification
 
-**Native Objects work as parameters and return values. Std containers of Native Objects work as parameters only.** PHP implementations and local C++ stubs use the same strongly typed parameter rules.
+**Native Objects and all four Std containers of Native Objects work as parameters and return values.** Container parameters use references. Returning a container copies its contents.
 
 | Implementation and call form | Object parameter | Object return | Container parameter | Container return |
 | --- | --- | --- | --- | --- |
-| PHP `#[Native]` function | Pass | Pass | Pass | GC restriction |
-| PHP Native instance method | Pass | Pass | Pass | GC restriction |
-| PHP Native static method | Pass | Pass | Pass | GC restriction |
-| C++ `#[Native]` function | Pass | Pass | Pass | GC restriction |
-| Ordinary Native stub instance method | Pass | Pass | Pass | GC restriction |
-| Ordinary Native stub static method | Pass | Pass | Pass | GC restriction |
-| C++ Native Class instance method | Pass | Pass | Pass | GC restriction |
-| C++ Native Class static method | Pass | Pass | Pass | GC restriction |
+| PHP `#[Native]` function | Pass | Pass | Pass | Pass |
+| PHP Native instance method | Pass | Pass | Pass | Pass |
+| PHP Native static method | Pass | Pass | Pass | Pass |
+| C++ `#[Native]` function | Pass | Pass | Pass | Pass |
+| Ordinary Native stub instance method | Pass | Pass | Pass | Pass |
+| Ordinary Native stub static method | Pass | Pass | Pass | Pass |
+| C++ Native Class instance method | Pass | Pass | Pass | Pass |
+| C++ Native Class static method | Pass | Pass | Pass | Pass |
 
 Both container columns cover separate checks for `std::vector<Item>`, `std::array<Item, [2]>`, `std::map<string, Item>` and `std::orderedMap<string, Item>`. All four gave the same results. `std::list<Item>` and `std::dict<string, Item>` use PHP arrays and cannot hold Native Objects, so neither works as a parameter or return type.
 
-- **Pass** means the program compiled, linked and ran on Ubuntu 24.04 under WSL with GCC 13.3 and PHP 8.5.13. Two runs used an ordinary Native class and a C++ Native Class with a `#[CxxType]` field as `Item`. Each run checked 8 object round trips by mutating the original through the returned pointer and 32 container writes by checking the replaced element in the caller.
+- **Pass** means the program compiled, linked and ran on Ubuntu 24.04 under WSL with GCC 13.3 and PHP 8.5.13. The two runs used an ordinary Native class and a C++ Native Class with a `#[CxxType]` field as `Item`. Each checked 8 object round trips and 32 container parameter and return combinations.
 - **Container parameters** use C++ references such as `php::StdMap<php::Str, php_item *> &`. Types must match exactly. The caller retains ownership. C++ implementations must not keep the reference after the call.
-- **GC restriction** occurs when TPC checks the return type. Container parameters borrow the owner's C++ storage and GC root. TPC has no mechanism to transfer or create a GC root for a returned container. Even a direct `return $items;` triggers `Containers holding Native objects cannot escape their GC root through a return`.
+- **Container returns** require an explicit type on a `#[Native]` function or a Native Class method. The kind, key type, element class and fixed array dimensions must match exactly.
 
 Here the instance method passes the same map to a static method, which forwards it to a Native function. Each call returns the object stored in the map. The program prints `int(42)` twice.
 
@@ -904,11 +904,41 @@ function main(): void
 }
 ```
 
-### 9.2 Returning containers by value (prototype)
+### 9.2 Returning containers by value
 
-Today the caller can create the container and pass it as a typed parameter for the callee to fill. A future implementation of `$items = makeItems();` could lower it to the same operation. The caller would allocate result storage, register a `NativeContainerRootFrame` and pass a hidden C++ output reference. The callee would copy the contents while the source container is still rooted. Insertions and removals would be independent, and both containers would point to the same objects.
+Using `Item` from the previous example, adding, replacing or removing entries in the copy leaves the source unchanged. Both containers see property updates to the same object.
 
-For each of the four containers, a C++ prototype cleared the source and forced GC after the callee returned. The result kept the objects alive. Finalization and resurrection checks passed after the result went out of scope. This verifies the lifetime of caller-owned results. Return syntax still needs rules for temporary results in nested calls, exceptional exits and root cleanup when `finally` overrides a return.
+```php
+#[Native]
+function snapshot(std::map<string, Item> $items): std::map<string, Item>
+{
+    return $items;
+}
+
+function inspect(Item $item): void
+{
+    $source = std::map<string, Item>();
+    $source['user'] = $item;
+    $copy = snapshot($source);
+    $copy['user']->value = 42;
+    $source->clear();
+    var_dump(count($source), count($copy), $item->value);
+    // int(0), int(1), int(42)
+}
+```
+
+The caller allocates the result and registers a `NativeContainerRootFrame` before passing a hidden C++ output reference. Returns preserve object identity without cloning Native Objects. TPC generates the following code for PHP implementations.
+
+| Return source | Example generated C++ | Cost |
+| --- | --- | --- |
+| Owned local Vector, Map or OrderedMap at a top-level exit | `typephp_result = std::move(items_ref);` | Transfers storage, typically O(1) |
+| Direct top-level return of a call | `php_build(typephp_result, item);` | Reuses the caller’s result slot without copying elements in the forwarding layer |
+| Borrowed parameter or object property | `typephp_result = items_ref;` | O(n) to copy the entries and preserve the source |
+| Fixed Array | `typephp_result = grid_ref;` | O(n) to assign the inline elements |
+
+A `try` return is saved separately before `finally` runs, so cleanup can still read or change the source. If the return resumes, the snapshot of a dynamic container can move into the result slot. For nested returns that may throw, TPC publishes the temporary result only on success. A `catch` can then return a fresh result without inheriting partially written entries.
+
+Bind the result to a fresh top-level local in a function, pass it directly to a matching parameter or forward it from another Native function. This path stays statically typed without a Box or ZendVM dispatch. See the [runtime test](../../tests/compiler/native-class/container-returns.phpt) and [forced GC test](../../phpunit/code/incremental-declarations/cxx-native/consumer.php).
 
 ## 10. ZendVM Boundary
 
@@ -985,7 +1015,7 @@ In **PHP-FPM extension mode**, a worker can serve many requests. PHPX blocks acc
 
 Use a named class, `self::` or `parent::`. A subclass shares inherited storage unless it redeclares the property. The compiler supports indexed access, `count`, by-value `foreach` and direct calls with exactly matching parameter types. It rejects replacement, PHP references and `unset` of the entire container, dynamic property names and late static binding with `static::`.
 
-The compiler rejects `$map->toAny()`, `std::any($map)` and Box conversions. `std::list<T>` and `std::dict<K, V>` use PHP arrays, so they cannot store `$map` even with a `any` value type. The compiler also rejects storage in globals, function statics or Zend class properties. It also rejects returns, closure captures, PHP references and dynamic ZendVM calls.
+The compiler rejects `$map->toAny()`, `std::any($map)` and Box conversions. `std::list<T>` and `std::dict<K, V>` use PHP arrays, so they cannot store `$map` even with a `any` value type. The compiler also rejects storage in globals, function statics or Zend class properties. It also rejects closure captures, PHP references and dynamic ZendVM calls.
 
 Any behavior crossing the ZendVM boundary should throw a FatalError at compile time. The compiler must not silently box or degrade, because that makes the performance model unpredictable.
 
@@ -1433,7 +1463,7 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | Box holding Native Object | Not supported |
 | Local Std Container holding Native Object | Only supports function top-level local variables and concrete Native class value types; the container Root Frame participates in GC tracing |
 | Native Class static Std Container | Per-request storage and tracing of Native elements, indexed access and direct calls |
-| Passing a Std Container with Native elements | PHP implementations and local C++ stubs accept exactly matching types by C++ reference. Returning the container is unsupported. See section 9.1. |
+| Passing a Std Container with Native elements | PHP implementations and local C++ stubs accept exactly matching types by C++ reference. Returns copy the container and preserve object identity. See section 9.2. |
 | Native Class property circular references | Supported, pointer fields plus Native tracing GC |
 | TypePHP global/static local | Supported; ZTS uses thread-local request roots, RSHUTDOWN cleanup |
 | `$GLOBALS` access to Native global | Literal or compile-time-evaluable string constants map to the same C++ slot; dynamic keys do not support Native Object |

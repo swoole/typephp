@@ -1597,6 +1597,7 @@ trait NativeClassSupportTrait
     protected function functionUsesNativeObject(FunctionDef $function): bool
     {
         if ($this->isNativeCallback($function->callbackReturn)
+            || $this->nativeContainerResultType($function) !== null
             || $this->getNativeObjectReturnType($function) !== null
             || $this->getNativeObjectMethodThisType($function) !== null
         ) {
@@ -2104,6 +2105,9 @@ trait NativeClassSupportTrait
 
     protected function getNativeMethodReturnCppType(FunctionDef $function): string
     {
+        if ($this->nativeContainerResultType($function) !== null) {
+            return Type::VOID;
+        }
         return $function->returnsByRef
             ? Type::REF
             : ($this->nativeCallbackType($function->callbackReturn) ?? $this->getNativeObjectReturnType($function) ?? $function->returnType);
@@ -2115,7 +2119,8 @@ trait NativeClassSupportTrait
         bool $useDegradedArgumentNames = false,
     ): string
     {
-        $args = [];
+        $result = $this->nativeContainerResultType($function);
+        $args = $result === null ? [] : [$result . ' &typephp_result'];
         $arguments = $parameterCount === null
             ? $function->argInfoList
             : array_slice($function->argInfoList, 0, $parameterCount);
@@ -2605,6 +2610,9 @@ trait NativeClassSupportTrait
                         array_slice($slotFunction->argInfoList, 0, $arity),
                     );
                     $methodFunction = $method->functionDef;
+                    if ($this->nativeContainerResultType($slotFunction) !== null) {
+                        array_unshift($args, 'typephp_result');
+                    }
                     $methodNativeName = $this->getNativeName(
                         $method->name,
                         $class->namespace,

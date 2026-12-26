@@ -1514,6 +1514,9 @@ trait PropertyAccessTrait
             if ($result !== null) {
                 return $this->applyNativePropertyAccessResult($expr, $result);
             }
+            if ($this->isNativeObjectClass($target->class)) {
+                $this->fatalError($expr, "Native class `{$target->class}` has no property `\${$target->property}`");
+            }
         }
 
         return $this->propertyNameToStr($property, literal: true);
@@ -1523,8 +1526,16 @@ trait PropertyAccessTrait
         NodeAbstract $object,
         NodeAbstract $property,
     ): ?InstancePropertyFetchTarget {
-        if (!$this->isVarExpr($object) or !$this->isIdExpr($property)) {
+        if (!$this->isIdExpr($property)) {
             return null;
+        }
+        if (!$this->isVarExpr($object)) {
+            // Resolve writes such as $items[$key]->value++ without evaluating
+            // the receiver. The writable fetch later evaluates it exactly once.
+            $class = $this->detectClassOfExpr($object);
+            return $this->isNativeObjectClass($class)
+                ? new InstancePropertyFetchTarget($this->parseIdentifier($property), $class)
+                : null;
         }
 
         $objectName = $this->parseIdentifier($object);

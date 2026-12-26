@@ -122,6 +122,7 @@ class Constants
         'this_', // phpx keywords
         'vars_',
         '_typephp_argc',
+        'typephp_result',
         'fake_scope_guard',
     ];
 

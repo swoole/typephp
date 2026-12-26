@@ -291,6 +291,73 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeContainerResultUsesCallerStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+namespace Items {
+    #[\Native] class Item { public int $value = 0; }
+    #[\Native] function getItems(): std::vector<Item> {
+        $items = std::vector<Item>();
+        $items[] = new Item();
+        return $items;
+    }
+    #[\Native] function forward(): std::vector<Item> {
+        return getItems();
+    }
+    #[\Native] function snapshot(std::vector<Item> $borrowed): std::vector<Item> {
+        return $borrowed;
+    }
+    #[\Native] function makeMap(): std::map<int, Item> {
+        $map = std::map<int, Item>();
+        return $map;
+    }
+    #[\Native] function makeOrdered(): std::orderedMap<int, Item> {
+        $ordered = std::orderedMap<int, Item>();
+        return $ordered;
+    }
+    #[\Native] function makeArray(): std::array<Item, [2]> {
+        $pair = std::array<Item, [2]>();
+        return $pair;
+    }
+    #[\Native] function cleanup(): std::vector<Item> {
+        $original = std::vector<Item>();
+        try {
+            return $original;
+        } finally {
+            $original->clear();
+        }
+    }
+}
+namespace {
+    use function Items\getItems as fetch;
+    function main(): void {
+        $items = fetch();
+        $items[0]->value++;
+    }
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('void php_items__getitems(php::StdVector<php_items__item *> &typephp_result)', $code);
+            self::assertStringContainsString('typephp_result = std::move(items_ref);', $code);
+            self::assertStringContainsString('typephp_result = std::move(map_ref);', $code);
+            self::assertStringContainsString('typephp_result = std::move(ordered_ref);', $code);
+            self::assertStringContainsString('typephp_result = pair_ref;', $code);
+            self::assertStringContainsString('typephp_result = borrowed_ref;', $code);
+            self::assertStringContainsString('php_items__getitems(typephp_result);', $code);
+            self::assertStringContainsString('php_items__getitems(items_ref)', $code);
+            self::assertMatchesRegularExpression('/tmp_var_\d+_ref = original_ref;/', $code);
+            self::assertMatchesRegularExpression('/typephp_result = std::move\(tmp_var_\d+_ref\);/', $code);
+            self::assertSame(7, substr_count($code, 'php::NativeContainerRootFrame<'));
+            self::assertStringNotContainsString('StdContainerBox', $code);
+            self::assertStringNotContainsString('toStdContainer', $code);
+            self::assertStringNotContainsString('php::Var items', $code);
+            self::assertStringNotContainsString('typephp_read_property_cached(', $code);
+            self::assertStringNotContainsString('typephp_write_property_cached(', $code);
+        });
+    }
+
     private function withSource(string $source, callable $check): void
     {
         global $translator;
@@ -403,6 +470,19 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'missing return' => ['function f(bool $v): std::vector<int> { if ($v) { return std::vector<int>(); } }', 'All normal paths'];
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];
         yield 'native escape' => ['#[Native] class Item {} function f(): std::vector<Item> { return std::vector<Item>(); }', 'GC root'];
+        $items = '#[Native] class Item {} #[Native] function items(): std::vector<Item> { return std::vector<Item>(); } ';
+        yield 'native return element' => [$items . '#[Native] class Child extends Item {}
+            #[Native] function f(std::vector<Child> $v): std::vector<Item> { return $v; }', 'matching'];
+        yield 'native return dimensions' => [$items . '#[Native] function f(std::array<Item, [2]> $a): std::array<Item, [3]> { return $a; }', 'matching'];
+        yield 'native return kind' => [$items . '#[Native] function f(): std::orderedMap<int, Item> { return items(); }', 'matching'];
+        yield 'native return mixed' => [$items . '#[Native] function f(mixed $v): std::vector<Item> { return $v; }', 'matching'];
+        yield 'native return Zend method' => [$items . 'class Z { function f(): std::vector<Item> { return items(); } }', 'GC root'];
+        yield 'native result to mixed' => [$items . 'function f(): mixed { return items(); }', 'typed destination'];
+        yield 'native result to any' => [$items . 'function f() { $v = items(); std::any($v); }', 'boundary'];
+        yield 'native result direct any' => [$items . 'function f() { std::any(items()); }', 'typed destination'];
+        yield 'native result method any' => [$items . 'function f() { $v = items(); $v->toAny(); }', 'boundary'];
+        yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'top-level local'];
+        yield 'native result missing return' => [$items . '#[Native] function f(bool $b): std::vector<Item> { if ($b) { return items(); } }', 'All normal paths'];
         $native = '#[Native] class N {} ';
         $slot = $native . '#[Native] class H { public std::func<(N): N> $fn; } ';
         yield 'Zend property Native input' => ['class H { public std::func<(N): int> $fn; } ' . $native, 'Zend class boundary'];

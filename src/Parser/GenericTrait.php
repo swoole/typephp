@@ -358,7 +358,10 @@ trait GenericTrait
         $info = $this->parseStdContract($attribute);
         $storage = isset($info['decl']) ? Type::VAR : Type::ARRAY;
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
-            $this->fatalError($node, 'Containers holding Native objects cannot escape their GC root through a return');
+            if (!$function->nativeOnly && !($node instanceof Node\Stmt\ClassMethod && $this->classDef?->nativeObject)) {
+                $this->fatalError($node, 'Returning a container of Native objects requires a Native function or method with a caller-owned GC root');
+            }
+            $info['nativeResult'] = true;
         }
         if ($function->returnType !== $storage) {
             $this->fatalError($node, 'Incompatible storage for a container return');
@@ -367,6 +370,72 @@ trait GenericTrait
         if (!$function->stub && $node->getStmts() !== null && ReturnFlow::canFallThrough($node->getStmts())) {
             $this->fatalError($node, 'All normal paths must return a matching container');
         }
+    }
+
+    protected function nativeContainerResultType(FunctionDef $function): ?string
+    {
+        return isset($function->containerReturn['nativeResult']) ? $function->containerReturn['decl'] : null;
+    }
+
+    // Only a statically checked binding, return or argument may supply this
+    // hidden destination. A call in a Zend value context has no such slot.
+    protected function nativeResultArguments(Expr\CallLike $call, FunctionDef $function, string $args): string
+    {
+        if ($this->nativeContainerResultType($function) === null) {
+            return $args;
+        }
+        $slot = $call->getAttribute('nativeContainerDestination');
+        if ($slot === null) {
+            $this->fatalError($call, 'A Native container result requires a matching typed destination');
+        }
+        return $slot . ($args === '' ? '' : ', ' . $args);
+    }
+
+    protected function writeNativeContainerResult(Expr $value, array $expected, ?string $slot = null): string
+    {
+        $returning = $slot === null;
+        $slot ??= 'typephp_result';
+        $actual = $value instanceof Expr\CallLike
+            ? $this->containerCallContract($value)
+            : $this->getStdContainerExprInfo($value);
+        if (!isset($actual['decl']) || !$this->isSameStdContainerInfo($expected, $actual)) {
+            $this->fatalError($value, 'Return requires a matching ' . $this->containerTypeName($expected));
+        }
+        if ($value instanceof Expr\StaticCall && $value->hasAttribute(GenericLowering::FACTORY)) {
+            $name = $this->genTmpVarName();
+            $init = $this->parseGenericFactory($value, $name);
+            if ($this->getStdValueInitializer($value) !== null) {
+                $this->addBeforeStmtLine($init . ';');
+            }
+            $source = $this->stdContainerRef($name);
+            return $slot . ' = ' . ($actual['kind'] === 'array' ? $source : "std::move($source)");
+        }
+        if ($value instanceof Expr\CallLike) {
+            // A nested return may throw into a local catch. A C++ stub can
+            // already have written some entries when it throws. Publish the
+            // result only after success, so another return starts clean.
+            if ($returning && $this->context->scopeLevel > 1) {
+                return $this->withTemporaryContainer(
+                    [$value, $expected, []],
+                    static fn(string $ref): string => "(void) ($slot = std::move($ref))",
+                );
+            }
+            $call = clone $value;
+            $call->setAttribute('nativeContainerDestination', $slot);
+            return $this->parseExpr($call);
+        }
+        $source = $this->parseStdContainerCopyExpr($value);
+        // A finally block may still read the original local. Only the
+        // compiler's private snapshot is consumable during cleanup.
+        $canConsume = isset($actual['pendingReturn']) || ($returning && $this->context->scopeLevel === 1);
+        if ($canConsume && $actual['kind'] !== 'array'
+            && $this->isVarExpr($value) && !isset($actual['parameter']) && !isset($actual['accessor'])
+            && $this->hasLocalVar($name = $this->parseVariable($value))
+            && !$this->isStdContainerIterating($name)) {
+            return "$slot = std::move($source)";
+        }
+        // Borrowed containers and fixed arrays copy entries, never objects.
+        return $slot . ' = ' . $source;
     }
 
     protected function calledContainerReturn(Expr\CallLike $expr): ?array
@@ -382,6 +451,11 @@ trait GenericTrait
         $value = $statement->expr;
         if ($value === null) {
             $this->fatalError($statement, 'A container return requires a value');
+        }
+        if (isset($expected['nativeResult'])) {
+            $copy = $this->writeNativeContainerResult($value, $expected);
+            $this->addAfterStmtLine('return;');
+            return $copy . ';';
         }
         if (!isset($expected['decl'])) {
             if ($this->getTypedArrayDefinition($value) !== $expected) {
@@ -406,6 +480,10 @@ trait GenericTrait
             || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)
             || isset($this->context->varTypeDegradations[$var])) {
             $this->fatalError($call, 'A returned Std container requires a new top-level local');
+        }
+        if (isset($info['nativeResult'])) {
+            $this->registerStdStorage($var, $info);
+            return $this->writeNativeContainerResult($call, $info, $this->stdContainerRef($var));
         }
         return $this->bindBoxedContainer($var, $info, $this->parseExprAsValue($call));
     }

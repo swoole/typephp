@@ -199,6 +199,7 @@ final class FinallyLowering
                 $capture = $this->returnsByRef
                     ? new Expr\AssignRef(new Expr\Variable($value), $exit->expr)
                     : new Expr\Assign(new Expr\Variable($value), $exit->expr);
+                $capture->var->setAttribute('pendingFinallyReturn', true);
                 $result[] = new Stmt\Expression($capture, $exit->getAttributes());
                 $saved = new Stmt\Return_(
                     new Expr\Variable($value, $exit->expr->getAttributes()), $exit->getAttributes(),

@@ -197,7 +197,23 @@ php::Int php_reader::limit(php::Int value) {
 
 **C++ Native Class** 将 `__construct` 映射为 C++ 构造函数 `T(args...)`，没有第二个可调用的 `__construct` 成员。禁止 PHP 显式重调构造函数。省略 `__construct` 时，头文件声明 `T()`，开发者在 `.cc` 中定义，可在类外写 `T::T() = default`。若声明 `__destruct()`，开发者另行实现 `void T::__destruct()`，详见第 4 节。库模式沿用 `#[NoExport]` 约束，一期不发布外部类 ABI。
 
-本地 stub 函数、实例方法和静态方法都可以接收和返回具体 Native Object，C++ 签名使用有类型的指针。含 Native Object 的 Std 容器可以作为参数传递。例如，`std::map<string, Reader> $items` 对应 `php::StdMap<php::Str, php_reader *> &items`。该引用仅在调用期间有效。可以返回其中的对象，不能返回整个容器。详见[逐项验证结果与编译诊断](NATIVE_CLASS_OBJECT.md#91-native-调用验证)。
+本地 stub 函数、实例方法和静态方法都可以接收和返回具体 Native Object，C++ 签名使用有类型的指针。含 Native Object 的 Std 容器可以作为参数传递。例如，`std::map<string, Reader> $items` 对应 `php::StdMap<php::Str, php_reader *> &items`。该引用仅在调用期间有效。可以返回其中的对象或整个容器。详见[逐项验证结果与编译诊断](NATIVE_CLASS_OBJECT.md#91-native-调用验证)。
+
+返回含 Native Object 的容器时，生成的 C++ 函数返回 `void`，第一个参数是调用方已登记 GC 根的结果容器引用。实现应在调用期间写入结果，不能缓存输出引用。
+
+```php
+// reader.stub.php
+#[Native]
+function copyReaders(std::map<string, Reader> $items): std::map<string, Reader> {}
+```
+
+```cpp
+// reader.cpp
+void php_copyreaders(php::StdMap<php::Str, php_reader *> &result,
+                     php::StdMap<php::Str, php_reader *> &items) {
+    result = items;
+}
+```
 
 ### 3.2 `#[CxxInclude]` 与头文件
 

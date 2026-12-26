@@ -584,9 +584,10 @@ trait MethodCallTrait
         }
         $expr->setAttribute('nativeCall', $native);
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getNativeCallResultStorageType($function));
+        $args = $this->parseNativeCallArgs($expr->args, $native, materializeTrailingDefaults: true);
         $call = ($static ? '' : 'this_.') . $this->getNativeObjectCppName($owner) . '::'
             . $this->getNativeObjectMethodCppName($method) . '('
-            . $this->parseNativeCallArgs($expr->args, $native, materializeTrailingDefaults: true) . ')';
+            . $this->nativeResultArguments($expr, $function, $args) . ')';
         return $this->externalNativeCall($owner, $call, $method);
     }
 
@@ -1081,23 +1082,17 @@ trait MethodCallTrait
                 if ($this->isNativeVirtualMethod($declaringClass, $declaringMethod)) {
                     $call = $this->getNativeObjectMemberReceiver($object)
                         . $this->getNativeVirtualMethodName($declaringClass, $methodName);
-                    if ($expr->args === []) {
-                        return $call . '()';
-                    }
-                    return $call . '(' . $this->parseNativeCallArgs(
+                    $args = $expr->args === [] ? '' : $this->parseNativeCallArgs(
                         $expr->args,
                         $nativeFunc,
                         deferTrailingDefaults: true,
-                    ) . ')';
+                    );
+                    return $call . '(' . $this->nativeResultArguments($expr, $nativeFunctionDef, $args) . ')';
                 }
                 $call = $this->getNativeObjectMemberReceiver($object)
                     . $this->getNativeObjectMethodCppName($methodName);
-                $call .= '('
-                    . $this->parseNativeCallArgs(
-                        $expr->args,
-                        $nativeFunc,
-                        materializeTrailingDefaults: true,
-                    ) . ')';
+                $args = $this->parseNativeCallArgs($expr->args, $nativeFunc, materializeTrailingDefaults: true);
+                $call .= '(' . $this->nativeResultArguments($expr, $nativeFunctionDef, $args) . ')';
                 return $this->externalNativeCall($declaringClass, $call, $methodName);
             }
             // Method calls are allowed on references: use a native call when class info is available, otherwise a dynamic call

@@ -43,6 +43,26 @@ void php_storereader(php::StdMap<php::Str, php_nativereader *> &items, php_nativ
     items.offsetSet(php::Str("user", 4), reader);
 }
 
+void php_copyreaders(php::StdMap<php::Str, php_nativereader *> &result,
+                     php::StdMap<php::Str, php_nativereader *> &items) {
+    result = items;
+}
+
+void php_nativecounter::readers(php::StdVector<php_nativereader *> &result, php_nativereader *reader, php::Bool fail) {
+    result.push_back(reader);
+    if (fail) {
+        throw std::runtime_error("partial result");
+    }
+}
+
+void php_nativereader::indexed(php::StdOrderedMap<php::Int, php_nativereader *> &result) {
+    save(result);
+}
+
+void php_nativereader::pair(php::StdArray<php_nativereader *, 2> &result, php_nativereader *reader) {
+    result.offsetSet(1, reader);
+}
+
 php::Int php_nativecounter::readfirst(php::StdVector<php_nativereader *> &items) {
     return items.offsetGet(0)->read();
 }

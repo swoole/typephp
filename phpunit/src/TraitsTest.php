@@ -143,7 +143,7 @@ class TraitsTest extends TestCase
             'class' => 'App\\Entity\\User',
         ];
         $key = $this->invoke('getStdTypeKey', $info);
-        $this->assertStringContainsString('class=App\\Entity\\User', $key);
+        $this->assertStringContainsString('class=app\\entity\\user', $key);
     }
 
     public function testGetStdTypeKeyWithKeyType(): void

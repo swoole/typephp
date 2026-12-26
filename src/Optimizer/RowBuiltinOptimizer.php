@@ -36,20 +36,22 @@ trait RowBuiltinOptimizer
      * expression once, including its ordered temporaries, for all misses.
      */
     private function guardedRowResult(
-        Expr\FuncCall $call, string $type, string $input, string $body, bool $integer = false,
+        Expr\FuncCall $call, string $type, string $input, string $body, string $inputType = Type::ARRAY,
     ): string
     {
         $ordinary = clone $call;
         $ordinary->setAttribute('rowBuiltinFallback', true);
         [$result, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
-        if ($integer && $type === Type::INT) {
-            $result = $this->convertIntExpr($result);
+        if ($inputType !== Type::ARRAY && $type !== Type::VAR) {
+            $result = $this->convertExprFromType($type, $result);
         }
         $tmp = $this->genTmpVarName();
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $type);
-        $guard = $integer
-            ? 'if (!row.isInt()) return fallback(); php::Int n = Z_LVAL_P(row.unwrap_ptr()); '
-            : 'if (!row.isArray()) return fallback(); [[maybe_unused]] auto *table = row.array(); ';
+        $guard = match ($inputType) {
+            Type::INT => 'if (!row.isInt()) return fallback(); php::Int n = Z_LVAL_P(row.unwrap_ptr()); ',
+            Type::FLOAT => 'if (!row.isFloat()) return fallback(); php::Float n = Z_DVAL_P(row.unwrap_ptr()); ',
+            Type::ARRAY => 'if (!row.isArray()) return fallback(); [[maybe_unused]] auto *table = row.array(); ',
+        };
         return '[](const php::Var &row, auto fallback) -> ' . $type . ' { ' . $guard . $body
             . ' }(' . $input . ', [&]() -> ' . $type . ' {' . PHP_EOL
             . $this->formatCapturedStmtLines($before)
@@ -76,7 +78,30 @@ trait RowBuiltinOptimizer
                 return null;
             }
             return $this->guardedRowResult($call, Type::INT, $local,
-                'return n / ' . $this->parseIdentifier($divisor) . ';', integer: true);
+                'return n / ' . $this->parseIdentifier($divisor) . ';', Type::INT);
+        }
+        if (in_array($name, ['floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite'], true)) {
+            $input = $this->rowLocal($call->args[0]->value);
+            if ($input === null) {
+                return null;
+            }
+            $type = $name === 'is_finite' ? Type::BOOL : Type::FLOAT;
+            if ($name === 'round') {
+                // Use PHP's rounding rules. Explicit modes and dynamic precision
+                // still need normal argument checks and evaluation order.
+                $precision = $call->args[1]->value ?? null;
+                if (count($call->args) > 2 || ($precision !== null
+                    && (!$precision instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($precision)
+                        || $precision->value > 2147483647))) {
+                    return null;
+                }
+                $body = 'return php::fn::round(n' . ($precision ? ', ' . $this->parseIdentifier($precision) : '') . ');';
+            } elseif (count($call->args) === 1) {
+                $body = 'return std::' . ($name === 'is_finite' ? 'isfinite' : $name) . '(n);';
+            } else {
+                return null;
+            }
+            return $this->guardedRowResult($call, $type, $input, $body, Type::FLOAT);
         }
         if ($name === 'abs' || (($name === 'min' || $name === 'max') && count($call->args) === 2)) {
             return $this->rowFieldMath($call, $name);
@@ -259,27 +284,43 @@ trait RowBuiltinOptimizer
         // Each level has exactly one literal bound and one live operand.
         $node = $call;
         $steps = [];
+        $boundType = null;
         while ($node instanceof Expr\FuncCall && count($steps) < 2) {
             $min = $this->rowCall($node, 'min', 2, 2);
             if (!$min && !$this->rowCall($node, 'max', 2, 2)) {
                 return null;
             }
             [$bound, $value] = [$node->args[0]->value, $node->args[1]->value];
-            if (!$bound instanceof Node\Scalar\Int_) {
+            if (!$bound instanceof Node\Scalar\Int_ && !$bound instanceof Node\Scalar\Float_) {
                 [$bound, $value] = [$value, $bound];
             }
-            if (!$bound instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($bound)) {
+            if (!$this->isLoopNumberLiteral($bound)) {
+                return null;
+            }
+            $type = $bound instanceof Node\Scalar\Float_ ? Type::FLOAT : Type::INT;
+            $boundType ??= $type;
+            if ($type !== $boundType) {
                 return null;
             }
             $limit = $this->parseIdentifier($bound);
-            $steps[] = 'if (n ' . ($min ? '>' : '<') . ' ' . $limit . ') n = ' . $limit . '; ';
+            if ($type === Type::FLOAT && PHP_VERSION_ID >= 80400) {
+                // Zend's two-argument frameless calls select the RHS for
+                // unordered doubles. Keep the operand order for signed zeros.
+                [$lhs, $rhs] = $bound === $node->args[0]->value ? [$limit, 'n'] : ['n', $limit];
+                $steps[] = 'n = ' . $lhs . ($min ? ' < ' : ' >= ') . $rhs . ' ? ' . $lhs . ' : ' . $rhs . '; ';
+            } else {
+                $steps[] = 'if (n ' . ($min ? '>' : '<') . ' ' . $limit . ') n = ' . $limit . '; ';
+            }
             $node = $value;
         }
         $bounds = implode('', array_reverse($steps)) . 'return n;';
         if (($local = $this->rowLocal($node)) !== null) {
-            return $this->guardedRowResult($call, Type::VAR, $local, $bounds, integer: true);
+            if ($boundType === Type::FLOAT && PHP_VERSION_ID < 80400) {
+                $bounds = 'if (n == 0.0 || std::isnan(n)) return fallback(); ' . $bounds;
+            }
+            return $this->guardedRowResult($call, Type::VAR, $local, $bounds, $boundType);
         }
-        if (($key = $this->rowFieldKey($node, $input)) === null) {
+        if ($boundType !== Type::INT || ($key = $this->rowFieldKey($node, $input)) === null) {
             return null;
         }
         return $this->guardedRowResult($call, Type::VAR, $input,

@@ -1421,6 +1421,85 @@ trait AssignOpTrait
             . ' ? ' . $partial . ' : ' . $fallback . ')';
     }
 
+    private function isLoopNumberLiteral(Expr $value): bool
+    {
+        return ($value instanceof Node\Scalar\Float_ && is_finite($value->value)
+                && $this->context->getMaterializedExpression($value) === null
+                && $this->detectTypeOfExpr($value) === Type::FLOAT)
+            || ($value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($value));
+    }
+
+    /**
+     * A short chain rooted in a mixed local stays floating point when every
+     * live operand is a double. Never probe a getter, call or computed key.
+     * @param array<string, string> $guards
+     */
+    private function floatLoopTerm(Expr $value, array &$guards, int $depth = 0): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if (($local = $this->rowLocal($value)) !== null) {
+            $guards[$local] = $local . '.isFloat()';
+            return 'Z_DVAL_P(' . $local . '.unwrap_ptr())';
+        }
+        if ($depth >= 3) {
+            return null;
+        }
+        if ($value instanceof Expr\UnaryMinus) {
+            $term = $this->floatLoopTerm($value->expr, $guards, $depth + 1);
+            return $term === null ? null : '(-' . $term . ')';
+        }
+        if ($depth === 0 && $value instanceof Expr\Ternary && $value->if !== null) {
+            // Only the tested local and constants may appear in either arm.
+            // Do not read another variable before the branch is selected.
+            $cond = $value->cond;
+            if (!$cond instanceof Expr\BinaryOp || !in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
+                || $this->context->getMaterializedExpression($cond) !== null || !$this->isLoopNumberLiteral($cond->right)
+                || !$cond->left instanceof Variable || ($input = $this->floatLoopTerm($cond->left, $guards)) === null) {
+                return null;
+            }
+            $arms = [];
+            foreach ([$value->if, $value->else] as $arm) {
+                if ($arm instanceof Variable && $arm->name === $cond->left->name
+                    && $this->context->getMaterializedExpression($arm) === null) {
+                    $arms[] = $input;
+                } elseif ($this->isLoopNumberLiteral($arm)) {
+                    $arms[] = $this->parseIdentifier($arm);
+                } else {
+                    return null;
+                }
+            }
+            return '(' . $input . ' ' . $cond->getOperatorSigil() . ' ' . $this->parseIdentifier($cond->right)
+                . ' ? ' . $arms[0] . ' : ' . $arms[1] . ')';
+        }
+        if ((!$this->isArithmeticValue($value) && !$value instanceof Expr\BinaryOp\Pow)
+            || $this->context->getMaterializedExpression($value->right) !== null
+            || ($left = $this->floatLoopTerm($value->left, $guards, $depth + 1)) === null) {
+            return null;
+        }
+        $rhs = $value->right;
+        if ($value instanceof Expr\BinaryOp\Pow) {
+            return $rhs instanceof Node\Scalar\Int_ && $rhs->value > 0 && $this->isNativeIntegerValue($rhs)
+                ? 'typephp_float_pow(' . $left . ', ' . $this->parseIdentifier($rhs) . ')' : null;
+        }
+        if ($this->isLoopNumberLiteral($rhs)) {
+            if ($value instanceof Expr\BinaryOp\Div && $rhs->value == 0) {
+                return null;
+            }
+            $right = $this->parseIdentifier($rhs);
+        } elseif ($value instanceof Expr\BinaryOp\Div || !$rhs instanceof Variable
+            || ($right = $this->floatLoopTerm($rhs, $guards, $depth + 1)) === null) {
+            // A variable divisor could throw DivisionByZeroError.
+            return null;
+        }
+        $term = '(' . $left . ' ' . $value->getOperatorSigil() . ' ' . $right . ')';
+        // Preserve the PHP multiplication boundary even on FMA targets.
+        return $value instanceof Expr\BinaryOp\Mul
+            ? '[](php::Float x) { volatile php::Float product = x; return product; }(' . $term . ')'
+            : $term;
+    }
+
     private function tryAccumulateProperties(Expr $value, string $total): ?string
     {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isNanoMode() || $this->isWasiTarget()
@@ -1724,6 +1803,15 @@ trait AssignOpTrait
                 if ($addType === Type::FLOAT && $rightType === Type::VAR && !$this->isWasiTarget()) {
                     if ($this->isPlainMixedLocal($node->expr, $expr)) {
                         return $var . ' = typephp_float_add(' . $var . ', ' . $expr . ')';
+                    }
+                    if ($this->canOptimizeRowBuiltins() && ($this->isArithmeticValue($node->expr)
+                        || $node->expr instanceof Expr\UnaryMinus || $node->expr instanceof Expr\BinaryOp\Pow
+                        || $node->expr instanceof Expr\Ternary || $node->expr instanceof Expr\FuncCall)) {
+                        $fallback = 'typephp_float_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';
+                        $guards = [];
+                        $term = $this->floatLoopTerm($node->expr, $guards);
+                        return $var . ' = ' . ($term === null ? $fallback
+                            : '(' . implode(' && ', $guards) . ' ? ' . $var . ' + ' . $term . ' : ' . $fallback . ')');
                     }
                     if ($node->expr instanceof Expr\ArrayDimFetch || $node->expr instanceof Expr\PropertyFetch) {
                         return $var . ' = typephp_float_add(' . $var . ', ' . $this->captureDynamicOperand($expr) . ')';

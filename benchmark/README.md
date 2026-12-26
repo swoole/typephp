@@ -72,6 +72,8 @@ content hashes so changes to those inputs remain visible.
   filter rows, including strict membership, comparisons and fallback values.
 - [numeric-batches/](numeric-batches/README.md) compares 24 numeric loops
   covering arithmetic, bitwise operations, shifts and integer bounds.
+- [float-batches/](float-batches/README.md) compares 24 floating point loops
+  covering weighted sums, rounding, range checks and math functions.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

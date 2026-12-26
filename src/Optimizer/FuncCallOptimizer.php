@@ -541,7 +541,8 @@ trait FuncCallOptimizer
             $name = $targetName;
         }
 
-        if (in_array($name, ['count', 'strlen', 'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv'], true)
+        if (in_array($name, ['count', 'strlen', 'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv',
+            'floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite'], true)
             && ($row = $this->rowBuiltin($name, $expr)) !== null) {
             return $row;
         }

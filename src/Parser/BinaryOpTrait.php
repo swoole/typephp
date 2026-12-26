@@ -419,6 +419,12 @@ trait BinaryOpTrait
         if (($comparison && in_array($storage, [Type::INT, Type::FLOAT], true))
             || ($storage === Type::INT && in_array($op, ['+', '-', '*'], true))) {
             $captured = '((' . $lhs . ') ' . $op . ' (' . $right . '))';
+            if ($comparison && $storage === Type::FLOAT && $rightNode instanceof Node\Scalar\Float_
+                && $leftNode instanceof Expr\Variable && $this->canOptimizeRowBuiltins()
+                && $this->isPlainMixedLocal($leftNode, $left)) {
+                return '(' . $left . '.isFloat() ? Z_DVAL_P(' . $left . '.unwrap_ptr()) ' . $op
+                    . ' (' . $right . ') : ' . $captured . ')';
+            }
             // Numeric locals cannot invoke a conversion handler. Keep the full
             // snapshot lifetime for strings, objects and other dynamic values.
             if (!$comparison && $leftNode instanceof Expr\Variable && $this->isPlainMixedLocal($leftNode, $left)

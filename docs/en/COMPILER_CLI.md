@@ -110,6 +110,21 @@ the host's `PHP_ZTS` / `PHP_DEBUG` when omitted. The target and compiler must
 match in PHP major/minor, ZTS, and DEBUG; mismatches fail the build. A different
 release (patch) version only warns. See [PHP builder](LIBPHP_INSTALLER.md).
 
+### File-level tree shaking
+
+Run `bin/tpc.php project.yml --tree-shaking --dry --job 1` to inspect the list of generated C++ files. Remove `--dry` to compile and link. Only an explicit `--tree-shaking` enables the following optional settings.
+
+```yaml
+tree-shaking:
+  scope: [./framework]
+  keep: [./framework/Events/Callbacks.php]
+  report: true
+```
+
+`scope` limits pruning to the listed paths. By default, all ordinary PHP source files are eligible. Files outside the scope and paths in `keep` retain their dependencies. Paths are relative to the project file. These rules cannot restore files excluded by `ignore`. Analysis considers every method in each file. Unresolved dynamic calls or external native entry points can trigger a full build.
+
+Pruned builds use `<build-dir>/.typephp-tree-shaking/<target>/`. Enable `report` to inspect retained and removed paths and fallback reasons in `reports/reachability.json` under that directory. See [file-level tree shaking](https://github.com/swoole/typephp-docs/blob/master/en/tree-shaking.md).
+
 ## Target and Toolchain
 
 | Option | Description |
@@ -256,6 +271,43 @@ The build needs matching PHP CLI and OPcache installations. The runtime does
 not need PHP CLI, OPcache, Composer installation, or a disk vendor tree. See
 [Embedding PHP Dependencies in an Executable](EMBEDDED_FILES.md) for the full
 workflow and limitations.
+
+## Windows application manifest
+
+Use the top-level `manifest` key alongside `resource` for a Windows application manifest. The compiler resolves relative paths from the project directory, checks that the file exists and embeds it as an `RT_MANIFEST` resource in the executable. The icon is optional.
+
+```yaml
+manifest: assets/app.manifest
+resource:
+  icon: assets/app.ico
+```
+
+## Native projects with project.xml
+
+To build a Nano program from PHP, C and C++ sources, pass `project.xml` directly to the compiler. The PHP process running the compiler requires `ext-dom`. PHP sources follow the Nano runtime restrictions.
+
+For example, place an entry point in `main.php` and helper functions in `helper.c` alongside this `project.xml`.
+
+```xml
+<project mode="native" name="demo">
+  <target>native</target>
+  <build-type>release</build-type>
+  <sources>
+    <source>main.php</source>
+    <source>helper.c</source>
+  </sources>
+  <output>demo</output>
+</project>
+```
+
+```shell
+php vendor/bin/tpc.php project.xml --build-dir build/demo --run
+```
+
+- The root must be `<project mode="native">`. Provide at least one existing `<source>` relative to the XML file. Accepted extensions are `.php`, `.c`, `.cc`, `.cpp` and `.cxx`. Omit the `helper.c` line for a PHP-only project.
+- Set `target` to `native` (default) or `wasip2` and `build-type` to `release` (default) or `debug`. The `compiler` and `c-compiler` elements select the C++ and C compilers respectively.
+- The default `build-dir` is `build/native-<target>`. Relative `output` paths start in the build directory. The example produces `build/demo/demo`.
+- Put the XML path first. This entry point accepts one project file and supports `--build-dir`, `--proxy` and `--run` (`-r`). Running a `wasip2` artifact requires Wasmtime. Other options for YAML builds are rejected.
 
 ## Viewing the Authoritative Help
 

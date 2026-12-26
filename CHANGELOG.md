@@ -2,6 +2,7 @@
 
 ## 0.12.0 (unreleased)
 
+- All six [Std containers](docs/en/STD_CONTAINERS.md) support `count()`, `isEmpty()`, `keyExists()`, `contains()`, `getOrDefault()` and `copy()`. Vector adds `push()`, `pop()`, `resize()` and `capacity()`. Vector and fixed Array share `first()`, `last()` and `fill()`. Vector, Map and OrderedMap support `insert()` and `remove()`. Map and OrderedMap return typed vectors from `keys()` and `values()`.
 - Use `std::thread()` to run a closure on a worker thread in an Embed binary. The target needs PHP ZTS and Swoole 6.3.x (at least 6.3.2) built with thread support.
 - Opt into file-level tree shaking with `--tree-shaking` for regular `bin` + `embed` builds. Review the retained files with `--dry` before linking.
 - Apply `#[Native]` to named functions and call static methods on native classes. C++ implementations can use generated stub headers, external bases and opaque fields. Native object container arguments share storage. Returning a container gives the caller independent storage while retaining object identity.
@@ -11,6 +12,7 @@
 
 ## 0.12.0（中文，尚未发布）
 
+- 六种 [Std 容器](docs/zh-cn/STD_CONTAINERS.md)均支持 `count()`、`isEmpty()`、`keyExists()`、`contains()`、`getOrDefault()` 和 `copy()`。Vector 新增 `push()`、`pop()`、`resize()` 和 `capacity()`，与定长 Array 共用 `first()`、`last()` 和 `fill()`。Vector、Map 和 OrderedMap 支持 `insert()` 和 `remove()`。Map 和 OrderedMap 的 `keys()`、`values()` 返回强类型 Vector。
 - Embed 可执行程序可通过 `std::thread()` 在工作线程中运行闭包。目标环境需要 PHP ZTS 和开启线程支持的 Swoole 6.3.x，最低版本为 6.3.2。
 - 普通 `bin` + `embed` 构建可用 `--tree-shaking` 开启[文件级可达性裁剪](docs/zh-cn/FILE_LEVEL_TREE_SHAKING.md)。链接前可加 `--dry` 检查保留的文件。
 - 具名函数可以使用 `#[Native]`，原生类支持静态方法。[C++ 原生类](docs/zh-cn/CXX_NATIVE_CLASS.md)支持生成的 stub 头文件、外部基类和不透明字段。原生对象容器传参时共享存储，返回时得到独立容器，元素仍保留对象身份。

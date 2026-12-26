@@ -44,6 +44,17 @@ Conversion takes a snapshot of each referenced element. Assigning a new value to
 
 List and Dict also support `count()`, `isEmpty()`, `keyExists()`, `contains()`, `getOrDefault()` and `copy()`. See [looking up and copying elements](STD_CONTAINERS.md#looking-up-and-copying-elements).
 
+The one-argument form `contains($value)` checks the element type and compares strictly. List and Dict also support the PHP array form `contains($value, $strict)`, which calls `in_array($value, $array, $strict)`. Pass `false` for loose comparison. C++ containers accept only the one-argument form.
+
+Use positional arguments for these six container methods. The two-argument form lets you choose the comparison rule for this list of integers.
+
+```php
+$ids = std::list<int>([1, 2]);
+var_dump($ids->contains(1));          // true
+var_dump($ids->contains('1', false)); // true
+var_dump($ids->contains('1', true));  // false
+```
+
 Use `$list->clear()` or `$dict->clear()` to remove all entries. The compiler rejects `unset($list)`. In `foreach ($rows as $list[])`, each value must match the element type. Indexed writes also check the key. Known mismatches are compile errors. A bad dynamic key or value throws `TypeError`.
 
 Statically typed keys and values must match the declaration. Dynamic keys undergo strict runtime checks. A value type of `any` permits dynamic values. Local copies and reference assignments preserve the contract. Passing by reference requires identical generic types.

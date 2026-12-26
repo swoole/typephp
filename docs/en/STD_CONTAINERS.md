@@ -105,6 +105,8 @@ Their goal is not to fully replace PHP Array, but to be used in performance-sens
 
 Vector, Array, Map, OrderedMap, List and Dict support the following methods. `K` is the key type and `T` is the element type. Vector, Array and List take `int` indices.
 
+The methods in this table require a fixed number of positional arguments. Named arguments, argument unpacking, call-site `&` and first-class callable syntax such as `$v->copy(...)` are unsupported.
+
 | Method | Behavior |
 | --- | --- |
 | `count(): int` | Returns the number of entries. For a multidimensional Array, it returns the outer length. |
@@ -113,6 +115,8 @@ Vector, Array, Map, OrderedMap, List and Dict support the following methods. `K`
 | `contains(T $value): bool` | Scans values using strict comparison. For Map and OrderedMap, use `keyExists()` to search keys. |
 | `getOrDefault(K $key, T $default): T` | Returns the default only for a missing key or an out-of-range index. It never inserts an entry. |
 | `copy()` | Returns an independent container with the same keys, element type and fixed array shape. |
+
+The one-argument form `contains($value)` checks the element type and compares strictly. List and Dict also support the PHP array form `contains($value, $strict)`, which calls `in_array($value, $array, $strict)`. Pass `false` for loose comparison. C++ containers accept only the one-argument form.
 
 ```php
 $scores = std::map<string, uint16>(['alice' => 90]);
@@ -142,7 +146,7 @@ echo $v->count();   // 1
 
 - `pop(): T` removes and returns the last element in O(1) time. An empty Vector throws `UnderflowException`.
 - `remove(int $index): T` removes and returns the indexed element, shifting later elements one position toward the front. This takes O(n) time in the worst case. A negative or out-of-range index throws `OutOfBoundsException`.
-- Both methods shorten the Vector. `unset($v[$index])` resets the slot and preserves the length. During iteration, calling `pop()` or `remove()` on the same Vector is forbidden, even through an alias.
+- Both methods shorten the Vector. `unset($v[$index])` resets the slot and preserves the length. Calling `pop()` or `remove()` on the same Vector during iteration throws `Error`, even through an alias.
 
 ### Writing to a Vector and filling arrays
 

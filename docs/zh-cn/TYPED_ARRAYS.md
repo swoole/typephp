@@ -44,6 +44,17 @@ function main(): void
 
 List 和 Dict 也支持 `count()`、`isEmpty()`、`keyExists()`、`contains()`、`getOrDefault()` 和 `copy()`。详见[查询和复制容器](STD_CONTAINERS.md#查询和复制容器)。
 
+单参数 `contains($value)` 会检查元素类型并严格比较。List 和 Dict 还保留 PHP 数组的 `contains($value, $strict)`，对应 `in_array($value, $array, $strict)`。传 `false` 时使用宽松比较。C++ 容器只接受单参数形式。
+
+这六种容器方法使用位置参数。下例中 `$ids` 的元素为整数，双参数形式允许显式选择比较规则。
+
+```php
+$ids = std::list<int>([1, 2]);
+var_dump($ids->contains(1));          // true
+var_dump($ids->contains('1', false)); // true
+var_dump($ids->contains('1', true));  // false
+```
+
 用 `$list->clear()` 或 `$dict->clear()` 清空数据。不能用 `unset($list)` 删除容器变量。写入 `foreach ($rows as $list[])` 时，每个值都必须符合元素类型。写入指定下标时还会检查键。已知类型不匹配会导致编译错误，动态键或值不匹配会抛出 `TypeError`。
 
 静态键和值须匹配声明。动态键在运行时严格检查。`any` 值允许动态类型。局部变量的复制和引用赋值传递相同契约。按引用调用要求双方的泛型类型完全一致。

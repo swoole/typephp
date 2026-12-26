@@ -90,19 +90,22 @@ Selecting **Start Installation** shows a confirmation screen with a final config
 
 ## Environment variables and configuration
 
-Defaults are read from the environment on startup:
+You can set these variables before starting the installer.
 
-| Variable | Description |
-|---|---|
-| `TPI_PREFIX` / `TPI_INSTALL_DIR` | Install root, default `~/.typephp` |
-| `TPI_PROXY` / `HTTPS_PROXY` / `https_proxy` | HTTP(S) proxy; `TPI_GITHUB_MIRROR` overrides GitHub archive URLs |
-| `TPI_JOB` | Build parallelism |
-| `TPI_PHP_VERSION` | Target PHP version |
-| `TPI_PHP_ZTS` | `1` / `true` / `yes` enables ZTS |
-| `TPI_SWOOLE_ENABLED` | `0` / `false` disables Swoole |
-| `TPI_SWOOLE_OPTIONS` | Override Swoole configure flags (comma or whitespace separated) |
-| `TPI_STATIC_EXTENSIONS` / `TPI_PHP_EXTENSIONS` / `TPI_PECL_EXTENSIONS` | Override static/dynamic extension flags or names |
-| `TPI_LANG` | `zh` or `en` |
+| Variable | Purpose |
+| --- | --- |
+| `TPI_PREFIX`, `TPI_INSTALL_DIR` | Installation root. The first nonempty value wins. The default is `~/.typephp`. |
+| `TPI_PROXY` | Download proxy. Falls back to `HTTPS_PROXY` and then `https_proxy`. |
+| `TPI_GITHUB_MIRROR` | URL prefix for source downloads. The mirror must accept the original host and path without the scheme, such as `github.com/owner/repo/…`. |
+| `TPI_LANG` | Interface language, `zh` (default) or `en`. An explicit `--lang` takes precedence. |
+| `TPI_JOB` | Number of build jobs, as a positive integer. |
+| `TPI_PHP_VERSION` | Target PHP version, such as `8.5`. |
+| `TPI_PHP_ZTS` | Set to `1`, `true` or `yes` to enable thread safety. |
+| `TPI_SWOOLE_ENABLED` | Set to `0` or `false` to disable Swoole. |
+| `TPI_SWOOLE_OPTIONS` | Comma- or space-separated Swoole configure flags supported on this platform. |
+| `TPI_PHP_EXTENSIONS`, `TPI_PECL_EXTENSIONS` | Optional dynamic extension names, such as `ffi,imagick`. Both set the same list. If both are nonempty, the latter replaces the former. |
+
+The installer selects static extensions based on the PHP version and Swoole options. The extension name list controls dynamic extensions only.
 
 The installer stores settings in `config.json` (mode `0600`) and writes `tpi.log` in the same directory. On Linux this is `$XDG_CONFIG_HOME/tpi/` or `~/.config/tpi/` by default. On macOS it is `~/Library/Application Support/tpi/`.
 

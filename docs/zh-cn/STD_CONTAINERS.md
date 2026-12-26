@@ -105,6 +105,8 @@ Swoole AOT 提供 `std` 容器，用来表达“这个容器的结构和元素�
 
 Vector、Array、Map、OrderedMap、List 和 Dict 都支持以下方法。`K` 表示键类型，`T` 表示元素类型。Vector、Array 和 List 使用 `int` 下标。
 
+下表中的方法使用固定数量的位置参数，不能使用命名参数、参数展开、调用处的 `&` 或第一类 callable 语法（如 `$v->copy(...)`）。
+
 | 方法 | 行为 |
 | --- | --- |
 | `count(): int` | 返回当前元素数。多维 Array 返回第一维长度。 |
@@ -113,6 +115,8 @@ Vector、Array、Map、OrderedMap、List 和 Dict 都支持以下方法。`K` �
 | `contains(T $value): bool` | 逐个严格比较元素值。Map 和 OrderedMap 查的是值，查键用 `keyExists()`。 |
 | `getOrDefault(K $key, T $default): T` | 仅在键不存在或下标越界时返回默认值，不插入元素。 |
 | `copy()` | 返回同类型的独立容器，保留键、元素类型和定长数组的形状。 |
+
+单参数 `contains($value)` 会检查元素类型并严格比较。List 和 Dict 还保留 PHP 数组的 `contains($value, $strict)`，对应 `in_array($value, $array, $strict)`。传 `false` 时使用宽松比较。C++ 容器只接受单参数形式。
 
 ```php
 $scores = std::map<string, uint16>(['alice' => 90]);
@@ -142,7 +146,7 @@ echo $v->count();   // 1
 
 - `pop(): T` 取出末尾元素，时间复杂度为 O(1)。空 Vector 抛出 `UnderflowException`。
 - `remove(int $index): T` 取出指定位置的元素，把后续元素向前移动一位，最坏时间复杂度为 O(n)。下标为负数或超出范围时抛出 `OutOfBoundsException`。
-- 两个方法都会缩短 Vector。`unset($v[$index])` 只重置该位置，长度不变。遍历期间不能对同一个 Vector 调用 `pop()` 或 `remove()`，即使通过另一个变量访问也一样。
+- 两个方法都会缩短 Vector。`unset($v[$index])` 只重置该位置，长度不变。遍历期间在同一个 Vector 上调用 `pop()` 或 `remove()` 会抛出 `Error`，通过别名调用也一样。
 
 ### 写入 Vector 和填充数组
 

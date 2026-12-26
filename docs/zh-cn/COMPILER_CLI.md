@@ -268,6 +268,43 @@ embedded-files:
 安装或磁盘 vendor。完整用法和限制见
 [将 PHP 依赖嵌入可执行文件](EMBEDDED_FILES.md)。
 
+## Windows 应用清单
+
+Windows 应用清单用顶层 `manifest` 指定，与 `resource` 同级。编译器以项目目录解析相对路径，检查文件存在后将清单嵌入可执行文件的 `RT_MANIFEST` 资源。无需同时提供图标。
+
+```yaml
+manifest: assets/app.manifest
+resource:
+  icon: assets/app.ico
+```
+
+## 原生项目 project.xml
+
+将 PHP、C 和 C++ 源文件一起构建为 Nano 程序时，可把 `project.xml` 直接交给编译器。运行编译器的 PHP 需要 `ext-dom`。PHP 源文件遵循 Nano 的能力限制。
+
+例如，把入口 `main.php` 和辅助函数文件 `helper.c` 放在项目目录中，再创建以下 `project.xml`。
+
+```xml
+<project mode="native" name="demo">
+  <target>native</target>
+  <build-type>release</build-type>
+  <sources>
+    <source>main.php</source>
+    <source>helper.c</source>
+  </sources>
+  <output>demo</output>
+</project>
+```
+
+```shell
+php vendor/bin/tpc.php project.xml --build-dir build/demo --run
+```
+
+- 根元素须为 `<project mode="native">`。至少提供一个存在的 `<source>`，路径相对于 XML 文件，扩展名可以是 `.php`、`.c`、`.cc`、`.cpp` 或 `.cxx`。只用 PHP 时删掉示例中的 `helper.c` 行。
+- `target` 可选 `native`（默认）或 `wasip2`。`build-type` 可选 `release`（默认）或 `debug`。`compiler` 和 `c-compiler` 分别指定 C++ 和 C 编译器。
+- `build-dir` 默认是 `build/native-<target>`。相对的 `output` 路径以构建目录为基准，示例生成 `build/demo/demo`。
+- 请把 XML 路径放在选项前。这个入口只接受一个项目文件，支持 `--build-dir`、`--proxy` 和 `--run`（`-r`）。运行 `wasip2` 产物需要 Wasmtime。不要混用普通 YAML 项目的其他选项。
+
 ## 查看权威帮助
 
 命令行实现可能继续演进，发布版本的实际参数以以下命令为准：

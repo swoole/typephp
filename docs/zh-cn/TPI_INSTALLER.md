@@ -90,19 +90,22 @@ tpi [选项]
 
 ## 环境变量与配置文件
 
-首次启动时从环境变量读取默认值：
+启动安装器前可以设置以下变量。
 
-| 变量 | 说明 |
-|---|---|
-| `TPI_PREFIX` / `TPI_INSTALL_DIR` | 安装根目录，默认 `~/.typephp` |
-| `TPI_PROXY` / `HTTPS_PROXY` / `https_proxy` | HTTP(S) 代理；GitHub 归档可通过 `TPI_GITHUB_MIRROR` 指定镜像 |
-| `TPI_JOB` | 编译并行度 |
-| `TPI_PHP_VERSION` | 目标 PHP 版本 |
-| `TPI_PHP_ZTS` | `1` / `true` / `yes` 启用 ZTS |
-| `TPI_SWOOLE_ENABLED` | `0` / `false` 关闭 Swoole |
-| `TPI_SWOOLE_OPTIONS` | 覆盖 Swoole configure 开关（逗号或空格分隔） |
-| `TPI_STATIC_EXTENSIONS` / `TPI_PHP_EXTENSIONS` / `TPI_PECL_EXTENSIONS` | 覆盖静态/动态扩展开关或名称列表 |
-| `TPI_LANG` | `zh` 或 `en` |
+| 变量 | 用途 |
+| --- | --- |
+| `TPI_PREFIX`、`TPI_INSTALL_DIR` | 安装根目录。按左到右取首个非空值，默认 `~/.typephp`。 |
+| `TPI_PROXY` | 下载代理。未设置时依次读取 `HTTPS_PROXY`、`https_proxy`。 |
+| `TPI_GITHUB_MIRROR` | 源码下载镜像前缀。镜像须接受去掉协议后的完整路径，例如 `github.com/组织/仓库/…`。 |
+| `TPI_LANG` | 界面语言，可选 `zh`（默认）或 `en`。`--lang` 优先。 |
+| `TPI_JOB` | 编译任务数，填写正整数。 |
+| `TPI_PHP_VERSION` | 目标 PHP 版本，例如 `8.5`。 |
+| `TPI_PHP_ZTS` | 设为 `1`、`true` 或 `yes` 启用线程安全模式。 |
+| `TPI_SWOOLE_ENABLED` | 设为 `0` 或 `false` 关闭 Swoole。 |
+| `TPI_SWOOLE_OPTIONS` | 指定当前平台支持的 Swoole configure 开关，多个开关用逗号或空格分隔。 |
+| `TPI_PHP_EXTENSIONS`、`TPI_PECL_EXTENSIONS` | 指定可选动态扩展名，例如 `ffi,imagick`。两者设置同一份列表，同时非空时后者覆盖前者。 |
+
+静态扩展由安装器根据 PHP 版本和 Swoole 选项选择。扩展名列表只控制动态扩展。
 
 安装器将选项写入 `config.json`（权限 `0600`），日志保存在同目录的 `tpi.log` 中。Linux 使用 `$XDG_CONFIG_HOME/tpi/`，默认是 `~/.config/tpi/`。macOS 使用 `~/Library/Application Support/tpi/`。
 

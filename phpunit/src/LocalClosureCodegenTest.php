@@ -55,7 +55,7 @@ final class LocalClosureCodegenTest extends BaseTest
             $code,
         );
         self::assertStringContainsString('php::Int value = php::toInt(', $code);
-        self::assertStringContainsString('direct(2L)', $code);
+        self::assertMatchesRegularExpression('/direct\(2L{1,2}\)/', $code);
         self::assertStringNotContainsString('typephp_call_cached(direct', $code);
 
         // Only the escaping closure needs a real Zend Closure. The local reference

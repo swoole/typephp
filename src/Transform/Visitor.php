@@ -90,7 +90,10 @@ class Visitor extends NodeVisitorAbstract
 
         $this->guard($node, static fn () => CompileTimeAttribute::validateNode($node));
         $this->guard($node, static fn () => NativeClassAttributeLowering::lower($node), 'Native');
-        // Lower eligible fields first. Any remaining fixed-width annotation is outside its storage context.
+        // Record eligible storage before validating individual declarations.
+        if ($node instanceof Node\Expr\MethodCall) {
+            $this->guard($node, static fn () => NativePropertyTypeLowering::lowerAlgorithm($node));
+        }
         if ($node instanceof Stmt\Class_ && NativeClassAttributeLowering::isNative($node)) {
             $this->guard(
                 $node,

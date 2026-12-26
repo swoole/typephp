@@ -88,6 +88,8 @@ $thread->join();
 
 ## 3. 闭包如何成为线程入口
 
+`std::thread()` 是编译器专门识别的线程创建语法。`ThreadValidationVisitor` 校验入口字面量，`ThreadGenerator` 将闭包体生成为独立的 `ZEND_FUNCTION`，在工作线程的新 PHP 请求中执行。参数、捕获和结果经过跨线程传值边界，入口禁止定宽签名。直接写出闭包并不保证在当前调用内执行，详见[容器内联闭包、强类型回调和线程入口](STD_FUNC_DESIGN.md#容器内联闭包强类型回调和线程入口)。
+
 ### 3.1 入口约束
 
 **已确定的语法规则**：直接调用 `std::thread()` 时，第一个实参必须显式给出，不能由 `...` 展开提供。其原始表达式只允许 `PhpParser\Node\Expr\Closure` 或 `PhpParser\Node\Expr\ArrowFunction`。编译器在优化和常量折叠前检查节点类型，无需追踪变量来源，也不接受运行时类型为 `Closure` 的其他表达式。

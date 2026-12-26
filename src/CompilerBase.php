@@ -4149,6 +4149,8 @@ abstract class CompilerBase implements PropertyAccessContext
             case 'Expr_Array':
             case 'Expr_Cast_Array':
                 return Type::ARRAY;
+            case 'Expr_BinaryOp_Spaceship':
+                return Type::INT;
             case 'Expr_BinaryOp_Concat':
             case 'Expr_AssignOp_Concat':
             case 'Expr_Cast_String':

@@ -18,6 +18,7 @@ use TypePhp\Exception\DynamicCall;
 use TypePhp\Exception\PlaceHolder;
 use TypePhp\Generator\Symbol;
 use TypePhp\Resolver\Reflection;
+use TypePhp\Transform\NativePropertyTypeLowering;
 use TypePhp\Transform\PropertyHookLowering;
 use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
@@ -722,6 +723,11 @@ trait MethodCallTrait
 
     protected function parseMethodCall(Expr\MethodCall $expr): string
     {
+        $first = $expr->args[0] ?? null;
+        if ($first instanceof Node\Arg && $first->value->hasAttribute(NativePropertyTypeLowering::INLINE_WIDTHS)
+            && !isset($this->stdMethodReceiver($expr)['decl'])) {
+            $this->fatalError($first, 'Fixed-width callbacks require a C++ Std container algorithm');
+        }
         if ($expr->hasAttribute(GenericLowering::CLOSURE_CONVERSION)) {
             return $this->parseClosureConversion($expr);
         }

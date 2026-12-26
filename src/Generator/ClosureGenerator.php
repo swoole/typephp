@@ -18,6 +18,7 @@ use TypePhp\Entity\ArgInfo;
 use TypePhp\Context\ClosureBodies;
 use TypePhp\Context\FunctionContext;
 use TypePhp\Transform\CompileTimeAttribute;
+use TypePhp\Transform\NativePropertyTypeLowering;
 use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
@@ -288,7 +289,12 @@ trait ClosureGenerator
         }
     }
 
-    private function genLocalLambda(Expr\Closure|Expr\ArrowFunction $expr, array $capturePlan, ?array $signature = null): string
+    private function genLocalLambda(
+        Expr\Closure|Expr\ArrowFunction $expr,
+        array $capturePlan,
+        ?array $signature = null,
+        ?array $inline = null,
+    ): string
     {
         // The local lambda no longer crosses a Zend boundary, but its declared
         // PHP signature remains observable at each direct call.
@@ -303,8 +309,9 @@ trait ClosureGenerator
 
         $closureMagicName = $this->getClosureMagicName($expr);
         $parameters = [];
-        $body = $this->withFunctionContext(new FunctionContext(), function () use ($expr, $closureMagicName, $capturePlan, $signature, &$parameters): string {
+        $body = $this->withFunctionContext(new FunctionContext(), function () use ($expr, $closureMagicName, $capturePlan, $signature, $inline, &$parameters): string {
             $this->context->inClosure = true;
+            $this->context->closureNativeReturnType = $inline['result'] ?? null;
             $this->context->closureMagicName = $closureMagicName;
             $this->inGeneratorBody = false;
             $this->indentLevel++;
@@ -342,6 +349,15 @@ trait ClosureGenerator
                     $this->addArgument($paramName, $this->getNativeStorageType($class));
                     $this->addNativeObject($paramName, $class);
                     $this->markNativeObjectNonNull($paramName);
+                    if ($inline !== null) {
+                        $parameterChecks .= $this->getIndent() . $this->requireNativeValue($class, $paramName) . ';' . PHP_EOL;
+                    }
+                    continue;
+                }
+                if (isset($inline['params'][$index])) {
+                    $parameters[] = $this->inlineScalarParameter(
+                        $param, $signature['params'][$index], $inline['params'][$index], $parameterChecks,
+                    );
                     continue;
                 }
                 if ($signature !== null && $param->byRef) {
@@ -360,8 +376,27 @@ trait ClosureGenerator
 
             $captureCopies = '';
             foreach ($capturePlan['bindings'] as $binding) {
-                if ($binding['typedArray'] !== null && isset($this->context->varTypeDegradations[$binding['name']])) {
+                if (isset($binding['typedArray'], $this->context->varTypeDegradations[$binding['name']])) {
                     $this->fatalError($expr, 'Typed arrays cannot be captured by reference');
+                }
+                if (isset($binding['nativeClass'])) {
+                    $name = $binding['name'];
+                    $type = $binding['type'];
+                    // The creation-site snapshot is already rooted. Only a
+                    // rebound local needs a separate root on each invocation.
+                    if ($this->context->getObjectBindingWriteCount($name) > 0) {
+                        $this->addLocalVar($name, $type);
+                        $target = $name;
+                    } else {
+                        $this->addArgument($name, $type);
+                        $target = "$type $name";
+                    }
+                    $this->addNativeObject($name, $binding['nativeClass']);
+                    $captureCopies .= $this->getIndent() . $target . ' = ' . $binding['snapshot'] . ';' . PHP_EOL;
+                    if ($binding['immutable']) {
+                        $this->context->markImmutableBinding($binding['name'], $binding['immutableObject']);
+                    }
+                    continue;
                 }
                 $this->addArgument($binding['name'], $binding['type']);
                 if ($binding['snapshot'] !== null) {
@@ -407,10 +442,31 @@ trait ClosureGenerator
             return $code;
         });
 
-        $result = $signature === null ? Type::VAR : $this->callbackSlotType($signature, 0);
+        $result = $inline['storage'] ?? $inline['result']
+            ?? ($signature === null ? Type::VAR : $this->callbackSlotType($signature, 0));
         return '[' . implode(', ', $capturePlan['cpp']) . ']('
             . implode(', ', $parameters) . ') mutable -> ' . $result . ' {' . PHP_EOL
             . $body . $this->getIndent() . '}';
+    }
+
+    /**
+     * Only the incoming slot has the element width. PHP expressions and writes
+     * use the same promoted storage as an ordinary typed closure parameter.
+     */
+    private function inlineScalarParameter(Node\Param $param, string $type, string $storage, string &$init): string
+    {
+        $name = $this->parseIdentifier($param->var);
+        $this->addArgument($name, $type);
+        if (CompileTimeAttribute::consume($param, 'Immutable')) {
+            $this->context->markImmutableBinding($name, false);
+        }
+        $local = $this->getRawVarType($name);
+        if ($local === $storage) {
+            return "$storage $name";
+        }
+        $input = $this->genTmpVarName();
+        $init .= $this->getIndent() . "$local $name = static_cast<$type>($input);" . PHP_EOL;
+        return "$storage $input";
     }
 
     /** @return array{type: string, class: string} */
@@ -744,6 +800,9 @@ trait ClosureGenerator
         string $thread = '',
         bool $threadInstance = false,
     ): string {
+        if ($expr->hasAttribute(NativePropertyTypeLowering::INLINE_WIDTHS)) {
+            $this->fatalError($expr, 'Fixed-width callbacks cannot cross a Zend boundary');
+        }
         // A block is an internal, parameterless task with a dynamic result.
         // It never needs a user-visible std::func signature.
         $signature = $thread !== '' || $expr->getAttribute(AsyncLowering::BLOCK) ? null : $this->closureSignature($expr);

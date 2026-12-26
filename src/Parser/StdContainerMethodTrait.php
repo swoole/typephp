@@ -233,7 +233,10 @@ trait StdContainerMethodTrait
             return $emit($this->stdDimensionBase($call->var));
         }
         $name = $this->stdContainerOperand($call->var);
-        return $name !== null ? $emit($name) : $this->withTemporaryContainer([$call->var, $info, []], $emit);
+        return $name !== null ? $emit($name) : $this->withTemporaryContainer(
+            [$call->var, $info, []], $emit,
+            void: $type === Type::VOID || $call->hasAttribute('nativeContainerDestination'),
+        );
     }
 
     private function stdMethodValue(array $info, Expr $value): string

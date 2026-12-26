@@ -245,11 +245,52 @@ echo $total; // 700
 
 For Vector and one-dimensional Array, `filter()` and `map()` return new Vectors. Map and OrderedMap preserve their container kind, keys and key storage. The callback receives only the value. `reduce()` follows iteration order, so use an ordered container when order matters. List and Dict keep their PHP array methods.
 
-Pass a closure or a `std::func` with a known signature. The compiler checks arity, parameter types and return type. Reference parameters are unsupported. In `reduce()`, the initial value, accumulator parameter and return type must agree. Use `int` for fixed-width integer parameters and `float` for `float32`. In the example, filtering preserves `uint8`. Mapping produces a `std::vector<int>` that can hold `300` and `400`.
+Pass a closure or a `std::func` with a known signature. The compiler checks arity, parameter types and return type. Reference parameters are unsupported. In `reduce()`, the initial value, accumulator parameter and result must agree on the PHP type. In `std::func` signatures, use `int` for fixed-width integer parameters and `float` for `float32`. In the example, filtering preserves `uint8`. Mapping produces a `std::vector<int>` that can hold `300` and `400`.
 
 Native objects compare by identity. Slicing and filtering keep references to the original objects. A callback with a Native class in its signature receives Native objects directly. Results containing Native objects still require a matching typed container. Passing a `null` slot to a non-null Native object parameter throws `Error`.
 
 Avoid modifying the source in a callback. Structural changes to the source Vector or map are forbidden during iteration and callbacks, including through aliases. If a comparator throws, the sort leaves the order intact. Side effects of the callback itself remain.
+
+### Compile-time inline closures
+
+For an arrow function or anonymous function passed directly to `filter()`, `map()`, `reduce()` or `sort()`, TypePHP can emit a local C++ lambda when the signature is known, the callback stays within the call and the captures are supported. No extra annotation is required. The algorithm calls the lambda directly, skipping ZendVM dispatch for each element. The C++ compiler decides whether to expand the body at the call site.
+
+```php
+$v = std::vector<uint8>([1, 2, 3, 255]);
+$result = $v->filter(fn(int $n): bool => $n > 2)
+            ->map(fn(int $n): int => $n * 10);
+echo $result->last(); // 2550
+```
+
+The lambda receives the element in its storage type. Expressions in the body retain TypePHP arithmetic semantics.
+
+| Element | PHP parameter | C++ input | Behavior in the body |
+| --- | --- | --- | --- |
+| Fixed-width integer | `int` or the exact integer type | Matching integer type such as `uint8_t` | Uses PHP `int` arithmetic, including the existing signed conversion for high `uint64` values. |
+| `float32` | `float` or `float32` | `float` | Uses PHP `float` precision for arithmetic. Precision lost when storing the value cannot be recovered. |
+| Native class `Item` | `Item` | Native object pointer | Preserves identity and non-null checks. Property updates affect the original object. |
+
+In the example, `filter()` preserves `uint8` and `map()` returns `std::vector<int>` as declared. Known scalar and Native object results return directly. Dynamic expressions retain return type checks.
+
+#### Explicit widths
+
+```php
+$v = std::vector<uint8>([100, 200]);
+$wide = $v->map(fn(uint8 $n): int => $n * 10);    // [1000, 2000]
+$bytes = $v->map(fn(uint8 $n): uint8 => $n * 10); // [232, 208]
+$sum = $v->reduce(fn(uint16 $a, uint8 $n): uint16 => $a + $n, 0); // 300
+```
+
+- Fixed-width declarations are limited to Native properties, C++ Std containers and direct inline callbacks for their algorithms. Element parameters can use `int` or `float`. An explicit width must match the stored value type exactly, including signedness. Maps pass only the value.
+- Widths govern input and return storage. Arithmetic and local assignments still use `int` or `float`. The declared or inferred return type determines the mapped element type. The second mapping converts each result to `uint8` on return. You are responsible for preventing truncation, overflow, sign changes and loss of `float32` precision.
+- By default, `reduce()` uses the type of the initial value. To select an accumulator width, declare the same fixed-width type on the first parameter and the return. TypePHP converts the initial value and each step’s result to that type. The initial conversion also applies to empty containers. PHP receives an `int` or `float`.
+- The `filter()` predicate must return `bool` and the `sort()` comparator must return `int`. A fixed-width signature requires an inline closure written directly in the algorithm call. Reference captures, binding `$this`, stored closures, `std::func` and `std::thread()` entry points cannot use these signatures. Compilation fails if inlining is unavailable.
+- Explicit widths require native scalar arithmetic for the corresponding type. `varint_types` and `bigint_types` exclude fixed-width integer parameters and results. `decimal_types` excludes `float32` parameters and results.
+- Without explicit widths you can reuse a matching `std::func`. The compiler rejects PHP `callable` values with unknown signatures, function name strings and ordinary invokable objects.
+
+By-value captures take a snapshot when the closure is created. Inline closures can capture a Native object by value, keeping a reference to the same object. Reference captures, binding `$this` and callbacks forwarded through variables follow existing closure and `std::func` rules and restrictions. Functions called inside the closure follow their own dispatch rules.
+
+Chained algorithms run in separate stages. The example finishes filtering into an intermediate Vector before mapping the selected elements. This preserves the order of side effects and exceptions.
 
 ### How do I clear a container?
 
@@ -504,7 +545,7 @@ This prints `float(23.5)` and `float(21)`. The first write uses the matching Nat
 | `uint8`, `uint16`, `uint32`, `uint64` | Yes | Yes | `int` |
 | `float32` | No | Yes | `float` |
 
-These types are available only in the C++ containers above and on [Native properties](NATIVE_CLASS_OBJECT.md), including promoted constructor properties. They are invalid in `std::list`, `std::dict`, ordinary class properties, standalone parameter and return types, and callback signatures. You can pass or return a whole container with an exact type match. For example, a function expecting `std::vector<int>` cannot accept `std::vector<uint8>`.
+These types are available only in the C++ containers above, in [direct inline algorithm callbacks](#explicit-widths) and on [Native properties](NATIVE_CLASS_OBJECT.md), including promoted constructor properties. They are invalid in `std::list`, `std::dict`, ordinary class properties, regular function and method parameters and returns, `std::func` signatures and `std::thread()` entry points. You can pass or return a whole container with an exact type match. For example, a function expecting `std::vector<int>` cannot accept `std::vector<uint8>`.
 
 Writes check the PHP value type before converting to the destination storage type. A Native field can skip conversion only when its storage type matches exactly, including signedness. Lookups, updates and deletions use the same key conversion. When you pass an element to the Zend VM or convert a container to a PHP array, fixed-width integer keys and values become PHP `int` values and `float32` becomes PHP `float`.
 

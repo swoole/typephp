@@ -255,6 +255,9 @@ trait CallbackSignatureTrait
         foreach ($uses as $use) {
             $name = $this->parseVariable($use->var);
             $scope->localVars[$name] = $use->byRef ? Type::VAR : $this->getVarType($name);
+            if (!$use->byRef && $this->isNativeObjectVar($name)) {
+                $scope->bindNativeObjectClass($name, $this->getNativeObjectVarClass($name));
+            }
             if (!$use->byRef && isset($this->context->callbackSignatures[$name])) {
                 $scope->callbackSignatures[$name] = $this->context->callbackSignatures[$name];
             }

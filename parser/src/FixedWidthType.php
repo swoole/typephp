@@ -2,7 +2,7 @@
 
 namespace TypePhp\Syntax;
 
-/** Scalar storage shared by Native properties and C++ Std containers. */
+/** Scalar storage shared by Native properties, C++ Std containers and direct inline algorithm callbacks. */
 final class FixedWidthType
 {
     /** @var array<string, array{php: string, cpp: string, bytes: int}> */

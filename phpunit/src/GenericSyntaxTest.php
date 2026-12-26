@@ -340,6 +340,78 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testInlineAlgorithmsUseStorageParametersAndPromotedResults(): void
+    {
+        $this->withSource(<<<'PHP'
+function calculate(std::vector<uint16> $v, std::array<float32, 2> $a, std::vector<uint64> $wide): void {
+    $values = $v->filter(fn(int $n): bool => $n > 2)->map(fn(int $n): int => $n * 10);
+    $v->sort(fn(int $a, int $b): int => $a <=> $b);
+    $a->reduce(fn(float $acc, float $x): float => $acc + $x, 0.0);
+    $wide->reduce(fn(int $acc, int $n): int => $acc + $n, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertMatchesRegularExpression('/\[\]\(uint16_t \w+\) mutable -> php::Bool/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(uint16_t \w+\) mutable -> php::Int/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(uint16_t \w+, uint16_t \w+\) mutable -> php::Int/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(php::Float acc, float \w+\) mutable -> php::Float/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(php::Int acc, uint64_t \w+\) mutable -> php::Int/', $code);
+            self::assertStringContainsString('php::Int n = static_cast<php::Int>(', $code);
+            self::assertStringContainsString('php::Float x = static_cast<php::Float>(', $code);
+            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('[](php::Var', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+            self::assertStringNotContainsString('php::toBoolExact(', $code);
+            self::assertStringNotContainsString('php::toIntExact(', $code);
+        });
+    }
+
+    public function testInlineAlgorithmsWithExplicitStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+function calculate(std::vector<uint8> $v, std::array<float32, 2> $f): void {
+    $small = $v->map(fn(uint8 $n): uint8 => $n * 10);
+    $small->reduce(fn(uint16 $sum, uint8 $n): uint16 => $sum + $n, 0);
+    $rounded = $f->map(fn(float32 $x): float32 => $x + 1.0);
+    $wide = $v->map(fn(int $n): int16 => $n * 10);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertMatchesRegularExpression('/\[\]\(uint8_t \w+\) mutable -> uint8_t/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(uint16_t \w+, uint8_t \w+\) mutable -> uint16_t/', $code);
+            self::assertMatchesRegularExpression('/\[\]\(float \w+\) mutable -> float/', $code);
+            self::assertStringContainsString('php::stdReduce<uint8_t, uint16_t>', $code);
+            self::assertStringContainsString('php::stdTransform<php::StdVector<int16_t>', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testInlineNativeObjectCaptureAndMixedAccumulator(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Item { public int $id = 0; }
+#[Native] function sum(std::vector<Item> $items, Item $selected): int {
+    return $items->filter(fn(Item $i): bool => $i === $selected)
+                 ->reduce(fn(int $acc, Item $i): int => $acc + $i->id, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('(php_item *i) mutable -> php::Bool', $code);
+            self::assertStringContainsString('(php::Int acc, php_item *i) mutable -> php::Int', $code);
+            self::assertStringContainsString('php::nativeRequireObject(i,', $code);
+            self::assertStringContainsString('php::NativeRootSlot', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('std::function<', $code);
+        });
+    }
+
     public function testNativeContainerAlgorithmsKeepTypedResults(): void
     {
         $this->withSource(<<<'PHP'
@@ -431,16 +503,13 @@ PHP, function (CompilerTest $compiler, string $file): void {
     private function withSource(string $source, callable $check): void
     {
         global $translator;
-        $directory = sys_get_temp_dir() . '/generic-' . bin2hex(random_bytes(6));
-        mkdir($directory);
-        $file = $directory . '/generic.php';
+        $file = sys_get_temp_dir() . '/generic-' . bin2hex(random_bytes(12)) . '.php';
         file_put_contents($file, '<?php ' . $source);
         try {
             $translator = CompilerTest::create(TYPEPHP_ROOT_PATH);
             $check($translator, $file);
         } finally {
             unlink($file);
-            rmdir($directory);
         }
     }
 
@@ -548,6 +617,26 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'matrix slicing' => ['function f(std::array<int,[2,2]> $a) { $rows = $a->slice(1); }', 'one-dimensional'];
         yield 'typed map result' => [$local . '$r = $v->map(fn(int $n): string => "x"); $r->push(1); }', 'value must have type'];
         yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
+        $bytes = 'function f(std::vector<uint8> $v) { ';
+        yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
+        yield 'inline signedness' => [$bytes . '$a = $v->map(fn(int8 $x): int => $x); }', 'must match container element storage'];
+        yield 'inline width mismatch' => [$bytes . '$v->sort(fn(uint8 $a, uint16 $b): int => $a <=> $b); }', 'must match container element storage'];
+        yield 'inline ordinary int' => [$local . '$a = $v->filter(fn(uint8 $x): bool => true); }', 'must match container element storage'];
+        yield 'inline composite' => [$bytes . '$a = $v->map(fn(?uint8 $x): int => 1); }', 'nullable or composite'];
+        yield 'inline sort result' => [$bytes . '$v->sort(fn(uint8 $a, uint8 $b): int8 => $a <=> $b); }', 'fixed-width return type'];
+        yield 'inline accumulator' => [$bytes . '$v->reduce(fn(uint16 $a, uint8 $b): uint8 => $a + $b, 0); }', 'accumulator and return storage'];
+        yield 'inline reference' => [$bytes . '$i = 0; $a = $v->map(function(uint8 $n) use (&$i): int { return $n + $i; }); }', 'require direct inlining'];
+        yield 'inline this' => ['class C { public int $n = 1; public function f(std::vector<uint8> $v) { $a = $v->map(fn(uint8 $x): int => $x + $this->n); } }', 'require direct inlining'];
+        yield 'inline list' => ['function f(std::list<int> $v) { $v->map(fn(int $x): uint8 => $x); }', 'require a C++ Std container'];
+        yield 'inline dict' => ['function f(std::dict<string,int> $v) { $v->map(fn(int $x): uint8 => $x); }', 'require a C++ Std container'];
+        yield 'inline wrong return' => [$bytes . '$a = $v->map(fn(uint8 $x): uint16 => "bad"); }', 'closure return'];
+        yield 'inline unrelated method' => ['function f($obj) { $obj->map(fn(uint8 $x): int => $x); }', 'require a C++ Std container'];
+        yield 'inline stored closure' => [$bytes . '$fn = fn(uint8 $x): int => $x; $a = $v->map($fn); }', 'only allowed'];
+        yield 'inline typed result' => ['function take(std::vector<int> $v) {} ' . $bytes . 'take($v->map(fn(uint8 $x): uint8 => $x)); }', 'matching std container'];
+        yield 'inline thread input' => ['function f() { $t = std::thread(fn(uint8 $x): int => $x, 1); }', 'only allowed'];
+        yield 'inline thread output' => ['function f() { $t = std::thread(fn(): float32 => 1.0); }', 'only allowed'];
+        yield 'algorithm callable' => ['function f(std::vector<int> $v, callable $cb) { $a = $v->map($cb); }', 'matching std::func'];
+        yield 'algorithm invokable' => ['class Inv { public function __invoke(int $x): int { return $x; } } ' . $local . '$a = $v->map(new Inv()); }', 'matching std::func'];
         yield 'wrong contains value' => [$local . '$v->contains("1"); }', 'value must have type'];
         yield 'wrong fallback' => [$local . '$v->getOrDefault(0, "1"); }', 'value must have type'];
         yield 'wrong list fallback' => ['function f(std::list<int> $v) { $v->getOrDefault(0, "a"); }', 'value must have type'];

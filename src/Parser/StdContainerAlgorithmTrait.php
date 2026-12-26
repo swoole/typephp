@@ -4,6 +4,8 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Syntax\FixedWidthType;
+use TypePhp\Transform\NativePropertyTypeLowering;
 use TypePhp\Type;
 
 /** Resolve typed algorithm results before selecting the container return ABI. */
@@ -64,7 +66,34 @@ trait StdContainerAlgorithmTrait
             && ($signature['classes'][0] ?? '') !== ($classes[1] ?? ''))) {
             $this->fatalError($callback, "$method() callback return type must be " . self::CALLBACK_TYPES[$expected]);
         }
+        $widths = $callback->value->getAttribute(NativePropertyTypeLowering::INLINE_WIDTHS, []);
+        if ($widths) {
+            $this->checkInlineWidths($callback, $method, $info, $widths);
+            $signature['widths'] = $widths;
+        }
         return $signature;
+    }
+
+    private function checkInlineWidths(Node\Arg $callback, string $method, array $info, array $widths): void
+    {
+        if (isset($widths[0]) && !in_array($method, ['map', 'reduce'], true)) {
+            $this->fatalError($callback, "$method() cannot use a fixed-width return type");
+        }
+        if ($method === 'reduce' && ($widths[0] ?? null) !== ($widths[1] ?? null)) {
+            $this->fatalError($callback, 'reduce() accumulator and return storage types must match');
+        }
+        foreach ($widths as $slot => $width) {
+            $scalar = FixedWidthType::TYPES[$width]['php'] === 'int' ? Type::INT : Type::FLOAT;
+            if ($this->getNativeType($scalar) !== $scalar) {
+                $this->fatalError($callback, 'Fixed-width callbacks require native scalar arithmetic');
+            }
+            if ($slot === 0 || ($method === 'reduce' && $slot === 1)) {
+                continue;
+            }
+            if (($info['valueStorage'] ?? null) !== $width) {
+                $this->fatalError($callback, "Inline parameter $width must match container element storage");
+            }
+        }
     }
 
     private function stdAlgorithmResult(Expr\MethodCall $call, array $info): array
@@ -80,7 +109,8 @@ trait StdContainerAlgorithmTrait
                 $class = $this->getClassDef($class)?->getNamespacedName(false)
                     ?? $this->nativeClassDeclarations[$class] ?? $class;
             }
-            $value = ['type' => $signature['result'], 'class' => $class];
+            $value = ['type' => $signature['result'], 'class' => $class,
+                'valueStorage' => $signature['widths'][0] ?? null];
         } else {
             $value = ['type' => $info['type'], 'class' => $info['class'], 'valueStorage' => $info['valueStorage'] ?? null];
         }
@@ -96,24 +126,80 @@ trait StdContainerAlgorithmTrait
             static fn(Node $node) => $node instanceof Expr\Variable && $node->name === 'this')) {
             return null;
         }
-        $uses = $this->collectClosureUses($expr);
-        foreach ($uses as $use) {
-            if ($use->byRef) {
+        $uses = [];
+        $native = [];
+        foreach ($this->collectClosureUses($expr) as $use) {
+            if ($use->byRef || !is_string($use->var->name)) {
                 return null;
             }
+            $name = $this->parseVariable($use->var);
+            if ($this->isNativeObjectVar($name)) {
+                $native[$name] = $this->getNativeObjectVarClass($name);
+            } else {
+                $uses[] = $use;
+            }
         }
-        return $this->buildNativeLocalClosureCapturePlan($uses, $expr);
+        $plan = $this->buildNativeLocalClosureCapturePlan($uses, $expr);
+        if ($plan === null) {
+            return null;
+        }
+        foreach ($native as $name => $class) {
+            // Only non-escaping callbacks may borrow a rooted snapshot. A later
+            // reduce() argument can rebind the original variable before the loop.
+            $root = $this->addObjectTmpVar($class);
+            $this->addBeforeStmtLine("$root = $name;");
+            $this->addAfterStmtLine("$root = " . $this->nativeNull($class) . ';');
+            $snapshot = $root . '_capture';
+            $plan['cpp'][] = "$snapshot = $root";
+            $plan['bindings'][] = [
+                'name' => $name, 'snapshot' => $snapshot, 'nativeClass' => $class,
+                'type' => $this->getNativeStorageType($class),
+                'immutable' => isset($this->context->immutableVars[$name]),
+                'immutableObject' => isset($this->context->immutableObjectVars[$name]),
+            ];
+        }
+        return $plan;
     }
 
-    private function stdAlgorithmCallback(Expr $expr, array $signature): string
+    /** The algorithm guarantees input storage. The result follows the callback declaration. */
+    private function stdInlineSlots(array $signature, string $element, bool $reduce): array
+    {
+        $width = $signature['widths'][0] ?? null;
+        $storage = $width === null ? null : FixedWidthType::TYPES[$width]['cpp'];
+        $params = [];
+        $needsAdapter = false;
+        foreach ($signature['params'] as $i => $type) {
+            if (!in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true)) {
+                continue;
+            }
+            if ($this->getNativeType($type) !== $type) {
+                // Preserve the conversion to PHP scalars in alternative numeric modes.
+                $needsAdapter = true;
+                continue;
+            }
+            $params[$i] = $reduce && $i === 0 ? ($storage ?? $type) : $element;
+        }
+        $result = $signature['result'];
+        if (!in_array($result, [Type::INT, Type::FLOAT, Type::BOOL], true) || $this->getNativeType($result) !== $result) {
+            $result = null;
+        }
+        $direct = !$needsAdapter && ($result !== null || $this->isNativeObjectClass($signature['classes'][0] ?? ''));
+        return ['params' => $params, 'result' => $result, 'storage' => $storage, 'direct' => $direct];
+    }
+
+    private function stdAlgorithmCallback(Expr $expr, array $signature, string $element, bool $reduce): string
     {
         $nativeType = $this->nativeCallbackType($signature);
-        $inline = $expr instanceof Expr\ArrowFunction || $expr instanceof Expr\Closure;
+        $literal = $expr instanceof Expr\ArrowFunction || $expr instanceof Expr\Closure;
+        $inline = null;
         $direct = true;
-        if ($nativeType !== null) {
+        if ($literal && ($plan = $this->stdAlgorithmCapturePlan($expr)) !== null) {
+            $inline = $this->stdInlineSlots($signature, $element, $reduce);
+            $target = $this->genLocalLambda($expr, $plan, $signature, $inline);
+        } elseif (isset($signature['widths'])) {
+            $this->fatalError($expr, 'Fixed-width callbacks require direct inlining with supported by-value captures');
+        } elseif ($nativeType !== null) {
             $target = $this->parseNativeCallbackValue($expr, $signature);
-        } elseif ($inline && ($plan = $this->stdAlgorithmCapturePlan($expr)) !== null) {
-            $target = $this->genLocalLambda($expr, $plan, $signature);
         } elseif ($expr instanceof Expr\Variable && $this->context->isNativeLocalClosure($this->parseVariable($expr))) {
             $target = $this->parseVariable($expr);
         } else {
@@ -124,7 +210,12 @@ trait StdContainerAlgorithmTrait
         // Snapshot the callable once, before evaluating the initial value of reduce().
         $name = $this->genTmpVarName();
         $this->addBeforeStmtLine("auto $name = $target;");
-        if (!$direct || ($nativeType !== null && !$inline)) {
+        if ($inline['direct'] ?? false) {
+            // The lambda owns both the input conversions and the declared return
+            // checks. No per-element callable bridge or result conversion is needed.
+            return "std::move($name)";
+        }
+        if (!$direct || ($nativeType !== null && !$literal)) {
             $empty = $direct ? "!$name" : "$name.isNull()";
             $this->addBeforeStmtLine('if (UNEXPECTED(' . $empty . ')) php::throwError("Cannot call empty std::func");');
         }
@@ -134,6 +225,10 @@ trait StdContainerAlgorithmTrait
             $arg = 'arg' . $i;
             $params[] = "const auto &$arg";
             $class = $signature['classes'][$i + 1] ?? '';
+            if ($inline !== null && (isset($inline['params'][$i]) || $this->isNativeObjectClass($class))) {
+                $args[] = $arg;
+                continue;
+            }
             $args[] = $this->isNativeObjectClass($class) ? $this->requireNativeValue($class, $arg)
                 : (in_array($type, [Type::INT, Type::FLOAT, Type::BOOL], true) ? "static_cast<$type>($arg)" : $arg);
         }
@@ -169,18 +264,20 @@ trait StdContainerAlgorithmTrait
             return $this->emitStdMethodContainerResult($call, $result, "php::stdSlice<$element>($ref, $offset)");
         }
         $signature = $this->stdAlgorithmSignature($call, $info);
-        $callback = $this->stdAlgorithmCallback($call->args[0]->value, $signature);
+        $callback = $this->stdAlgorithmCallback($call->args[0]->value, $signature, $element, $method === 'reduce');
         if ($method === 'sort') {
             return "php::stdSort<$element>($ref, $callback)";
         }
         if ($method === 'reduce') {
             $class = $signature['classes'][0] ?? null;
-            $initial = $this->stdMethodValue(['type' => $signature['result'], 'class' => $class], $call->args[1]->value);
+            $accumulator = ['type' => $signature['result'], 'class' => $class,
+                'valueStorage' => $signature['widths'][0] ?? null];
+            $initial = $this->stdMethodValue($accumulator, $call->args[1]->value);
             if ($this->isNativeObjectClass($class ?? '')) {
                 $initial = $this->requireNativeValue($class, $initial);
             }
-            $type = $this->getStdContainerElementType($signature['result'], $class);
-            return "php::stdReduce<$element, $type>($ref, $callback, $initial)";
+            $type = $this->getStdContainerElementType($this->stdValueStorage($accumulator), $class);
+            return $this->promoteStdValue($accumulator, "php::stdReduce<$element, $type>($ref, $callback, $initial)");
         }
         $result = $this->stdMethodContainerResult($call, $info);
         $filter = $method === 'filter' ? 'true' : 'false';

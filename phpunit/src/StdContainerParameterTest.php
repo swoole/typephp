@@ -128,6 +128,7 @@ final class StdContainerParameterTest extends BaseTest
             yield $declaration => [$declaration, 'only allowed on Native properties'];
         }
         yield 'fixed callback' => ['function f(std::func<(int8): int> $fn) {}', 'not allowed in std::func'];
+        yield 'fixed callback result' => ['function f(std::func<(float): float32> $fn) {}', 'not allowed in std::func'];
         yield 'fixed value mismatch' => [
             'function f(std::vector<uint8> $v) {} function g(std::vector<int8> $v) { f($v); }',
             'std::vector<uint8>, got std::vector<int8>',

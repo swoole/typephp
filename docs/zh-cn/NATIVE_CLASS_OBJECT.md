@@ -279,7 +279,7 @@ final class InvalidContext
 
 `string`、`array`、Zend Object、Stream 和 mixed 字段仍然直接位于 C++ `struct` 的固定偏移处。它们持有的底层 zval 或 zend 对象由 PHPX RAII 类型管理，但属性读取不需要属性哈希表、object handler 或 ZendVM 分派。
 
-定宽标量名称只允许用于 `#[Native]` 类的属性（包括提升的构造器属性）和 [C++ Std 容器](STD_CONTAINERS.md)。定宽属性必须直接声明，不能组合为可空或复合类型。普通类属性、非提升参数、独立返回类型和回调签名中使用这些名称会在编译期报错。定宽整数和 `float32` 在 PHP 表达式及 ZendVM 边界分别使用 `int` 和 `float`，赋值或复制时可能发生溢出、符号变化或精度丢失，开发者须自行保证正确性。布局仍遵循 C++ 的自然对齐和尾部填充，TypePHP 不生成 packed class。仅包含标量字段且没有多态机制的 Native Class，其 payload 布局和尺寸与生成的 C++ class 一致；Native Heap 的 GC header 位于 payload 之前，不计入 C++ 对象尺寸。
+定宽类型只允许用于原生类属性（包括构造函数提升的属性）、[C++ Std 容器](STD_CONTAINERS.md)和[容器算法的直接内联闭包](STD_CONTAINERS.md#显式指定位宽)。普通类属性、常规函数和方法的独立参数及返回值、`std::func` 签名、`std::thread()` 入口均禁止使用定宽类型。定宽属性必须直接声明，不能组合为可空或复合类型。定宽整数和 `float32` 在 PHP 表达式及 ZendVM 边界分别使用 `int` 和 `float`，赋值或复制时可能发生溢出、符号变化或精度丢失，开发者须自行保证正确性。布局仍遵循 C++ 的自然对齐和尾部填充，TypePHP 不生成 packed class。仅包含标量字段且没有多态机制的 Native Class，其 payload 布局和尺寸与生成的 C++ class 一致；Native Heap 的 GC header 位于 payload 之前，不计入 C++ 对象尺寸。
 
 定宽整数的复合赋值与普通表达式使用相同的有符号 `int` 运算。原生类的实例属性、静态属性和 Std 容器元素都会先按 `int` 计算，再将结果转换为声明的存储类型。例如，`uint64` 属性 `$item->id` 的值为 `7` 时，执行 `$item->id %= -3` 得到 `1`，与 `$item->id % -3` 相同。写回时仍可能发生截断、溢出或符号变化。参见[定宽复合运算回归](../../tests/compiler/native-class/fixed-width-compound.phpt)。
 

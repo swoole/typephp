@@ -1651,7 +1651,12 @@ trait StdContainerTrait
      * Scope the owner and its borrowed reference to the consuming expression or loop.
      * @param callable(string): string $consume
      */
-    protected function withTemporaryContainer(array $access, callable $consume, bool $loop = false): string
+    protected function withTemporaryContainer(
+        array $access,
+        callable $consume,
+        bool $loop = false,
+        bool $void = false,
+    ): string
     {
         [$base, $info] = $access;
         $owner = $this->genTmpVarName();
@@ -1678,6 +1683,12 @@ trait StdContainerTrait
         $code .= $this->formatCapturedStmtLines($pre);
         if ($loop) {
             return $code . $result . PHP_EOL . $this->formatCapturedStmtLines($post) . $this->getIndent() . '}';
+        }
+        // Native container results write to a caller slot. There is no C++
+        // value to snapshot before releasing an inline callback's captures.
+        if ($void && $post) {
+            return $code . $this->getIndent() . $result . ';' . PHP_EOL
+                . $this->formatCapturedStmtLines($post) . $this->getIndent() . '}()';
         }
         // Lambda return type deduction copies elements before destroying the owner.
         if (!$post) {

@@ -175,7 +175,19 @@ function main(): void {
 
 Both Zend and Native classes can store callbacks whose signatures contain only Zend classes and ordinary PHP types. After storing one in a PHP array, use `toStdFunc` to recover the signature. Recovery checks each class name. A generic `object` declaration cannot stand in for a specific class.
 
-If any parameter or result names a Native class, the callback stays in compiled TypePHP code. Store it on a Native class or pass it through a matching function parameter or result. The compiler verifies the signature once. Zend properties and method signatures cannot contain these callbacks. PHP arrays, `mixed` and `toStdFunc` cannot carry them either. Pass Native objects as arguments. These callbacks can only capture ordinary PHP values by value.
+If any parameter or result names a Native class, the callback stays in compiled TypePHP code. Store it on a Native class or pass it through a matching function parameter or result. The compiler verifies the signature once. Zend properties and method signatures cannot contain these callbacks. PHP arrays, `mixed` and `toStdFunc` cannot carry them either. Stored or forwarded callbacks with these signatures can only capture ordinary PHP values by value. Pass Native objects as arguments. A [compile-time inline closure](STD_CONTAINERS.md#compile-time-inline-closures) written directly in a container algorithm can also capture a Native object by value.
+
+## Inline algorithms, typed callbacks and thread entry points
+
+A closure literal makes the body available to the compiler. Where it executes and how values reach it determine whether it can declare widths.
+
+| Context | Compilation and execution | Fixed-width parameters and results |
+| --- | --- | --- |
+| Direct inline closure in `filter()`, `map()`, `reduce()` or `sort()` | A local C++ lambda runs synchronously within the call and cannot escape. | Allowed under the [algorithm rules](STD_CONTAINERS.md#explicit-widths). Failure to inline is a compile-time error. |
+| `std::func` or a closure stored before use | Can be stored, forwarded or returned. Ordinary callbacks may use Zend dispatch. Signatures involving Native classes use the native path. | Prohibited even if the compiler optimizes a particular call into a direct C++ call. |
+| `std::thread(fn(...) => ...)` | Dedicated thread creation syntax. The compiler generates a separate entry point from the literal body. It runs in a new thread with its own PHP request. | Prohibited. Arguments, captures and results follow cross-thread transfer rules. |
+
+`NativePropertyTypeLowering` records storage types for algorithm callback slots and exposes `int` or `float` for expression checks. `StdContainerAlgorithmTrait` checks the receiver, element type and signature. `ClosureGenerator` emits a local lambda. A fixed-width signature cannot fall back to a Zend Closure. Algorithms still accept a matching `std::func` and reject PHP callables whose signatures cannot be determined statically.
 
 ## Syntax limits
 

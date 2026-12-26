@@ -1,21 +1,63 @@
 # C++ Native Class Fields Design
 
-> Status: design draft (not implemented yet). Reference example: `examples/native/cpp-class.stub.php`, `examples/native/my_header.h`, `examples/native/cpp-class.cc`.
+> **Design draft, not yet implemented.** This document specifies Phase 1. The current compiler still rejects `#[Native]` classes in `.stub.php` files.
 
-## 1. Goal and Scope
+## 1. Goals and Phase 1 scope
 
-TypePHP `#[Native]` classes already support fixed-width scalar fields (`int8` … `uint64`, `float32`) and `std::` containers, but PHP expressions still use PHP scalar types (`int`, `float`). There is no way to embed an arbitrary third-party C++ value type (such as `my_lib::Buffer`, `std::map<std::string, std::string>`, or `std::shared_ptr<T>`) directly as a Native Class field.
+A C++ Native Class stores third-party C++ values such as buffers, sockets, and smart pointers directly inside a Native Object. PHP calls typed methods and C++ manages the resources. Ordinary `#[Native]` classes retain their existing rules for fixed-width scalars, containers, construction, and cloning.
 
-This design extends `#[Native]` classes with direct C++ field storage:
+### 1.1 Method implementation and field storage
 
-1. Relax the `#[Native]` restriction in `.stub.php` so a C++ Native Class layout and method ABI can be declared there. Method bodies are empty; implementation lives in external C++, matching the semantics of PHP extension stubs. **Ordinary `#[Native]` classes still get compiler-generated constructors; C++ Native Classes emit C++ declarations only, with no generated constructor or method implementation** (compiler-owned GC metadata, `__gc_trace`, and the defaulted destructor are still emitted).
-2. Fields marked with `#[CxxType]` are **opaque**: the C++ side owns a by-value C++ object, and the AOT compiler forbids PHP code from reading or writing those fields.
-3. The same `#[Native]` class may also declare ordinary PHP-typed properties, which retain normal Native Class field semantics and remain readable/writable from PHP.
-4. Raw pointers and references are not supported; indirect C++ ownership must use smart pointers.
+**The file suffix selects who implements the methods. Either `#[CxxExtends]` or `#[CxxType]` selects the C++ Native Class object model.** Classify each class independently, even within a single stub.
 
-## 2. Complete Example
+| Declaration | Fields and object model | Concrete method implementation | Files TPC generates for the class |
+|---|---|---|---|
+| `#[Native]` in a regular `.php` file | Ordinary Native Class | TPC compiles the PHP method bodies | Existing generation pipeline |
+| `#[Native]` in `.stub.php` with neither `#[CxxExtends]` nor `#[CxxType]` | Ordinary Native Class | Developer supplies `.cpp` | **Only `.h`** |
+| `#[Native]` in `.stub.php` with `#[CxxExtends]` or at least one `#[CxxType]` field | C++ Native Class with optional ordinary fields | Developer supplies `.cpp` or `.cc` | Dedicated `.h` and `.gc.cc` as described in Section 6 |
 
-`examples/native/cpp-class.stub.php`:
+`#[CxxInclude]` only declares header dependencies. It does not change the object model. Regular `.php` files cannot use `#[CxxExtends]` or `#[CxxType]`.
+
+### 1.2 Ordinary Native stub example
+
+`counter.stub.php` uses neither `#[CxxExtends]` nor `#[CxxType]`. `NativeCounter` need not be `final`. PHP can read and write `$value` as an ordinary Native property.
+
+```php
+<?php
+#[Native]
+class NativeCounter
+{
+    public int $value = 0;
+
+    public function add(int $delta): int {}
+}
+```
+
+TPC emits only `php_nativecounter.h`, defining the class layout and declaring `add`. The developer supplies its sole definition in `counter.cpp`.
+
+```cpp
+#include <php_nativecounter.h>
+
+php::Int php_nativecounter::add(php::Int delta) {
+    value += delta;
+    return value;
+}
+```
+
+After `$counter = new NativeCounter(); $counter->add(3);`, PHP reads `3` from `$counter->value`. Ordinary Native Class rules apply to field defaults, visibility, inheritance, virtual dispatch, cloning, and GC. An empty stub body provides no evidence about side effects. Optimizations such as stack promotion still require proof of escape behavior or purity.
+
+### 1.3 C++ Native Classes are implicitly final
+
+Either C++ Native Class condition in Section 1.1 activates the following rules.
+
+- A named `#[Native]` class in `.stub.php` may omit `final` or declare it explicitly. Set the effective `final` flag before checking PHP inheritance and always emit `final` on the C++ class definition.
+- `#[CxxExtends]` permits public inheritance from one external C++ class. Reject PHP `extends`, `implements`, traits, `abstract`, `__clone()`, and `clone`. Reject PHP subclasses even when discovered before their parent.
+- PHP cannot access `#[CxxType]` fields. Unmarked properties retain the usual Native Class typing, visibility, access, and GC rules.
+- Each object is constructed once on the Native Heap. PHP assignment, argument passing, and insertion into supported typed containers copy only the object pointer. Objects cannot enter ZendVM dynamic calls, `var`, or a PHPX Box.
+
+## 2. Combining a C++ base and opaque fields
+
+[cpp-class.stub.php](../../examples/native/cpp-class.stub.php) declares the layout and method ABI. [my_header.h](../../examples/native/my_header.h) defines the example dependencies. PHP can access `$count` and `$label`. It cannot access `$myString` even though the field is `public`.
 
 ```php
 <?php
@@ -29,6 +71,7 @@ This design extends `#[Native]` classes with direct C++ field storage:
     "<vector>",
     "my_header.h",
 ])]
+#[CxxExtends(my_lib\BufferBase::class)]
 class CppNativeClass {
     #[CxxType(std\string::class)]
     public $myString = "hello world";
@@ -57,16 +100,15 @@ class CppNativeClass {
     #[CxxType("std::map<std::string, std::string>")]
     protected $myMap = ["language" => "php", "runtime" => "typephp"];
 
-    // Properties without #[CxxType] keep ordinary Native field semantics and stay PHP-accessible
     public int $count = 0;
     public string $label = "ready";
 
     public function __construct(int $a, float $b, string $c) {}
-    public function run(int $x): string { }
+    public function run(int $x): string {}
 }
 ```
 
-The compiler emits a **dedicated header** `<C++ class name>.h` for each C++ Native Class containing `#[CxxType]` (here `php_cppnativeclass.h`, a stable name with no target name or source-file path hash) for external `.cc` files to include. Generated content (conceptual form, driven by `#[CxxInclude]` and constant defaults):
+The compiler emits a dedicated `php_cppnativeclass.h` header. This excerpt omits GC declarations and per-field checks. Deleting the four special members prevents a copy or move from leaving `socket` bound to the original object's `buffer`.
 
 ```cpp
 #pragma once
@@ -75,13 +117,19 @@ The compiler emits a **dedicated header** `<C++ class name>.h` for each C++ Nati
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "my_header.h"
 
-class php_cppnativeclass {
+class php_cppnativeclass final : public my_lib::BufferBase {
 public:
     php_cppnativeclass(php::Int a, php::Float b, php::Str c);
     ~php_cppnativeclass() noexcept = default;
+    php_cppnativeclass(const php_cppnativeclass &) = delete;
+    php_cppnativeclass(php_cppnativeclass &&) = delete;
+    php_cppnativeclass &operator=(const php_cppnativeclass &) = delete;
+    php_cppnativeclass &operator=(php_cppnativeclass &&) = delete;
+
     php::Str run(php::Int x);
 
     std::string myString = "hello world";
@@ -98,20 +146,27 @@ public:
 };
 ```
 
-- The parameterized constructor and methods are **declarations only, with no compiler-generated definitions**; `cpp-class.cc` provides them. `~php_cppnativeclass() noexcept = default;` is emitted in the dedicated header so external `.cc` need not define a destructor.
-- The compiler-generated per-source declaration header includes this dedicated header so other generated translation units see the full field layout; `php_<target>_runtime_decl.h` continues to hold only forward declarations and other runtime declarations.
-- All constant defaults (including ordinary PHP-typed properties) are emitted as in-class default member initializers in the dedicated header. C++ Native Classes **do not generate** a `typephp_native_initialize_fields__()` implementation.
-
-`examples/native/cpp-class.cc` includes only that dedicated header and defines the constructor and methods; its member initializer list initializes fields that depend on constructor arguments or C++ runtime construction:
+[cpp-class.cc](../../examples/native/cpp-class.cc) defines the constructor and methods. It validates the capacity before converting it to `std::size_t`. Construct `my_lib::BufferBase` first, then initialize `buffer` using the protected `capacity()` method. Members initialize in declaration order, so `buffer` must precede `socket` and `sharedBuffer`. Destruction follows the reverse order.
 
 ```cpp
-// Generated from cpp-class.stub.php; #[CxxInclude] headers are included by this dedicated header
 #include <php_cppnativeclass.h>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+std::size_t checkedCapacity(php::Int value) {
+    if (value < 0 || static_cast<std::uintmax_t>(value) > (std::numeric_limits<std::size_t>::max)()) {
+        throw std::invalid_argument("Buffer capacity is out of range");
+    }
+    return static_cast<std::size_t>(value);
+}
+}  // namespace
 
 php_cppnativeclass::php_cppnativeclass(php::Int a, php::Float b, php::Str c)
-    : buffer(static_cast<std::size_t>(a)),
+    : my_lib::BufferBase(checkedCapacity(a)),
+      buffer(capacity()),
       socket(buffer),
-      sharedBuffer(std::make_shared<my_lib::Buffer>(static_cast<std::size_t>(a))) {
+      sharedBuffer(std::make_shared<my_lib::Buffer>(buffer.size())) {
     (void) b;
     (void) c;
 }
@@ -121,125 +176,180 @@ php::Str php_cppnativeclass::run(php::Int x) {
 }
 ```
 
-- C++ initializes members in **declaration order**, not initializer-list order. The developer is responsible for list ordering and dependencies (e.g. `socket(buffer)` requires `buffer` to be declared first); a wrong order may cause warnings or undefined behavior.
-- `<phpx.h>`, the `#[CxxInclude]` headers, and the class definition are already provided by the dedicated header; `.cc` must not include them again.
+## 3. Declarations and ABI
 
-## 3. Syntax Specification
+### 3.1 Stub methods
 
-### 3.1 `#[Native]` in `.stub.php`
+Declare concrete methods in both kinds of Native stub with empty bodies. TPC never generates implementations for those methods. Parameters and return values follow the existing explicit stub ABI types and signature rules for constructors and destructors. `#[CxxType]` cannot annotate parameters or return values. Method names and parameter declarations reuse the Native ABI name mapping and `getNativeMethodParameterDeclarations()`. External definitions must match the generated header.
 
-Current rules forbid `#[Native]` in `.stub.php` (`compiler/src/Preprocessor.php:2016`), exclude stub files from `$sortedFiles` (`Preprocessor.php:310`), and skip `nativeObject` in `genStubWrappers()` (`compiler/src/Translator.php:10069`). This design relaxes those restrictions:
+**Ordinary Native stubs** retain ordinary construction and destruction. When a stub declares `__construct` or `__destruct`, the `.cpp` file defines the corresponding Native member method. TPC places field initialization and the internal helpers that invoke those methods in the header. Developers need not reimplement ordinary C++ construction or destruction.
 
-- `discoverNativeClassDeclarations()` and preprocessing accept `#[Native]` classes in `.stub.php` (`isPhpFileForNativeDiscovery()` already matches the `.php` suffix, covering `.stub.php`, `Preprocessor.php:181-184`).
-- Methods declared in a stub may have empty bodies and **need not** be marked `abstract`, matching PHP extension stubs; the compiler emits external C++ ABI declarations implemented by `.cpp`. **Ordinary `#[Native]` classes still get compiler-generated constructors and field initialization; C++ Native Classes emit no constructor or method bodies.**
-- Existing requirements for explicit ABI types on stub functions/methods and parameters remain (`Preprocessor.php:1476`, `1683`).
-- Exported C++ Native Classes in library mode still follow the `#[NoExport]` rule (`Preprocessor.php:2023`).
+**C++ Native Classes** map `__construct` to the C++ constructor `T(args...)`. There is no second callable `__construct` member. PHP cannot explicitly call the constructor again. If the stub omits `__construct`, the header declares `T()` and the developer defines it in `.cc`, optionally as `T::T() = default` outside the class. If the stub declares `__destruct()`, the developer separately implements `void T::__destruct()` as described in Section 4. Library mode retains the `#[NoExport]` constraint. Phase 1 does not publish an external class ABI.
 
-### 3.2 `#[CxxInclude]` and the Dedicated Header
+### 3.2 `#[CxxInclude]` and headers
 
-Class-level compile-time attribute taking a list of header name strings:
+The class attribute accepts a list of header names. `"<map>"` uses the system or configured include paths. Resolve `"my_header.h"` relative to the **stub directory** and ensure the generated header finds that same file from the build directory. Diagnose missing local files, empty paths, newlines, and invalid quotes at the attribute. Deduplicate entries in first-seen order to preserve dependencies.
 
-- `"<...>"` → `#include <...>` (system header or header on the include path)
-- `"..."` → `#include "..."` (project-local header)
+Each target emits `<cpp_class_name>.h` in its own generated directory. The filename contains neither a target name nor a source path hash. Reject collisions within a target. Include `<phpx.h>` and required standard headers first, then the declared dependencies. Both the generated per-source declaration header and the external `.cc` include this dedicated header. `php_<target>_runtime_decl.h` retains forward declarations and other runtime declarations only.
 
-Each C++ Native Class containing `#[CxxType]` gets a dedicated generated header `<C++ class name>.h` (e.g. `php_cppnativeclass.h`, stable name with no target name or source-file hash). `#[CxxInclude]` headers are written into that dedicated header, after `<phpx.h>` and before field declarations; the compiler-generated per-source declaration header includes it. `.cpp` includes only the dedicated header and must not repeat them.
+### 3.3 `#[CxxExtends]` and single C++ inheritance
 
-> TBD: deduplication and generated-header caching when multiple C++ Native Classes share dependencies (left open for now).
+This non-repeatable class attribute takes one positional argument. Both `::class` and string forms follow Section 3.4. `#[CxxExtends("my_lib::Reader<int, 4>")]` names a single template base. Commas inside template arguments do not separate bases. Reject empty types, arrays, repeated attributes, multiple arguments, `"A, B"`, access specifiers, and `virtual`.
 
-### 3.3 `#[CxxType]`
+```php
+<?php
+#[Native]
+#[CxxInclude(["my_header.h"])]
+#[CxxExtends(my_lib\BufferBase::class)]
+class NativeReader
+{
+    public function __construct(int $capacity) {}
+    public function read(): string {}
+}
+```
 
-Property-level compile-time attribute selecting C++ field storage. The field itself declares **no PHP type**:
+Even without opaque fields, this declaration produces `class php_nativereader final : public my_lib::BufferBase`. The external `.cpp` constructor invokes the base constructor in its initializer list. Omitting the base initializer requires an accessible default constructor.
 
-| Form | Applies to | Mapping example |
-|---|---|---|
-| `Foo\Bar::class` | ordinary C++ types (global or namespaced) | `std\string::class` → `std::string`; `my_lib\Buffer::class` → `my_lib::Buffer`; `uint8_t::class` → `uint8_t` |
-| `"..."` | C++ types with template arguments | `"std::vector<std::string>"`, `"std::map<std::string, std::string>"`, `"std::shared_ptr<my_lib::Buffer>"` |
+- PHP knows only `NativeReader`. Store the C++ base name separately from PHP `ClassDef::extends`. Never register a PHP parent, inherited members, or an `instanceof` relationship. PHP can call only methods declared in the stub. C++ implementations can access base methods subject to C++ visibility.
+- The dedicated header must see a complete base class that permits derivation and safe destruction. Abstract bases are allowed if the derived class implements every pure virtual method with a matching C++ ABI signature. If the stub ABI cannot express an override, supply an external adapter base. After the class definition, emit `static_assert(!std::is_abstract_v<php_nativereader>)` and `static_assert(std::is_nothrow_destructible_v<php_nativereader>)`.
+- Native GC owns the complete object. The base and its subobjects follow the same restrictions on GC references as opaque fields. A temporary base pointer is a borrow valid only during the object's lifetime. Never store it as a GC root, convert it into a PHP object, or use it for `delete`. Allocation, marking, identity comparisons, and destruction use the complete derived object's address and descriptor. Never assume the base subobject has offset zero.
 
-Rules:
+### 3.4 `#[CxxType]` and access checks
 
-- `::class` is a PHP compile-time string constant; it does not require a real PHP class with that name. The compiler replaces `\` with `::`, preserving original case (`std\string::class` → `std::string`, `my_lib\Buffer::class` → `my_lib::Buffer`, `uint8_t::class` → `uint8_t`).
-- `::class` follows standard PHP name resolution unchanged: the compiler takes the resolved class-name string from PHP and replaces `\` with `::`. Under `namespace Demo;`, `std\string::class` is `Demo\std\string` by PHP syntax (mapped to `Demo::std::string`); to refer to the C++ global `std::string`, use normal PHP syntax `\std\string::class` or `use std;` followed by `std\string::class`. The example stub is in the global namespace, so `std\string::class` resolves to `std\string`.
-- The string form (e.g. `"std::vector<std::string>"`) is a verbatim C++ type string: the compiler uses it as-is, with no `\` → `::` replacement and no influence from PHP namespaces or `use` declarations. Types with template arguments must be written as strings because PHP type syntax does not accept `<...>`.
-- `#[CxxType]` fields are opaque: the AOT compiler rejects PHP reads, writes, references, `unset`, use as `std::` container elements, and `foreach` access.
-- Generated C++ field names are the raw PHP property names, **without** an `__private_<class>__` prefix. Access protection is enforced by AOT diagnostics rather than name mangling.
-- Properties without `#[CxxType]` continue through the existing Native field path (`NativeClassSupportTrait::getNativeObjectPropertyType()` / `promoteNativeObjectPropertyValue()`) and remain readable/writable from PHP.
-- **`#[CxxType]` applies only to properties**: stub method parameters and return types never contain C++ types and continue to use the existing explicit ABI types (`Preprocessor.php:1476,1683`). C++ types appear only in fields and inside `.cc` implementations.
-
-## 4. Types, Pointers, and the Safety Boundary
-
-**Top-level principle: the PHP side is Safe (GC-managed, reference-safe, type-checked), while the C++ side is Unsafe (manual/RAII lifetime, no GC tracing). The boundary is one-way: `#[CxxType]` fields may contain only pure C++ types and must never bridge PHP or Native objects.**
-
-- By convention, allowed: C++ scalars, value-semantic classes, `std::` containers/strings, and smart pointers (`std::unique_ptr<T>`, `std::shared_ptr<T>`, `std::weak_ptr<T>`), where smart pointers refer only to C++ objects.
-- By convention, forbidden: raw pointers (`T*`), references (`T&`), and `const` members that break default construction or assignment.
-- **The compiler performs no static safety check on the string form `#[CxxType("...")]`.** The C++ side is inherently Unsafe, and `.stub.php` is treated as part of C++ code rather than PHP code. Opaque fields must not bridge PHP/Native objects (such as `std::vector<php_cppnativeclass *>`, `zval*`, or `php::Var*`), because they bypass PHP GC tracing and cause undefined behavior; this is the developer's responsibility.
-- PHP-side `std::vector<CppNativeClass>` remains a Safe container: elements are `php_cppnativeclass *` traced by `php::NativeContainerRootFrame`, independent of C++ opaque fields and subject to existing container rules such as `TP-005`.
-- Smart pointers manage C++ heap objects, not PHP/Native GC roots; `__gc_trace` still marks only Native pointer fields (`NativeClassSupportTrait.php:2586-2592`) and requires no change.
-- **Destruction**: C++ destructors of opaque fields must be `noexcept` (`NativeDestroyFn`, `phpx_native_gc.h:43`). C++ Native Classes emit `~T() noexcept = default;`, do not receive a `NativeScalarObject<T>` specialization or stack promotion, and always live on the GC heap.
-- **`__destruct`**: allowed on C++ Native Classes. It is **not** a C++ destructor but an ordinary PHP method (`void php_<class>::__destruct()`, declared in the stub and implemented in `.cc`), invoked automatically by GC **before** `~T()` (`phpx/src/core/native_gc.cc:62-65,106-128`). The compiler still emits its runtime helper symbols (GC metadata, not PHP method implementations): `__typephp_destructor_state`, `__typephp_finalize_destructor()`, `__typephp_suppress_destructor()`, `_finalize` / `_suppress_finalize`, and descriptor entries; at-most-once execution, `NativeFinalizerChain` exception propagation, and constructor-failure suppression follow existing semantics. Scope: automatic invocation happens only on the GC destruction path; destroying a C++ object outside GC will not trigger PHP `__destruct`.
-- **Clone**: C++ Native Classes containing `#[CxxType]` fields (including any parent in the inheritance chain) **forbid clone entirely** and may not declare `__clone()`; virtual clone (`nativeObjectUsesVirtualClone()`, `NativeClassSupportTrait.php:1171-1193`) must also be disabled for these classes so `nativeClone<T>()` / `T(source)` is never emitted. When copying is needed, provide an explicit C++ factory returning a new instance. Ordinary `#[Native]` classes without C++ opaque fields keep their existing clone behavior.
-- **Inheritance chains**: Native inheritance chains may not mix kinds — ordinary `#[Native]` classes may only inherit/be inherited by ordinary `#[Native]` classes, and **C++ Native Classes may only inherit/be inherited by C++ Native Classes**. On an all-C++ chain every class emits declarations only; base construction, member initialization, and virtual method implementations are the external `.cc`'s responsibility under C++ rules; the derived dedicated header includes the base dedicated header, while the compiler still emits `__gc_trace`, the `_finalize` chain, and descriptor `destroy` cascading. Mixed chains would collide with compiler-generated `typephp_native_storage_constructor_t` base construction and `nativeClone<T>()`, so they are forbidden.
-- **PHP-side aliasing**: C++ Native Class variables are `php_<class> *` (declared with `getNativeStorageType()` in `AssignOpTrait.php:49/310/908` and related paths). PHP assignment, parameter passing, storing into Safe `std::` containers, and subscript reads all perform a **shallow pointer copy** aliasing the same Native Heap / C++ object; methods and PHP-typed property access through any alias affect the same instance, and lifetime is kept alive by GC roots. Forbidding `clone` only forbids creating a new C++ object via deep copy (`nativeClone` / `copyObject`) and does not affect this aliasing.
-- **Initialization and destruction order**: C++ constructs members in declaration order and destroys them in reverse order; `.cc` initializer-list ordering, member dependencies (such as `socket(buffer)`), and derived-to-base constructor calls are the developer's responsibility; a wrong order may cause warnings or errors.
-
-## 5. Constant Default Value Specification
-
-Defaults for `#[CxxType]` fields must be **compile-time constant expressions** (scalar literals, constants, constant arithmetic, nested constant arrays), statically evaluable by `ConstantExpressionValidator` (`compiler/src/Transform/ConstantExpressionValidator.php:75`) and `NativeGlobalTypeResolver::evaluateConstantExpression()` (`compiler/src/NativeClass/NativeGlobalTypeResolver.php:193`). Variables, function calls, and runtime expressions are forbidden.
-
-| C++ target category | PHP default | Generated default member initializer |
-|---|---|---|
-| Scalar / `std::string` | `"hello"`, `0`, `100` | `= "hello"`, `= 0`, `= 100` (assignment form avoids narrowing braces) |
-| Sequence container (`std::vector` / `std::list` / `std::deque` / `std::set`) | `["java", "php", "cpp"]` | `{"java", "php", "cpp"}` |
-| Fixed array `std::array<T, N>` | `[1, 3, 5]` | `{1, 3, 5}` (element count must equal N) |
-| Map container (`std::map` / `std::unordered_map` / `std::ordered_map`) | `["language" => "php"]` | `{{"language", "php"}}` |
-| Ordinary C++ class (constructor argument list) | `[0, "", 0.0]` | `my_lib::Widget widget{0, "", 0.0};` (uniform braces; C++ overload resolution picks the constructor) |
-| Smart pointer / no default | omitted | `T field;` only |
-
-Additional rules:
-
-1. **Empty list `[]`**: generates `T field{};`, an empty container for container types and value/default initialization for ordinary C++ classes.
-2. **Key constraints**: map keys must be `int` or `string` constants matching the target `K`, with a single consistent key type per array (matching `StdContainerTrait::parseStdMapKeyType()`).
-3. **List shape**: sequence containers and ordinary C++ classes accept only lists without keys or with consecutive integer keys from 0; map containers require explicit keys; mixed list/map keys such as `[1, "a" => 2]` are rejected.
-4. **Nesting**: constant arrays convert recursively, e.g. `["a" => [1, 2]]` → `{{"a", {1, 2}}}`; element types must match the target C++ types.
-5. **Where defaults go**: constant defaults are emitted as in-class default member initializers in the dedicated header `<C++ class name>.h`. The `.cc` constructor explicitly initializes only fields depending on constructor arguments or C++ runtime construction (C++ member initializer lists override in-class defaults).
-6. **No `typephp_native_initialize_fields__()`**: in-class default member initializers in the dedicated header cover all constant defaults, including ordinary PHP-typed properties. The initializer helper is used only for ordinary `#[Native]` classes, avoiding any reassignment of already initialized opaque fields (which would fail for non-assignable types such as `my_lib::TcpSocket`).
-7. **Smart pointers are not built from constant lists**: `std::make_unique` / `std::make_shared` are C++ expressions, not PHP constants, so they belong in the `.cc` initializer list.
-
-### 5.1 Parentheses vs Braces Decision Rule
-
-The compiler does not perform C++ overload resolution and cannot know whether a custom C++ type provides a `std::initializer_list` constructor, so it **does not dispatch on "STL vs non-STL"**. The uniform rule is:
-
-1. **Single scalar default** (any target type) → **assignment form** `T field = <literal>;`, avoiding brace narrowing checks (e.g. `uint8_t myUint8 = 0;`).
-2. **Array / list / map constant default** (regardless of whether the target is an STL container, a custom container, an ordinary C++ class, or an aggregate) → **uniform brace initialization** `T field{...};` / `T field{{k, v}, ...};`, leaving overload resolution to C++:
-   - `std::vector<std::string> myVector{"java", "php", "cpp"};`
-   - `std::map<std::string, std::string> myMap{{"language", "php"}};`
-   - `my_lib::Widget widget{0, "", 0.0};` (calls `(int, std::string, float)` when no `initializer_list` constructor exists)
-   - a custom container `my_lib::Vector<int> v{1, 3, 5};` naturally hits its `initializer_list` constructor
-3. **Parentheses are an explicit exception**, not generated automatically in Phase 1. Only when the developer explicitly needs to bypass `initializer_list` overload selection or brace narrowing checks should an explicit marker (such as `#[CxxCtorArgs]`, Phase 2) emit `= T(args...)`; until then, omit the stub default and write the parenthesized construction in the `.cc` initializer list.
-4. A keyed array for an ordinary C++ class is rejected; keyed arrays are only for map-like containers.
-
-The trade-off of uniform braces is that list initialization enables C++ narrowing checks (e.g. `uint8_t{300}` or `float{0.1}` fails; exactly representable constants such as `float{0.0}` are valid). Such cases are diagnosed by the C++ compiler and handled per rule 3.
-
-## 6. Compiler Implementation Points
-
-| Module | Change |
+| Form | Resolution |
 |---|---|
-| `CompileTimeAttributeRegistry` / `src/polyfills.php` | Register `CxxInclude` (class-level, string list) and `CxxType` (property-level, type argument); update `CompileTimeAttributeRegistryTest` expectations |
-| `Preprocessor.php` | Relax `.stub.php` + `#[Native]`; confirm `isPhpFileForNativeDiscovery()` already covers `.stub.php`; waive PHP type requirement for `#[CxxType]` fields in `parseClassPropertyDef()`; record `cxxType` / `cxxDefault` on `PropertyDef` |
-| `NativePropertyTypeLowering` / `Visitor.php` | Handle `#[CxxType]` alongside fixed-width scalar lowering, or record directly in `Preprocessor`; keep ordinary fixed-width fields unchanged |
-| `NativeClassSupportTrait::getNativeObjectPropertyCppName()` | Return raw property name for `#[CxxType]` fields; keep `__private_<class>__` prefix for other private fields |
-| `NativeClassSupportTrait::genNativeObjectDeclarations()` | Emit a dedicated header `<C++ class name>.h` for C++ Native Classes (`#[CxxInclude]`, C++ field declarations with constant default initializers, constructor/method declarations, `~T() noexcept = default;`); include it from the per-source declaration header |
-| `NativeClassSupportTrait::genNativeObjectRuntimeDefinition()` | Keep ordinary `#[Native]` classes unchanged; for C++ Native Classes **do not emit** constructor, `typephp_native_initialize_fields__()`, or method definitions — only compiler-owned GC metadata, `__gc_trace`, and `__destruct` finalizer helper symbols |
-| `Translator.php` / `genStubWrappers()` | Emit external C++ ABI declarations for stub Native Class methods; generate and export the C++ Native Class dedicated header |
-| Access diagnostics | `PropertyAccessTrait`, `AssignOpTrait`, `CompilerBase` uniformly reject `#[CxxType]` field access from PHP |
-| Lifetime and optimizations | Do not emit `NativeScalarObject<T>` specialization for classes with `#[CxxType]` fields, disabling stack promotion and `NativeStackSlot` / `copyObject`; disable `nativeObjectUsesVirtualClone()` and virtual clone; reject `clone` and `__clone()` declarations at AOT time; forbid mixed Native inheritance chains |
+| `my_lib\Buffer::class` | Apply PHP namespace and `use` rules, preserve case, and replace `\` with `::`. No matching PHP class is required. |
+| `\std\string::class` | Global `std::string`. Under `namespace Demo`, an unimported `std\string::class` resolves to `Demo::std::string`. |
+| `"std::vector<std::string>"` | PHP name resolution does not apply to a C++ type string. Use strings for templates. The C++ compiler validates the resulting type. |
 
-## 7. Implementation Phases
+Fields must be non-static instance properties without a PHP type. Reject PHP reads, writes, compound assignments, references, `isset`, `unset`, subscripts, `foreach`, and passing the field through a container. Every path reports `opaque C++ field cannot be accessed from PHP` at AOT time. Dynamic fallback is forbidden.
 
-- **Phase 1 (minimal closed loop)**: relax stub restrictions; register `#[CxxInclude]` / `#[CxxType]` and emit the C++ Native Class dedicated header (declarations only, no method/constructor implementations); constant defaults (scalar, sequence, map, constructor arguments); opaque access diagnostics; coexistence with PHP-typed properties; basic lifetime constraints.
-- **Phase 2**: richer C++ construction expressions; cross-TU reuse and library-mode publishing boundaries; if pure value semantics require it, consider a restricted opt-in for clone based on C++ copyability.
+C++ fields use the original PHP property names. Reject invalid C++ identifiers, keywords, reserved names, and collisions with generated members or methods. Ordinary private fields retain the `__private_<class>__` prefix.
 
-## 8. Related Documents
+### 3.5 Field type checks
 
-- [Native Class Object Design](NATIVE_CLASS_OBJECT.md): fixed-width fields and ordinary Native property semantics.
-- [Mixed C++/PHP](MIXED_CPP_PHP.md): existing `.stub.php` mechanism for external C++ symbols.
-- [AOT and PHP Incompatible Features Checklist](INCOMPATIBLE_PHP_FEATURES.md): current `.stub.php` and `#[Native]` boundary (to be updated when implemented).
+Allowed types include C++ scalars, value types, containers, and `std::unique_ptr`, `std::shared_ptr`, or `std::weak_ptr` referring to pure C++ objects. For both attribute forms, check the resolved type of every field in the generated header, including aliases. The following example checks `buffer`. Emit each check in its own scope.
+
+```cpp
+using Field = decltype(php_cppnativeclass::buffer);
+static_assert(!std::is_pointer_v<Field> && !std::is_member_pointer_v<Field>);
+static_assert(!std::is_reference_v<Field> && !std::is_const_v<Field>);
+static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
+```
+
+These checks cover the top-level type only. The C++ types in `.stub.php` and the external `.cc` are trusted C++ code. Developers must keep PHP values, `zval *`, `php::Var`, Native pointers, and callbacks capturing them out of opaque fields, including nested containers and smart pointers. GC never scans these fields. Internally, `TcpSocket` may borrow the pure C++ `Buffer` in the same object because it is constructed earlier and destroyed later. The borrow must stay within that lifetime.
+
+## 4. Lifetime and exception boundaries
+
+Sections 4.1 and 4.2 describe the lifetime of C++ Native Classes. The external call exception rules in Section 4.3 apply to both kinds of Native stub.
+
+### 4.1 Construction and publication
+
+Constructors generated by `NativeClassSupportTrait::genNativeObjectRuntimeDefinition()` catch exceptions from PHP constructor bodies and call `php::nativeConstructorFailed()`. When an external C++ constructor throws directly, `php::nativeConstructObject<T>()` abandons the unfinished object's storage. Phase 1 therefore requires the following sequence.
+
+1. **Before allocation**, the caller roots all live Native arguments. Allocation may trigger GC. Allocate storage using the descriptor's `sizeof(T)` and `alignof(T)`, temporarily root it, then invoke placement new.
+2. **During construction**, including base construction, member initializers and the constructor body, do not publish `this`, call back into PHP, trigger Native GC, or suspend execution. `__gc_trace` cannot safely visit unconstructed fields. Move callbacks and publication into a second method such as `start()`, explicitly called after construction succeeds.
+3. **On success**, store the result in a traced root or field before the next operation that can trigger GC. PHP aliases can now access the same instance. External methods must also protect live Native temporaries across calls that may trigger GC.
+4. **On failure**, C++ destroys fully constructed members and base subobjects in reverse order. The allocation helper abandons the storage before the call boundary handles the exception. Never run `~T()` or `__destruct()` on an incomplete object or release its storage twice. If the second method fails, construction has already completed and ordinary GC rules apply.
+
+### 4.2 Reachability and destruction
+
+- `__gc_trace` follows ordinary Native pointer properties and Native entries in ordinary typed container fields only. A PHP-side `std::vector<CppNativeClass>` stores `php_cppnativeclass *`. A `php::NativeContainerRootFrame` protects local containers. Container fields are traced through their owner. Existing `TP-005` container restrictions remain in force.
+- Disable `NativeScalarObject<T>` specialization, stack promotion, `NativeStackSlot`, `copyObject`, `nativeClone<T>()`, and virtual clone. A factory that copies application data must allocate a fresh instance through Native GC. External code must never manually `delete`, move, or destroy managed instances.
+- When the stub declares `__destruct()`, retain `__typephp_destructor_state`, `__typephp_finalize_destructor()`, `__typephp_suppress_destructor()`, and the descriptor's `_finalize` and `_suppress_finalize` hooks. Invoke the method automatically at most once through `NativeFinalizerChain`, then rescan roots. Keep resurrected objects alive without repeating the finalizer at eventual collection.
+- For a fully constructed object confirmed unreachable, the descriptor's `_destroy` calls `~T() noexcept = default` once. C++ destroys members and then the base, releasing RAII resources before GC frees storage. The C++ destructor must never call PHP methods or let exceptions escape.
+
+### 4.3 Exception translation
+
+The compiler generates exception adapters for calls from TypePHP into external constructors, methods, and `__destruct()`. For ordinary Native stubs, translate exceptions from external methods before entering existing PHP constructor failure handling or the finalizer chain. For C++ Native Classes, the constructor adapter surrounds the entire `nativeConstructObject<T>()` call so member initialization failures complete cleanup first. Generated PHP `catch` blocks match `zend_object *`. Allowing a C++ exception to cross them directly would bypass PHP exception handling.
+
+| Exception in matching order | Action |
+|---|---|
+| PHPX / Zend exception | Preserve the original exception object and rethrow it. |
+| `std::bad_alloc` | Use the runtime's out-of-memory path. Avoid allocating during translation. |
+| Other `std::exception` | Copy the `what()` message into a PHP `RuntimeException` and throw it through PHPX. |
+| Unknown C++ exception | Report the class, method, and call site and terminate the current execution. Never fabricate a successful result. |
+
+Propagated PHP exceptions follow existing `catch`, `finally`, and finalizer chaining rules. Fatal paths do not guarantee PHP cleanup. Targets using `PHPX_NO_EXCEPTION` cannot rely on C++ catch handlers. If a backend cannot satisfy this contract, diagnose the unsupported configuration at compile time.
+
+## 5. Constant defaults
+
+This section specifies default generation for C++ Native Classes. Ordinary Native stubs retain existing Native property initialization semantics.
+
+### 5.1 Preserve array syntax
+
+Validate constant expressions with `ConstantExpressionValidator`. Walk `Expr\Array_` directly, recording each item's explicit key, key type, order, and source location. Then apply the constant evaluation rules from `NativeGlobalTypeResolver` to keys and scalar leaves. Evaluating a PHP array first would convert numeric string keys to integers and overwrite duplicate keys. Reject variables, calls, references, and unpacking.
+
+- Sequences and constructor arguments accept either an unkeyed list or consecutive explicit integer keys starting at 0. Do not mix forms. Both `[10, 20]` and `[0 => 10, 1 => 20]` are valid sequences.
+- Maps require explicit keys of one type, either `int` or `string`, matching the target key type. Preserve the string key in `["0" => 10]`. Reject duplicate keys, mixed key types, and `[1, "a" => 2]`. Point diagnostics to the conflicting item.
+- Use the target type to distinguish sequences from maps before checking nested elements recursively. Preserve the key in `[0 => 10]` for an integer-keyed map. Reject keyed arrays on custom types that cannot be identified as maps. Do not guess C++ constructor overloads.
+
+### 5.2 Emit initializers
+
+| Target | Stub default | Emission rule |
+|---|---|---|
+| Scalar or string | `100`, `"hello"` | `T field = literal;`. Check the range of known numeric types at compile time. |
+| `std::vector`, `std::list`, `std::deque`, `std::set` | `[1, 2]` | `T field{1, 2};` |
+| `std::array<T, N>` | `[1, 3, 5]` | The list must contain exactly N elements. |
+| `std::map`, `std::unordered_map` | `["a" => [1, 2]]` | `T field{{"a", {1, 2}}};` |
+| Ordinary C++ class or aggregate | `[0, "", 0.0]` | `T field{0, "", 0.0};` |
+| Variable-size container or ordinary class | `[]` | `T field{};` for value initialization. |
+| Smart pointer | Omitted | Default to an empty pointer. Supply nonempty values in the external constructor. |
+
+Emit `T field{};` for known scalars without defaults. Declare other fields without defaults as `T field;`. Developers must explicitly initialize members without default constructors and aliases hiding scalar types. Escape quotes, backslashes, control characters, and non-ASCII bytes without ambiguous adjacent escapes. For embedded NUL bytes use explicit lengths with `std::string` and `php::Str`, for example `std::string("a\000b", 3)`. Reject targets that cannot preserve the length.
+
+Use braces for all arrays. C++ handles `std::initializer_list` precedence, overload resolution, and narrowing diagnostics. To request parentheses, omit the stub default and specify the initializer in the `.cc` constructor. Member initializers override in-class defaults. Emit ordinary PHP property constants in the header as well, without relying on source-local literal tables. Never generate or call `typephp_native_initialize_fields__()` for these classes. A second assignment could target a non-assignable member.
+
+## 6. Code generation and builds
+
+### 6.1 Header-only generation for ordinary Native stubs
+
+Emit only `<cpp_class_name>.h` for each class. The header contains the complete class definition, property layout, and method declarations. TPC emits no `.cpp`, `.cc`, or `.gc.cc` for that class and supplies no placeholder definitions for empty stub methods. The developer adds the implementation file to the build. The linker diagnoses missing or duplicate definitions.
+
+To preserve ordinary Native semantics, define compiler-owned initialization, tracing, destruction, and virtual dispatch helpers as `inline` functions in the header. Use a C++17 `inline` variable with external linkage for the descriptor. Translation units including the header must share the same descriptor address. Per-file `static` copies would break that identity.
+
+### 6.2 C++ Native Classes
+
+| File | Owner | Responsibilities |
+|---|---|---|
+| `php_cppnativeclass.h` | Compiler | Complete layout, method declarations, in-class defaults, deleted copy and move operations, defaulted destructor, type checks, and GC symbol declarations. |
+| `php_cppnativeclass.gc.cc` | Compiler | Include the dedicated header and provide the sole definitions of the descriptor, `__gc_trace`, `_destroy`, and optional finalizer helpers. |
+| `cpp-class.cc` | Developer | Include the dedicated header and define the constructor, business methods, and optional `__destruct()`. |
+
+`Preprocessor` currently excludes stubs from `$sortedFiles` and `Translator::genStubWrappers()` skips Native Classes. Keep both rules. After preprocessing, collect both kinds of Native stub from the symbol table, deduplicate by fully qualified class name, and emit headers before compiling any dependent sources. Emit an extra GC translation unit only for C++ Native Classes. Add each `.gc.cc` to the target's compile and link inputs exactly once. Callers of these classes reference only the descriptor declaration. Neither kind of stub emits Zend wrappers.
+
+### 6.3 Compiler changes
+
+- Register the attributes in `CompileTimeAttributeRegistry` and `src/polyfills.php` and update the registry tests. `Preprocessor` must classify classes consistently during discovery and preprocessing, recording external method implementation, the resolved C++ base, and the presence of opaque fields independently, together with each `PropertyDef`'s `cxxType` and default AST. Relax the PHP type requirement only for valid opaque fields. Keep the ordinary fixed-width rules in `NativePropertyTypeLowering`.
+- Separate layout, method declarations, and GC definitions in `NativeClassSupportTrait`. `Translator` adds the dedicated files to the build graph and emits exception adapters at call sites. `PropertyAccessTrait`, `AssignOpTrait`, and `CompilerBase` share the same opaque access check.
+- Incremental builds track the stub, C++ base and its headers, field order and types, constant defaults, method ABI, generator version, compiler flags, and direct and transitive headers. Layout or ABI changes rebuild all affected translation units, including external `.cpp` and `.cc` files and any applicable `.gc.cc` files. Changing only a method implementation permits reuse of unchanged callers. A stable filename alone cannot establish cache validity.
+
+### 6.4 Integration order and current status
+
+1. **Declaration analysis is ready for integration.** [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) reads classes after PHP name resolution. It accepts either the discovery-time `#[Native]` attribute or the lowered marker used in preprocessing. [Unit tests](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) cover classification, base names, effective `final` flags, and invalid declarations. The module is tested in isolation and is not yet wired into TPC.
+2. **Integrate preprocessing.** Register `CxxInclude`, `CxxExtends`, and `CxxType`. Save the analysis before consuming attributes. Apply `flags` to `ClassDef` and store `cppBase` and `hasOpaqueFields` independently. Complete cross-file subclass checks and diagnose invalid targets at the attribute location.
+3. **Integrate generation and builds.** Verify header-only output for ordinary stubs first. Then verify C++ Native Class base clauses, GC translation units, construction, destruction, and exception translation. Lift the stub rejection for each path only when it links and runs end to end. Existing Native enum rules stay unchanged.
+
+## 7. Acceptance criteria and future work
+
+Phase 1 requires generated-code checks, negative compilation tests, and runtime tests.
+
+| Scenario | Expected result |
+|---|---|
+| Ordinary Native stub | `NativeCounter` generates only `php_nativecounter.h`. Link it with `counter.cpp` and verify the initial value and `add(3)`. Two callers see the same descriptor address. Ordinary clone behavior is preserved. |
+| Mixed stub | Declare both kinds of Native Class in one file. Only the C++ Native Class produces a `.gc.cc` file. Neither class gets empty method definitions. |
+| Opaque field example and cross-file calls | Two PHP sources share one stub and link one descriptor. `run(42)` returns `"42"`. An update to `$count` through an alias is visible on the original object. |
+| Implicit final | Test `#[CxxExtends]` alone, `#[CxxType]` alone, and both together. Explicit and omitted `final` produce identical C++ class declarations. Reject PHP subclasses in both file orders. |
+| C++ base | Verify template bases, protected methods, pure virtual overrides, failed base construction, and destruction order. Reject PHP inheritance, multiple bases, direct access to undeclared base members, and missing pure virtual overrides. |
+| Opaque field access and types | Reject static opaque fields, name collisions, and PHP access. C++ compilation rejects pointer aliases, references, throwing destructors, copies, and moves. |
+| Construction failure | PHP catches negative capacity and a throwing member constructor. `finally` runs once. Completed members unwind in reverse order and `__destruct()` does not run. |
+| Methods and collection | Verify exception translation, container roots, survival across GC, at-most-once finalization after resurrection, and exactly one release of each RAII resource. |
+| Defaults and incremental builds | Check string keys, duplicate keys, nested arrays, embedded NULs, and narrowing errors. Changes to dependency headers or field layout must never link stale objects. |
+
+Phase 2 can explore PHP-side Native inheritance, interfaces, traits, explicit constructor expressions, and library ABI publication. Multiple and virtual C++ inheritance are outside Phase 1.
+
+## 8. Related documents
+
+- [Native Class Object design](NATIVE_CLASS_OBJECT.md)
+- [Mixed C++/PHP](MIXED_CPP_PHP.md)
+- [AOT and PHP incompatibilities](INCOMPATIBLE_PHP_FEATURES.md) (update the stub boundary upon implementation)

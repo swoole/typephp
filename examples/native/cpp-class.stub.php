@@ -9,6 +9,7 @@
     "<vector>",
     "my_header.h",
 ])]
+#[CxxExtends(my_lib\BufferBase::class)]
 class CppNativeClass {
     #[CxxType(std\string::class)]
     public $myString = "hello world";
@@ -42,5 +43,5 @@ class CppNativeClass {
     public string $label = "ready";
 
     public function __construct(int $a, float $b, string $c) {}
-    public function run(int $x): string { }
+    public function run(int $x): string {}
 }

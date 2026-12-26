@@ -6,8 +6,17 @@
 #include <vector>
 
 // 示例第三方 / 自定义 C++ 类，不依赖 C++ 标准库容器以外的外部库。
-// 通过 #[CxxInclude("my_header.h")] 提供给 Native Class 字段使用。
+// 通过 #[CxxInclude(["my_header.h"])] 提供给 Native Class 字段使用。
 namespace my_lib {
+
+class BufferBase {
+protected:
+    explicit BufferBase(std::size_t capacity) noexcept : capacity_(capacity) {}
+    std::size_t capacity() const noexcept { return capacity_; }
+
+private:
+    std::size_t capacity_;
+};
 
 // 可默认构造、可拷贝的值类型，可作为 opaque 字段按值嵌入。
 class Buffer {

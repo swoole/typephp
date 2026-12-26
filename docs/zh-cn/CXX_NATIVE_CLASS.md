@@ -1,21 +1,63 @@
 # C++ Native Class 字段设计
 
-> 状态：设计稿（尚未实现）。示例见 `examples/native/cpp-class.stub.php`、`examples/native/my_header.h`、`examples/native/cpp-class.cc`。
+> **设计稿，尚未实现。** 本文规定一期目标。现有编译器仍拒绝在 `.stub.php` 中声明 `#[Native]` 类。
 
-## 1. 目标与边界
+## 1. 目标与一期范围
 
-TypePHP 的 `#[Native]` 类允许用定宽标量（`int8` … `uint64`、`float32`）与 `std::` 容器选择 C++ 字段存储，但字段的 PHP 表达式类型始终是 `int`/`float` 等 PHP 标量，无法直接在 Native Class 中嵌入任意第三方 C++ 值类型（如 `my_lib::Buffer`、`std::map<std::string, std::string>`、`std::shared_ptr<T>`）。
+C++ Native Class 让 TypePHP 在 Native Object 内直接存放第三方 C++ 值，例如缓冲区、套接字和智能指针。PHP 调用有明确类型的方法，C++ 负责管理这些资源。普通 `#[Native]` 类的定宽标量、容器、构造和克隆规则保持不变。
 
-本设计扩展 `#[Native]` 类，使其字段可以直接使用 C++ 类型：
+### 1.1 方法实现与字段存储
 
-1. `.stub.php` 放宽 `#[Native]` 限制，允许在其中声明 C++ Native Class 的字段布局与方法 ABI；方法体为空，实现由外部 C++ 提供，与 PHP 扩展的 `.stub.php` 语义一致。**普通 `#[Native]` 类由编译器生成构造方法实现；C++ Native Class 只生成 C++ 声明，不生成构造方法或方法实现**（编译器自有的 GC 元数据、`__gc_trace` 与默认析构仍由编译器生成）。
-2. `#[CxxType]` 标注的字段为 **opaque 字段**：C++ 侧按值持有 C++ 类型，AOT 编译器禁止 PHP 代码读取或写入这些字段。
-3. 同一个 `#[CxxType]` 类可以同时声明普通 PHP 类型属性，这部分保持现有 Native Class 字段语义，允许 PHP 代码读写。
-4. 不支持裸指针与引用；需要间接持有 C++ 对象时只允许智能指针。
+**文件后缀决定谁实现方法，`#[CxxExtends]` 或 `#[CxxType]` 决定是否采用 C++ Native Class 对象模型。** 每个类独立判断，同一个 stub 可以同时声明两类 Native Class。
 
-## 2. 完整示例
+| 类的声明 | 字段与对象模型 | 具体方法的实现 | TPC 为该类生成的文件 |
+|---|---|---|---|
+| 普通 `.php` 中的 `#[Native]` | 普通 Native Class | TPC 编译 PHP 方法体 | 沿用现有生成流程 |
+| `.stub.php` 中的 `#[Native]`，无 `#[CxxExtends]` 和 `#[CxxType]` | 普通 Native Class | 开发者提供 `.cpp` | **仅 `.h`** |
+| `.stub.php` 中的 `#[Native]`，声明 `#[CxxExtends]` 或至少一个 `#[CxxType]` 字段 | C++ Native Class，允许混合字段 | 开发者提供 `.cpp` 或 `.cc` | 专用 `.h` 和 `.gc.cc`，见第 6 节 |
 
-`examples/native/cpp-class.stub.php`：
+`#[CxxInclude]` 只声明头文件依赖，不改变对象模型。普通 `.php` 中不能使用 `#[CxxExtends]` 和 `#[CxxType]`。
+
+### 1.2 普通 Native stub 示例
+
+`counter.stub.php` 没有 `#[CxxExtends]` 或 `#[CxxType]`。`NativeCounter` 不需要 `final`，`$value` 是普通 Native 属性，可以在 PHP 中直接读写。
+
+```php
+<?php
+#[Native]
+class NativeCounter
+{
+    public int $value = 0;
+
+    public function add(int $delta): int {}
+}
+```
+
+TPC 只生成 `php_nativecounter.h`，其中定义类布局并声明 `add`。开发者在 `counter.cpp` 中提供唯一定义。
+
+```cpp
+#include <php_nativecounter.h>
+
+php::Int php_nativecounter::add(php::Int delta) {
+    value += delta;
+    return value;
+}
+```
+
+执行 `$counter = new NativeCounter(); $counter->add(3);` 后，PHP 读取 `$counter->value` 得到 `3`。字段默认值、可见性、继承、虚分派、克隆和 GC 沿用普通 Native Class 规则。外部方法的空 stub 不代表无副作用，缺少逃逸或纯度证明时不能据此启用栈提升等优化。
+
+### 1.3 C++ Native Class 隐式 final
+
+只要符合第 1.1 节中任一 C++ Native Class 条件，就适用以下规则。
+
+- `.stub.php` 中的具名 `#[Native]` 类可以省略 `final`，也可以显式写出。编译器在检查 PHP 继承关系前设置有效的 `final` 标志，并在 C++ 类定义中始终生成 `final`。
+- 允许通过 `#[CxxExtends]` 公开继承一个外部 C++ 类。禁止 PHP `extends`、`implements`、Trait、`abstract`、`__clone()` 和 `clone`。其他 PHP 类也不能继承它，即使子类先于父类被发现。
+- `#[CxxType]` 字段对 PHP 完全不可见。未标注的属性继续遵循普通 Native Class 的类型、可见性、读写和 GC 规则。
+- 每个对象只在 Native Heap 构造一次。PHP 赋值、传参和存入受支持的强类型容器只复制对象指针。对象不能进入 ZendVM 动态调用、`var` 或 PHPX Box。
+
+## 2. 同时使用 C++ 基类与 opaque 字段
+
+[cpp-class.stub.php](../../examples/native/cpp-class.stub.php) 声明布局与方法 ABI。[my_header.h](../../examples/native/my_header.h) 定义示例依赖。PHP 可以访问 `$count` 和 `$label`，即使 `$myString` 声明为 `public`，PHP 也不能访问它。
 
 ```php
 <?php
@@ -29,6 +71,7 @@ TypePHP 的 `#[Native]` 类允许用定宽标量（`int8` … `uint64`、`float3
     "<vector>",
     "my_header.h",
 ])]
+#[CxxExtends(my_lib\BufferBase::class)]
 class CppNativeClass {
     #[CxxType(std\string::class)]
     public $myString = "hello world";
@@ -57,16 +100,15 @@ class CppNativeClass {
     #[CxxType("std::map<std::string, std::string>")]
     protected $myMap = ["language" => "php", "runtime" => "typephp"];
 
-    // 未标记 #[CxxType] 的 PHP 类型属性保持普通 Native 字段语义，可由 PHP 读写
     public int $count = 0;
     public string $label = "ready";
 
     public function __construct(int $a, float $b, string $c) {}
-    public function run(int $x): string { }
+    public function run(int $x): string {}
 }
 ```
 
-编译器为每个含 `#[CxxType]` 的 C++ Native Class 生成**独立的专用头文件** `<C++ 类名>.h`（本例为 `php_cppnativeclass.h`，不随目标名或源文件路径哈希变化），供外部 `.cc` 稳定包含。生成内容（概念形式，由 `#[CxxInclude]` 与常量默认值共同决定）：
+编译器生成独立头文件 `php_cppnativeclass.h`。以下省略 GC 声明和逐字段检查。四个删除的特殊成员函数防止 C++ 复制或移动对象后，`socket` 仍引用原对象的 `buffer`。
 
 ```cpp
 #pragma once
@@ -75,13 +117,19 @@ class CppNativeClass {
 #include <map>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include "my_header.h"
 
-class php_cppnativeclass {
+class php_cppnativeclass final : public my_lib::BufferBase {
 public:
     php_cppnativeclass(php::Int a, php::Float b, php::Str c);
     ~php_cppnativeclass() noexcept = default;
+    php_cppnativeclass(const php_cppnativeclass &) = delete;
+    php_cppnativeclass(php_cppnativeclass &&) = delete;
+    php_cppnativeclass &operator=(const php_cppnativeclass &) = delete;
+    php_cppnativeclass &operator=(php_cppnativeclass &&) = delete;
+
     php::Str run(php::Int x);
 
     std::string myString = "hello world";
@@ -98,20 +146,27 @@ public:
 };
 ```
 
-- 带参构造与方法**只有声明、没有编译器生成的定义**，由 `cpp-class.cc` 提供；`~php_cppnativeclass() noexcept = default;` 由专用头给出，避免强制外部 `.cc` 定义析构。
-- 编译器生成的按源文件声明头包含该专用头，使生成的其他翻译单元看到完整字段布局；`php_<target>_runtime_decl.h` 仍只含前向声明等运行时声明。
-- 所有常量默认值（包括普通 PHP 类型属性）都以类内默认初始化器写入专用头，C++ Native Class **不生成** `typephp_native_initialize_fields__()` 的实现。
-
-`examples/native/cpp-class.cc` 只需引入该专用头，并定义构造函数与方法；成员初始化列表按 C++ 声明顺序初始化依赖构造参数或需要 C++ 运行时构造的字段：
+[cpp-class.cc](../../examples/native/cpp-class.cc) 定义构造函数和方法。先检查容量，再转换为 `std::size_t`。先构造 `my_lib::BufferBase`，再用其受保护的 `capacity()` 初始化 `buffer`。成员按声明顺序初始化，故 `buffer` 必须声明在 `socket` 和 `sharedBuffer` 之前。成员按相反顺序析构。
 
 ```cpp
-// 由 cpp-class.stub.php 生成；#[CxxInclude] 声明的头文件由该专用头统一引入
 #include <php_cppnativeclass.h>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+std::size_t checkedCapacity(php::Int value) {
+    if (value < 0 || static_cast<std::uintmax_t>(value) > (std::numeric_limits<std::size_t>::max)()) {
+        throw std::invalid_argument("Buffer capacity is out of range");
+    }
+    return static_cast<std::size_t>(value);
+}
+}  // namespace
 
 php_cppnativeclass::php_cppnativeclass(php::Int a, php::Float b, php::Str c)
-    : buffer(static_cast<std::size_t>(a)),
+    : my_lib::BufferBase(checkedCapacity(a)),
+      buffer(capacity()),
       socket(buffer),
-      sharedBuffer(std::make_shared<my_lib::Buffer>(static_cast<std::size_t>(a))) {
+      sharedBuffer(std::make_shared<my_lib::Buffer>(buffer.size())) {
     (void) b;
     (void) c;
 }
@@ -121,125 +176,180 @@ php::Str php_cppnativeclass::run(php::Int x) {
 }
 ```
 
-- C++ 按成员**声明顺序**初始化，而非初始化列表的书写顺序；列表顺序与成员间依赖（如 `socket(buffer)` 要求 `buffer` 先声明）由开发者自行保证，顺序错误可能导致警告或未定义行为。
-- `<phpx.h>`、`#[CxxInclude]` 头与类定义在专用头中已就绪，`.cc` 不应重复包含这些头文件。
+## 3. 声明与 ABI
 
-## 3. 语法规范
+### 3.1 Stub 方法
 
-### 3.1 `.stub.php` 中的 `#[Native]`
+两类 Native stub 中的具体方法均以空方法体声明，TPC 不生成这些方法的实现。参数和返回值沿用现有 stub 的显式 ABI 类型及构造、析构方法的签名规则。`#[CxxType]` 不能修饰参数或返回值。方法名和参数声明复用 Native ABI 的名称映射及 `getNativeMethodParameterDeclarations()`，外部实现以生成头为准。
 
-现行规则禁止 `.stub.php` 使用 `#[Native]`（`compiler/src/Preprocessor.php:2016`），且 stub 文件不进入 `$sortedFiles`（`Preprocessor.php:310`）、`genStubWrappers()` 跳过 `nativeObject`（`compiler/src/Translator.php:10069`）。本设计放宽该限制：
+**普通 Native stub** 保留普通类的构造和析构流程。声明了 `__construct` 或 `__destruct` 时，由 `.cpp` 实现对应的 Native 成员方法。TPC 把字段初始化和调用这些方法的内部辅助代码放在头文件中。开发者不需要重写普通类的 C++ 构造或销毁逻辑。
 
-- `discoverNativeClassDeclarations()` 与预处理阶段接受 `.stub.php` 中的 `#[Native]` 类（`isPhpFileForNativeDiscovery()` 已按 `.php` 后缀覆盖 `.stub.php`，`Preprocessor.php:181-184`）。
-- stub 中声明的方法可以为空体、且**不需要**标记 `abstract`，与 PHP 扩展 stub 一致；编译器只为其生成外部 C++ ABI 声明，由 `.cpp` 提供实现。**普通 `#[Native]` 类仍由编译器生成构造方法与字段初始化实现；C++ Native Class 不生成任何构造方法或方法体。**
-- stub 中的函数/方法与参数必须保留显式 ABI 类型（`Preprocessor.php:1476`、`1683` 现有要求不变）。
-- lib 模式下导出的 C++ Native Class 仍需按现有规则处理 `#[NoExport]`（`Preprocessor.php:2023`）。
+**C++ Native Class** 将 `__construct` 映射为 C++ 构造函数 `T(args...)`，没有第二个可调用的 `__construct` 成员。禁止 PHP 显式重调构造函数。省略 `__construct` 时，头文件声明 `T()`，开发者在 `.cc` 中定义，可在类外写 `T::T() = default`。若声明 `__destruct()`，开发者另行实现 `void T::__destruct()`，详见第 4 节。库模式沿用 `#[NoExport]` 约束，一期不发布外部类 ABI。
 
-### 3.2 `#[CxxInclude]` 与专用头文件
+### 3.2 `#[CxxInclude]` 与头文件
 
-类级编译期属性，参数为头文件名字符串列表：
+类级属性接受头文件名字符串列表。`"<map>"` 按系统或配置的头文件搜索路径解析。`"my_header.h"` 相对 **stub 所在目录** 解析，生成头必须能从构建目录找到同一文件。缺失本地头、空路径、换行或非法引号应定位到属性报错。按首次出现顺序去重，保留头之间的依赖顺序。
 
-- `"<...>"` → `#include <...>`（系统头或头文件搜索路径中的头）
-- `"..."` → `#include "..."`（项目本地头）
+每个目标在自己的生成目录中输出 `<cpp_class_name>.h`，文件名不含目标名或源文件哈希。同一目标内名称冲突时报错。头文件先引入 `<phpx.h>` 和所需标准头，再引入声明的依赖。生成的按源文件声明头与外部 `.cc` 都包含此专用头。`php_<target>_runtime_decl.h` 只承担前向声明等运行时声明。
 
-每个含 `#[CxxType]` 的 C++ Native Class 生成独立的专用头文件 `<C++ 类名>.h`（如 `php_cppnativeclass.h`，名字稳定，不含目标名与源文件哈希）。`#[CxxInclude]` 声明的头写入该专用头，位于 `<phpx.h>` 之后、字段声明之前；生成的按源文件声明头 `#include` 该专用头。`.cpp` 只需包含该专用头，不应重复包含这些头文件。
+### 3.3 `#[CxxExtends]` 与 C++ 单继承
 
-> 待定：多个 C++ Native Class 共用依赖头时的去重与生成头缓存策略（暂不细究）。
+类级属性只能出现一次，接受一个位置参数。`::class` 和字符串的解析遵循第 3.4 节。`#[CxxExtends("my_lib::Reader<int, 4>")]` 表示一个模板基类。模板参数中的逗号不分隔基类。拒绝空类型、数组、重复属性、多个参数、`"A, B"`、访问修饰符和 `virtual`。
 
-### 3.3 `#[CxxType]`
+```php
+<?php
+#[Native]
+#[CxxInclude(["my_header.h"])]
+#[CxxExtends(my_lib\BufferBase::class)]
+class NativeReader
+{
+    public function __construct(int $capacity) {}
+    public function read(): string {}
+}
+```
 
-属性级编译期属性，用于声明字段的 C++ 存储类型，字段本身**不声明 PHP 类型**：
+即使没有 opaque 字段，上例也生成 `class php_nativereader final : public my_lib::BufferBase`。外部 `.cpp` 在成员初始化列表中调用基类构造函数。省略基类初始化器时，基类必须能在此处默认构造。
 
-| 写法 | 适用 | 映射示例 |
-|---|---|---|
-| `Foo\Bar::class` | 普通 C++ 类型（含全局类型与命名空间类型） | `std\string::class` → `std::string`；`my_lib\Buffer::class` → `my_lib::Buffer`；`uint8_t::class` → `uint8_t` |
-| `"..."` | 带模板参数的 C++ 类型 | `"std::vector<std::string>"`、`"std::map<std::string, std::string>"`、`"std::shared_ptr<my_lib::Buffer>"` |
+- PHP 只认识 `NativeReader`。基类名独立保存，不写入 PHP 的 `ClassDef::extends`，不注册 PHP 父类、继承成员或 `instanceof` 关系。PHP 只能调用 stub 声明的方法。C++ 实现按访问权限调用基类方法。
+- 专用头必须能看到完整、可派生且可安全析构的基类。允许抽象基类，但派生类必须实现全部纯虚方法，签名按实际 C++ ABI 匹配。无法用 stub ABI 表达的重写由开发者在外部适配基类中完成。生成头在类定义后检查 `static_assert(!std::is_abstract_v<php_nativereader>)` 和 `static_assert(std::is_nothrow_destructible_v<php_nativereader>)`。
+- Native GC 始终拥有完整对象。基类及其子对象和 opaque 字段一样，不得持有 GC 引用。基类指针只允许在对象存活期间借用，不能保存为 GC 根、转换为 PHP 对象或用于 `delete`。分配、标记、身份比较及销毁使用完整派生对象的地址和 descriptor，不能假设基类子对象位于零偏移。
 
-规则：
+### 3.4 `#[CxxType]` 与访问检查
 
-- `::class` 是 PHP 编译期字符串常量，不要求该名字对应真实 PHP 类；编译器把 `\` 替换为 `::` 得到 C++ 限定名，保留原始大小写（`std\string::class` → `std::string`、`my_lib\Buffer::class` → `my_lib::Buffer`、`uint8_t::class` → `uint8_t`）。
-- `::class` 完全遵循标准 PHP 名称解析：编译器只取 PHP 解析后的类名字符串，把 `\` 替换为 `::`。在 `namespace Demo;` 中 `std\string::class` 按 PHP 语法就是 `Demo\std\string`（映射为 `Demo::std::string`）；要引用 C++ 全局 `std::string`，应按 PHP 语法写 `\std\string::class` 或先 `use std;` 再写 `std\string::class`。示例 stub 位于全局命名空间，因此直接写 `std\string::class`。
-- 字符串形式（如 `"std::vector<std::string>"`）是直接书写的 C++ 类型串，编译器原样使用，不做 `\` → `::` 替换，也不受 PHP 命名空间或 `use` 影响；带模板参数的类型只能写作字符串，因为 PHP 类型语法不支持 `<...>`。
-- `#[CxxType]` 字段是 opaque 字段：AOT 阶段禁止 PHP 读取、写入、传引用、`unset`、作为 `std::` 容器元素或通过 `foreach` 访问。
-- 生成头中的 C++ 字段名直接使用 PHP 属性名，**不添加** `__private_<class>__` 前缀；读写保护由 AOT 编译器完成，不需要名称修饰。
-- 未标注 `#[CxxType]` 的普通 PHP 类型属性继续走现有 Native 字段路径（`NativeClassSupportTrait::getNativeObjectPropertyType()` / `promoteNativeObjectPropertyValue()`），允许 PHP 读写。
-- **`#[CxxType]` 只用于属性字段**：stub 中的方法参数与返回类型不包含任何 C++ 类型，仍使用现有显式 ABI 类型（`Preprocessor.php:1476,1683`）。C++ 类型只出现在字段与 `.cc` 实现内部。
-
-## 4. 类型、指针与安全边界
-
-**顶层原则：PHP 侧是 Safe 的（GC 管理、引用安全、类型检查），C++ 侧是 Unsafe 的（手动/RAII 生命周期、无 GC 追踪）。两侧单向隔离：`#[CxxType]` 字段只能包含纯 C++ 类型，不得桥接 PHP 或 Native 对象。**
-
-- 约定上允许：C++ 标量、值语义类、`std::` 容器/字符串、`std::unique_ptr<T>`、`std::shared_ptr<T>`、`std::weak_ptr<T>` 等智能指针（智能指针只指向 C++ 对象）。
-- 约定上禁止：裸指针（`T*`）、引用（`T&`），以及 `const` 成员等会破坏默认构造/赋值的声明。
-- **字符串形式的 `#[CxxType("...")]` 编译器不做静态安全检查**。C++ 侧本就是 Unsafe 的，`.stub.php` 视为 C++ 代码的一部分而非 PHP 代码；不得在 opaque 字段中桥接 PHP/Native 对象（如 `std::vector<php_cppnativeclass *>`、`zval*`、`php::Var*`），否则会绕过 PHP GC 追踪造成未定义行为，由开发者自行保证。
-- PHP 侧的 `std::vector<CppNativeClass>` 仍属 Safe 侧容器：元素实际是 `php_cppnativeclass *`，由 `php::NativeContainerRootFrame` 追踪 GC 根，与 C++ opaque 字段无关，继续遵循现有 `TP-005` 等容器边界。
-- 智能指针管理 C++ 堆对象，不涉及 PHP/Native GC 根；`__gc_trace` 仍只标记 Native 指针字段（`NativeClassSupportTrait.php:2586-2592`），无需改动。
-- **析构**：opaque 字段的 C++ 析构函数必须是 `noexcept`（`NativeDestroyFn`、`phpx_native_gc.h:43`）。C++ Native Class 的 `~T() noexcept = default;`，不参与 `NativeScalarObject<T>` 特化与栈提升，所有对象走 GC 堆。
-- **`__destruct`**：允许在 C++ Native Class 声明 `__destruct`。它不是 C++ 析构函数，而是普通 PHP 方法（`void php_<class>::__destruct()`，stub 声明、`.cc` 实现），由 GC 在调用 `~T()` **之前**自动执行（`phpx/src/core/native_gc.cc:62-65,106-128`）。编译器仍生成其运行时辅助符号（GC 元数据，非 PHP 方法实现）：`__typephp_destructor_state`、`__typephp_finalize_destructor()`、`__typephp_suppress_destructor()`、`_finalize` / `_suppress_finalize` 与 descriptor 项；最多执行一次、`NativeFinalizerChain` 异常传播与构造失败抑制均沿用现有语义。边界：自动执行仅发生在 GC 销毁路径，绕过 GC 直接销毁 C++ 对象不会触发 PHP `__destruct`。
-- **Clone**：含 `#[CxxType]` 字段的 C++ Native Class（含继承链上任一父类）**全部禁止 clone**，不允许声明 `__clone()`；虚 clone 路径（`nativeObjectUsesVirtualClone()`，`NativeClassSupportTrait.php:1171-1193`）也必须对这些类关闭，避免生成 `nativeClone<T>()` 的 `T(source)`。确需复制时由 C++ 侧显式提供返回新实例的工厂方法。普通 `#[Native]` 类（无 C++ opaque 字段）的 clone 行为不变。
-- **继承链**：Native 继承链不允许混合——普通 `#[Native]` 类只能继承/被继承自普通 `#[Native]` 类，**C++ Native Class 只能继承/被继承自 C++ Native Class**。全 C++ 链上所有类只生成声明，基类构造、成员初始化顺序与虚方法实现由外部 `.cc` 按 C++ 规则负责；派生类专用头 `#include` 基类专用头，编译器仍生成 `__gc_trace`、`_finalize` 链与 descriptor `destroy` 级联。混合链会撞上编译器生成的 `typephp_native_storage_constructor_t` 基类构造与 `nativeClone<T>()`，因此禁止。
-- **PHP 侧别名语义**：C++ Native Class 的对象变量是 `php_<class> *`（`AssignOpTrait.php:49/310/908` 等用 `getNativeStorageType()` 声明），PHP 层的赋值、传参、写入 Safe 侧 `std::` 容器、下标读取都是复制该指针的**浅拷贝别名**，全部指向同一个 Native Heap / C++ 对象；通过任一别名调用方法或读写 PHP 类型属性都作用于同一实例，生命周期由 GC 根保证。禁止 `clone` 仅禁止「创建新 C++ 对象的深拷贝」（`nativeClone` / `copyObject`），不影响上述别名传播。
-- **初始化与析构顺序**：C++ 按成员声明顺序构造、逆序析构；`.cc` 初始化列表顺序、成员间依赖（如 `socket(buffer)`）及派生类对基类构造的调用均由开发者自行保证，顺序错误可能导致警告或错误。
-
-## 5. 常量默认值规范
-
-`#[CxxType]` 字段的默认值必须是**编译期常量表达式**（标量字面量、常量、常量算术、嵌套常量数组），可由 `ConstantExpressionValidator`（`compiler/src/Transform/ConstantExpressionValidator.php:75`）与 `NativeGlobalTypeResolver::evaluateConstantExpression()`（`compiler/src/NativeClass/NativeGlobalTypeResolver.php:193`）静态求值。禁止变量、函数调用与运行时表达式。
-
-| 目标 C++ 类型类别 | PHP 默认值 | 生成头中的默认初始化器 |
-|---|---|---|
-| 标量 / `std::string` | `"hello"`、`0`、`100` | `= "hello"`、`= 0`、`= 100`（赋值式，避免窄化花括号初始化） |
-| 序列容器（`std::vector` / `std::list` / `std::deque` / `std::set`） | `["java", "php", "cpp"]` | `{"java", "php", "cpp"}` |
-| 定长数组 `std::array<T, N>` | `[1, 3, 5]` | `{1, 3, 5}`（元素数必须等于 N） |
-| 映射容器（`std::map` / `std::unordered_map` / `std::ordered_map`） | `["language" => "php"]` | `{{"language", "php"}}` |
-| 普通 C++ 类（构造实参列表） | `[0, "", 0.0]` | `my_lib::Widget widget{0, "", 0.0};`（统一花括号，由 C++ 重载决议选择普通构造函数） |
-| 智能指针 / 无默认值字段 | 省略 | 仅声明 `T field;` |
-
-补充规则：
-
-1. **空列表 `[]`**：生成 `T field{};`，对容器表示空容器，对普通 C++ 类表示值初始化/默认构造。
-2. **键约束**：映射 defaults 的键只能是与目标 `K` 匹配的 `int` 或 `string` 常量，且同一数组内键类型一致（与 `StdContainerTrait::parseStdMapKeyType()` 的约束一致）。
-3. **列表形态**：序列容器与普通 C++ 类只接受无键或从 0 连续整数键的 list；映射容器要求显式键；混合 list 与 map 键（如 `[1, "a" => 2]`）拒绝。
-4. **嵌套**：常量数组可逐层递归转换，如 `["a" => [1, 2]]` → `{{"a", {1, 2}}}`；元素类型必须与目标 C++ 类型兼容。
-5. **默认值生成位置**：常量默认值生成到独立专用头 `<C++ 类名>.h` 的类内默认初始化器；`.cc` 构造函数只显式初始化依赖构造参数或需要 C++ 运行时构造的字段（C++ 中成员初始化列表会覆盖类内默认初始化器）。
-6. **不生成 `typephp_native_initialize_fields__()`**：C++ Native Class 的类内默认初始化器已覆盖所有常量默认值，包括普通 PHP 类型属性；该 initializer helper 仅用于普通 `#[Native]` 类，避免对已初始化的 opaque 字段再次执行 `this_.field = ...`（对禁赋值类型如 `my_lib::TcpSocket` 会直接编译失败）。
-7. **智能指针不由常量列表构造**：`std::make_unique` / `std::make_shared` 是 C++ 表达式而非 PHP 常量，必须由 `.cc` 初始化列表提供。
-
-### 5.1 圆括号与花括号的判定规则
-
-编译器不做 C++ 重载决议，也无法判断自定义 C++ 类型是否提供 `std::initializer_list` 构造，因此**不按「是否 STL 容器」分派**。统一规则如下：
-
-1. **单值标量默认值**（任意目标类型）→ **赋值式** `T field = <literal>;`，不触发花括号窄化检查（例如 `uint8_t myUint8 = 0;`）。
-2. **数组/list/map 常量默认值**（无论目标是 STL 容器、自定义容器、普通 C++ 类还是 aggregate）→ **统一花括号初始化** `T field{...};` / `T field{{k, v}, ...};`，把重载决议交给 C++ 编译器：
-   - `std::vector<std::string> myVector{"java", "php", "cpp"};`
-   - `std::map<std::string, std::string> myMap{{"language", "php"}};`
-   - `my_lib::Widget widget{0, "", 0.0};`（无 `initializer_list` 构造时走 `(int, std::string, float)` 构造函数）
-   - 自定义容器 `my_lib::Vector<int> v{1, 3, 5};`（有 `initializer_list` 构造时自然命中）
-3. **圆括号是显式例外**，一期不自动使用。仅当开发者明确需要绕过 `initializer_list` 重载或花括号窄化检查时，通过显式标记（如 `#[CxxCtorArgs]`，二期）生成 `= T(args...)`；在此之前应省略 stub 默认值，改在 `.cc` 初始化列表中手写圆括号构造。
-4. **普通 C++ 类遇到带键数组** → 拒绝；带键数组只用于映射类容器。
-
-花括号统一化的代价是列表初始化会启用 C++ 窄化检查（如 `uint8_t{300}`、`float{0.1}` 会报错；可精确表示的常量如 `float{0.0}` 合法）。这类场景由 C++ 编译器诊断，按第 3 条处理。
-
-## 6. 编译器实现要点
-
-| 模块 | 改动 |
+| 写法 | 解析规则 |
 |---|---|
-| `CompileTimeAttributeRegistry` / `src/polyfills.php` | 注册 `CxxInclude`（类级、字符串列表）、`CxxType`（属性级、类型参数）；同步 `CompileTimeAttributeRegistryTest` 的期望列表 |
-| `Preprocessor.php` | 放宽 `.stub.php` + `#[Native]`；确认 `isPhpFileForNativeDiscovery()` 已覆盖 `.stub.php`；放宽 `parseClassPropertyDef()` 对 `#[CxxType]` 字段的 PHP 类型要求；把 `cxxType` / `cxxDefault` 写入 `PropertyDef` |
-| `NativePropertyTypeLowering` / `Visitor.php` | 与定宽标量 lowering 并列处理 `#[CxxType]`，或直接由 `Preprocessor` 记录；保持普通定宽字段不受影响 |
-| `NativeClassSupportTrait::getNativeObjectPropertyCppName()` | 对 `#[CxxType]` 字段返回原始属性名；其余 private 字段保留 `__private_<class>__` 前缀 |
-| `NativeClassSupportTrait::genNativeObjectDeclarations()` | 为 C++ Native Class 生成独立专用头 `<C++ 类名>.h`（含 `#[CxxInclude]`、C++ 字段声明与常量默认初始化器、方法与构造声明、`~T() noexcept = default;`）；按源文件声明头包含该专用头 |
-| `NativeClassSupportTrait::genNativeObjectRuntimeDefinition()` | 普通 `#[Native]` 类保持现状；C++ Native Class **不生成**构造方法、`typephp_native_initialize_fields__()` 与方法定义，仅保留编译器自有的 GC 元数据、`__gc_trace` 与 `__destruct` 的 finalizer 辅助符号 |
-| `Translator.php` / `genStubWrappers()` | stub 中 Native 类方法生成外部 C++ ABI 声明供 `.cpp` 实现；生成并导出 C++ Native Class 专用头 |
-| 读写诊断 | `PropertyAccessTrait`、`AssignOpTrait`、`CompilerBase` 对 `#[CxxType]` 字段统一报「opaque C++ field cannot be accessed from PHP」 |
-| 生命周期与优化 | 含 `#[CxxType]` 字段的类不生成 `NativeScalarObject<T>` 特化、关闭栈提升与 `NativeStackSlot` / `copyObject`；关闭 `nativeObjectUsesVirtualClone()` 与虚 clone；AOT 阶段禁止 `clone` 与 `__clone()` 声明；禁止 Native 继承链混合 |
+| `my_lib\Buffer::class` | 按 PHP 的命名空间和 `use` 解析，保留大小写，将 `\` 替换成 `::`。无需存在同名 PHP 类。 |
+| `\std\string::class` | 全局 `std::string`。在 `namespace Demo` 下，未导入的 `std\string::class` 会解析为 `Demo::std::string`。 |
+| `"std::vector<std::string>"` | C++ 类型串不参与 PHP 名称解析。模板类型使用字符串，最终由 C++ 编译器验证。 |
 
-## 7. 实现分期
+字段必须是无 PHP 类型的非静态实例属性。拒绝 PHP 的读取、写入、复合赋值、取引用、`isset`、`unset`、下标、`foreach` 和容器传递。所有路径在 AOT 阶段报告 `opaque C++ field cannot be accessed from PHP`，不能回退到动态访问。
 
-- **一期（最小闭环）**：放宽 stub 限制；`#[CxxInclude]` 与 `#[CxxType]` 注册与 C++ Native Class 专用头输出；只生成声明、不生成方法/构造实现；常量默认值（标量、序列、映射、构造实参）；opaque 读写诊断；PHP 类型属性共存；基础生命周期约束。
-- **二期**：更复杂的 C++ 构造表达式；跨 TU 的 C++ Native 类复用与库模式发布边界；若确有纯值语义需求，再评估按类型可拷贝性受限开放 clone。
+C++ 字段直接使用 PHP 属性名。编译器拒绝非法 C++ 标识符、关键字、保留名称及与生成成员或方法冲突的名称。普通私有字段保留 `__private_<class>__` 前缀。
+
+### 3.5 字段类型检查
+
+允许 C++ 标量、值类型、容器及指向纯 C++ 对象的 `std::unique_ptr`、`std::shared_ptr`、`std::weak_ptr`。两种类型写法都要在生成头中逐字段检查解析后的真实类型，包括类型别名。以下用 `buffer` 示意，实际生成时每个检查使用独立作用域。
+
+```cpp
+using Field = decltype(php_cppnativeclass::buffer);
+static_assert(!std::is_pointer_v<Field> && !std::is_member_pointer_v<Field>);
+static_assert(!std::is_reference_v<Field> && !std::is_const_v<Field>);
+static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
+```
+
+这些检查只覆盖顶层类型。`.stub.php` 中的 C++ 类型和外部 `.cc` 属于受信任的 C++ 代码。开发者必须保证 opaque 字段内部不保存 PHP 值、`zval *`、`php::Var`、Native 指针或捕获它们的回调，包括嵌套容器和智能指针。GC 不扫描这些字段。`TcpSocket` 内部可以借用同一对象中先构造、后析构的纯 C++ `Buffer`，借用不能超出其生命周期。
+
+## 4. 生命周期与异常边界
+
+第 4.1、4.2 节规定 C++ Native Class 的生命周期。第 4.3 节的外部调用异常处理适用于两类 Native stub。
+
+### 4.1 构造与发布
+
+现有 `NativeClassSupportTrait::genNativeObjectRuntimeDefinition()` 生成的构造函数会捕获 PHP 构造体异常，调用 `php::nativeConstructorFailed()`。外部 C++ 构造函数直接抛出时，`php::nativeConstructObject<T>()` 会放弃未完成构造的存储。因此一期采用以下顺序。
+
+1. **分配前**，调用方将所有仍然存活的 Native 参数登记为 GC 根。分配可以触发回收。按 descriptor 的 `sizeof(T)` 和 `alignof(T)` 分配并临时登记对象存储，随后调用 placement new。
+2. **构造期间**，包括基类构造、成员初始化列表和构造函数体，不得发布 `this`、回调 PHP、触发 Native GC 或挂起执行。此时 `__gc_trace` 不能安全遍历尚未构造的字段。需要回调或发布自身的逻辑应移到构造成功后显式调用的第二阶段方法，例如 `start()`。
+3. **成功时**，在下一个可能触发 GC 的操作之前，将结果保存到可追踪的根或字段。此后 PHP 可以通过任意合法别名操作同一实例。外部方法在可能触发 GC 的调用期间也必须保护仍存活的 Native 临时值。
+4. **失败时**，C++ 逆序销毁已完成构造的成员和基类子对象，分配辅助函数放弃存储，随后由调用边界处理异常。不得对未完成构造的对象执行 `~T()`、`__destruct()` 或再次释放存储。第二阶段方法失败时对象已完整构造，按正常 GC 规则处理。
+
+### 4.2 可达性与销毁
+
+- `__gc_trace` 只沿普通 Native 指针属性及普通强类型容器里的 Native 元素追踪。PHP 侧的 `std::vector<CppNativeClass>` 保存 `php_cppnativeclass *`，局部容器由 `php::NativeContainerRootFrame` 保护，容器字段随所属对象追踪。现有 `TP-005` 容器边界继续生效。
+- 禁止 `NativeScalarObject<T>` 特化、栈提升、`NativeStackSlot`、`copyObject`、`nativeClone<T>()` 和虚 clone。业务上需要复制数据时，工厂必须经 Native GC 分配新实例。外部代码不得手动 `delete`、移动或析构受管实例。
+- 若声明了 `__destruct()`，编译器保留 `__typephp_destructor_state`、`__typephp_finalize_destructor()`、`__typephp_suppress_destructor()` 及 descriptor 的 `_finalize`、`_suppress_finalize`。通过 `NativeFinalizerChain` 至多自动调用一次该方法，随后重新扫描根。对象复活则保留存储，最终回收时不重复调用。
+- 对于确认不可达且已完整构造的对象，descriptor 的 `_destroy` 调用一次 `~T() noexcept = default`，由 C++ 先销毁成员、再销毁基类并释放 RAII 资源，最后由 GC 释放存储。C++ 析构函数不调用 PHP 方法，不允许异常逸出。
+
+### 4.3 异常转换
+
+编译器为从 TypePHP 进入外部构造函数、方法和 `__destruct()` 的调用生成异常适配代码。普通 Native stub 的方法在进入现有 PHP 构造失败处理或 finalizer 链之前完成异常转换。C++ Native Class 的构造适配器包住完整的 `nativeConstructObject<T>()` 调用，确保成员初始化异常也先完成清理。生成的 PHP `catch` 匹配 `zend_object *`，直接让 C++ 异常穿过它会跳过 PHP 的异常处理路径。
+
+| 边界捕获的异常，按匹配顺序 | 处理 |
+|---|---|
+| PHPX / Zend 异常 | 保留原异常对象并重新抛出。 |
+| `std::bad_alloc` | 进入运行时统一的内存耗尽路径，避免在转换时再次分配。 |
+| 其他 `std::exception` | 将 `what()` 消息复制到 PHP `RuntimeException`，经 PHPX 抛出。 |
+| 未知 C++ 异常 | 报告类名、方法名和调用位置，终止当前执行，禁止返回伪造的成功值。 |
+
+可传播的 PHP 异常遵守现有 `catch`、`finally` 和 finalizer 异常链规则。致命错误路径不承诺执行 PHP 清理代码。启用 `PHPX_NO_EXCEPTION` 的目标不能依赖 C++ 捕获逻辑。若后端无法实现上述契约，应在编译期明确诊断。
+
+## 5. 常量默认值
+
+本节规定 C++ Native Class 如何生成默认值。普通 Native stub 仍使用现有 Native 属性初始化语义。
+
+### 5.1 保留数组语法
+
+使用 `ConstantExpressionValidator` 验证常量表达式。直接遍历 `Expr\Array_`，先记录每一项的显式键、键类型、顺序和源码位置，再对键及标量叶子复用 `NativeGlobalTypeResolver` 的常量求值规则。不得先求值成 PHP 数组，否则数字字符串键会转成整数，重复键会被覆盖。变量、函数调用、引用和展开均拒绝。
+
+- 序列和构造参数要求无键列表或从 0 开始的连续显式整数键，不能混用两种写法。`[10, 20]` 与 `[0 => 10, 1 => 20]` 均为合法序列。
+- 映射要求每项都有显式键，所有键必须同为 `int` 或同为 `string`，并与目标键类型匹配。`["0" => 10]` 保留字符串键。拒绝重复键、混合键和 `[1, "a" => 2]`。诊断标出冲突项的位置。
+- 先根据目标类型区分序列与映射，再递归检查嵌套元素。`[0 => 10]` 用于整数键映射时保留键。自定义类型无法识别为映射时拒绝带键数组，不猜测 C++ 构造重载。
+
+### 5.2 生成初始化器
+
+| 目标 | stub 默认值 | 生成规则 |
+|---|---|---|
+| 标量或字符串 | `100`、`"hello"` | `T field = literal;`。已知数值类型在编译期检查取值范围。 |
+| `std::vector`、`std::list`、`std::deque`、`std::set` | `[1, 2]` | `T field{1, 2};` |
+| `std::array<T, N>` | `[1, 3, 5]` | 列表必须恰有 N 项。 |
+| `std::map`、`std::unordered_map` | `["a" => [1, 2]]` | `T field{{"a", {1, 2}}};` |
+| 普通 C++ 类或聚合 | `[0, "", 0.0]` | `T field{0, "", 0.0};` |
+| 可变长容器或普通类 | `[]` | `T field{};`，表示值初始化。 |
+| 智能指针 | 省略 | 默认空指针，非空值由外部构造函数初始化。 |
+
+已知标量省略默认值时生成 `T field{};`。其他无默认值的字段声明为 `T field;`，开发者必须为不能默认构造的成员及隐藏标量别名提供显式初始化。字符串按字节转义引号、反斜杠、控制字符和非 ASCII 字节，避免相邻转义串歧义。包含内嵌 NUL 时对 `std::string` 和 `php::Str` 使用显式长度，例如 `std::string("a\000b", 3)`。无法保留长度的目标报错。
+
+数组统一使用花括号。C++ 负责 `std::initializer_list` 优先级、重载决议和窄化诊断。需要圆括号构造时省略 stub 默认值，在 `.cc` 的成员初始化列表中指定。成员初始化列表覆盖类内默认值。普通 PHP 属性的常量默认值也写入头文件，不能依赖源文件私有字面量表。禁止再生成或调用 `typephp_native_initialize_fields__()`，避免对已构造的成员二次赋值。
+
+## 6. 代码生成与构建
+
+### 6.1 普通 Native stub 只生成头文件
+
+每个类只输出 `<cpp_class_name>.h`。头文件包含完整类定义、属性布局和方法声明。TPC 不为该类生成 `.cpp`、`.cc` 或 `.gc.cc`，也不为 stub 的空方法生成占位实现。开发者将实现文件加入构建，缺失或重复的方法定义由链接器诊断。
+
+为保留普通 Native 语义，编译器自有的初始化、追踪、销毁和虚分派辅助函数在头文件中使用 `inline` 定义。descriptor 使用 C++17 的 `inline` 变量，保持外部链接。多个翻译单元包含同一个头时必须共享同一 descriptor 地址，不能用每个文件独立的 `static` 副本。
+
+### 6.2 C++ Native Class
+
+| 文件 | 生成者 | 职责 |
+|---|---|---|
+| `php_cppnativeclass.h` | 编译器 | 完整布局、方法声明、类内默认值、删除复制与移动、默认析构、类型检查、GC 符号声明。 |
+| `php_cppnativeclass.gc.cc` | 编译器 | 包含专用头，唯一定义 descriptor、`__gc_trace`、`_destroy` 和可选 finalizer 辅助函数。 |
+| `cpp-class.cc` | 开发者 | 包含专用头，定义构造函数、业务方法和可选的 `__destruct()`。 |
+
+`Preprocessor` 目前将 stub 排除在 `$sortedFiles` 之外，`Translator::genStubWrappers()` 也跳过 Native Class。保留这两条规则。预处理完成后从符号表收集两类 Native stub，按完全限定类名去重，在编译任何依赖它们的源文件前生成各自的头文件。仅为 C++ Native Class 生成额外的 GC 翻译单元。将每个 `.gc.cc` 恰好一次加入目标的编译和链接输入。此类的多个调用方只引用 descriptor 声明。两类 stub 都不生成 Zend 包装函数。
+
+### 6.3 编译器改动
+
+- 在 `CompileTimeAttributeRegistry` 和 `src/polyfills.php` 注册属性并更新注册表测试。`Preprocessor` 在发现和预处理阶段统一识别类，分别记录方法是否由外部实现、解析后的 C++ 基类名、类是否含 opaque 字段，以及 `PropertyDef` 的 `cxxType` 和默认值 AST。仅对合法 opaque 字段放宽 PHP 类型要求，保留 `NativePropertyTypeLowering` 的普通定宽字段规则。
+- `NativeClassSupportTrait` 分离布局、方法声明和 GC 定义的生成。`Translator` 将专用文件加入构建图，在调用处生成异常适配代码。`PropertyAccessTrait`、`AssignOpTrait` 与 `CompilerBase` 复用同一 opaque 访问检查。
+- 增量构建跟踪 stub、C++ 基类及其头文件、字段顺序与类型、常量默认值、方法 ABI、生成器版本、编译选项及直接和传递依赖头。布局或 ABI 变化时重编所有受影响的翻译单元，包括外部 `.cpp`、`.cc` 和适用的 `.gc.cc`。仅修改方法实现时复用未变的调用方。稳定文件名不能代替缓存失效检查。
+
+### 6.4 接入顺序与当前进度
+
+1. **已准备声明分析。** [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) 在 PHP 名称解析之后读取类声明，兼容发现阶段的 `#[Native]` 和预处理阶段的内部标志。[单元测试](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) 覆盖分类、基类名、有效 `final` 标志及非法声明。该模块目前独立测试，尚未接入 TPC 编译流程。
+2. **接入预处理。** 注册 `CxxInclude`、`CxxExtends` 和 `CxxType`，在属性被移除前保存声明分析结果。把 `flags` 写入 `ClassDef`，把 `cppBase` 与 `hasOpaqueFields` 独立保存。完成跨文件的子类检查，并在无效目标上报告属性所在行。
+3. **接入生成与构建。** 先验证普通 stub 只生成头文件，再验证 C++ Native Class 的基类列表、GC 翻译单元、构造、销毁和异常转换。各路径能够完整链接运行后，再分别移除相应的 stub 禁用诊断。现有 Native 枚举规则保持不变。
+
+## 7. 验收与后续范围
+
+一期验收应同时覆盖生成代码、编译失败诊断和实际运行。
+
+| 场景 | 验收结果 |
+|---|---|
+| 普通 Native stub | `NativeCounter` 仅生成 `php_nativecounter.h`，与 `counter.cpp` 链接后验证初值和 `add(3)`。两个调用方看到同一 descriptor 地址，普通克隆行为不变。 |
+| 混合 stub | 同一文件声明两类 Native Class，仅 C++ Native Class 产生 `.gc.cc`，两类均不产生空方法实现。 |
+| 含 opaque 字段的示例与跨文件调用 | 两个 PHP 源文件使用同一个 stub，链接一个 descriptor。`run(42)` 返回 `"42"`，通过别名修改 `$count` 后原对象可见。 |
+| 隐式 final | 分别验证只有 `#[CxxExtends]`、只有 `#[CxxType]` 和两者都有的类。显式与省略 `final` 生成相同的 C++ 类声明，PHP 子类在两种文件顺序下都报错。 |
+| C++ 基类 | 验证模板基类、受保护方法、纯虚函数匹配、基类构造失败和析构顺序。拒绝 PHP 继承、多个基类、直接访问未声明的基类成员和不完整的纯虚实现。 |
+| opaque 字段访问与类型 | 拒绝静态 opaque 字段、名称冲突和 PHP 读写。C++ 编译拒绝指针别名、引用、可抛析构和复制移动。 |
+| 构造失败 | 负容量和成员构造抛错均可由 PHP 捕获，`finally` 执行一次。已构造成员逆序释放，`__destruct()` 不执行。 |
+| 方法与回收 | 验证异常转换、容器根、跨 GC 存活、复活后只执行一次 finalizer，以及最终 RAII 资源各释放一次。 |
+| 默认值与增量构建 | 检查字符串键、重复键、嵌套数组、内嵌 NUL 和窄化错误。修改依赖头或字段布局后不得链接旧对象文件。 |
+
+二期再评估 PHP 侧 Native 继承、接口、Trait、显式构造表达式和库 ABI 发布。C++ 多继承与虚继承不在一期范围内。
 
 ## 8. 相关文档
 
-- [Native Class Object 设计](NATIVE_CLASS_OBJECT.md)：定宽字段与普通 Native 属性语义。
-- [混合 C++/PHP](MIXED_CPP_PHP.md)：`.stub.php` 声明外部 C++ 符号的既有机制。
-- [AOT 与 PHP 不兼容特性清单](INCOMPATIBLE_PHP_FEATURES.md)：现行 `.stub.php` 与 `#[Native]` 边界（实现后需同步更新）。
+- [Native Class Object 设计](NATIVE_CLASS_OBJECT.md)
+- [混合 C++/PHP](MIXED_CPP_PHP.md)
+- [AOT 与 PHP 不兼容特性清单](INCOMPATIBLE_PHP_FEATURES.md)（实现后同步更新 stub 边界）

@@ -47,7 +47,6 @@ class TraitsTest extends TestCase
     private function invoke(string $method, ...$args): mixed
     {
         $m = $this->ref->getMethod($method);
-        $m->setAccessible(true);
         return $m->invoke($this->compiler, ...$args);
     }
 
@@ -286,8 +285,22 @@ class TraitsTest extends TestCase
 
     public function testGetStdValueTypeBytes(): void
     {
-        $this->assertGreaterThan(0, $this->invoke('getStdValueTypeBytes', Type::INT));
-        $this->assertGreaterThan(0, $this->invoke('getStdValueTypeBytes', Type::FLOAT));
-        $this->assertGreaterThan(0, $this->invoke('getStdValueTypeBytes', Type::BOOL));
+        $this->assertSame(8, $this->invoke('getStdValueTypeBytes', ['type' => Type::INT]));
+        $this->assertSame(8, $this->invoke('getStdValueTypeBytes', ['type' => Type::FLOAT]));
+        $this->assertSame(1, $this->invoke('getStdValueTypeBytes', ['type' => Type::BOOL]));
+        $this->assertSame(16, $this->invoke('getStdValueTypeBytes', ['type' => Type::STR]));
+    }
+
+    public function testGetStdValueTypeBytesUsesStorageWidth(): void
+    {
+        $widths = [
+            'int8' => 1, 'int16' => 2, 'int32' => 4,
+            'uint8' => 1, 'uint16' => 2, 'uint32' => 4, 'uint64' => 8,
+            'float32' => 4,
+        ];
+        foreach ($widths as $storage => $bytes) {
+            $info = ['type' => $storage === 'float32' ? Type::FLOAT : Type::INT, 'valueStorage' => $storage];
+            $this->assertSame($bytes, $this->invoke('getStdValueTypeBytes', $info), $storage);
+        }
     }
 }

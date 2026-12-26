@@ -157,6 +157,26 @@ trait RowBuiltinOptimizer
         return $this->guardedRowResult($call, Type::INT, $input, 'return ' . $size . ';');
     }
 
+    /** Compare the key in place. A local cursor skips holes without moving PHP's array cursor. */
+    private function strictRowBoundaryKey(Expr\FuncCall $call, Node\Scalar\String_ $literal): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->getMaterializedExpression($literal) !== null
+            || !(($last = $this->rowCall($call, 'array_key_last', 1, 1)) || $this->rowCall($call, 'array_key_first', 1, 1))
+            || $this->context->getMaterializedExpression($call->args[0]->value) !== null
+            || ($input = $this->rowLocal($call->args[0]->value)) === null) {
+            return null;
+        }
+        $name = $last ? 'array_key_last' : 'array_key_first';
+        $cursor = $last ? 'zend_hash_internal_pointer_end_ex' : 'zend_hash_internal_pointer_reset_ex';
+        return '[](const php::Var &row, const php::Str &expected) -> bool {'
+            . ' if (!row.isArray()) return php::sameString(php::call(' . $this->getFuncPtr($name)
+            . ', php::VarList{row}), expected); auto *table = row.array();'
+            . ' if (HT_IS_PACKED(table) || !zend_hash_num_elements(table)) return false;'
+            . ' HashPosition pos; ' . $cursor . '(table, &pos); zend_string *key; zend_ulong index;'
+            . ' return zend_hash_get_current_key_ex(table, &key, &index, &pos) == HASH_KEY_IS_STRING'
+            . ' && zend_string_equals(key, expected.str()); }(' . $input . ', ' . $this->parseIdentifier($literal) . ')';
+    }
+
     /** Both strict membership and a search compared to false need only a hit. */
     private function strictRowMembership(Expr\FuncCall $call, string $name): ?string
     {

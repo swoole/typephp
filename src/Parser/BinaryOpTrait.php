@@ -1865,8 +1865,9 @@ trait BinaryOpTrait
                 && ($test = $this->mixedStringOffsetTest($value, $other)) !== null) {
                 return $test;
             }
-            if (!$reverse && $strict && $value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\Variable) {
-                return null; // The existing sameString path already consumes this offset.
+            if (!$reverse && $strict && $value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\Variable
+                && !$this->canOptimizeRowBuiltins()) {
+                return null; // Keep sameString outside loops. Loops can compare the borrowed slot directly.
             }
         }
         $boolean = $this->nativeBoolLiteral($other);
@@ -2077,6 +2078,43 @@ trait BinaryOpTrait
             return null;
         }
         return strcasecmp($expr->name->toString(), 'true') === 0 ? 'true' : 'false';
+    }
+
+    /** Probe literal paths without invoking PHP. Leave callbacks and coercion to the ordered comparison. */
+    private function integerDimensionGuard(NodeAbstract $cond): ?string
+    {
+        if (!$cond instanceof BinaryOp || !$this->canOptimizeRowBuiltins()
+            || !in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
+            || $this->context->getMaterializedExpression($cond) !== null
+            || !($cond->left instanceof BinaryOp\Coalesce || $cond->right instanceof BinaryOp\Coalesce
+                || ($cond->left instanceof Expr\ArrayDimFetch && $cond->right instanceof Expr\ArrayDimFetch))) {
+            return null;
+        }
+        $terms = [];
+        $checks = [];
+        $probes = '';
+        foreach ([$cond->left, $cond->right] as $operand) {
+            if ($operand instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($operand)) {
+                $terms[] = $this->parseIdentifier($operand);
+                continue;
+            }
+            $read = $operand;
+            if ($operand instanceof BinaryOp\Coalesce && $operand->right instanceof Node\Scalar\Int_
+                && $this->isNativeIntegerValue($operand->right)
+                && $this->context->getMaterializedExpression($operand) === null) {
+                $read = $operand->left;
+            }
+            if (!$read instanceof Expr\ArrayDimFetch || ($probe = $this->integerDimensionTerm($operand, true)) === null) {
+                return null;
+            }
+            [$lookup, $helper, $suffix] = $probe;
+            $slot = $this->genTmpVarName();
+            $probes .= 'const auto ' . $slot . ' = ' . $helper . '(' . $lookup . $suffix . '); ';
+            $checks[] = $slot . '.valid';
+            $terms[] = $slot . '.value';
+        }
+        return $probes . 'if (' . implode(' && ', $checks) . ') return '
+            . $terms[0] . ' ' . $cond->getOperatorSigil() . ' ' . $terms[1] . ';';
     }
 
     protected function parseBinaryOpLogicalAnd(Expr\BinaryOp\LogicalAnd|Expr\BinaryOp\BooleanAnd $expr): string

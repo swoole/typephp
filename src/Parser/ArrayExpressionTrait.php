@@ -190,16 +190,22 @@ trait ArrayExpressionTrait
             return $this->mixedDimensionReadArguments($expr, allowArray: true);
         }
         // With a single direct array receiver only the key can invoke user
-        // code. Snapshot the property once, even on a probe miss.
-        if ($expr->dim instanceof Expr\PropertyFetch && $expr->var instanceof Expr\Variable
+        // code. Snapshot the field once, even on a probe miss.
+        if (($expr->dim instanceof Expr\PropertyFetch
+                || ($expr->dim instanceof Expr\ArrayDimFetch && $this->canOptimizeRowBuiltins()))
+            && $expr->var instanceof Expr\Variable
             && is_string($expr->var->name) && !$this->isSuperGlobal($expr->var->name)
             && $this->context->getMaterializedExpression($expr) === null
             && $this->context->getMaterializedExpression($expr->var) === null
             && $this->getTypedArrayAccessDefinition($expr) === null) {
             $root = $this->parseIdentifier($expr->var);
-            if ($this->getDirectArrayOperandType($expr->var, $root) === Type::ARRAY
-                && ($key = $this->propertyProbeArguments($expr->dim)) !== null) {
-                return $root . ', typephp_copy_property(' . $key . ')';
+            if ($this->getDirectArrayOperandType($expr->var, $root) === Type::ARRAY) {
+                if (($key = $this->propertyProbeArguments($expr->dim)) !== null) {
+                    return $root . ', typephp_copy_property(' . $key . ')';
+                }
+                if (($key = $this->copyDimensionValue($expr->dim)) !== null) {
+                    return $root . ', ' . $key;
+                }
             }
         }
         $keys = [];

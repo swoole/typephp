@@ -60,6 +60,11 @@ trait BuiltinContextOptimizer
                 $call = $this->normalizeBuiltinSyntax($call);
             }
             if (!$call instanceof Expr\FuncCall) { continue; }
+            if ($literal instanceof Node\Scalar\String_
+                && ($test = $this->strictRowBoundaryKey($call, $literal)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $test;
+            }
             $zero = $literal instanceof Node\Scalar\Int_ && $literal->value === 0;
             if ($zero && ($test = $this->literalPrefixComparison($call)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);

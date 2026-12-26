@@ -1527,6 +1527,22 @@ trait FuncCallOptimizer
         }
 
         $needle = $expr->args[0]->value;
+        if ($strict && $this->canOptimizeRowBuiltins() && !$expr->getAttribute('typephpAsync')
+            && ($field = $this->propertyProbeArguments($needle) ?? $this->dimensionReadArguments($needle)) !== null) {
+            // Strict comparisons to literals cannot call PHP. Consume the
+            // dereferenced field once, including on the ArrayAccess path.
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+            $tests = [];
+            foreach ($haystack->items as $item) {
+                $literal = $item->value;
+                $tests[] = $literal instanceof Node\Scalar\Int_
+                    ? '(Z_TYPE_P(field) == IS_LONG && Z_LVAL_P(field) == ' . $this->parseIdentifier($literal) . ')'
+                    : '(Z_TYPE_P(field) == IS_STRING && zend_string_equals_literal(Z_STR_P(field), '
+                        . $this->genCharPtr($literal->value, true) . '))';
+            }
+            return 'typephp_detail::consumeValue([](const zval *field) { return '
+                . implode(' || ', $tests) . '; }, ' . $field . ')';
+        }
         if ($looseType !== null) {
             $field = $this->propertyProbeArguments($needle) ?? $this->dimensionReadArguments($needle);
             if ($field !== null) {

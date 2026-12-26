@@ -68,6 +68,8 @@ content hashes so changes to those inputs remain visible.
   array functions, strict membership tests and numeric bounds to each row.
 - [object-rows/](object-rows/README.md) measures 24 loops with property
   arithmetic, conditional reads, nested fields and method calls.
+- [row-predicates/](row-predicates/README.md) checks 24 conditions used to
+  filter rows, including strict membership, comparisons and fallback values.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

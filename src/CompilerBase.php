@@ -2486,6 +2486,8 @@ abstract class CompilerBase implements PropertyAccessContext
         if (($test = $this->tryFieldCast($cond, Type::BOOL)) !== null) {
             return $this->getIndent() . $openPrefix . '(' . $test . ') {' . PHP_EOL;
         }
+        // Check eligibility before lowering a nested ?? materializes its result.
+        $guard = $this->integerDimensionGuard($cond);
         [$condExpr, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($cond);
         $code = '';
         $code .= $this->formatCapturedStmtLines($beforeStmts);
@@ -2512,6 +2514,10 @@ abstract class CompilerBase implements PropertyAccessContext
             $condExpr = '(' . $condExpr . ')';
         }
         $condExpr = $this->convertConditionExpr($cond, $condExpr);
+        if ($guard !== null) {
+            $condExpr = '[&]() -> bool { ' . $guard . PHP_EOL . $code . $this->getIndent() . 'return ' . $condExpr . '; }()';
+            $code = '';
+        }
         $code .= $this->getIndent() . $openPrefix . '(' . $condExpr . ') {' . PHP_EOL;
         return $code;
     }

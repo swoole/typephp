@@ -1429,43 +1429,84 @@ trait AssignOpTrait
             || ($value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($value));
     }
 
-    /**
-     * A short chain rooted in a mixed local stays floating point when every
-     * live operand is a double. Never probe a getter, call or computed key.
-     * @param array<string, string> $guards
-     */
-    private function floatLoopTerm(Expr $value, array &$guards, int $depth = 0): ?string
+    /** A probe is valid only until the first call into PHP. Share repeated reads within this expression. */
+    private function floatFieldSlot(Expr $value, array &$fields): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null
+            || ($key = $this->rowFieldKey($value, $fields['input'])) === null) {
+            return null;
+        }
+        return $fields['slots'][$key] ??= 'field' . count($fields['slots']);
+    }
+
+    private function floatFieldNumber(string $slot, array &$guards): string
+    {
+        $guards[$slot] ??= $slot . ' && (Z_TYPE_P(' . $slot . ') == IS_DOUBLE || Z_TYPE_P(' . $slot . ') == IS_LONG)';
+        return '(Z_TYPE_P(' . $slot . ') == IS_DOUBLE ? Z_DVAL_P(' . $slot
+            . ') : static_cast<php::Float>(Z_LVAL_P(' . $slot . ')))';
+    }
+
+    private function floatLoopOperand(Expr $value, array &$guards, ?array &$fields): ?string
     {
         if ($this->context->getMaterializedExpression($value) !== null) {
             return null;
         }
-        if (($local = $this->rowLocal($value)) !== null) {
+        if ($fields === null) {
+            if (($local = $this->rowLocal($value)) === null) {
+                return null;
+            }
             $guards[$local] = $local . '.isFloat()';
             return 'Z_DVAL_P(' . $local . '.unwrap_ptr())';
+        }
+        if (($slot = $this->floatFieldSlot($value, $fields)) === null) {
+            return null;
+        }
+        $guards[$slot] = $slot . ' && Z_TYPE_P(' . $slot . ') == IS_DOUBLE';
+        return 'Z_DVAL_P(' . $slot . ')';
+    }
+
+    /**
+     * Once the left side is a double, an integer right operand can be
+     * promoted directly. Never widen a purely integer subexpression.
+     * @param array<array-key, string> $guards
+     */
+    private function floatLoopTerm(Expr $value, array &$guards, int $depth = 0, ?array &$fields = null): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Variable || $value instanceof Expr\ArrayDimFetch) {
+            return $this->floatLoopOperand($value, $guards, $fields);
         }
         if ($depth >= 3) {
             return null;
         }
+        if ($fields !== null && $value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\Float_
+            && $this->isLoopNumberLiteral($value->right)
+            && ($slot = $this->floatFieldSlot($value->left, $fields)) !== null) {
+            $guards[] = $slot . ' && (Z_TYPE_P(' . $slot . ') <= IS_NULL || Z_TYPE_P(' . $slot . ') == IS_DOUBLE)';
+            return '(Z_TYPE_P(' . $slot . ') <= IS_NULL ? ' . $this->parseIdentifier($value->right)
+                . ' : Z_DVAL_P(' . $slot . '))';
+        }
         if ($value instanceof Expr\UnaryMinus) {
-            $term = $this->floatLoopTerm($value->expr, $guards, $depth + 1);
+            $term = $this->floatLoopTerm($value->expr, $guards, $depth + 1, $fields);
             return $term === null ? null : '(-' . $term . ')';
         }
         if ($depth === 0 && $value instanceof Expr\Ternary && $value->if !== null) {
-            // Only the tested local and constants may appear in either arm.
+            // Only the tested operand and constants may appear in either arm.
             // Do not read another variable before the branch is selected.
             $cond = $value->cond;
             if (!$cond instanceof Expr\BinaryOp || !in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
                 || $this->context->getMaterializedExpression($cond) !== null || !$this->isLoopNumberLiteral($cond->right)
-                || !$cond->left instanceof Variable || ($input = $this->floatLoopTerm($cond->left, $guards)) === null) {
+                || ($input = $this->floatLoopOperand($cond->left, $guards, $fields)) === null) {
                 return null;
             }
             $arms = [];
             foreach ([$value->if, $value->else] as $arm) {
-                if ($arm instanceof Variable && $arm->name === $cond->left->name
-                    && $this->context->getMaterializedExpression($arm) === null) {
-                    $arms[] = $input;
-                } elseif ($this->isLoopNumberLiteral($arm)) {
+                if ($this->isLoopNumberLiteral($arm)) {
                     $arms[] = $this->parseIdentifier($arm);
+                } elseif ($this->floatLoopOperand($arm, $guards, $fields) === $input) {
+                    $arms[] = $input;
                 } else {
                     return null;
                 }
@@ -1474,11 +1515,25 @@ trait AssignOpTrait
                 . ' ? ' . $arms[0] . ' : ' . $arms[1] . ')';
         }
         if ((!$this->isArithmeticValue($value) && !$value instanceof Expr\BinaryOp\Pow)
-            || $this->context->getMaterializedExpression($value->right) !== null
-            || ($left = $this->floatLoopTerm($value->left, $guards, $depth + 1)) === null) {
+            || $this->context->getMaterializedExpression($value->right) !== null) {
             return null;
         }
         $rhs = $value->right;
+        $slot = $fields === null ? null : $this->floatFieldSlot($rhs, $fields);
+        if ($slot !== null && $value->left instanceof Expr\ArrayDimFetch) {
+            if (($lhs = $this->floatFieldSlot($value->left, $fields)) === null) {
+                return null;
+            }
+            $left = $this->floatFieldNumber($lhs, $guards);
+        } elseif ($slot !== null && $value->left instanceof Node\Scalar\Float_
+            && $this->isLoopNumberLiteral($value->left)) {
+            $left = $this->parseIdentifier($value->left);
+        } else {
+            $left = $this->floatLoopTerm($value->left, $guards, $depth + 1, $fields);
+        }
+        if ($left === null) {
+            return null;
+        }
         if ($value instanceof Expr\BinaryOp\Pow) {
             return $rhs instanceof Node\Scalar\Int_ && $rhs->value > 0 && $this->isNativeIntegerValue($rhs)
                 ? 'typephp_float_pow(' . $left . ', ' . $this->parseIdentifier($rhs) . ')' : null;
@@ -1488,16 +1543,45 @@ trait AssignOpTrait
                 return null;
             }
             $right = $this->parseIdentifier($rhs);
-        } elseif ($value instanceof Expr\BinaryOp\Div || !$rhs instanceof Variable
-            || ($right = $this->floatLoopTerm($rhs, $guards, $depth + 1)) === null) {
-            // A variable divisor could throw DivisionByZeroError.
+        } elseif ($slot !== null) {
+            $right = $this->floatFieldNumber($slot, $guards);
+            if (isset($lhs)) {
+                $guards[] = '(Z_TYPE_P(' . $lhs . ') == IS_DOUBLE || Z_TYPE_P(' . $slot . ') == IS_DOUBLE)';
+            }
+            if ($value instanceof Expr\BinaryOp\Div) {
+                // Let the ordinary expression raise DivisionByZeroError.
+                $guards[] = $right . ' != 0.0';
+            }
+        } elseif ($value instanceof Expr\BinaryOp\Div || ($fields === null && !$rhs instanceof Variable)
+            || ($right = $this->floatLoopTerm($rhs, $guards, $depth + 1, $fields)) === null) {
             return null;
         }
+        return $this->floatArithmeticTerm($value, $left, $right);
+    }
+
+    private function floatArithmeticTerm(Expr\BinaryOp $value, string $left, string $right): string
+    {
         $term = '(' . $left . ' ' . $value->getOperatorSigil() . ' ' . $right . ')';
         // Preserve the PHP multiplication boundary even on FMA targets.
         return $value instanceof Expr\BinaryOp\Mul
             ? '[](php::Float x) { volatile php::Float product = x; return product; }(' . $term . ')'
             : $term;
+    }
+
+    /** @return array{string, string, string}|null Receiver, guarded reads and a native double expression. */
+    private function floatFieldPlan(Expr $value, string $miss): ?array
+    {
+        $fields = ['input' => null, 'slots' => []];
+        $guards = [];
+        $term = $this->floatLoopTerm($value, $guards, 0, $fields);
+        if ($term === null || $fields['input'] === null) {
+            return null;
+        }
+        $reads = '';
+        foreach ($fields['slots'] as $key => $slot) {
+            $reads .= 'const auto *' . $slot . ' = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ';
+        }
+        return [$fields['input'], $reads . 'if (!(' . implode(' && ', $guards) . ')) return ' . $miss . '; ', $term];
     }
 
     private function tryAccumulateProperties(Expr $value, string $total): ?string
@@ -2638,8 +2722,13 @@ trait AssignOpTrait
             return $code . $this->getIndent() . 'return typephp_accumulate_integers(' . $local . ', '
                 . implode(', ', $args) . ');' . PHP_EOL;
         });
+        return $this->guardedAccumulation($expr, '[&]() {' . PHP_EOL . $probe . $this->getIndent() . '}()');
+    }
+
+    private function guardedAccumulation(Expr\AssignOp\Plus $expr, string $probe): string
+    {
         [$fallback, $before, $after] = $this->captureStmtLines(fn() => $this->parseAssignOp($expr, '+='));
-        return 'if (![&]() {' . PHP_EOL . $probe . $this->getIndent() . '}()) {' . PHP_EOL
+        return 'if (!' . $probe . ') {' . PHP_EOL
             . $this->withIndentedBlock(fn() => $this->formatCapturedStmtLines($before)
                 . $this->getIndent() . $fallback . ';' . PHP_EOL . $this->formatCapturedStmtLines($after))
             . $this->getIndent() . '}';
@@ -2647,6 +2736,15 @@ trait AssignOpTrait
 
     protected function parseAssignOpPlus(Expr\AssignOp\Plus $expr): string
     {
+        if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && $this->canOptimizeRowBuiltins()
+            && $expr->var instanceof Variable && is_string($expr->var->name)
+            && $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var)) === Type::FLOAT
+            && !$expr->expr instanceof Expr\ArrayDimFetch
+            && ($plan = $this->floatFieldPlan($expr->expr, 'false')) !== null) {
+            [$input, $reads, $term] = $plan;
+            return $this->guardedAccumulation($expr, '[](const php::Var &row, php::Float &total) { '
+                . $reads . 'total += ' . $term . '; return true; }(' . $input . ', ' . $target . ')');
+        }
         return $this->tryAccumulateDimensions($expr) ?? $this->parseAssignOp($expr, '+=');
     }
 

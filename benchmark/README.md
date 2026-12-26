@@ -78,6 +78,8 @@ content hashes so changes to those inputs remain visible.
   offsets, split fields and search for characters in array records.
 - [array-fields/](array-fields/README.md) compares 24 loops that count,
   search and aggregate lists and maps stored in array records.
+- [price-fields/](price-fields/README.md) compares 32 loops that combine
+  floating point fields with quantities, discounts, rounding and limits.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

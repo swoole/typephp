@@ -42,7 +42,7 @@ trait RowBuiltinOptimizer
         $ordinary = clone $call;
         $ordinary->setAttribute('rowBuiltinFallback', true);
         [$result, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
-        if ($type === Type::BOOL || ($inputType !== Type::ARRAY && $type !== Type::VAR)) {
+        if ($type === Type::BOOL || $type === Type::FLOAT || ($inputType !== Type::ARRAY && $type !== Type::VAR)) {
             $result = $this->convertExprFromType($type, $result);
         }
         $tmp = $this->genTmpVarName();
@@ -93,10 +93,7 @@ trait RowBuiltinOptimizer
                 'return n / ' . $this->parseIdentifier($divisor) . ';', Type::INT);
         }
         if (in_array($name, ['floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite'], true)) {
-            $input = $this->rowLocal($call->args[0]->value);
-            if ($input === null) {
-                return null;
-            }
+            $source = $call->args[0]->value;
             $type = $name === 'is_finite' ? Type::BOOL : Type::FLOAT;
             if ($name === 'round') {
                 // Use PHP's rounding rules. Explicit modes and dynamic precision
@@ -113,7 +110,13 @@ trait RowBuiltinOptimizer
             } else {
                 return null;
             }
-            return $this->guardedRowResult($call, $type, $input, $body, Type::FLOAT);
+            if (($input = $this->rowLocal($source)) !== null) {
+                return $this->guardedRowResult($call, $type, $input, $body, Type::FLOAT);
+            }
+            if (!$source instanceof Expr\ArrayDimFetch && !$this->isArithmeticValue($source)) {
+                return null;
+            }
+            return $this->floatFieldResult($call, $type, $source, $body);
         }
         if ($name === 'abs' || (($name === 'min' || $name === 'max') && count($call->args) === 2)) {
             return $this->rowFieldMath($call, $name);
@@ -414,6 +417,16 @@ trait RowBuiltinOptimizer
         return '(' . $this->parseIdentifier($field->dim) . ').str()';
     }
 
+    private function floatFieldResult(Expr\FuncCall $call, string $type, Expr $source, string $body): ?string
+    {
+        $plan = $this->floatFieldPlan($source, 'fallback()');
+        if ($plan === null) {
+            return null;
+        }
+        [$input, $reads, $term] = $plan;
+        return $this->guardedRowResult($call, $type, $input, $reads . 'php::Float n = ' . $term . '; ' . $body);
+    }
+
     private function rowFieldMath(Expr\FuncCall $call, string $name): ?string
     {
         $input = null;
@@ -426,8 +439,13 @@ trait RowBuiltinOptimizer
                 return null;
             }
             return $this->guardedRowResult($call, Type::VAR, $input,
-                'auto a = typephp_integer_dim(php::detail::probeDim(row.unwrap_ptr(), ' . $left . ')); '
-                . 'auto b = typephp_integer_dim(php::detail::probeDim(row.unwrap_ptr(), ' . $right . ')); '
+                'const auto *lhs = php::detail::probeDim(row.unwrap_ptr(), ' . $left . '); '
+                . 'const auto *rhs = php::detail::probeDim(row.unwrap_ptr(), ' . $right . '); '
+                . 'if (lhs && rhs && (Z_TYPE_P(lhs) == IS_DOUBLE || Z_TYPE_P(rhs) == IS_DOUBLE) '
+                . '&& (Z_TYPE_P(lhs) == IS_LONG || Z_TYPE_P(lhs) == IS_DOUBLE) '
+                . '&& (Z_TYPE_P(rhs) == IS_LONG || Z_TYPE_P(rhs) == IS_DOUBLE)) '
+                . 'return std::fabs(zval_get_double(lhs) - zval_get_double(rhs)); '
+                . 'auto a = typephp_integer_dim(lhs); auto b = typephp_integer_dim(rhs); '
                 . 'php::Int delta; if (!a.valid || !b.valid || php::detail::intSubOverflow(a.value, b.value, &delta) '
                 . '|| delta == ZEND_LONG_MIN) return fallback(); return delta < 0 ? -delta : delta;');
         }
@@ -464,11 +482,14 @@ trait RowBuiltinOptimizer
             $node = $value;
         }
         $bounds = implode('', array_reverse($steps)) . 'return n;';
+        if ($boundType === Type::FLOAT && PHP_VERSION_ID < 80400) {
+            $bounds = 'if (n == 0.0 || std::isnan(n)) return fallback(); ' . $bounds;
+        }
         if (($local = $this->rowLocal($node)) !== null) {
-            if ($boundType === Type::FLOAT && PHP_VERSION_ID < 80400) {
-                $bounds = 'if (n == 0.0 || std::isnan(n)) return fallback(); ' . $bounds;
-            }
             return $this->guardedRowResult($call, Type::VAR, $local, $bounds, $boundType);
+        }
+        if ($boundType === Type::FLOAT && ($node instanceof Expr\ArrayDimFetch || $this->isArithmeticValue($node))) {
+            return $this->floatFieldResult($call, Type::VAR, $node, $bounds);
         }
         if ($boundType !== Type::INT || ($key = $this->rowFieldKey($node, $input)) === null) {
             return null;

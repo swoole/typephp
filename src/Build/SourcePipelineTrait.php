@@ -1315,6 +1315,57 @@ trait SourcePipelineTrait
         }
     }
 
+    /** External include trees require the native compiler's dependency report. */
+    private bool $hasNativeStubIncludes = false;
+
+    /** @return list<string> */
+    private function genNativeStubFiles(): array
+    {
+        $this->hasNativeStubIncludes = false;
+        $sources = [];
+        $headers = array_fill_keys($this->declarationHeaderFiles, true);
+        $headers[$this->getRuntimeDeclarationHeaderName()] = true;
+        $headers[$this->getAllDeclarationHeaderName()] = true;
+        foreach ($this->getNativeObjectClassesInDeclarationOrder() as $class) {
+            $stub = $class->nativeStub;
+            if ($stub === null) {
+                continue;
+            }
+            $name = $this->getNativeObjectCppName($class);
+            $file = $name . '.h';
+            if (isset($headers[$file])) {
+                $this->error("Native stub header name collision: $file");
+            }
+            $headers[$file] = true;
+            $header = '#pragma once' . PHP_EOL . '#include <phpx.h>' . PHP_EOL
+                . '#include <typephp_helper.h>' . PHP_EOL
+                . '#include <' . $this->getRuntimeDeclarationHeaderName() . '>' . PHP_EOL;
+            if ($class->extends !== '') {
+                $parent = $this->getClass($class->extends);
+                $dependency = $parent->nativeStub !== null
+                    ? $this->getNativeObjectCppName($parent) . '.h'
+                    : $this->getDeclarationHeaderFile($parent->sourceFile, true);
+                $header .= "#include <$dependency>" . PHP_EOL;
+            }
+            foreach ($stub->headers as $include) {
+                $this->hasNativeStubIncludes = true;
+                $header .= '#include ' . $include . PHP_EOL;
+            }
+            $header .= $this->nativeStubExceptionAdapter();
+            $header .= $this->genNativeObjectDeclarations(null, $class);
+            $runtime = $this->genNativeObjectRuntimeDefinition($class);
+            if ($stub->isCxxNative()) {
+                $source = $this->getBuildDir() . '/' . $name . '.gc.cc';
+                $this->writeFile($source, '#include <' . $file . '>' . PHP_EOL . $runtime);
+                $sources[] = $source;
+            } else {
+                $header .= $runtime;
+            }
+            $this->writeFile($this->getIncludeDir() . '/' . $file, $header);
+        }
+        return $sources;
+    }
+
     /** @return list<string> */
     private function finalizeProjectConversion(ProjectConversion $conversion): array
     {
@@ -1333,6 +1384,7 @@ trait SourcePipelineTrait
         $this->genDeclarationHeaders($files);
 
         $sourceFiles = $conversion->sourceFiles();
+        array_push($sourceFiles, ...$this->genNativeStubFiles());
         array_push($sourceFiles, ...$this->genClassArrayConstantLifecycleSources());
         $sourceFiles[] = $this->genExtension();
         if ($this->isSapiBuild()) {

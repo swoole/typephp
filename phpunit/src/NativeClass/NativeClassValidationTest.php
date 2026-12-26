@@ -150,13 +150,18 @@ final class NativeClassValidationTest extends \BaseTest
         $this->compile('native-class-anonymous.php');
     }
 
-    public function testRejectsNativeClassDeclaredInStubFile(): void
+    public function testAcceptsNativeClassDeclaredInStubFile(): void
     {
-        $this->expectException(TestError::class);
-        $this->expectExceptionMessage(
-            '#[Native] cannot be used in .stub.php; Native class layout must be owned by the TypePHP compiler',
-        );
-        $this->compile('native-class-stub.stub.php');
+        global $translator;
+        $translator = \TypePhp\CompilerTest::create(TYPEPHP_ROOT_PATH);
+        $file = TYPEPHP_ROOT_PATH . '/phpunit/code/native-class-stub.stub.php';
+        $translator->addFiles([$file]);
+        $translator->prepareFile($file);
+        $class = $translator->getClassDef('StubNativePoint');
+        self::assertNotNull($class);
+        self::assertTrue($class->nativeObject);
+        self::assertNotNull($class->nativeStub);
+        self::assertFalse($class->nativeStub->isCxxNative());
     }
 
     public function testRejectsUntypedProperty(): void

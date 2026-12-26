@@ -190,6 +190,11 @@ final class NativeGlobalTypeResolver
         return is_string($value) ? $value : null;
     }
 
+    public function stubConstant(Node\Expr $expression, string $scopeClass): mixed
+    {
+        return $this->evaluateConstantExpression($expression, $scopeClass, new NativeGlobalConstantVisitState(), 0);
+    }
+
     private function evaluateConstantExpression(
         NodeAbstract $expression,
         string $scopeClass,

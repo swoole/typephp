@@ -109,6 +109,9 @@ final class PropertyAccessResolver
 
             if ($classDef->hasProperty($property)) {
                 $propertyDef = $classDef->getProperty($property);
+                if ($propertyDef->cxxType !== null) {
+                    $this->fatal($expr, "opaque C++ field cannot be accessed from PHP: {$class}::\${$property}");
+                }
                 if (!$static && $propertyDef->isStatic()) {
                     $this->fatal($expr, "Cannot access static property `{$class}::\${$property}` as non-static instance property.");
                 }

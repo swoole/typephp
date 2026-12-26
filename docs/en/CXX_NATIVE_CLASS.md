@@ -1,6 +1,6 @@
 # C++ Native Class Fields Design
 
-> **Design draft, not yet implemented.** This document specifies Phase 1. The current compiler still rejects `#[Native]` classes in `.stub.php` files.
+**Phase 1 is in progress.** TPC accepts `#[Native]` classes in `.stub.php` files. Section 7 lists the full acceptance criteria.
 
 ## 1. Goals and Phase 1 scope
 
@@ -326,9 +326,9 @@ To preserve ordinary Native semantics, define compiler-owned initialization, tra
 
 ### 6.4 Integration order and current status
 
-1. **Declaration analysis is ready for integration.** [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) reads classes after PHP name resolution. It accepts either the discovery-time `#[Native]` attribute or the lowered marker used in preprocessing. [Unit tests](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) cover classification, base names, effective `final` flags, and invalid declarations. The module is tested in isolation and is not yet wired into TPC.
-2. **Integrate preprocessing.** Register `CxxInclude`, `CxxExtends`, and `CxxType`. Save the analysis before consuming attributes. Apply `flags` to `ClassDef` and store `cppBase` and `hasOpaqueFields` independently. Complete cross-file subclass checks and diagnose invalid targets at the attribute location.
-3. **Integrate generation and builds.** Verify header-only output for ordinary stubs first. Then verify C++ Native Class base clauses, GC translation units, construction, destruction, and exception translation. Lift the stub rejection for each path only when it links and runs end to end. Existing Native enum rules stay unchanged.
+1. [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) reads `#[CxxInclude]`, `#[CxxExtends]` and `#[CxxType]` after PHP name resolution. The preprocessor stores field and base metadata and sets the implicit `final` flag before inheritance checks. [Declaration tests](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) cover classification and invalid declarations.
+2. The generator emits dedicated headers for both kinds of stub and an additional `.gc.cc` for each C++ Native Class. [Compilation tests](../../phpunit/src/NativeClass/NativeStubCompilationTest.php) check defaults, direct calls and invalid access. The [mixed project](../../phpunit/code/incremental-declarations/cxx-native) exercises a template base, containers, cloning and exceptions.
+3. Windows checks cover mixed project linking, exception translation and incremental linking after a transitive header changes. Cross-platform builds, object resurrection and resource release order still need verification. Native enum rules remain unchanged.
 
 ## 7. Acceptance criteria and future work
 
@@ -352,4 +352,4 @@ Phase 2 can explore PHP-side Native inheritance, interfaces, traits, explicit co
 
 - [Native Class Object design](NATIVE_CLASS_OBJECT.md)
 - [Mixed C++/PHP](MIXED_CPP_PHP.md)
-- [AOT and PHP incompatibilities](INCOMPATIBLE_PHP_FEATURES.md) (update the stub boundary upon implementation)
+- [AOT and PHP incompatibilities](INCOMPATIBLE_PHP_FEATURES.md)

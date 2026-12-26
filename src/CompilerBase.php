@@ -5209,9 +5209,10 @@ abstract class CompilerBase implements PropertyAccessContext
                             if ($expr->args !== []) {
                                 $this->fatalError($expr, "Native class `{$className}` does not have a constructor");
                             }
-                            return $stackSlot === null
+                            $allocation = $stackSlot === null
                                 ? 'php::nativeConstructObject<' . $cppClass . '>(' . $descriptor . ')'
                                 : $stackSlot . '.constructObject()';
+                            return $this->externalNativeCall($this->getClass($className), $allocation, '__construct');
                         }
                         $nativeCtor = $this->getNativeMethod($expr, $className, '__construct');
                         if ($nativeCtor === false) {
@@ -5229,8 +5230,9 @@ abstract class CompilerBase implements PropertyAccessContext
                         if ($stackSlot !== null) {
                             return $stackSlot . '.constructObject(' . $nativeArgs . ')';
                         }
-                        return 'php::nativeConstructObject<' . $cppClass . '>(' . $descriptor
+                        $allocation = 'php::nativeConstructObject<' . $cppClass . '>(' . $descriptor
                             . ($nativeArgs === '' ? '' : ', ' . $nativeArgs) . ')';
+                        return $this->externalNativeCall($this->getClass($className), $allocation, '__construct');
                     }
                     $cePtr = $this->getLocalClassEntryPtr($className);
                 }
@@ -5357,6 +5359,9 @@ abstract class CompilerBase implements PropertyAccessContext
         $this->assertCloneableOperand($expr->expr);
         $class = $this->detectClassOfExpr($expr->expr);
         if ($this->isNativeObjectClass($class)) {
+            if ($this->getClass($class)->nativeStub?->isCxxNative()) {
+                $this->fatalError($expr, 'C++ Native Classes cannot be cloned');
+            }
             $source = $this->isVarExpr($expr->expr)
                 ? $this->parseIdentifier($expr->expr)
                 : $this->materializeNativeObjectReceiver($expr->expr, $class);
@@ -5374,7 +5379,8 @@ abstract class CompilerBase implements PropertyAccessContext
                         "Call to {$visibility} {$declaringClassName}::__clone()",
                     );
                 }
-                $initializer = 'this_.' . $this->getNativeObjectMethodCppName('__clone') . '(); ';
+                $call = 'this_.' . $this->getNativeObjectMethodCppName('__clone') . '()';
+                $initializer = $this->externalNativeCall($declaringClass, $call, '__clone') . '; ';
             }
             if ($this->nativeObjectUsesVirtualClone($class)) {
                 return $this->getNativeObjectReceiver($source) . '.'

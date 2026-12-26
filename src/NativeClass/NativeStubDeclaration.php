@@ -12,6 +12,11 @@ use TypePhp\Transform\NativeClassAttributeLowering;
 /** Layout decisions for a named Native stub after PHP name resolution. */
 final class NativeStubDeclaration
 {
+    /** @var list<string> Resolved include directives, in declaration order. */
+    public array $headers = [];
+    /** @var array<string, string> Opaque property name to C++ storage type. */
+    public array $fields = [];
+
     private function __construct(
         public ?string $cppBase,
         public bool $hasOpaqueFields,
@@ -44,25 +49,30 @@ final class NativeStubDeclaration
                         'CxxExtends cannot be repeated', $class, 'CxxExtends', $attribute,
                     );
                 }
-                $base = self::resolveBase($class, $attribute);
+                $base = self::resolveType($class, $attribute, 'CxxExtends');
             }
         }
 
-        $opaque = false;
+        $fields = [];
         foreach ($class->getProperties() as $property) {
             $type = CompileTimeAttribute::find($property, 'CxxType');
             if ($type === null) {
                 continue;
             }
-            if ($property->isStatic() || $property->type !== null) {
+            if ($property->isStatic() || $property->isReadonly() || $class->isReadonly()
+                || $property->type !== null || $property->hooks !== []) {
                 throw new CompileTimeAttributeError(
                     'CxxType requires an untyped instance property', $property, 'CxxType', $type,
                 );
             }
-            $opaque = true;
+            $storage = self::resolveType($property, $type, 'CxxType');
+            foreach ($property->props as $prop) {
+                $fields[$prop->name->toString()] = $storage;
+            }
         }
 
-        $declaration = new self($base, $opaque, $class->flags);
+        $declaration = new self($base, $fields !== [], $class->flags);
+        $declaration->fields = $fields;
         if (!$declaration->isCxxNative()) {
             return $declaration;
         }
@@ -80,7 +90,41 @@ final class NativeStubDeclaration
         return $declaration;
     }
 
-    private static function resolveBase(Class_ $class, Node\Attribute $attribute): string
+    public function resolveHeaders(Class_ $class, string $file): void
+    {
+        $attribute = CompileTimeAttribute::find($class, 'CxxInclude');
+        if ($attribute === null) {
+            return;
+        }
+        $arg = $attribute->args[0] ?? null;
+        if (count($attribute->args) !== 1 || !$arg instanceof Node\Arg || $arg->unpack || $arg->name !== null
+            || !$arg->value instanceof Node\Expr\Array_
+        ) {
+            throw new CompileTimeAttributeError('CxxInclude expects a list of headers', $class, 'CxxInclude', $attribute);
+        }
+        $headers = [];
+        foreach ($arg->value->items as $item) {
+            if (!$item || $item->key || $item->unpack || !$item->value instanceof Node\Scalar\String_) {
+                throw new CompileTimeAttributeError('Expected a header string', $class, 'CxxInclude', $item ?? $attribute);
+            }
+            $header = $item->value->value;
+            if (preg_match('/\A<[^<>"\x00-\x1f]+>\z/', $header)) {
+                $headers[$header] = true;
+                continue;
+            }
+            if ($header === '' || preg_match('/[<>"\x00-\x1f]/', $header)) {
+                throw new CompileTimeAttributeError('Invalid header name', $class, 'CxxInclude', $item);
+            }
+            $path = realpath(dirname($file) . '/' . $header);
+            if ($path === false || !is_file($path) || preg_match('/["\r\n]/', $path)) {
+                throw new CompileTimeAttributeError("Cannot resolve local header $header", $class, 'CxxInclude', $item);
+            }
+            $headers['"' . str_replace('\\', '/', $path) . '"'] = true;
+        }
+        $this->headers = array_keys($headers);
+    }
+
+    private static function resolveType(Node $target, Node\Attribute $attribute, string $kind): string
     {
         $arg = $attribute->args[0] ?? null;
         if (count($attribute->args) === 1 && $arg instanceof Node\Arg && !$arg->unpack && $arg->name === null) {
@@ -92,17 +136,17 @@ final class NativeStubDeclaration
                 $name = $value->class->getAttribute('resolvedName') ?? $value->class;
                 return str_replace('\\', '::', $name->toString());
             }
-            if ($value instanceof Node\Scalar\String_ && self::isSingleBase($value->value)) {
+            if ($value instanceof Node\Scalar\String_ && self::isSingleType($value->value)) {
                 return trim($value->value);
             }
         }
         throw new CompileTimeAttributeError(
-            'CxxExtends expects one C++ base class as Name::class or a type string', $class, 'CxxExtends', $attribute,
+            "$kind expects one C++ type as Name::class or a type string", $target, $kind, $attribute,
         );
     }
 
     /** Check the base clause boundary. C++ resolves template arguments and validates the base itself. */
-    private static function isSingleBase(string $type): bool
+    private static function isSingleType(string $type): bool
     {
         if (!preg_match('/\A[ \t]*(?:::)?[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:[ \t]*<[\w: ,<>&*]*>)?[ \t]*\z/', $type)) {
             return false;

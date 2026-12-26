@@ -9,6 +9,7 @@
 namespace TypePhp\Entity;
 
 use TypePhp\Context\FunctionContext;
+use TypePhp\NativeClass\NativeStubDeclaration;
 use PhpParser\Modifiers;
 use PhpParser\Node\Stmt\Trait_;
 
@@ -35,6 +36,7 @@ class ClassDef extends ClassLikeDef
     public bool $nativeEnum = false;
     /** Compile-time-only class using the Native Object layout instead of zend_object. */
     public bool $nativeObject = false;
+    public ?NativeStubDeclaration $nativeStub = null;
     /** Whether this class and its methods are part of the public ABI of a library build. */
     public bool $exported = true;
     public ?string $methodsForTarget = null;

@@ -52,9 +52,9 @@ incompatible with or more restrictive than standard PHP.
 - TypePHP forbids attributes on global or namespaced constant declarations; PHP
   8.5 global constant attributes are out of scope. Class constant attributes are
   not affected by this restriction.
-- A `.stub.php` file only declares Zend ABI symbols supplied by external C++ and
-  must not use `#[Native]` on its classes. Native Class object layouts must be
-  generated and owned by the TypePHP compiler.
+- For `#[Native]` classes in `.stub.php`, TPC generates the layout and external C++
+  implements the methods. Classes with `#[CxxExtends]` or `#[CxxType]` are implicitly
+  `final` and disallow PHP inheritance and cloning. See [C++ Native Class](CXX_NATIVE_CLASS.md).
 - Returning by reference from closures or arrow functions is not supported.
 - PHP 8.5 `static function` expressions in global constants, class constants,
   parameter defaults, or property defaults are not supported yet. Closures

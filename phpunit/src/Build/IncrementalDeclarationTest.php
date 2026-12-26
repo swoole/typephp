@@ -648,6 +648,35 @@ PHP);
         $this->copyFixture('native-stub/consumer.php', $this->consumer);
     }
 
+    public function testMixedNativeStubRegeneratesOnlyTheChangedLayout(): void
+    {
+        $this->prepareNativeStub();
+        $this->copyFixture('cxx-native/provider.stub.php', $this->provider);
+        $this->copyFixture('cxx-native/consumer.php', $this->consumer);
+        $this->copyFixture('cxx-native/reader.h', $this->directory . '/reader.h');
+        $first = $this->convertProject();
+        $include = $this->buildDirectory . '/include/';
+        $counter = file_get_contents($include . 'php_nativecounter.h');
+        $reader = file_get_contents($include . 'php_nativereader.h');
+        $label = $include . 'php_nativelabel.h';
+        self::assertStringContainsString('inline const php::NativeTypeDescriptor', $counter);
+        self::assertStringNotContainsString('php_nativecounter::add(', $counter);
+        self::assertStringContainsString('final : public lib::Reader<int, 4>', $reader);
+        self::assertStringContainsString('php::Str("ready", 5)', file_get_contents($label));
+        self::assertFileDoesNotExist($this->invoke($first, 'getCppFile', $this->provider));
+        self::assertFileDoesNotExist($this->buildDirectory . '/php_nativecounter.gc.cc');
+        self::assertFileExists($this->buildDirectory . '/php_nativelabel.gc.cc');
+        $gc = file_get_contents($this->buildDirectory . '/php_nativereader.gc.cc');
+        self::assertStringContainsString('php_nativereader__gc_finalize', $gc);
+        self::assertStringNotContainsString('php_nativereader::read(', $gc);
+
+        file_put_contents($this->provider, str_replace('"ready"', '"updated"', file_get_contents($this->provider)));
+        $this->convertProject();
+        self::assertStringContainsString('php::Str("updated", 7)', file_get_contents($label));
+        self::assertSame($counter, file_get_contents($include . 'php_nativecounter.h'));
+        self::assertSame($reader, file_get_contents($include . 'php_nativereader.h'));
+    }
+
     public function testStubDeclarationsAreGeneratedWithoutConvertingStubBodies(): void
     {
         $this->prepareNativeStub();
@@ -666,8 +695,9 @@ PHP);
         self::assertStringContainsString('ZEND_FUNCTION(incremental_answer)', $extensionCode);
         self::assertStringContainsString('#include <' . basename($first->getArgInfoHeaderFile($this->provider)) . '>', $extensionCode);
         $state = json_decode(file_get_contents($this->buildDirectory . '/cache/incremental/incremental/build-state.json'), true);
-        self::assertFalse($state['files'][$this->provider]['emitsTranslationUnit']);
-        self::assertContains($this->provider, $state['files'][$this->consumer]['dependencies']);
+        $providerPath = realpath($this->provider);
+        self::assertFalse($state['files'][$providerPath]['emitsTranslationUnit']);
+        self::assertContains($providerPath, $state['files'][realpath($this->consumer)]['dependencies']);
         $second = $this->convertProject();
         self::assertFalse($this->invoke($second, 'shouldRegeneratePhpFile', $this->provider));
         self::assertFalse($this->invoke($second, 'shouldRegeneratePhpFile', $this->consumer));

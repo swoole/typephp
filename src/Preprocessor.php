@@ -21,6 +21,9 @@ use TypePhp\Entity\MethodDef;
 use TypePhp\Entity\PropertyDef;
 use TypePhp\Diagnostics\CompileTimeAttributeDiagnostic;
 use TypePhp\Exception\SyntaxError;
+use TypePhp\Exception\CompileTimeAttributeError;
+use TypePhp\NativeClass\NativeStubDeclaration;
+use TypePhp\NativeClass\NativeStubInitializer;
 use TypePhp\Transform\PropertyHookLowering;
 use TypePhp\Transform\CompileTimeAttribute;
 use TypePhp\Transform\NativeClassAttributeLowering;
@@ -767,6 +770,22 @@ abstract class Preprocessor extends CompilerBase
         $this->resetClass();
         $this->class = $this->parseIdentifier($class->name);
         $this->classDef = $this->getClass($this->getFullClassName());
+        // Stub classes do not pass through the normal class conversion checks.
+        // Resolve parents here, after all source files have been prepared.
+        if ($class instanceof Node\Stmt\Class_ && $this->classDef->extends !== '') {
+            $parent = $this->getClassDef($this->classDef->extends);
+            if ($parent?->nativeStub?->isCxxNative()) {
+                $this->fatalError($class, "Class {$this->class} cannot extend final class {$this->classDef->extends}");
+            }
+            if ($this->classDef->nativeStub !== null) {
+                if (!$parent?->nativeObject) {
+                    $this->fatalError($class, 'A Native stub can only extend another Native class');
+                }
+                if ($parent->flags & Modifiers::FINAL) {
+                    $this->fatalError($class, "Class {$this->class} cannot extend final class {$this->classDef->extends}");
+                }
+            }
+        }
         foreach ($class->stmts as $statement) {
             if ($statement instanceof Node\Stmt\ClassConst) {
                 foreach ($statement->consts as $constant) {
@@ -962,6 +981,18 @@ abstract class Preprocessor extends CompilerBase
     protected function finalizePreparedProperty(PropertyDef $property, Node\Expr $expression): void
     {
         $this->resetFunction();
+        if ($this->classDef?->nativeStub !== null && !$property->isStatic()) {
+            $this->nativeGlobalTypeResolver ??= new NativeGlobalTypeResolver($this->symbols->classes(), $this->constants);
+            $initializer = new NativeStubInitializer($this->nativeGlobalTypeResolver, $this->getFullClassName());
+            try {
+                $property->default = $initializer->render(
+                    $expression, $property->cxxType ?? $this->getNativeObjectPropertyType($property),
+                );
+            } catch (\Throwable $error) {
+                $this->fatalError($expression, 'Invalid Native stub default: ' . $error->getMessage());
+            }
+            return;
+        }
         $property->arrayInitPlan = null;
         $property->defaultInit = '';
         $property->defaultClean = '';
@@ -2003,7 +2034,24 @@ abstract class Preprocessor extends CompilerBase
             }
         }
 
-        $this->classDef = new ClassDef($this->class, $flags, $this->namespace);
+        $stub = null;
+        if ($class instanceof Node\Stmt\Class_) {
+            try {
+                $stub = NativeStubDeclaration::analyze($class, $this->stubFile);
+                $stub?->resolveHeaders($class, $this->file);
+            } catch (CompileTimeAttributeError $error) {
+                $this->fatalCompileTimeAttribute(
+                    $error->target, $error->attribute ?? 'Native', $error->getMessage(), $error->attributeSource,
+                );
+            }
+            foreach (['CxxExtends', 'CxxInclude'] as $attribute) {
+                if ($stub === null && ($source = CompileTimeAttribute::find($class, $attribute))) {
+                    $this->fatalCompileTimeAttribute($class, $attribute, "$attribute requires a #[Native] class in .stub.php", $source);
+                }
+            }
+        }
+        $this->classDef = new ClassDef($this->class, $stub?->flags ?? $flags, $this->namespace);
+        $this->classDef->nativeStub = $stub;
         $this->classDef->sourceFile = $this->file;
         $native = NativeClassAttributeLowering::isNative($class);
         $this->classDef->nativeObject = $native && $class instanceof Node\Stmt\Class_;
@@ -2013,11 +2061,11 @@ abstract class Preprocessor extends CompilerBase
             $this->nativeClassDeclarations[$fullClassNameLower] = $fullClassName;
         }
         $this->classDef->exported = !$this->hasNoExportAttribute($class);
-        if ($native && $this->stubFile) {
+        if ($native && $this->stubFile && $stub === null) {
             $this->fatalCompileTimeAttribute(
                 $class,
                 'Native',
-                '#[Native] cannot be used in .stub.php; Native class layout must be owned by the TypePHP compiler',
+                'Native enums cannot be declared in .stub.php',
             );
         }
         if ($native
@@ -2127,6 +2175,9 @@ abstract class Preprocessor extends CompilerBase
         foreach ($class->stmts as $v) {
             if ($v instanceof Node\Stmt\ClassConst || $v instanceof Node\Stmt\Nop) {
                 continue;
+            }
+            if ($stub !== null && $v instanceof Node\Stmt\ClassMethod && $v->stmts) {
+                $this->fatalError($v, 'Native stub methods must have empty bodies');
             }
             if ($v instanceof Node\Stmt\Property) {
                 if ($this->classDef->enum) {
@@ -2936,6 +2987,25 @@ abstract class Preprocessor extends CompilerBase
 
     protected function parseClassPropertyDef(Node\Stmt\Property $v): void
     {
+        if (($attribute = CompileTimeAttribute::find($v, 'CxxType')) !== null) {
+            $stub = $this->classDef->nativeStub;
+            if ($stub === null) {
+                $this->fatalCompileTimeAttribute($v, 'CxxType', 'CxxType requires a #[Native] class in .stub.php', $attribute);
+            }
+            foreach ($v->props as $prop) {
+                $name = $prop->name->toString();
+                if ($this->escapeVarName($name) !== $name || !preg_match('/\A[a-zA-Z_]\w*\z/', $name)
+                    || str_contains($name, '__') || preg_match('/^_[A-Z]/', $name)
+                    || $name === $this->getNativeObjectCppName($this->classDef)
+                ) {
+                    $this->fatalError($prop, "Invalid or reserved C++ field name $name");
+                }
+                $field = $this->addClassProperty($name, $v->flags, null, null, false, $v);
+                $field->cxxType = $stub->fields[$name];
+                $field->defaultExpr = $prop->default;
+            }
+            return;
+        }
         $this->validateClassPropertyHookPlacement($v);
         [$stdContainer, $typedArray] = $this->parseContainerDeclaration($v);
         $callback = $this->parseCallbackProperty($v);

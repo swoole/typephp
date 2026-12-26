@@ -20,7 +20,7 @@ final class NativeScalarConstructor
 
     public static function supports(ClassDef $class): bool
     {
-        if (!$class->nativeObject || $class->extends !== '' || $class->usedTraits
+        if (!$class->nativeObject || $class->nativeStub !== null || $class->extends !== '' || $class->usedTraits
             || $class->isAbstract() || $class->hasMethod('__destruct')
         ) {
             return false;

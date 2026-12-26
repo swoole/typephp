@@ -9,7 +9,7 @@ final class CompileTimeAttributeRegistryTest extends TestCase
     public function testEveryBuiltInCompileTimeAttributeHasCompleteMetadata(): void
     {
         $expected = [
-            'Native', 'MethodsFor', 'NoExport', 'WasmExport', 'Getter', 'Setter', 'With', 'Printer', 'Arrayable',
+            'Native', 'CxxInclude', 'CxxExtends', 'CxxType', 'MethodsFor', 'NoExport', 'WasmExport', 'Getter', 'Setter', 'With', 'Printer', 'Arrayable',
             'NotNull', 'NotEmpty', 'Validate', 'Override', 'MustUse', 'Immutable', 'Hot', 'Cold', 'Constructor',
             GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE,
         ];
@@ -28,7 +28,7 @@ final class CompileTimeAttributeRegistryTest extends TestCase
         $this->assertContains('Getter', CompileTimeAttributeRegistry::names(true));
         $this->assertContains('Override', CompileTimeAttributeRegistry::names(true));
         $this->assertSame(
-            ['Native', 'MethodsFor', 'NoExport', 'WasmExport', GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE],
+            ['Native', 'CxxInclude', 'CxxExtends', 'CxxType', 'MethodsFor', 'NoExport', 'WasmExport', GenericLowering::CONTAINER_ATTRIBUTE, GenericLowering::RETURN_ATTRIBUTE, GenericLowering::SIGNATURE_ATTRIBUTE],
             CompileTimeAttributeRegistry::namesForPhase(CompileTimeAttributeRegistry::PHASE_PREPROCESS),
         );
         $this->assertSame(
@@ -42,7 +42,7 @@ final class CompileTimeAttributeRegistryTest extends TestCase
         $source = file_get_contents(TYPEPHP_ROOT_PATH . '/src/polyfills.php');
         $this->assertNotFalse($source);
         preg_match_all(
-            '/#\[Attribute\([^\]]+\)\]\s+final readonly class ([A-Za-z_][A-Za-z0-9_]*)/',
+            '/#\[Attribute\([^\]]+\)\]\s+final (?:readonly )?class ([A-Za-z_][A-Za-z0-9_]*)/',
             $source,
             $matches,
         );

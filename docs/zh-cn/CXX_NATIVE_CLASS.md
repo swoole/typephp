@@ -1,6 +1,6 @@
 # C++ Native Class 字段设计
 
-> **设计稿，尚未实现。** 本文规定一期目标。现有编译器仍拒绝在 `.stub.php` 中声明 `#[Native]` 类。
+**一期实现中。** TPC 已支持 `.stub.php` 中的 `#[Native]` 类。第 7 节列出完整验收目标。
 
 ## 1. 目标与一期范围
 
@@ -326,9 +326,9 @@ static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 
 ### 6.4 接入顺序与当前进度
 
-1. **已准备声明分析。** [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) 在 PHP 名称解析之后读取类声明，兼容发现阶段的 `#[Native]` 和预处理阶段的内部标志。[单元测试](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) 覆盖分类、基类名、有效 `final` 标志及非法声明。该模块目前独立测试，尚未接入 TPC 编译流程。
-2. **接入预处理。** 注册 `CxxInclude`、`CxxExtends` 和 `CxxType`，在属性被移除前保存声明分析结果。把 `flags` 写入 `ClassDef`，把 `cppBase` 与 `hasOpaqueFields` 独立保存。完成跨文件的子类检查，并在无效目标上报告属性所在行。
-3. **接入生成与构建。** 先验证普通 stub 只生成头文件，再验证 C++ Native Class 的基类列表、GC 翻译单元、构造、销毁和异常转换。各路径能够完整链接运行后，再分别移除相应的 stub 禁用诊断。现有 Native 枚举规则保持不变。
+1. [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) 在 PHP 名称解析后读取 `#[CxxInclude]`、`#[CxxExtends]` 和 `#[CxxType]`。预处理器保存字段与基类元数据，并在检查继承关系前设置隐式 `final`。[声明测试](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) 覆盖分类和非法声明。
+2. 生成器为两类 stub 输出独立头文件，为 C++ Native Class 额外生成 `.gc.cc`。[编译测试](../../phpunit/src/NativeClass/NativeStubCompilationTest.php) 检查默认值、直接调用和非法访问。[混合项目](../../phpunit/code/incremental-declarations/cxx-native) 覆盖模板基类、容器、克隆和异常路径。
+3. Windows 上已验证混合项目链接、异常转换和传递依赖头变更后的增量链接。跨平台构建、对象复活和资源释放顺序仍需验收。Native 枚举规则保持不变。
 
 ## 7. 验收与后续范围
 
@@ -352,4 +352,4 @@ static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 
 - [Native Class Object 设计](NATIVE_CLASS_OBJECT.md)
 - [混合 C++/PHP](MIXED_CPP_PHP.md)
-- [AOT 与 PHP 不兼容特性清单](INCOMPATIBLE_PHP_FEATURES.md)（实现后同步更新 stub 边界）
+- [AOT 与 PHP 不兼容特性清单](INCOMPATIBLE_PHP_FEATURES.md)

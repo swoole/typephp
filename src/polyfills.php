@@ -12,6 +12,30 @@ final readonly class Native
 }
 
 #[Attribute(Attribute::TARGET_CLASS)]
+final class CxxInclude
+{
+    public function __construct(public array $headers)
+    {
+    }
+}
+
+#[Attribute(Attribute::TARGET_CLASS)]
+final class CxxExtends
+{
+    public function __construct(public string $base)
+    {
+    }
+}
+
+#[Attribute(Attribute::TARGET_PROPERTY)]
+final class CxxType
+{
+    public function __construct(public string $type)
+    {
+    }
+}
+
+#[Attribute(Attribute::TARGET_CLASS)]
 final readonly class MethodsFor
 {
     public function __construct(public string $target)

@@ -2349,8 +2349,8 @@ CODE;
         }
         return !$this->isPhpxMiscFile($sourceFile)
             && !isset($this->nanoRuntimeSources[$sourceFile])
-            && !$this->isGeneratedProjectSource($sourceFile)
-            && !$this->isProjectRuntimeEntryFile($sourceFile);
+            && ($this->hasNativeStubIncludes
+                || (!$this->isGeneratedProjectSource($sourceFile) && !$this->isProjectRuntimeEntryFile($sourceFile)));
     }
 
     private function getExternalDependencyFile(string $objectFile): string
@@ -2887,8 +2887,9 @@ CODE;
         $isCacheableMiscFile = $this->isPhpxMiscFile($cppFile)
             && !$this->isProjectRuntimeEntryFile($cppFile);
         $isNanoRuntimeSource = isset($this->nanoRuntimeSources[$cppFile]);
-        $isGeneratedProjectSource = $this->isGeneratedProjectSource($cppFile)
-            || $this->isProjectRuntimeEntryFile($cppFile);
+        // The generated-header hash cannot see transitive CxxInclude dependencies.
+        $isGeneratedProjectSource = !$this->hasNativeStubIncludes
+            && ($this->isGeneratedProjectSource($cppFile) || $this->isProjectRuntimeEntryFile($cppFile));
         $isExternalSource = !$isCacheableMiscFile
             && !$isNanoRuntimeSource
             && !$isGeneratedProjectSource

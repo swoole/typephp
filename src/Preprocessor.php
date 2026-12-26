@@ -983,7 +983,15 @@ abstract class Preprocessor extends CompilerBase
         $this->resetFunction();
         if ($this->classDef?->nativeStub !== null && !$property->isStatic()) {
             $this->nativeGlobalTypeResolver ??= new NativeGlobalTypeResolver($this->symbols->classes(), $this->constants);
-            $initializer = new NativeStubInitializer($this->nativeGlobalTypeResolver, $this->getFullClassName());
+            $resolver = $this->nativeGlobalTypeResolver;
+            $scope = $this->getFullClassName();
+            $canAccess = function (string $owner, int $flags, string $scope): bool {
+                $this->recordSymbolUse($this->file, $this->getClassDependencySymbol($owner));
+                return $this->checkAccessibleByClassName($owner, $flags, $scope);
+            };
+            $initializer = new NativeStubInitializer(
+                static fn (Node\Expr $expr): mixed => $resolver->stubConstant($expr, $scope, $canAccess),
+            );
             try {
                 $property->default = $initializer->render(
                     $expression, $property->cxxType ?? $this->getNativeObjectPropertyType($property),

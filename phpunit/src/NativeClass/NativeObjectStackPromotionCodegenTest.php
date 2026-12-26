@@ -24,6 +24,7 @@ final class NativeObjectStackPromotionCodegenTest extends TestCase
 
         self::assertIsString($code);
         self::assertIsString($header);
+        $code = str_replace("\r\n", "\n", $code);
         self::assertStringContainsString('class php_nativestackpromotionfixture {', $header);
         self::assertStringContainsString(
             'php_nativestackpromotionfixture(php::Int value) noexcept;',

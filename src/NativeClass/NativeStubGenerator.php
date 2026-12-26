@@ -10,7 +10,9 @@ trait NativeStubGenerator
 {
     private function cxxLifetimeDeclarations(string $name): string
     {
-        return "    ~$name() noexcept = default;" . PHP_EOL
+        // Let the compiler infer the exception specification from every base and
+        // member. An explicit noexcept would mask a throwing base destructor.
+        return "    ~$name() = default;" . PHP_EOL
             . "    $name(const $name &) = delete;" . PHP_EOL
             . "    $name($name &&) = delete;" . PHP_EOL
             . "    $name &operator=(const $name &) = delete;" . PHP_EOL
@@ -34,7 +36,8 @@ trait NativeStubGenerator
     private function cxxLayoutChecks(ClassDef $class, string $name): string
     {
         $code = "static_assert(!std::is_abstract_v<$name>);" . PHP_EOL
-            . "static_assert(std::is_nothrow_destructible_v<$name>);" . PHP_EOL;
+            . "static_assert(std::is_nothrow_destructible_v<$name>, "
+            . '"Native base and member destructors must be noexcept");' . PHP_EOL;
         foreach ($class->properties as $field) {
             if ($field->cxxType !== null) {
                 $code .= "static_assert(typephp_cxx_field<decltype($name::{$field->name})>, "
@@ -70,6 +73,7 @@ extern "C" {
 
 template<class T>
 inline constexpr bool typephp_cxx_field = std::is_object_v<T> && !std::is_const_v<T>
+    && !std::is_base_of_v<php::Variant, T> && !std::is_same_v<std::remove_cv_t<T>, zval>
     && !std::is_pointer_v<T> && !std::is_member_pointer_v<T> && std::is_nothrow_destructible_v<T>;
 
 template<class F>

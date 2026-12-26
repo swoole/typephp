@@ -74,6 +74,8 @@ PHP;
         $runtime = new \ReflectionMethod($translator, 'genNativeObjectRuntimeDefinition');
         $header = $layout->invoke($translator, null, $store);
         self::assertStringContainsString('class php_store final {', $header);
+        self::assertStringContainsString('~php_store() = default;', $header);
+        self::assertStringContainsString('std::is_nothrow_destructible_v<php_store>', $header);
         self::assertStringContainsString('php_store(const php_store &) = delete;', $header);
         self::assertStringContainsString('items{{"0", {1, 2}}}', $header);
         self::assertStringContainsString('std::string("a\000b", 3)', $header);
@@ -134,6 +136,35 @@ PHP;
         $this->translate('function main(): void {}', '#[Native, CxxInclude(["no_such_native_header.h"])] class Bad {}');
     }
 
+    public function testOpaqueDefaultsRespectConstantVisibility(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('Limits::HIDDEN');
+        $this->translate('function main(): void {}', <<<'PHP'
+            #[Native] class Limits { private const HIDDEN = 2; }
+            #[Native] class Bad {
+                #[CxxType("std::map<int, int>")]
+                public $entries = [Limits::HIDDEN => 42];
+            }
+            PHP);
+    }
+
+    public function testNestedConstantIsEvaluatedInItsDeclaringClass(): void
+    {
+        global $translator;
+        $this->translate('function main(): void {}', <<<'PHP'
+            #[Native] class Limits {
+                private const START = 2;
+                public const END = self::START + 2;
+            }
+            #[Native] class Good {
+                #[CxxType("int")]
+                private $limit = Limits::END;
+            }
+            PHP);
+        self::assertSame('4', $translator->getClassDef('Good')->getProperty('limit')->default);
+    }
+
     /** @dataProvider invalidStubs */
     public function testInvalidStub(string $declaration, string $message): void
     {
@@ -148,6 +179,9 @@ PHP;
             ['public function f(): int { return 1; }', 'empty bodies'],
             ['#[CxxType("int")] public $class;', 'reserved C++ field'],
             ['#[CxxType("std::array<int, 3>")] public $data = [1];', 'length must match'],
+            ['#[CxxType("std::string")] public $data = null;', 'Expected a string default'],
+            ['#[CxxType("std::vector<int>")] public $data = 2;', 'Expected an array literal'],
+            ['#[CxxType("std::map<::std::string, int>")] public $data = [1 => 3];', 'Map key does not match'],
             ['#[CxxType("std::vector<int>")] public $data = [0 => 1, 2];', 'consecutive integer keys'],
             ['#[CxxType("std::map<std::string, int>")] public $data = ["a" => 1, "a" => 2];', 'duplicate map key'],
             ['#[CxxType("uint8_t")] public $data = 256;', 'out of range'],

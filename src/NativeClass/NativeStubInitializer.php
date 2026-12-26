@@ -8,7 +8,8 @@ use TypePhp\Type;
 /** Literal initializers in external headers cannot use per-source literal tables. */
 final class NativeStubInitializer
 {
-    public function __construct(private NativeGlobalTypeResolver $resolver, private string $scope)
+    /** @param \Closure(Expr): mixed $evaluate */
+    public function __construct(private \Closure $evaluate)
     {
     }
 
@@ -24,17 +25,20 @@ final class NativeStubInitializer
         if (preg_match('/^std::(?:unique|shared|weak)_ptr\s*</', $type)) {
             throw new \InvalidArgumentException('Initialize smart pointers in the C++ constructor');
         }
+        $container = trim(explode('<', $type, 2)[0]);
+        $map = in_array($container, ['std::map', 'std::unordered_map'], true);
         if (!$expr instanceof Expr\Array_) {
-            $value = $this->resolver->stubConstant($expr, $this->scope);
+            if ($map || in_array($container, ['std::array', 'std::vector', 'std::list', 'std::deque', 'std::set'], true)) {
+                throw new \InvalidArgumentException("Expected an array literal for $container");
+            }
+            $value = ($this->evaluate)($expr);
             return $this->literal($value, $type);
         }
 
-        $container = trim(explode('<', $type, 2)[0]);
         if (self::isScalarType($type)) {
             throw new \InvalidArgumentException("Expected a scalar default for $type");
         }
         $args = self::templateArguments($type);
-        $map = in_array($container, ['std::map', 'std::unordered_map'], true);
         $php = $type === Type::ARRAY || $type === Type::VAR;
         if ($container === 'std::array' && isset($args[1]) && ctype_digit($args[1])
             && count($expr->items) !== (int) $args[1]) {
@@ -48,7 +52,7 @@ final class NativeStubInitializer
             if (!$item || $item->unpack || $item->byRef) {
                 throw new \InvalidArgumentException('Native stub defaults cannot contain references or unpacking');
             }
-            $key = $item->key === null ? null : $this->resolver->stubConstant($item->key, $this->scope);
+            $key = $item->key === null ? null : ($this->evaluate)($item->key);
             if ($php) {
                 $value = $this->render($item->value, Type::VAR);
                 $items[] = $item->key === null ? "a.append($value);" : 'a.set(' . $this->literal($key, Type::VAR) . ", $value);";
@@ -63,7 +67,7 @@ final class NativeStubInitializer
                     throw new \InvalidArgumentException('Mixed or duplicate map key on line ' . $item->getStartLine());
                 }
                 $keys[$key] = true;
-                $target = $args[0] ?? '';
+                $target = ltrim($args[0] ?? '', ':');
                 if (($target === 'std::string' && !is_string($key))
                     || (preg_match('/^(?:std::)?(?:u?int(?:\d+_t)?|long|short|size_t)$/', $target) && !is_int($key))) {
                     throw new \InvalidArgumentException('Map key does not match ' . $target);
@@ -78,9 +82,13 @@ final class NativeStubInitializer
             }
             $items[] = $this->render($item->value, $args[0] ?? '');
         }
-        return $php
-            ? '[] { php::Array a; ' . implode(' ', $items) . ' return a; }()'
-            : '{' . implode(', ', $items) . '}';
+        if ($php) {
+            return '[] { php::Array a; ' . implode(' ', $items) . ' return a; }()';
+        }
+        $list = '{' . implode(', ', $items) . '}';
+        // std::array wraps a built-in array. Explicitly initialize that member
+        // so nested aggregate elements cannot consume the outer braces.
+        return $container === 'std::array' && $items !== [] ? '{' . $list . '}' : $list;
     }
 
     /** @return list<string> Split only outer template arguments, preserving nested containers. */
@@ -109,6 +117,9 @@ final class NativeStubInitializer
 
     private function literal(mixed $value, string $type): string
     {
+        if ($type === 'std::string' && !is_string($value)) {
+            throw new \InvalidArgumentException('Expected a string default for std::string');
+        }
         if (self::isScalarType($type)) {
             $valid = match ($type) {
                 'bool' => is_bool($value),

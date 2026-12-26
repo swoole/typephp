@@ -5,6 +5,7 @@ class NativeCounter
 {
     public int $value = 10;
     public function add(int $delta): int {}
+    public function collect(bool $release): int {}
 }
 
 #[Native, CxxInclude(["reader.h"]), CxxExtends("lib::Reader<int, 4>")]
@@ -15,11 +16,25 @@ class NativeReader
     public function __destruct() {}
 }
 
-#[Native, CxxInclude(["<string>"])]
+#[Native, CxxInclude(["<string>", "<array>"])]
 class NativeLabel
 {
     #[CxxType(std\string::class)]
     private $bytes = "a\0b";
+    #[CxxType("std::array<std::array<int, 2>, 2>")]
+    private $matrix = [[1, 2], [3, 4]];
     public string $name = "ready";
     public function length(): int {}
+    public function last(): int {}
+}
+
+#[Native, CxxInclude(["reader.h"]), CxxExtends("lib::Resource<3>")]
+class NativeLifetime
+{
+    #[CxxType("lib::Resource<1>")]
+    private $first;
+    #[CxxType("lib::Resource<2>")]
+    private $second;
+    public function __construct(bool $fail) {}
+    public function __destruct() {}
 }

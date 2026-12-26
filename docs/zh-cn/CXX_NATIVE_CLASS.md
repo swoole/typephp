@@ -124,7 +124,7 @@ class CppNativeClass {
 class php_cppnativeclass final : public my_lib::BufferBase {
 public:
     php_cppnativeclass(php::Int a, php::Float b, php::Str c);
-    ~php_cppnativeclass() noexcept = default;
+    ~php_cppnativeclass() = default;
     php_cppnativeclass(const php_cppnativeclass &) = delete;
     php_cppnativeclass(php_cppnativeclass &&) = delete;
     php_cppnativeclass &operator=(const php_cppnativeclass &) = delete;
@@ -234,6 +234,8 @@ C++ 字段直接使用 PHP 属性名。编译器拒绝非法 C++ 标识符、关
 using Field = decltype(php_cppnativeclass::buffer);
 static_assert(!std::is_pointer_v<Field> && !std::is_member_pointer_v<Field>);
 static_assert(!std::is_reference_v<Field> && !std::is_const_v<Field>);
+static_assert(!std::is_base_of_v<php::Variant, Field>);
+static_assert(!std::is_same_v<std::remove_cv_t<Field>, zval>);
 static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 ```
 
@@ -257,7 +259,7 @@ static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 - `__gc_trace` 只沿普通 Native 指针属性及普通强类型容器里的 Native 元素追踪。PHP 侧的 `std::vector<CppNativeClass>` 保存 `php_cppnativeclass *`，局部容器由 `php::NativeContainerRootFrame` 保护，容器字段随所属对象追踪。现有 `TP-005` 容器边界继续生效。
 - 禁止 `NativeScalarObject<T>` 特化、栈提升、`NativeStackSlot`、`copyObject`、`nativeClone<T>()` 和虚 clone。业务上需要复制数据时，工厂必须经 Native GC 分配新实例。外部代码不得手动 `delete`、移动或析构受管实例。
 - 若声明了 `__destruct()`，编译器保留 `__typephp_destructor_state`、`__typephp_finalize_destructor()`、`__typephp_suppress_destructor()` 及 descriptor 的 `_finalize`、`_suppress_finalize`。通过 `NativeFinalizerChain` 至多自动调用一次该方法，随后重新扫描根。对象复活则保留存储，最终回收时不重复调用。
-- 对于确认不可达且已完整构造的对象，descriptor 的 `_destroy` 调用一次 `~T() noexcept = default`，由 C++ 先销毁成员、再销毁基类并释放 RAII 资源，最后由 GC 释放存储。C++ 析构函数不调用 PHP 方法，不允许异常逸出。
+- 对于确认不可达且已完整构造的对象，descriptor 的 `_destroy` 调用一次 `~T() = default`。由 C++ 从成员和基类推导析构函数的异常规范，生成头检查 `std::is_nothrow_destructible_v<T>`。显式指定 `noexcept` 可能掩盖可抛异常的基类析构函数。C++ 先逆序销毁成员，再销毁基类，最后由 GC 释放存储。析构函数不能调用 PHP 方法。
 
 ### 4.3 异常转换
 
@@ -290,7 +292,7 @@ static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 |---|---|---|
 | 标量或字符串 | `100`、`"hello"` | `T field = literal;`。已知数值类型在编译期检查取值范围。 |
 | `std::vector`、`std::list`、`std::deque`、`std::set` | `[1, 2]` | `T field{1, 2};` |
-| `std::array<T, N>` | `[1, 3, 5]` | 列表必须恰有 N 项。 |
+| `std::array<T, N>` | `[1, 3, 5]` | 列表必须恰有 N 项。 生成 `{{1, 3, 5}}`，内层括号初始化底层数组，支持嵌套数组。 |
 | `std::map`、`std::unordered_map` | `["a" => [1, 2]]` | `T field{{"a", {1, 2}}};` |
 | 普通 C++ 类或聚合 | `[0, "", 0.0]` | `T field{0, "", 0.0};` |
 | 可变长容器或普通类 | `[]` | `T field{};`，表示值初始化。 |
@@ -328,7 +330,7 @@ static_assert(std::is_object_v<Field> && std::is_nothrow_destructible_v<Field>);
 
 1. [NativeStubDeclaration](../../src/NativeClass/NativeStubDeclaration.php) 在 PHP 名称解析后读取 `#[CxxInclude]`、`#[CxxExtends]` 和 `#[CxxType]`。预处理器保存字段与基类元数据，并在检查继承关系前设置隐式 `final`。[声明测试](../../phpunit/src/NativeClass/NativeStubDeclarationTest.php) 覆盖分类和非法声明。
 2. 生成器为两类 stub 输出独立头文件，为 C++ Native Class 额外生成 `.gc.cc`。[编译测试](../../phpunit/src/NativeClass/NativeStubCompilationTest.php) 检查默认值、直接调用和非法访问。[混合项目](../../phpunit/code/incremental-declarations/cxx-native) 覆盖模板基类、容器、克隆和异常路径。
-3. Windows 上已验证混合项目链接、异常转换和传递依赖头变更后的增量链接。跨平台构建、对象复活和资源释放顺序仍需验收。Native 枚举规则保持不变。
+3. Windows 上已验证混合项目链接、异常转换、构造失败、对象复活、资源释放顺序和传递依赖头变更后的增量链接。混合项目在运行时检查清理顺序。跨平台构建仍需验收。Native 枚举规则保持不变。
 
 ## 7. 验收与后续范围
 

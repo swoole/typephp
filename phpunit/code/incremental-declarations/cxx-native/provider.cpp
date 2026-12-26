@@ -1,6 +1,39 @@
 #include <php_nativecounter.h>
 #include <php_nativelabel.h>
+#include <php_nativelifetime.h>
 #include <php_nativereader.h>
+
+static_assert(!std::is_copy_constructible_v<php_nativelifetime>);
+static_assert(!std::is_move_constructible_v<php_nativelifetime>);
+static_assert(std::is_nothrow_destructible_v<php_nativelifetime>);
+using Borrowed = int *;
+using Managed = php::Var;
+static_assert(!typephp_cxx_field<Borrowed>);
+static_assert(!typephp_cxx_field<Managed>);
+static_assert(!typephp_cxx_field<php::Str>);
+static_assert(!typephp_cxx_field<zval>);
+
+namespace {
+thread_local php_nativelifetime *revived = nullptr;
+}
+
+php_nativelifetime::php_nativelifetime(php::Bool fail) : second(fail) {}
+
+void php_nativelifetime::__destruct() {
+    lib::events = lib::events * 10 + 4;
+    php::nativeGcRegisterRequestRoot(&revived);
+    revived = this;
+}
+
+php::Int php_nativecounter::collect(php::Bool release) {
+    if (release) {
+        revived = nullptr;
+    }
+    php::nativeGcCollect();
+    const auto events = lib::events;
+    lib::events = 0;
+    return events;
+}
 
 php::Int php_nativecounter::add(php::Int delta) {
     return value += delta;
@@ -23,4 +56,8 @@ php_nativelabel::php_nativelabel() = default;
 
 php::Int php_nativelabel::length() {
     return bytes.size();
+}
+
+php::Int php_nativelabel::last() {
+    return matrix[1][1];
 }

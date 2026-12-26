@@ -789,6 +789,7 @@ YAML);
             'runtime second wait' => ['await $value; await $value;', '', ['swoole']],
             'await only' => ['await $value;', 'ext-deps: [curl]', ['curl', 'swoole']],
             'already declared' => ['async strlen("abc");', 'ext-deps: [SWOOLE, curl]', ['SWOOLE', 'curl']],
+            'explicit SPL' => ['await $value;', 'ext-deps: [spl, curl]', ['spl', 'curl', 'swoole']],
         ];
     }
 
@@ -811,7 +812,12 @@ YAML);
         self::assertSame($expected, $this->compiler->getExtensionDependencies());
         $extension = file_get_contents($this->compiler->genExtension());
         preg_match_all('/ZEND_MOD_REQUIRED\("([^"]+)"\)/', $extension, $matches);
-        self::assertSame($expected, $matches[1]);
+        // MINIT also needs SPL to register the async runtime's TimeoutException
+        // subclass of RuntimeException. Preserve explicitly declared dependencies.
+        $moduleDependencies = in_array('spl', array_map('strtolower', $expected), true)
+            ? $expected
+            : [...$expected, 'SPL'];
+        self::assertSame($moduleDependencies, $matches[1]);
         $extensions = array_map('strtolower', $this->invokeMethod('resolvePhpBuilderExtensions'));
         self::assertSame(1, array_count_values($extensions)['swoole'] ?? 0);
     }

@@ -45,6 +45,19 @@ final class BootstrapPropertyAccessContext implements PropertyAccessContext, Boo
     }
 }
 
+// Exercise the same property writes as async completion queues and routes.
+// A bootstrapped compiler must preserve both operands of an ordinary store.
+final class BootstrapPendingItems
+{
+    public array $items = [];
+
+    public function enqueue(int $id, object $item): void
+    {
+        $this->items[$id] = $item;
+        $this->items[] = [$id, $item];
+    }
+}
+
 function verifyCompiledCompletionCallbacks(): void
 {
     $builder = (new ReflectionClass(NativeBuilder::class))->newInstanceWithoutConstructor();
@@ -108,6 +121,11 @@ function main(): void
         throw new RuntimeException('Unexpected universal method result');
     }
     $context = new BootstrapPropertyAccessContext();
+    $pending = new BootstrapPendingItems();
+    $pending->enqueue(17, $context);
+    if ($pending->items !== [17 => $context, 18 => [17, $context]]) {
+        throw new RuntimeException('Bootstrapped array property writes lost a key or value');
+    }
     $returnType = (string) (new ReflectionMethod(BootstrapPropertyAccessContext::class, 'copy'))->getReturnType();
     if ($context->copy() !== $context || $returnType !== BootstrapPropertyAccessContext::class) {
         throw new RuntimeException('Trait self type was not bound to the consuming class');

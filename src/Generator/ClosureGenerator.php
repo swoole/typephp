@@ -1303,6 +1303,7 @@ trait ClosureGenerator
             $this->fatalError($expr, 'A void arrow function cannot return a value');
         }
         if ($this->isClosureScalarReturnProven($expr->expr)) {
+            $code = $this->unboxClosureScalarResult($expr->expr, $code);
             if ($afterCode !== '') {
                 $tmpVar = $this->addTmpVar($this->detectTypeOfExpr($expr->expr));
                 return $beforeCode

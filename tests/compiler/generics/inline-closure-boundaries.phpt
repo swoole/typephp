@@ -36,6 +36,13 @@ function main(): void {
         return $n > 3;
     });
     var_dump($calls, $keep->count());
+    $rows = [['size' => 2, 'index' => 1], ['size' => 2, 'index' => 0], ['size' => 3, 'index' => 2]];
+    usort($rows, static function (array $a, array $b): int {
+        return ($b['size'] <=> $a['size']) ?: ($a['index'] <=> $b['index']);
+    });
+    var_dump($rows[0]['index'], $rows[1]['index']);
+    $tie = $v->map(fn(int16 $n): int => ($n <=> 1) ?: ($n <=> 2));
+    var_dump($tie->first(), $tie->last());
     $cmp = $v->map(fn(int $n): int => $n <=> 2);
     var_dump($cmp->first(), $cmp->last());
 }
@@ -47,6 +54,10 @@ int(22)
 int(100)
 invalid
 int(4)
+int(1)
+int(2)
+int(0)
+int(-1)
 int(1)
 int(-1)
 int(1)

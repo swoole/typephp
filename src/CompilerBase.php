@@ -3529,6 +3529,7 @@ abstract class CompilerBase implements PropertyAccessContext
         }
 
         if ($this->isClosureScalarReturnProven($v->expr)) {
+            $expr = $this->unboxClosureScalarResult($v->expr, $expr);
             // Capture the result before pending statements using native scalar
             // storage. A proven scalar needs neither an owning Variant slot
             // nor a runtime check of its already known tag.
@@ -3621,6 +3622,16 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function getMultiReturnImplName(string $nativeName): string
     {
         return self::MULTI_RETURN_NAMESPACE . '::' . self::PREFIX . $nativeName;
+    }
+
+    private function unboxClosureScalarResult(NodeAbstract $expr, string $code): string
+    {
+        // A short ternary can have two integer branches but still materialize
+        // a Variant when branch cleanup is required. Extract the proven scalar
+        // before storing it in a native return slot or running cleanup.
+        return $this->getLoweredExpressionType($expr) === Type::VAR
+            ? $this->convertExprFromType($this->detectTypeOfExpr($expr), $code, Type::VAR)
+            : $code;
     }
 
     protected function isClosureScalarReturnProven(NodeAbstract $expr): bool

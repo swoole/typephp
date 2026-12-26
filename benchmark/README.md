@@ -76,6 +76,8 @@ content hashes so changes to those inputs remain visible.
   covering weighted sums, rounding, range checks and math functions.
 - [text-fields/](text-fields/README.md) compares 24 loops that read string
   offsets, split fields and search for characters in array records.
+- [array-fields/](array-fields/README.md) compares 24 loops that count,
+  search and aggregate lists and maps stored in array records.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

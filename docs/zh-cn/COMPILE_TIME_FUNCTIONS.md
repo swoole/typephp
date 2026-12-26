@@ -35,7 +35,7 @@ TypePHP 不再为编译器指令保留任何全局函数名。编译期 API 最�
 
 - `toAny()`、`toRef()` 不接受参数。
 - `toRef()` 只适用于可取引用的接收者。
-- 关键词方法优先于普通方法和 universal method 分派。
+- 类可以实现 `toInt`、`toFloat`、`toString`、`toBool`、`toArray`。公开、非静态、零参数且返回类型精确匹配的真实方法优先于默认转换。扩展方法不能覆盖内置关键词方法。
 
 `instanceOf()` 接受一个类名参数，支持类名字符串、动态类名表达式和 `ClassName::class`，
 也支持命名参数 `class:`。方法名不区分大小写，不能被用户类、接口或 Trait 重新声明，

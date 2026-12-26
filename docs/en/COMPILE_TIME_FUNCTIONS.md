@@ -38,7 +38,7 @@ Constraints:
 
 - `toAny()` and `toRef()` accept no parameters.
 - `toRef()` only applies to receivers that can take references.
-- Keyword methods take precedence over ordinary methods and universal method dispatch.
+- A class can implement `toInt`, `toFloat`, `toString`, `toBool` or `toArray`. A public, non-static, zero-argument implementation with the exact return type takes precedence over the default conversion. Extensions cannot override built-in keyword methods.
 
 `instanceOf()` accepts one class-name argument: a string, a dynamic class-name
 expression, or `ClassName::class`. The named argument `class:` is supported.

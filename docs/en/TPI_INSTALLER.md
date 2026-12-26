@@ -10,7 +10,7 @@
 
 ### Download from GitHub Release
 
-Starting with v0.12.0, each release ships four platform binaries alongside the `tpc_*` packages, all covered by `SHA256SUMS`:
+Choose the asset for your platform in [TypePHP Releases](https://github.com/swoole/typephp/releases). The v0.11.1 release already provides these four binaries.
 
 | Asset | Platform |
 |---|---|
@@ -22,8 +22,11 @@ Starting with v0.12.0, each release ships four platform binaries alongside the `
 ```bash
 # Linux x64 example
 curl -fL https://github.com/swoole/typephp/releases/latest/download/tpi-linux-x64 -o tpi
-curl -fL https://github.com/swoole/typephp/releases/latest/download/SHA256SUMS -o SHA256SUMS
-grep ' tpi-linux-x64$' SHA256SUMS | sha256sum -c -
+```
+
+Find the original filename (for example, `tpi-linux-x64`) in the matching [release](https://github.com/swoole/typephp/releases). Run `sha256sum tpi` on Linux or `shasum -a 256 tpi` on macOS. Compare the result with the SHA-256 digest of that asset. If the release includes `SHA256SUMS`, you can also use the corresponding entry there. Continue only if the values match.
+
+```bash
 chmod +x tpi
 ./tpi --version
 ```
@@ -34,7 +37,7 @@ Requires Go 1.24.2+ (see `tools/installer/go.mod`):
 
 ```bash
 cd tools/installer
-make VERSION=v0.12.0 build
+make -j1 VERSION="$(git describe --tags --always)" build
 ./tpi --version
 go test -p 1 ./...
 ```
@@ -58,10 +61,12 @@ tpi [options]
 | `--php-version 8.4\|8.5\|8.6` | Target PHP version, default `8.5` |
 | `--zts` | Enable ZTS PHP (`--enable-zts`) and Swoole thread support |
 
-Preview before installing:
+Select PHP 8.4 or 8.5 when building `tpc`. The installer also lists 8.6, but it runs `bin/tpc.php` with the selected PHP to build the compiler. The current compiler cannot run on PHP 8.6.
+
+Use both options below to preview commands without opening the interactive UI. With `--dry-run` alone the interactive UI still opens.
 
 ```bash
-./tpi --dry-run --php-version 8.5
+./tpi --yes --dry-run --php-version 8.5 --job 1
 ```
 
 ## Interactive UI
@@ -99,7 +104,7 @@ Defaults are read from the environment on startup:
 | `TPI_STATIC_EXTENSIONS` / `TPI_PHP_EXTENSIONS` / `TPI_PECL_EXTENSIONS` | Override static/dynamic extension flags or names |
 | `TPI_LANG` | `zh` or `en` |
 
-Choosing **Start Installation** saves selections to `~/.config/tpi/config.json` (`0600`), and installation logs go to `~/.config/tpi/tpi.log` (truncated when it exceeds 4 MiB).
+The installer stores settings in `config.json` (mode `0600`) and writes `tpi.log` in the same directory. On Linux this is `$XDG_CONFIG_HOME/tpi/` or `~/.config/tpi/` by default. On macOS it is `~/Library/Application Support/tpi/`.
 
 **Precedence**: a saved `config.json` overrides environment variables and CLI options such as `--job` and `--php-version`; `--yes`, `--dry-run`, `--no-sudo`, and `--lang` always apply, and `--zts` is applied after the saved config. If a CLI option appears to be ignored, inspect or remove `~/.config/tpi/config.json`.
 
@@ -119,6 +124,7 @@ Layout after installation:
 
 ```text
 <installDir>/
+├── bin/tpc
 ├── php-<PHPVersion>/                 PHP prefix (configure --prefix)
 │   └── etc/php/conf.d/tpi-extensions.ini
 └── src/                              source and archive cache
@@ -140,7 +146,7 @@ Archives are verified with companion `.sha256` files and cached across runs; fai
 ./tpi
 
 # Non-interactive install of PHP 8.5 with all components
-./tpi --yes --php-version 8.5 --job 4
+./tpi --yes --php-version 8.5 --job 1
 
 # Enable ZTS and Swoole thread support
 ./tpi --zts --php-version 8.5
@@ -158,4 +164,4 @@ TPI_PREFIX=/opt/typephp TPI_PROXY=socks5h://127.0.0.1:1080 ./tpi --yes
 - **Missing `Python.h` / `libpython`**: install `python3-dev` (or the distribution's Python development package) before enabling `phpy`, or leave it unchecked.
 - **sudo fails**: ensure the user can run `sudo`, or run as root with `--no-sudo`.
 - **Re-download sources**: choose **Clean Source Packages** (`3`) on the confirmation screen, or remove the corresponding archive and `.sha256` under `<installDir>/src`.
-- **CLI options appear ignored**: check `~/.config/tpi/config.json`, whose saved values override environment variables and CLI options.
+- **CLI options appear ignored**: check `config.json`, whose saved values override environment variables and CLI options.

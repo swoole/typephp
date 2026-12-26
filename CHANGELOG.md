@@ -1,6 +1,34 @@
 # TypePHP change log
 
-## 0.12.0
+## 0.12.0 (unreleased)
+
+- Use `std::thread()` to run a closure on a worker thread in an Embed binary. The target needs PHP ZTS and Swoole 6.3.x (at least 6.3.2) built with thread support.
+- Opt into file-level tree shaking with `--tree-shaking` for regular `bin` + `embed` builds. Review the retained files with `--dry` before linking.
+- Apply `#[Native]` to named functions and call static methods on native classes. C++ implementations can use generated stub headers, external bases and opaque fields. Native object container arguments share storage. Returning a container gives the caller independent storage while retaining object identity.
+- Native object signatures enforce nullability across PHP and C++ calls. Use `?Item` to permit null. Native fields support `uint64`, and C++ Std containers accept fixed-width integer keys and numeric elements. Compound arithmetic on fixed-width integers uses signed `int` before conversion back to storage.
+- Library calls respect overrides in separately compiled TypePHP consumers. Rebuild and distribute the library with its matching stub.
+- The release workflow now packages the four [tpi installer](docs/en/TPI_INSTALLER.md) binaries and includes them in `SHA256SUMS`.
+
+## 0.12.0（中文，尚未发布）
+
+- Embed 可执行程序可通过 `std::thread()` 在工作线程中运行闭包。目标环境需要 PHP ZTS 和开启线程支持的 Swoole 6.3.x，最低版本为 6.3.2。
+- 普通 `bin` + `embed` 构建可用 `--tree-shaking` 开启[文件级可达性裁剪](docs/zh-cn/FILE_LEVEL_TREE_SHAKING.md)。链接前可加 `--dry` 检查保留的文件。
+- 具名函数可以使用 `#[Native]`，原生类支持静态方法。[C++ 原生类](docs/zh-cn/CXX_NATIVE_CLASS.md)支持生成的 stub 头文件、外部基类和不透明字段。原生对象容器传参时共享存储，返回时得到独立容器，元素仍保留对象身份。
+- PHP 与 C++ 调用边界检查原生对象的可空性。允许空值时请声明 `?Item`。原生类字段支持 `uint64`，C++ Std 容器支持定宽整数键和定宽数值元素。定宽整数的复合运算先按有符号 `int` 计算，再转回存储类型。
+- 库中调用可重写方法时会保留单独编译的 TypePHP 使用方提供的重写。升级后请重新构建并同时发布库和配套 stub。
+- 发布流程现在会打包四个平台的 [tpi 安装器](docs/zh-cn/TPI_INSTALLER.md)，并将其加入 `SHA256SUMS`。
+
+## 0.11.1
+
+### Installer, Windows packages and generators
+
+- The [v0.11.1 release](https://github.com/swoole/typephp/releases/tag/v0.11.1) provides `tpi` for Linux and macOS on x64 and ARM64. Asset lists vary by release. Check the digest of the matching installer.
+- Windows packaging adds the tested Swoole extension and its DLL dependencies when producing toolkits.
+- Eligible generators use a stackless state machine with Fiber fallback. Both implementations expose the same `FiberGenerator` interface.
+
+### Native enums
+
+Use `#[Native]` on pure or backed enums to pass cases by value in compiled code. Native enums and containers holding them cannot cross the Zend VM boundary. Pass `->name` or the backing `->value` to PHP. Ordinary enums retain their Zend behavior.
 
 ### Immutable strings and mutable buffers
 
@@ -20,7 +48,19 @@
   storage until a write. Assigning a buffer to another variable shares the object.
   Rebuild with the matching PHPX runtime.
 
-## 0.12.0（中文）
+## 0.11.1（中文）
+
+### 安装器、Windows 工具包与生成器
+
+- [v0.11.1 发布页](https://github.com/swoole/typephp/releases/tag/v0.11.1) 提供 Linux 和 macOS 的 x64 与 ARM64 版 `tpi`。不同版本的附件可能不同，请核对相应安装器的摘要。
+- Windows 打包流程在生成工具包时加入经过测试的 Swoole 扩展及其依赖 DLL。
+- 满足条件的生成器使用无栈状态机，其余使用 Fiber。两种实现都提供相同的 `FiberGenerator` 接口。
+
+### 原生枚举
+
+纯枚举和关联枚举可以添加 `#[Native]`，在 AOT 代码中按值传递。
+原生枚举和保存它的容器都不能进入 ZendVM。调用 PHP 代码时，可以传递枚举的
+`->name` 或关联值 `->value`。普通枚举的行为保持不变。详见[原生枚举](docs/zh-cn/NATIVE_ENUM.md)。
 
 ### 不可变字符串与可写缓冲区
 
@@ -81,12 +121,6 @@ AOT sources only. Files executed by Zend PHP or compiled by OPcache still requir
   pass `-D PHPX_USE_SWISS_MAP=0` to `tpc`. Rebuild all code and extensions that share a
   Map with matching PHPX headers and the same setting.
 
-### Native enums
-
-Apply `#[Native]` to a pure or backed enum to pass its cases by value in AOT code.
-Native enums and containers holding them cannot cross into ZendVM. Pass `->name`
-or the backing `->value` when calling PHP code. Ordinary enums keep their Zend behavior.
-
 ### Asynchronous programs
 
 Embed SAPI binaries support `$result = async call();` and `await $result;`. Waiting replaces
@@ -142,12 +176,6 @@ OPcache 编译的文件仍须使用 PHP 语法。
 - Map 默认使用 Swiss Tables。从 PHP 数组导入时保留键和值的类型检查，省去重复查找。Map 的遍历顺序不固定。
   给 `tpc` 传入 `-D PHPX_USE_SWISS_MAP=0` 可切换到 `std::unordered_map`。
   共享 Map 的代码和扩展须使用相同版本的 PHPX 头文件和相同配置一起重新编译。
-
-### 原生枚举
-
-纯枚举和关联枚举可以添加 `#[Native]`，在 AOT 代码中按值传递。
-原生枚举和保存它的容器都不能进入 ZendVM。调用 PHP 代码时，可以传递枚举的
-`->name` 或关联值 `->value`。普通枚举的行为保持不变。详见[原生枚举](docs/zh-cn/NATIVE_ENUM.md)。
 
 ### 异步程序
 

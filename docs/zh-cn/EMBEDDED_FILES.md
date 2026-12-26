@@ -1,19 +1,116 @@
-# 将 PHP 依赖嵌入可执行文件
+# 将任意格式的文件嵌入可执行文件
 
-`embedded-files` 用于把 Composer 依赖、PHP fallback 文件和运行时资源打包进
-TypePHP 可执行文件。它主要解决以下部署问题：
+`embedded-files` 可以将**任意格式的普通文件**打包进 TypePHP 可执行文件。可以指定单个文件，也可以指定目录，编译器会递归收集目录中的文件。文本、二进制数据和没有扩展名的文件都能嵌入。
 
-- 第三方库不支持 TypePHP AOT，无法放入 `sources` 原生编译；
-- 程序仍需通过 Composer autoload 按需加载这些 PHP 类；
-- 发布环境不希望执行 `composer install`，也不希望携带独立的 `vendor` 目录；
-- 配置、模板、证书等只读文件也需要随程序一起发布。
+所有选中的文件都会保留原始字节。**只有需要由 ZendVM 执行的 `.php` 脚本才会额外通过 OPcache 编译为 opcode**。
 
-启用后，TypePHP 在构建期将不能 AOT 编译的 PHP 文件转换为 OPcache opcode，
-同时把配置中选中的全部文件写入可执行文件。运行时 `require`、`require_once` 和
-Composer autoload 直接从内存中的 opcode 表加载 PHP 文件，普通只读文件则通过
-内存文件表读取。
+| 文件 | 构建时如何处理 | 运行时如何使用 |
+| --- | --- | --- |
+| HTML、CSS、JavaScript、JSON、模板等文本文件 | 原样打包 | 用 `file_get_contents()` 读取内容 |
+| 图片、字体、音频、压缩包等二进制文件 | 原样打包，保留零字节，无需 Base64 编码 | 用 `file_get_contents()` 读取二进制字符串 |
+| 未经 AOT 编译的 `.php` 脚本 | 保留文件内容，另存 OPcache 生成的 opcode | 通过 `require`、`require_once` 或 Composer 自动加载器按需执行 |
+| 已成功 AOT 编译的 `.php` 文件、`.stub.php` 声明文件 | 保留文件内容，不额外生成 opcode | AOT 代码使用原生实现，stub 仅提供声明 |
 
-## 推荐用法
+## 示例：同时嵌入静态资源和 PHP 脚本
+
+在项目根目录创建 `assets` 和 `scripts` 目录。把样式表 `site.css` 和图片 `logo.png` 放入 `assets`，在 `scripts/banner.php` 中写入 `<?php echo "TypePHP\n";`。项目的 `project.yml` 如下。
+
+```yaml
+name: demo
+mode: bin
+sources:
+  - app.php
+embedded-files:
+  - assets
+  - scripts/banner.php
+```
+
+在项目根目录的 `app.php` 中，使用原来的路径加载脚本、读取文本和图片。
+
+```php
+<?php
+
+function main(): void
+{
+    require __DIR__ . '/scripts/banner.php';
+
+    $css = file_get_contents(__DIR__ . '/assets/site.css');
+    $png = file_get_contents(__DIR__ . '/assets/logo.png');
+    echo $css, "\n";
+    echo 'PNG: ', strlen($png), " bytes\n";
+}
+```
+
+已通过 Composer 安装 TypePHP 的项目可以这样构建并运行。
+
+```bash
+php vendor/bin/tpc.php project.yml --job 1
+./demo
+```
+
+程序会输出 `TypePHP`、样式表内容和图片的字节数。发布时无需另行复制 `assets` 和 `scripts/banner.php`。如果只需要静态资源，删去配置中的 `- scripts/banner.php` 和代码中的 `require` 即可。
+
+## 哪些文件函数能访问内嵌资源？
+
+**读取已知路径可以命中内嵌文件，扫描目录只能看到磁盘上的内容。** PHPX 接管了 PHP 本地文件流（`file://`）的文件打开和状态查询。用 `__DIR__` 拼出原始路径后，以只读模式打开时优先读取内嵌内容，未命中时再尝试真实文件系统。
+
+### 支持的读取和查询操作
+
+| 操作 | 常用函数 | 行为 |
+| --- | --- | --- |
+| 按路径读取 | `file_get_contents()`、`file()`、`readfile()` | 分别读取为字符串、按行返回数组、直接输出内容。读取 `.php` 文件得到源码字节。 |
+| 打开只读流 | `fopen($path, 'r')`、`fopen($path, 'rb')` | 命中内嵌文件时返回只读内存流。 |
+| 读取已打开的流 | `fread()`、`fgets()`、`fgetc()`、`fgetcsv()`、`stream_get_contents()`、`stream_get_line()` | 从当前流位置读取数据。 |
+| 定位和输出 | `fseek()`、`ftell()`、`rewind()`、`feof()`、`fpassthru()`、`stream_copy_to_stream()`、`fclose()` | 可定位、输出或复制到另一条可写流，用完后关闭。 |
+| 查询文件 | `file_exists()`、`is_file()`、`is_readable()`、`filesize()`、`stat()`、`fstat()` | 可查询文件类型和字节数。`fstat()` 接收已打开的流。时间戳等元数据由运行时生成，不能用 `filemtime()` 判断源文件是否更新。 |
+| 加载 PHP 脚本 | `include`、`include_once`、`require`、`require_once` | 通过 PHP 脚本加载机制执行已嵌入的 opcode。 |
+
+### 哪些操作会访问真实文件系统？
+
+| 操作 | 常用函数或类 | 结果 |
+| --- | --- | --- |
+| 通配符匹配 | `glob()`、`GlobIterator` | 直接匹配磁盘路径，无法发现只存在于可执行文件中的资源。 |
+| 目录遍历 | `scandir()`、`opendir()`、`readdir()`、`DirectoryIterator`、`FilesystemIterator`、`RecursiveDirectoryIterator` | PHPX 没有提供内嵌目录的遍历接口。这些操作沿用原生目录实现，只列出磁盘条目。 |
+| 解析真实路径 | `realpath()` | 需要真实路径。仅内嵌的文件可能返回 `false`，请直接把 `__DIR__` 拼出的路径交给读取函数。 |
+| 写入或修改 | `file_put_contents()`、`fopen()` 的 `w`、`a` 等模式、`rename()`、`unlink()`、`mkdir()`、`rmdir()` | 不会修改归档，可能修改同名磁盘文件或目录。日志、缓存和上传文件应放在独立的可写目录中。 |
+
+`is_dir()` 可以根据已嵌入文件的路径前缀识别父目录。即使它返回 `true`，`scandir()` 仍可能因为磁盘上没有该目录而失败。第三方扩展如果直接调用操作系统的文件 API，也无法访问内嵌内容。
+
+### 用资源清单替代 glob()
+
+将下面的检查代码放进前面示例的 `main()` 中。开发时磁盘上也有 `assets/logo.png`，两种方式都能找到它。将程序部署到没有原始资源目录的环境后，`is_file()` 仍返回 `true`，而 `glob()` 通常返回空数组。
+
+```php
+$dir = __DIR__ . '/assets';
+var_dump(is_file($dir . '/logo.png'));
+var_dump(glob($dir . '/*.png'));
+```
+
+需要批量读取时，在构建前生成或维护一份 `assets/files.txt`，每行写一个相对于 `assets` 的文件名。前面示例已嵌入整个 `assets` 目录，清单也会随之打包。
+
+```text
+site.css
+logo.png
+```
+
+在 `main()` 中先读取清单，再按文件名逐个读取资源。增删资源时同步更新清单并重新构建。
+
+```php
+$dir = __DIR__ . '/assets';
+$names = file($dir . '/files.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+if ($names === false) {
+    throw new RuntimeException('Cannot read assets/files.txt');
+}
+foreach ($names as $name) {
+    $bytes = file_get_contents($dir . '/' . $name);
+    if ($bytes === false) {
+        throw new RuntimeException('Cannot read ' . $name);
+    }
+    echo $name, ' ', strlen($bytes), " bytes\n";
+}
+```
+
+## 发布时嵌入 Composer 依赖
 
 开发构建不启用 `embedded-files`，直接使用工作区中的 `vendor`。发布构建通过
 YAML `include` 复用公共配置，并只在发布阶段嵌入依赖。
@@ -86,7 +183,7 @@ cd /tmp/myapp-release
 |---|---|
 | `sources` | 选择要翻译为 C++ 并编译为机器码的 PHP/C/C++ 文件。 |
 | `ignore` | 从 `sources` 的扫描结果中排除文件。 |
-| `embedded-files` | 选择要原样打包进可执行文件的文件，并为没有成功 AOT 编译的 PHP 文件生成 opcode。 |
+| `embedded-files` | 原样打包所有选中的文件，仅为需要由 ZendVM 执行的 PHP 脚本额外生成 opcode。 |
 
 一个文件可以同时由 `sources` 和 `embedded-files` 选中：
 
@@ -150,9 +247,6 @@ $config = file_get_contents(__DIR__ . '/../resources/app.json'); // 正确：回
 // $config = file_get_contents(__DIR__ . '/resources/app.json'); // 错误：会拼成 src/resources/app.json
 ```
 
-内嵌文件是只读的。程序产生的日志、缓存、上传文件和数据库应写入单独的运行时数据
-目录。不要依赖对内嵌目录执行 `glob()` 或目录遍历；应使用已知文件路径读取资源。
-
 ## 构建环境要求
 
 `embedded-files` 仅支持普通的 `mode: bin` 构建。它不适用于 `ext`、`lib`、Nano、
@@ -170,8 +264,7 @@ WASI、iOS 或 Android 目标。
 php -r 'var_dump(PHP_VERSION, PHP_ZTS, extension_loaded("Zend OPcache"), function_exists("opcache_compile_file"));'
 ```
 
-TypePHP 自己也会用 `-n` 探测 OPcache，并尝试加载标准位置中的扩展。仅有 `tpc`
-可执行文件但没有匹配的 PHP CLI 和 OPcache 时，无法构建 `embedded-files`。
+普通 Embed 构建即使只嵌入静态资源，当前编译器也会检查构建机上的 PHP CLI 和 OPcache。检查时使用 `-n`，并尝试从标准位置加载扩展。非 PHP 文件直接进入归档，不经过 OPcache 编译。
 
 生成 opcode 时使用隔离的构建专用 INI，隐藏内部函数声明，保留 OPcache 序列化函数
 及不能禁用的语言结构，使内嵌调用保留函数名，而不携带进程局部的 frameless
@@ -240,8 +333,7 @@ PHP/扩展，并为每个文件独立执行请求启动和关闭，避免同名�
 - PHP CLI 与 OPcache 二进制签名；
 - PHP 版本、ZTS/Debug 模式及整数宽度。
 
-其他 `embedded-files` 目录每次构建都会重新生成 opcode，因为编译器无法确定它们的
-可靠失效边界。
+其他目录中需要由 ZendVM 执行的 PHP 脚本会在每次构建时重新生成 opcode。图片、样式表等静态资源不使用 opcode 缓存。
 
 直接修改 vendor 中一个已有文件不一定改变 vendor 根目录 mtime。此时使用
 `--force` 重新生成：
@@ -290,8 +382,7 @@ ZendVM 执行。打包整个 vendor 不会在程序启动时执行全部 PHP 文
 
 ### vendor 代码依赖其他 PHP 扩展怎么办？
 
-`embedded-files` 只打包 PHP 文件，不会把 `curl`、`pdo_mysql` 等扩展实现打进程序。
-应使用 `ext-deps` / `extension-dependencies` 声明依赖，并在目标运行时提供对应扩展。
+即使将 `.so` 或 `.dll` 文件嵌入可执行文件，PHP 也不会自动将它加载为扩展。需要 `curl`、`pdo_mysql` 等扩展时，请用 `ext-deps` 或 `extension-dependencies` 声明依赖，并在目标运行时提供相应扩展。
 
 ```yaml
 ext-deps:

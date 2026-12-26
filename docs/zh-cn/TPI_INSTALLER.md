@@ -10,7 +10,7 @@
 
 ### 从 GitHub Release 下载
 
-自 v0.12.0 起，每个 Release 都附带 4 个平台二进制，并与 `tpc_*` 发布包一起记录在 `SHA256SUMS` 中：
+在 [TypePHP Releases](https://github.com/swoole/typephp/releases) 中按平台选择安装器。v0.11.1 已提供下列四个文件。
 
 | 资产名 | 平台 |
 |---|---|
@@ -22,8 +22,11 @@
 ```bash
 # 以 Linux x64 为例
 curl -fL https://github.com/swoole/typephp/releases/latest/download/tpi-linux-x64 -o tpi
-curl -fL https://github.com/swoole/typephp/releases/latest/download/SHA256SUMS -o SHA256SUMS
-grep ' tpi-linux-x64$' SHA256SUMS | sha256sum -c -
+```
+
+在 [Releases](https://github.com/swoole/typephp/releases) 找到下载版本的原始文件名（如 `tpi-linux-x64`）。Linux 运行 `sha256sum tpi`，macOS 运行 `shasum -a 256 tpi`。将结果与该附件的 SHA-256 摘要比对，发布页提供 `SHA256SUMS` 时也可读取其中对应的记录。只有匹配后才执行以下命令。
+
+```bash
 chmod +x tpi
 ./tpi --version
 ```
@@ -34,7 +37,7 @@ chmod +x tpi
 
 ```bash
 cd tools/installer
-make VERSION=v0.12.0 build
+make -j1 VERSION="$(git describe --tags --always)" build
 ./tpi --version
 go test -p 1 ./...
 ```
@@ -58,10 +61,12 @@ tpi [选项]
 | `--php-version 8.4\|8.5\|8.6` | 目标 PHP 版本，默认 `8.5` |
 | `--zts` | 启用 ZTS PHP（`--enable-zts`），并自动开启 Swoole 线程支持 |
 
-先预览再执行是安全的做法：
+构建 `tpc` 时请选择 PHP 8.4 或 8.5。安装器也列出了 8.6，但它会用所选 PHP 运行 `bin/tpc.php` 来构建编译器，而当前编译器不支持在 PHP 8.6 上运行。
+
+同时使用下面两个选项可直接预览命令。单独使用 `--dry-run` 仍会打开交互界面。
 
 ```bash
-./tpi --dry-run --php-version 8.5
+./tpi --yes --dry-run --php-version 8.5 --job 1
 ```
 
 ## 交互界面
@@ -99,7 +104,7 @@ tpi [选项]
 | `TPI_STATIC_EXTENSIONS` / `TPI_PHP_EXTENSIONS` / `TPI_PECL_EXTENSIONS` | 覆盖静态/动态扩展开关或名称列表 |
 | `TPI_LANG` | `zh` 或 `en` |
 
-点击「开始安装」后，当前选择与配置会保存到 `~/.config/tpi/config.json`（权限 `0600`），安装日志写入 `~/.config/tpi/tpi.log`（超过 4 MiB 时自动截断）。
+安装器将选项写入 `config.json`（权限 `0600`），日志保存在同目录的 `tpi.log` 中。Linux 使用 `$XDG_CONFIG_HOME/tpi/`，默认是 `~/.config/tpi/`。macOS 使用 `~/Library/Application Support/tpi/`。
 
 **配置优先级**：已保存的 `config.json` 会覆盖环境变量和 `--job`、`--php-version` 等命令行选项；`--yes`、`--dry-run`、`--no-sudo`、`--lang` 始终生效，`--zts` 在读取保存配置之后应用。若命令行参数看似未生效，请检查或移除 `~/.config/tpi/config.json`。
 
@@ -119,6 +124,7 @@ tpi [选项]
 
 ```text
 <installDir>/
+├── bin/tpc
 ├── php-<PHPVersion>/                 PHP 安装前缀（configure --prefix）
 │   └── etc/php/conf.d/tpi-extensions.ini
 └── src/                              源码与压缩包缓存
@@ -140,7 +146,7 @@ tpi [选项]
 ./tpi
 
 # 非交互安装 PHP 8.5 + 全部组件
-./tpi --yes --php-version 8.5 --job 4
+./tpi --yes --php-version 8.5 --job 1
 
 # 启用 ZTS 与 Swoole 线程支持
 ./tpi --zts --php-version 8.5
@@ -158,4 +164,4 @@ TPI_PREFIX=/opt/typephp TPI_PROXY=socks5h://127.0.0.1:1080 ./tpi --yes
 - **缺少 `Python.h` / `libpython`**：安装 `python3-dev`（或对应发行版的 Python 开发包）后再启用 `phpy`；也可以不勾选该组件。
 - **sudo 权限失败**：确认当前用户可执行 `sudo`，或以 root 运行并配合 `--no-sudo`。
 - **想重新下载源码**：在确认页选择「清理源码包」（按 `3`），或删除 `<installDir>/src` 中对应归档与 `.sha256`。
-- **命令行参数不生效**：检查 `~/.config/tpi/config.json` 中保存的选项是否覆盖了环境变量与命令行参数。
+- **命令行参数不生效**：检查 `config.json` 中保存的选项是否覆盖了环境变量与命令行参数。

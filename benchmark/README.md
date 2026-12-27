@@ -96,6 +96,8 @@ content hashes so changes to those inputs remain visible.
   `match` on array fields and mixed values, including arithmetic and filters.
 - [row-switches/](row-switches/README.md) compares 32 `switch` loops over
   row fields and mixed values, including grouped labels and numeric strings.
+- [row-lookups/](row-lookups/README.md) compares 40 table lookups using
+  row fields and mixed keys in sums, arithmetic, presence tests and filters.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

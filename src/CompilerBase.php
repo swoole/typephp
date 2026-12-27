@@ -5871,7 +5871,7 @@ abstract class CompilerBase implements PropertyAccessContext
                 return $byte;
             }
             if (($args = $this->getArrayProbeArguments($node)) !== null) {
-                return 'typephp_empty_dim(' . $args . ')';
+                return $this->rowLookupPresence($node, true, 'typephp_empty_dim(' . $args . ')');
             }
         }
         if (!$getValue && $op === self::OP_ISSET && $node instanceof Expr\PropertyFetch

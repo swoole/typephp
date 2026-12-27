@@ -2701,6 +2701,10 @@ trait AssignOpTrait
                 $args[] = $chain;
                 continue;
             }
+            if (($lookup = $this->integerLookupTerm($term)) !== null) {
+                $args[] = $lookup;
+                continue;
+            }
             $probe = $this->integerDimensionTerm($term, count($terms) > 1);
             if ($probe === null) {
                 return null;

@@ -178,6 +178,96 @@ trait ArrayExpressionTrait
     }
 
     /**
+     * Borrow the key only for a read from a plain array. A missing row field
+     * needs ordinary evaluation. A missing bucket in the outer table is a
+     * successful probe returning undef().
+     * Consume the result in the same full expression as the table.
+     */
+    private function rowLookupProbe(Expr $base, Expr $key, bool $allowLiteral = false): ?string
+    {
+        if ((!$key instanceof Expr\ArrayDimFetch && !$key instanceof Expr\Variable)
+            || !$this->canOptimizeRowBuiltins() || $this->context->getMaterializedExpression($base) !== null
+            || $this->context->getMaterializedExpression($key) !== null) {
+            return null;
+        }
+        $input = null;
+        if (($path = $this->rowFieldPath($key, $input)) !== null) {
+            $offset = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+        } elseif (($local = $this->rowLocal($key)) !== null) {
+            $offset = $local . '.unwrap_ptr()';
+        } else {
+            return null;
+        }
+        if ($base instanceof Expr\Variable && is_string($base->name) && !$this->isSuperGlobal($base->name)
+            && $this->getTypedArrayDefinition($base) === null
+            && $this->getDirectArrayOperandType($base, $table = $this->parseIdentifier($base)) === Type::ARRAY) {
+            $table .= '.const_ptr()';
+        } elseif ($allowLiteral && $base instanceof Expr\Array_) {
+            $table = $this->parseCachedArray($base, borrow: true);
+            if ($table === null) {
+                return null;
+            }
+        } else {
+            return null;
+        }
+        // A dynamic string can be a canonical integer key. The raw
+        // zend_string* overload of findDim is for known non-numeric keys.
+        return '[](const zval *base, const zval *key) -> const zval * { '
+            . 'if (UNEXPECTED(!key || !base || Z_TYPE_P(base) != IS_ARRAY)) return nullptr; '
+            . 'auto *table = Z_ARRVAL_P(base); const zval *bucket; zend_ulong index; '
+            . 'if (Z_TYPE_P(key) == IS_LONG) bucket = php::detail::findDim(table, Z_LVAL_P(key)); '
+            . 'else if (Z_TYPE_P(key) == IS_STRING) bucket = ZEND_HANDLE_NUMERIC(Z_STR_P(key), index) '
+            . '? php::detail::findDim(table, static_cast<php::Int>(index)) : php::detail::findDim(table, Z_STR_P(key)); '
+            . 'else return nullptr; if (!bucket) return php::undef(); '
+            . 'if (Z_TYPE_P(bucket) == IS_INDIRECT) return nullptr; ZVAL_DEREF(bucket); return bucket; '
+            . '}(' . $table . ', ' . $offset . ')';
+    }
+
+    private function rowLookupRead(NodeAbstract $read, bool $allowLiteral = false): ?string
+    {
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->dim
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->getTypedArrayAccessDefinition($read) !== null) {
+            return null;
+        }
+        return $this->rowLookupProbe($read->var, $read->dim, $allowLiteral);
+    }
+
+    private function rowLookupPresence(NodeAbstract $read, bool $empty, string $fallback): string
+    {
+        if (($lookup = $this->rowLookupRead($read)) === null) {
+            return $fallback;
+        }
+        $miss = $empty ? '!slot || Z_TYPE_P(slot) == IS_OBJECT' : '!slot';
+        $test = $empty ? '!zend_is_true(slot)' : 'Z_TYPE_P(slot) > IS_NULL';
+        return '[](const zval *slot, auto fallback) { if (UNEXPECTED(' . $miss . ')) return fallback(); '
+            . 'return ' . $test . '; }(' . $lookup . ', [&]() { return ' . $fallback . '; })';
+    }
+
+    /** Consume the bucket before evaluating another operand or committing the sum. */
+    private function integerLookupTerm(Expr $term): ?string
+    {
+        $coalesce = $term instanceof Expr\BinaryOp\Coalesce;
+        if ($this->context->getMaterializedExpression($term) !== null
+            || ($lookup = $this->rowLookupRead($coalesce ? $term->left : $term, true)) === null) {
+            return null;
+        }
+        if (!$coalesce) {
+            return 'typephp_integer_dim(' . $lookup . ')';
+        }
+        if ($term->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($term->right)) {
+            return 'typephp_integer_dim(' . $lookup . ', {' . $this->parseIdentifier($term->right) . ', true})';
+        }
+        if ($term->right instanceof Expr\ArrayDimFetch
+            && ($fallback = $this->integerDimensionTerm($term->right, true)) !== null) {
+            return '[](const zval *slot, auto otherwise) { return slot && Z_TYPE_P(slot) <= IS_NULL '
+                . '? otherwise() : typephp_integer_dim(slot); }(' . $lookup
+                . ', [&]() { return typephp_integer_dim(' . $fallback[0] . '); })';
+        }
+        return null;
+    }
+
+    /**
      * A non-array at any depth must be able to replay the entire operation
      * chain without evaluating a key twice.
      */
@@ -327,7 +417,7 @@ trait ArrayExpressionTrait
                 return null;
             }
             if (!$getValue) {
-                return 'typephp_isset_dim(' . $args . ')';
+                return $this->rowLookupPresence($expr, false, 'typephp_isset_dim(' . $args . ')');
             }
             $result ??= $this->addTmpVar(Type::VAR);
             $expr->setAttribute('chainOpResult', $result);
@@ -435,6 +525,11 @@ trait ArrayExpressionTrait
 
     protected function parseArray(Expr\Array_ $node): string
     {
+        return $this->parseCachedArray($node, borrow: false) ?? $this->parseUncachedArray($node);
+    }
+
+    private function parseCachedArray(Expr\Array_ $node, bool $borrow): ?string
+    {
         $node->setAttribute('aotLiteralArrayCache', false);
         $bindings = [];
         if (!$this->loweringLiteralArrayTemplate && !$this->bigintTypes && !$this->decimalTypes
@@ -459,6 +554,14 @@ trait ArrayExpressionTrait
             }
             $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             $node->setAttribute('aotLiteralArrayCache', true);
+            if ($borrow) {
+                // Only a callback-free probe can borrow the request template.
+                // Before RINIT, let ordinary evaluation create its own array.
+                return '([]() -> const zval * { auto *slot = get_literal_array(' . $id . '); '
+                    . 'if (UNEXPECTED(!slot)) return nullptr; if (UNEXPECTED(!slot->isArray())) { '
+                    . '*slot = []() -> php::Array {' . PHP_EOL . $initializer . PHP_EOL . '}(); } '
+                    . 'return slot->unwrap_ptr(); }())';
+            }
             // The request cache owns the template. Each use receives an Array
             // value, so mutations detach through Zend's ordinary COW rules.
             // MINIT/default helpers can run before RINIT and use a fresh value.
@@ -468,7 +571,7 @@ trait ArrayExpressionTrait
                 . ' if (UNEXPECTED(!slot->isArray())) { *slot = make(); }'
                 . ' return php::Array(*slot); }())';
         }
-        return $this->parseUncachedArray($node);
+        return null;
     }
 
     /** @param list<string> $bindings Resolved constants in evaluation order. */

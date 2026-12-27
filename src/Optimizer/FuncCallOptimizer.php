@@ -1660,7 +1660,12 @@ trait FuncCallOptimizer
                 }
                 if ($key !== null) {
                     $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
-                    return 'typephp_array_key_exists(' . $this->builtinResolver($n) . ', ' . $key . ', ' . $array . ')';
+                    $fallback = 'typephp_array_key_exists(' . $this->builtinResolver($n) . ', ' . $key . ', ' . $array . ')';
+                    if (($lookup = $this->rowLookupProbe($base, $index)) !== null) {
+                        return '[](const zval *slot, auto fallback) { if (UNEXPECTED(!slot)) return fallback(); '
+                            . 'return slot != php::undef(); }(' . $lookup . ', [&]() { return ' . $fallback . '; })';
+                    }
+                    return $fallback;
                 }
             }
         }

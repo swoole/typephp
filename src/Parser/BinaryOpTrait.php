@@ -2165,7 +2165,16 @@ trait BinaryOpTrait
         if (($guard = $this->integerFieldCondition($cond)) !== null) {
             return $guard;
         }
-        if (!in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
+        if ($cond instanceof BinaryOp\Coalesce && $this->nativeBoolLiteral($cond->right) === 'false'
+            && ($lookup = $this->rowLookupRead($cond->left)) !== null) {
+            $slot = $this->genTmpVarName();
+            return 'if (const auto *' . $slot . ' = ' . $lookup . '; ' . $slot . ' && Z_TYPE_P(' . $slot
+                . ') != IS_OBJECT) return Z_TYPE_P(' . $slot . ') > IS_NULL && zend_is_true(' . $slot . ');';
+        }
+        $op = match ($cond->getOperatorSigil()) {
+            '===' => '==', '!==' => '!=', default => $cond->getOperatorSigil(),
+        };
+        if (!in_array($op, ['<', '<=', '>', '>=', '==', '!='], true)
             || !($cond->left instanceof BinaryOp\Coalesce || $cond->right instanceof BinaryOp\Coalesce
                 || ($cond->left instanceof Expr\ArrayDimFetch && $cond->right instanceof Expr\ArrayDimFetch))) {
             return null;
@@ -2184,17 +2193,24 @@ trait BinaryOpTrait
                 && $this->context->getMaterializedExpression($operand) === null) {
                 $read = $operand->left;
             }
-            if (!$read instanceof Expr\ArrayDimFetch || ($probe = $this->integerDimensionTerm($operand, true)) === null) {
+            if (!$read instanceof Expr\ArrayDimFetch) {
                 return null;
             }
-            [$lookup, $helper, $suffix] = $probe;
+            $value = $this->integerLookupTerm($operand);
+            if ($value === null) {
+                if (($probe = $this->integerDimensionTerm($operand, true)) === null) {
+                    return null;
+                }
+                [$lookup, $helper, $suffix] = $probe;
+                $value = $helper . '(' . $lookup . $suffix . ')';
+            }
             $slot = $this->genTmpVarName();
-            $probes .= 'const auto ' . $slot . ' = ' . $helper . '(' . $lookup . $suffix . '); ';
+            $probes .= 'const auto ' . $slot . ' = ' . $value . '; ';
             $checks[] = $slot . '.valid';
             $terms[] = $slot . '.value';
         }
         return $probes . 'if (' . implode(' && ', $checks) . ') return '
-            . $terms[0] . ' ' . $cond->getOperatorSigil() . ' ' . $terms[1] . ';';
+            . $terms[0] . ' ' . $op . ' ' . $terms[1] . ';';
     }
 
     protected function parseBinaryOpLogicalAnd(Expr\BinaryOp\LogicalAnd|Expr\BinaryOp\BooleanAnd $expr): string

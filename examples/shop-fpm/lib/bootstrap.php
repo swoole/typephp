@@ -41,6 +41,7 @@ function shop_db(): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
     ]);
+    $pdo->exec('PRAGMA busy_timeout = 3000');
     $pdo->exec('PRAGMA journal_mode = WAL');
 
     shop_migrate($pdo);
@@ -82,7 +83,7 @@ function shop_migrate(PDO $pdo): void
         amount   REAL NOT NULL
     )');
 
-    // 商品以 AOT 编译的 shop_catalog() 为准：每次启动都按 SKU 同步一遍，
+    // 商品以 AOT 编译的 shop_catalog() 为准，按 SKU 同步变化的字段，
     // 改了 catalog.php 重新构建即可生效，不用手动清库。
     $upsert = $pdo->prepare(
         'INSERT INTO products (sku, name, price, digital, stock, description) VALUES (?, ?, ?, ?, ?, ?)
@@ -91,7 +92,10 @@ function shop_migrate(PDO $pdo): void
              price = excluded.price,
              digital = excluded.digital,
              stock = excluded.stock,
-             description = excluded.description'
+             description = excluded.description
+         WHERE products.name <> excluded.name OR products.price <> excluded.price
+            OR products.digital <> excluded.digital OR products.stock <> excluded.stock
+            OR products.description <> excluded.description'
     );
     foreach (shop_catalog() as $product) {
         $upsert->execute([
@@ -130,9 +134,8 @@ function shop_cart(): array
 
 function shop_cart_add(string $sku, int $qty = 1): void
 {
-    $cart = shop_cart();
-    $cart[$sku] = ($cart[$sku] ?? 0) + max(1, $qty);
-    $_SESSION['cart'] = $cart;
+    $current = shop_cart()[$sku] ?? 0;
+    shop_cart_set($sku, $current + min(9999, max(1, $qty)));
 }
 
 function shop_cart_set(string $sku, int $qty): void
@@ -141,7 +144,15 @@ function shop_cart_set(string $sku, int $qty): void
     if ($qty <= 0) {
         unset($cart[$sku]);
     } else {
-        $cart[$sku] = $qty;
+        $product = shop_product($sku);
+        if ($product === null || (int)$product['stock'] < 1) {
+            $_SESSION['cart_notice'] = '商品暂时不可用，请重新选择。';
+            return;
+        }
+        $cart[$sku] = min($qty, (int)$product['stock']);
+        if ($cart[$sku] < $qty) {
+            $_SESSION['cart_notice'] = $product['name'] . ' 数量已调整至库存上限 ' . $cart[$sku] . ' 件。';
+        }
     }
     $_SESSION['cart'] = $cart;
 }
@@ -240,61 +251,102 @@ function shop_header(string $title): void
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title><?= e($title) ?> · TypePHP 迷你商城</title>
 <style>
-  :root { color-scheme: light; }
+  :root { color-scheme: light; --ink: #172e32; --green: #126a53; --line: #dce4e0; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 15px/1.6 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-         color: #1f2430; background: #f5f6f8; }
-  header { background: #1f2430; color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 20px; }
-  header a { color: #fff; text-decoration: none; }
-  header .brand { font-weight: 700; letter-spacing: .3px; }
-  header .meta { margin-left: auto; font-size: 13px; color: #c3c9d4; }
-  header .meta b { color: #fff; }
-  main { max-width: 940px; margin: 24px auto 64px; padding: 0 24px; }
-  h1 { font-size: 22px; margin: 0 0 16px; }
-  h2 { font-size: 17px; margin: 24px 0 10px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: #fff; border: 1px solid #e3e6ec; border-radius: 10px; padding: 16px; }
-  .card h3 { margin: 0 0 6px; font-size: 16px; }
-  .card .desc { color: #6b7280; font-size: 13px; min-height: 40px; }
-  .card .price { font-size: 20px; font-weight: 700; color: #d92d20; margin: 8px 0 12px; }
-  .card .digital { display: inline-block; font-size: 12px; color: #0b7285; background: #e3f4f7; border-radius: 4px; padding: 1px 6px; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e3e6ec; border-radius: 10px; overflow: hidden; }
-  th, td { padding: 10px 12px; border-bottom: 1px solid #eef0f4; text-align: left; }
-  th { background: #fafbfc; font-weight: 600; font-size: 13px; color: #4b5563; }
-  td.num, th.num { text-align: right; }
-  tfoot td { font-weight: 600; background: #fafbfc; }
-  .btn { display: inline-block; border: 0; border-radius: 8px; padding: 8px 14px; font-size: 14px;
-         background: #2f6fed; color: #fff; text-decoration: none; cursor: pointer; }
-  .btn.ghost { background: #eef1f6; color: #1f2430; }
-  .btn.danger { background: #fdecec; color: #d92d20; }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-  .chip { border: 1px solid #d6dae2; background: #fff; border-radius: 999px; padding: 5px 12px;
-          font-size: 13px; text-decoration: none; color: #1f2430; }
-  .chip.on { border-color: #2f6fed; background: #eaf0fe; color: #2f6fed; font-weight: 600; }
-  .total { font-size: 24px; font-weight: 700; color: #d92d20; }
-  .note { color: #6b7280; font-size: 13px; }
-  .flash { background: #fff4e5; border: 1px solid #ffd9a8; color: #8a5300; padding: 10px 14px;
-           border-radius: 8px; margin-bottom: 16px; }
-  .ok { background: #e8f7ee; border-color: #b7e4c7; color: #12633a; }
-  form.stack { background: #fff; border: 1px solid #e3e6ec; border-radius: 10px; padding: 18px; }
-  form.stack label { display: block; font-size: 13px; color: #4b5563; margin: 10px 0 4px; }
-  form.stack input { width: 100%; padding: 9px 11px; border: 1px solid #d6dae2; border-radius: 8px; font-size: 14px; }
+  body { margin: 0; font: 15px/1.6 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; color: var(--ink); background: #f6f8f5; }
+  a { color: var(--green); }
+  header { border-bottom: 1px solid var(--line); background: white; }
+  .bar, main, footer { margin: auto; width: min(1160px, 92%); }
+  .bar, .row, .chips, .search, .buy, .toolbar, .hero { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .bar { padding: 18px 0; gap: 24px; }
+  .bar a { text-decoration: none; color: var(--ink); }
+  .bar a:hover { color: var(--green); }
+  .brand { font-size: 19px; font-weight: 800; margin-right: 12px; }
+  .brand::before { content: "T"; display: inline-block; text-align: center; width: 31px; margin-right: 8px; border-radius: 9px; background: var(--green); color: #dcffb2; }
+  .meta { margin-left: auto; font-size: 13px; }
+  main { margin: 28px auto 54px; }
+  footer { padding: 18px 0; border-top: 1px solid var(--line); }
+  h1, h2, h3, p { margin: 0 0 12px; }
+  h1 { font-size: 27px; }
+  h2 { font-size: 18px; margin-top: 22px; }
+  .hero { justify-content: space-between; padding: 30px 36px; color: white; border-radius: 18px; background: #123f38; }
+  .eyebrow { color: #c6f699; font-size: 11px; letter-spacing: .2em; font-weight: 700; }
+  .hero h1 { font-size: clamp(28px, 4vw, 42px); margin: 4px 0; line-height: 1.3; }
+  .hero p, .offers span { color: #d2e8db; margin: 0; }
+  .offers strong { background: #d4f7a1; padding: 7px 13px; border-radius: 6px; color: #193d28; font-size: 17px; display: inline-block; }
+  .offers span { margin-top: 9px; display: block; font-size: 13px; }
+  .toolbar, .buy { justify-content: space-between; }
+  .toolbar { margin: 23px 0 18px; }
+  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; }
+  .empty, .card, .stack, table { background: white; border: 1px solid var(--line); border-radius: 14px; }
+  .empty { padding: 42px 12px; text-align: center; }
+  .card { overflow: hidden; }
+  .visual { background: #e5ecf0; position: relative; }
+  .visual.books { background: #f7e9d6; }
+  .visual.digital { background: #d5ebe1; }
+  .visual span { position: absolute; top: 9px; left: 9px; padding: 3px 7px; background: white; border-radius: 6px; font-size: 12px; }
+  .product-art { display: block; width: 100%; height: 160px; }
+  .details { padding: 16px; }
+  .card h3 { margin: 2px 0; font-size: 18px; }
+  .desc, .note, footer { font-size: 13px; color: #56686d; }
+  .buy { margin-top: 18px; }
+  .buy strong, .total { font-size: 21px; color: var(--green); font-variant-numeric: tabular-nums; }
+  .btn, .chip, input, select { border: 1px solid var(--line); border-radius: 8px; padding: 8px 11px; font: inherit; font-size: 14px; color: inherit; background: white; }
+  .search input { width: 175px; }
+  .btn, .chip { cursor: pointer; display: inline-block; text-decoration: none; }
+  .btn, .chip.on { background: var(--green); color: white; border-color: var(--green); }
+  .btn:hover, .chip:hover { background: #144639; color: white; }
+  .btn.ghost { background: #e7efeb; color: #24463e; border-color: transparent; }
+  .btn.danger { background: #faedeb; color: #973424; border-color: transparent; }
+  .chip { border-radius: 30px; font-size: 13px; }
+  table { width: 100%; border-spacing: 0; overflow: hidden; font-variant-numeric: tabular-nums; }
+  th, td { padding: 10px 14px; border-bottom: 1px solid #edf1ef; text-align: left; }
+  th, tfoot td { background: #edf3ef; font-weight: 600; }
+  .num { text-align: right; }
+  .flash { padding: 12px 16px; margin: 14px 0; background: #fff0da; border-radius: 8px; }
+  .ok { background: #e2f4d9; color: #23553c; }
+  .stack { padding: 20px; }
+  .stack label { display: block; margin: 10px 0 4px; }
+  .stack input { width: 100%; }
+  @media (max-width: 1080px) { .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 820px) {
+    .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .hero { gap: 22px; padding: 24px; }
+    .bar { gap: 14px; }
+    .meta { display: none; }
+    .search { width: 100%; gap: 6px; }
+    .search input { flex: 1; width: 0; min-width: 78px; }
+    .brand { width: 100%; }
+    table { display: block; overflow-x: auto; }
+    th, td { padding: 8px; min-width: 68px; }
+    td:first-child { min-width: 120px; }
+  }
+  @media (max-width: 580px) {
+    .grid { grid-template-columns: 1fr; }
+    .toolbar nav { display: grid; grid-template-columns: 1fr 1fr; width: 100%; text-align: center; }
+    .chip { padding: 7px 9px; }
+    .offers strong { font-size: 15px; }
+    .hero { padding: 20px; }
+    .hero p { font-size: 14px; }
+  }
 </style>
 </head>
 <body>
 <header>
+<div class="bar">
   <a class="brand" href="index.php">TypePHP 迷你商城</a>
   <a href="index.php">商品</a>
   <a href="cart.php">购物车 (<?= $count ?>)</a>
   <a href="checkout.php">结算</a>
   <a href="order.php">订单</a>
   <span class="meta">
-    会员 <b><?= e($level) ?></b>
+    会员 <b><?= e(['guest' => '普通', 'silver' => '银卡', 'gold' => '金卡'][$level] ?? $level) ?></b>
     <?php if ($coupon !== null): ?>· 券 <b><?= e($coupon) ?></b><?php endif; ?>
   </span>
+</div>
 </header>
 <main>
     <?php
@@ -304,6 +356,7 @@ function shop_footer(): void
 {
     ?>
 </main>
+<footer>TypePHP 迷你商城 · PHP-FPM 演示项目 · 所有订单均为模拟交易</footer>
 </body>
 </html>
     <?php

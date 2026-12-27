@@ -114,7 +114,8 @@ shop_header('结算');
   </tfoot>
 </table>
 
-<h2>支付信息</h2>
+<h2>模拟支付</h2>
+<p class="flash">仅供演示，请勿输入真实信息。可填写测试卡号 4242 4242 4242 4242、有效期 12/29 和 CVC 123。</p>
 <form class="stack" method="post" action="checkout.php">
   <label for="customer">收货人</label>
   <input id="customer" name="customer" value="<?= e((string)($_POST['customer'] ?? '')) ?>" placeholder="张三">
@@ -137,7 +138,7 @@ shop_header('结算');
   </div>
 
   <p style="margin-top:18px">
-    <button class="btn" type="submit">提交支付</button>
+    <button class="btn" type="submit">提交模拟订单</button>
     <a class="btn ghost" href="cart.php">返回购物车</a>
   </p>
 </form>

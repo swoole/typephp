@@ -42,12 +42,25 @@ $coupons = shop_coupons();
 shop_header('购物车');
 ?>
 <h1>购物车</h1>
+<?php if (isset($_SESSION['cart_notice'])): ?>
+  <p class="flash" role="status"><?= e($_SESSION['cart_notice']) ?></p>
+  <?php unset($_SESSION['cart_notice']); ?>
+<?php endif; ?>
+<?php if ($quote['items'] !== []):
+    $saved = $quote['memberDiscount'] + $quote['thresholdDiscount'] + $quote['couponDiscount'];
+?>
+  <div class="flash ok" role="status">
+    已选 <?= shop_cart_count() ?> 件商品 · 共省 ¥<?= money($saved) ?> ·
+    <?= $quote['shipping'] > 0 ? '运费 ¥' . money($quote['shipping']) : '免运费' ?>
+    · 应付 <b>¥<?= money($quote['total']) ?></b>
+  </div>
+<?php endif; ?>
 
 <h2>会员等级</h2>
 <div class="chips">
 <?php foreach ($levels as $name => $rate): ?>
   <a class="chip <?= shop_level() === $name ? 'on' : '' ?>" href="cart.php?level=<?= e((string)$name) ?>">
-    <?= e((string)$name) ?><?= $rate < 1 ? '（' . rtrim(rtrim(number_format($rate * 100, 0), '0'), '.') . ' 折）' : '' ?>
+    <?= e((string)$name) ?><?= $rate < 1 ? '（' . rtrim(rtrim(number_format($rate * 10, 1), '0'), '.') . ' 折）' : '' ?>
   </a>
 <?php endforeach; ?>
 </div>

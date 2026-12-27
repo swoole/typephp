@@ -2,7 +2,7 @@
 
 /**
  * 商品种子数据，AOT 编译进 shop_fpm 二进制。
- * 首次访问时由 lib/bootstrap.php 写入 SQLite。
+ * 商城由 lib/bootstrap.php 将商品数据同步到 SQLite。
  */
 function shop_catalog(): array
 {
@@ -45,7 +45,7 @@ function shop_catalog(): array
             'price' => 19.00,
             'digital' => 0,
             'stock' => 120,
-            'desc' => '低价实物，用来演示运费规则',
+            'desc' => '编织外层，支持充电和数据传输',
         ],
         [
             'sku' => 'DL-9001',
@@ -62,6 +62,14 @@ function shop_catalog(): array
             'digital' => 1,
             'stock' => 9999,
             'desc' => 'PDF，可下载，不计运费',
+        ],
+        [
+            'sku' => 'ST-5001',
+            'name' => '折叠笔记本支架',
+            'price' => 89.00,
+            'digital' => 0,
+            'stock' => 16,
+            'desc' => '铝合金机身，六档高度调节',
         ],
     ];
 }

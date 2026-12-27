@@ -3,7 +3,7 @@ mode: bin
 php-version: 8.5
 sapi: fpm
 php-builder:
-  extensions: []
+  extensions: [session, pdo, pdo_sqlite]
   zts: off
 sources:
   - src

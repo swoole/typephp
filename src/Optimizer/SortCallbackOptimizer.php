@@ -52,7 +52,9 @@ trait SortCallbackOptimizer
 
         // Probe before duplicating or sorting. Even a miss on the secondary
         // key must leave the original comparison order and warnings to PHP.
-        // Zend stores the original bucket positions in u2 during sorting.
+        // The duplicate is private and the guarded comparator cannot call user code.
+        // zend_hash_sort preserves the original positions in u2 for stable ties
+        // and is exported on PHP 8.4, unlike zend_array_sort_ex.
         return '[](php::Array &source, auto fallback) -> php::Bool { '
             . 'if (UNEXPECTED(EG(exception) || Z_TYPE_P(source.ptr()) != IS_ARRAY)) return fallback(); '
             . 'auto *table = source.array(); if (!table->nNumOfElements) return true; '
@@ -61,7 +63,7 @@ trait SortCallbackOptimizer
             . 'return (Z_EXTRA(a->val) > Z_EXTRA(b->val)) - (Z_EXTRA(a->val) < Z_EXTRA(b->val)); } }; '
             . 'zval *row; ZEND_HASH_FOREACH_VAL(table, row) { ' . $check . '} ZEND_HASH_FOREACH_END(); '
             . 'auto sorted = php::Array::adoptArray(zend_array_dup(table)); '
-            . 'zend_array_sort(sorted.array(), Order::compare, ' . $this->escapeBool($name === 'usort') . '); '
+            . 'zend_hash_sort(sorted.array(), Order::compare, ' . $this->escapeBool($name === 'usort') . '); '
             . 'typephp_assign_field(source, std::move(sorted)); return true; }('
             . $this->parseIdentifier($source) . ', ' . $this->rowBuiltinFallback($call, Type::BOOL, true) . ')';
     }

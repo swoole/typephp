@@ -2118,8 +2118,14 @@ trait BuiltinContextOptimizer
             } elseif (($str = $this->callbackCapture($expr->right, Type::STR, $inputs, $keyParam, $captures)) !== null) {
                 $guard .= ' || !' . $str . '.isString()';
                 $test = '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals(Z_STR_P(subject), ' . $str . '.str()))';
-            } elseif (($test = $this->literalIdentityTest($expr->right)) === null) {
-                return null;
+            } else {
+                // In the bootstrap compiler $test holds a string. Check the nullable
+                // probe before assignment so an unsupported operand stays null.
+                $identity = $this->literalIdentityTest($expr->right);
+                if ($identity === null) {
+                    return null;
+                }
+                $test = $identity;
             }
             if ($expr instanceof Expr\BinaryOp\NotIdentical) {
                 $test = '!(' . $test . ')';
@@ -2127,13 +2133,18 @@ trait BuiltinContextOptimizer
         } elseif ($expr instanceof Expr\BinaryOp && in_array($expr->getOperatorSigil(), ['<', '>', '<=', '>='], true)) {
             if ($expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)) {
                 $bound = $this->parseIdentifier($expr->right);
-            } elseif (($bound = $this->callbackCapture($expr->right, Type::INT, $inputs, $keyParam, $captures)) === null) {
-                return null;
+            } else {
+                $capturedBound = $this->callbackCapture($expr->right, Type::INT, $inputs, $keyParam, $captures);
+                if ($capturedBound === null) {
+                    return null;
+                }
+                $bound = $capturedBound;
             }
             $field = $expr->left;
             $guard = ' || Z_TYPE_P(subject) != IS_LONG';
             $test = 'Z_LVAL_P(subject) ' . $expr->getOperatorSigil() . ' ' . $bound;
-        } elseif ($expr instanceof Expr\FuncCall && ($test = $this->literalMembershipTest($expr)) !== null) {
+        } elseif ($expr instanceof Expr\FuncCall && ($membership = $this->literalMembershipTest($expr)) !== null) {
+            $test = $membership;
             $field = $expr->args[0]->value;
         } elseif ($expr instanceof Expr\Isset_ && count($expr->vars) === 1) {
             $field = $expr->vars[0];

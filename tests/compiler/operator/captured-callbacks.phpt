@@ -27,7 +27,9 @@ function textChecks(array $rows, string $source): void
 function shadowKey(array $rows, int $key): void
 {
     $result = array_find_key($rows, fn($r, $key) => $r['n'] === $key);
-    echo json_encode([$result, $key]), "\n";
+    $greater = array_find_key($rows, fn($r, $key) => $r['n'] > $key);
+    $member = array_any($rows, fn($r, $k) => in_array($r['n'], [$key], true));
+    echo json_encode([$result, $greater, $member, $key]), "\n";
 }
 
 function shortCheck(array $rows, string $needle): void
@@ -85,7 +87,7 @@ function main(): void
 [{"s":"\u0000b"},"a",{"a":{"s":"a\u0000b"},"b":{"s":"\u0000b"},"8":{"s":"\u0000b!"}},{"b":{"s":"\u0000b"}}]
 [{"s":""},0,[{"s":""},{"s":"xyz"}],[{"s":""}]]
 [{"s":"1"},0,[{"s":"01"},{"s":"1"}],{"1":{"s":"1"}}]
-[1,8]
+[1,0,true,8]
 true
 type error
 Undefined array key "n"

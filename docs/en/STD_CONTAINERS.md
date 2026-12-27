@@ -633,8 +633,27 @@ Both objects pass the filter. The `uint8` return type converts `1000` and `2000`
 
 - Callbacks may read public, non-nullable scalar instance properties directly on a parameter, including fixed-width integers and `float32`. The property must have no getter hook. Capture a Native object by value to compare identity with `===` or `!==`.
 - `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
-- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, `first()`, `last()`, `isEmpty()`, `contains()`, `indexOf()`, `keyExists()` and `getOrDefault()` run after those stages finish so a later uninitialized slot still triggers its parameter check.
+- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, indexed reads, `keyExists()` and `getOrDefault()` still wait for the preceding stages to finish.
 - Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
+
+#### Short-circuit queries on Native objects
+
+Using the two `Sample` objects above, the filter keeps only the object with ID `200`. Its position changes from `1` to `0`, and its identity stays the same.
+
+```php
+$target = $rows[1];
+$first = $rows->filter(fn(Sample $r): bool => $r->id > 100)->first();
+$index = $rows->filter(fn(Sample $r): bool => $r->id > 100)->indexOf($target);
+var_dump($first === $target, $index); // bool(true), int(0)
+```
+
+TPC can search the results of pure inline callbacks directly, without storing a filtered or mapped Vector. `first()` and `last()` return the original object when the result is an object. Both throw `UnderflowException` on an empty result. `isEmpty()` stops at the first match.
+
+- `contains($target)` and `indexOf($target)` compare Native objects by identity. A different object with the same ID is a miss. The methods return `false` and `-1` respectively on a miss. For a scalar projection, each fixed-width integer conversion and `float32` rounding still happens before comparison.
+- Before searching, TPC scans the pointers passed to the first Native callback. A later uninitialized slot still raises `Error` on an early hit. Even `map(...)->isEmpty()` retains this check when the mapped values are unused. The scan is linear in the number of input slots. A leading `slice()` limits the scan to that range. Plain projections with no object callback add no such check.
+- Use a local variable for the search value. If a function computes it or a callback modifies an object, TPC preserves the original evaluation order. For a hash Map, project `values()` before filtering to search in the current iteration order. An OrderedMap preserves key order.
+
+On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and finding the 1,024th match by identity took 82.64 µs with fusion and 2,367.96 µs with a temporary Vector. When `indexOf()` found no match, the same measurements were 337.34 µs and 2,395.78 µs. Both fused times include the full pointer scan.
 
 #### Iterate over Native objects with `foreach`
 

@@ -1162,26 +1162,87 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
-    public function testNativeEffectsAndShortCircuitQueriesRemainStaged(): void
+    public function testNativeQueriesUseTypedSearchAndCheckSlotsBeforeShortCircuiting(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 1; public float32 $score = 1.0; }
+#[Native] function queries(std::vector<Row> $v, Row $target, std::array<Row, 3> $slots): void {
+    $first = $v->filter(fn(Row $r): bool => $r->id > 0)->first();
+    $last = $v->map(fn(Row $r): Row => $r)->filter(fn(Row $r): bool => $r !== $target)->last();
+    $empty = $v->filter(fn(Row $r): bool => $r === $target)->isEmpty();
+    $found = $v->filter(fn(Row $r): bool => $r->id === 1)->contains($target);
+    $pos = $v->filter(fn(Row $r): bool => true)->indexOf($target);
+    $id = $slots->slice(0, 1)->map(fn(Row $r): uint8 => $r->id * 10)->first();
+    $score = $slots->map(fn(Row $r): float32 => $r->score + 1.0)->last();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(7, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringContainsString('php::stdEndpointFused<false, php_row *>', $code);
+            self::assertStringContainsString('php::stdEndpointFused<true, php_row *>', $code);
+            self::assertStringContainsString('php::stdEmptyFused(', $code);
+            self::assertSame(2, substr_count($code, 'php::stdIndexOfFused<php_row *>'));
+            self::assertStringContainsString('php::stdEndpointFused<false, uint8_t>', $code);
+            self::assertStringContainsString('php::stdEndpointFused<true, float>', $code);
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testNativeQueriesOnlyValidateTheInputOfObjectCallbacks(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function queries(std::array<Row, 3> $slots, std::map<string, Row> $m, std::orderedMap<uint16, Row> $tree): void {
+    $empty = $slots->map(fn(Row $r): int => $r->id)->isEmpty();
+    $hole = $slots->slice(0)->indexOf(null);
+    $last = $m->values()->last();
+    $key = $tree->keys()->first();
+    $pos = $m->values()->filter(fn(Row $r): bool => $r->id > 0)->indexOf($last);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertSame(1, substr_count($code, 'mutable ->'));
+            self::assertStringContainsString('php::detail::visitFusedEntries(slots_ref,', $code);
+            self::assertStringContainsString('php::detail::visitFusedEntries(m_ref,', $code);
+            self::assertStringContainsString('php::stdEndpointFused<false, uint16_t>', $code);
+            self::assertStringNotContainsString('php::stdEmptyFused(', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdMapProjection', $code);
+        });
+    }
+
+    public function testNativeEffectsAndUnsafeShortCircuitQueriesRemainStaged(): void
     {
         $this->withSource(<<<'PHP'
 #[Native] class Row {
     public int $id = 0;
     public function touch(): int { return ++$this->id; }
 }
-function effects(std::vector<Row> $v, std::array<Row, 2> $slots): void {
+function needle(std::vector<Row> $v): Row { $v->clear(); return new Row(); }
+function effects(std::vector<Row> $v, std::array<Row, 2> $slots, int $divisor): void {
     $a = $v->map(fn(Row $r): int => $r->touch())->count();
     $b = $v->map(fn(Row $r): Row => new Row())->count();
     $c = $v->map(fn(Row $r): int => ++$r->id)->count();
-    $d = $slots->map(fn(Row $r): int => $r->id)->first();
-    $e = $slots->filter(fn(Row $r): bool => true)->isEmpty();
+    $d = $slots->map(fn(Row $r): int => $r->id % $divisor)->first();
+    $e = $slots->filter(fn(Row $r): bool => $r->touch() > 0)->isEmpty();
+    $f = $v->filter(fn(Row $r): bool => true)->contains(needle($v));
 }
 PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
-            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(6, substr_count($code, 'php::stdTransform<'));
             self::assertStringNotContainsString('php::stdReduce', $code);
+            self::assertStringNotContainsString('php::stdIndexOfFused<', $code);
             self::assertStringNotContainsString('php::stdEndpointFused<', $code);
             self::assertStringNotContainsString('php::stdEmptyFused(', $code);
         });

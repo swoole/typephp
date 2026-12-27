@@ -361,3 +361,35 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Object co
 第十四期已能合并 `filter()->map()`，进入循环前仍需保存映射结果。第十五期两组都省去了结果 Vector。首次迭代前仍要检查全部 131,072 个指针。提前退出能省去后续属性读取和变换，耗时仍随输入槽位数量增长。
 
 测试环境同上。构造对象和独立计算校验值不计时。每批查询 10 次并校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Phase 16 / 第十六期 · Short-circuit queries on Native objects / 原生对象短路查询
+
+Compile `native-query-workload.php` with phase 15 (TPC `0b1451b5`) and phase 16 using the same PHP-X headers (`a6d391d`). Keep the binaries separate. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/native-query-workload.php --job 1 --optimize 2 --output ./native-query
+./native-query
+```
+
+The Vector holds 131,072 distinct Native objects. Their `uint16` IDs run from 0 to 65,535 twice. Each query selects the 65,536 objects with odd IDs. Both successful identity searches use `$rows[2047]`, at zero-based position 1,023 after filtering. The miss uses a new object with ID 2,047.
+
+| Query / 查询 | Phase 15 / 第十五期 | Phase 16 / 第十六期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `first()` | 2,273.48 µs | 120.06 µs | 18.94× |
+| `last()` | 2,256.56 µs | 81.86 µs | 27.57× |
+| `isEmpty()` | 2,298.08 µs | 82.32 µs | 27.92× |
+| `contains()`, hit / 命中 | 2,294.86 µs | 125.62 µs | 18.27× |
+| `indexOf()`, hit / 命中 | 2,367.96 µs | 82.64 µs | 28.65× |
+| `indexOf()`, miss / 未命中 | 2,395.78 µs | 337.34 µs | 7.10× |
+
+Phase 15 built the filtered Vector before searching. Phase 16 first checks all input pointers for uninitialized slots, then evaluates the predicate only as far as needed. `last()` searches this Vector from the back. A miss evaluates the predicate on all objects but still saves the allocation. Early hits still pay for a linear scan of pointers.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Construction and target selection are outside timing. Each batch checks the sum of five queries against the expected result. Each process discards a warm-up batch and reports the median per-query time over nine batches. The table shows medians of five runs per version, alternating execution order, and ratios of those medians.
+
+用第十五期和第十六期的 TPC 分别编译同一份 `native-query-workload.php`，PHP-X 均使用 `a6d391d`。分别保留两个可执行文件，Windows 下加 `.exe` 后缀。
+
+Vector 中有 131,072 个不同的原生对象。`uint16` 类型的 ID 从 0 到 65,535 重复两轮。每次查询保留 ID 为奇数的 65,536 个对象。两组命中查询都查找 `$rows[2047]`，对应筛选后从零开始计数的下标 1,023。未命中组查找另一个 ID 同为 2,047 的新对象。
+
+第十五期先生成筛选结果 Vector 再查找。第十六期先检查全部输入指针是否有空槽，再按需执行筛选条件。`last()` 从 Vector 尾部反向查找。未命中时仍需对全部对象执行筛选，但可以省去结果容器。即使很早命中，指针检查的耗时仍随输入规模线性增长。
+
+测试环境同上。构造对象和选取目标不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

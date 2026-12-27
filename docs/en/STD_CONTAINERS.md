@@ -304,8 +304,8 @@ echo $result->first(); // 464
 
 Each element passes through the stages in order. A failed predicate skips the remaining stages for that element. Only the final Vector is built. Each `map()` still converts its result before the next stage. Here `1000` and `2000` become `232` and `208` in `uint8` storage, so only `232` passes the filter. A `float32` return similarly rounds to single precision before the next stage uses PHP `float` arithmetic.
 
-- Fusion requires inline scalar callbacks with known signatures. Use arrow functions or anonymous functions containing a single `return`. They may capture statically typed local scalars by value. Examples include numeric addition, subtraction, multiplication, division, integer remainder, comparisons and boolean operations. Native integer `/` and `%` accept variable divisors. Fusion adds no runtime zero checks. Ensure divisors are nonzero to avoid a possible process termination.
-- Function calls, property access, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. Native objects are outside the current scope. The usual signature checks still apply.
+- Fusion requires inline callbacks with known signatures. Use arrow functions or anonymous functions containing a single `return`. They may capture statically typed local scalars by value. Examples include numeric addition, subtraction, multiplication, division, integer remainder, comparisons and boolean operations. Native integer `/` and `%` accept variable divisors. Fusion adds no runtime zero checks. Ensure divisors are nonzero to avoid a possible process termination.
+- Function calls, property writes, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. See the rules for Native property reads below. The usual signature checks still apply.
 - TPC fuses stages only when it can prove that reordering is safe. Otherwise the preceding stage finishes before the next one starts, preserving the order of effects, captures and exceptions. Assign a result to a local variable to keep that intermediate container.
 - The output Vector normally reserves space for the input length. It grows on demand if a filter precedes another stage and the final elements are wider than the input elements. Its `capacity()` may differ from a staged result. Use `count()` for the number of elements.
 
@@ -381,7 +381,38 @@ The first pipeline visits prices in key order and writes matching keys directly 
 | OrderedMap starting with `filter()` or `map()` | Process values in key order, preserving the original keys and their storage type. You can continue with a reduction, a query or a projection of keys or values. |
 | Map starting with `filter()` or `map()` | A final `count()`, `isEmpty()` or `contains()` can skip intermediate maps. Other pipelines retain rebuilds that may change iteration order. A subsequent projection can still fuse with later operations. |
 
-Map has no fixed iteration order. `$map->values()->last()` returns the last value in the current iteration order and requires a full forward scan. Use OrderedMap when key order matters. Native objects, dynamic values and callbacks with side effects retain staged execution.
+Map has no fixed iteration order. `$map->values()->last()` returns the last value in the current iteration order and requires a full forward scan. Use OrderedMap when key order matters. Dynamic values and callbacks with side effects retain staged execution.
+
+#### Read Native object properties
+
+Vector, one-dimensional Array, Map and OrderedMap can filter Native objects, read scalar properties and accumulate a result in one traversal. The Map ordering rules above still apply.
+
+```php
+#[Native]
+class Sample {
+    public uint8 $id;
+    public function __construct(int $id) {
+        $this->id = $id;
+    }
+}
+
+function main(): void {
+    $rows = std::vector<Sample>();
+    $rows->push(new Sample(100));
+    $rows->push(new Sample(200));
+    $sum = $rows->filter(fn(Sample $r): bool => $r->id >= 100)
+                ->map(fn(Sample $r): uint8 => $r->id * 10)
+                ->reduce(fn(int $s, uint8 $n): int => $s + $n, 0);
+    echo $sum; // 440
+}
+```
+
+Both objects pass the filter. The `uint8` return type converts `1000` and `2000` to `232` and `208` before the `int` addition yields `440`. The pipeline builds neither a filtered object container nor a Vector of mapped values.
+
+- Callbacks may read public, non-nullable scalar instance properties directly on a parameter, including fixed-width integers and `float32`. The property must have no getter hook. Capture a Native object by value to compare identity with `===` or `!==`.
+- `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
+- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, `first()`, `last()`, `isEmpty()`, `contains()` and `indexOf()` run after those stages finish so a later uninitialized slot still triggers its parameter check.
+- Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
 
 ### How do I clear a container?
 

@@ -6,7 +6,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use TypePhp\Type;
 
-/** Combine adjacent, non-escaping scalar filter/map stages before lowering their receivers. */
+/** Combine adjacent, non-escaping filter/map stages before lowering their receivers. */
 trait StdContainerFusionTrait
 {
     /** Validate the full chain before evaluating the source or emitting any captures. */
@@ -46,7 +46,12 @@ trait StdContainerFusionTrait
         $first = $chain[0];
         $source = $this->stdMethodReceiver($first);
         if (!isset($source['decl']) || !in_array($source['kind'], ['vector', 'array', 'map', 'ordered_map'], true)
-            || count($source['dimensions'] ?? []) > 1 || !$this->isFusionScalar($source['type'])) {
+            || count($source['dimensions'] ?? []) > 1 || !$this->isFusionElement($source)) {
+            return null;
+        }
+        // Native slots can be uninitialized. A short-circuit query must not
+        // skip the inline parameter checks for later elements.
+        if ($source['type'] === Type::OBJECT && $terminal && !in_array($method, ['count', 'reduce'], true)) {
             return null;
         }
         // Rebuilding a hash map can reorder entries. A projection made before
@@ -60,7 +65,7 @@ trait StdContainerFusionTrait
             $op = $stage->name->toLowerString();
             if ($op === 'keys' || $op === 'values') {
                 $projection = $this->stdMethodContainerResult($stage, $input);
-                if ($projection === null || !$this->isFusionScalar($projection['type'])) {
+                if ($projection === null || !$this->isFusionElement($projection)) {
                     return null;
                 }
                 $input = $projection;
@@ -75,7 +80,7 @@ trait StdContainerFusionTrait
             }
             $closure = $stage->args[0]->value;
             $signature = $this->stdAlgorithmSignature($stage, $input);
-            if (!$this->isFusionScalar($signature['result']) || !$this->isPureStdTransform($closure, $signature)) {
+            if (!$this->isPureStdTransform($closure, $signature)) {
                 return null;
             }
             $stages[] = [$op, $closure, $signature, $this->stdValueStorage($input)];
@@ -129,7 +134,7 @@ trait StdContainerFusionTrait
             } else {
                 $ref = $this->stdContainerRef($name);
             }
-            $element = $this->stdValueStorage($source);
+            $element = $this->getStdContainerElementType($this->stdValueStorage($source), $source['class'] ?? null);
             $entries = isset($source['keyType']);
             if ($entries && $call->var === $first && ($method === 'count' || $method === 'isempty')
                 && in_array($first->name->toLowerString(), ['keys', 'values'], true)) {
@@ -141,7 +146,7 @@ trait StdContainerFusionTrait
             // A rejected element keeps the accumulator, continues a search
             // or skips insertion into the output container.
             $fold = $method === 'reduce' || $method === 'count';
-            $param = $entries ? "const auto &$item" : "const $element &$item";
+            $param = $entries ? "const auto &$item" : "$element const &$item";
             $params = $fold ? "const auto &$out, $param" : "$param, auto &$out";
             $skip = $fold ? "return $out;" : ($terminal ? 'return false;' : 'return;');
             $body = "[&]($params) {" . PHP_EOL;
@@ -163,16 +168,19 @@ trait StdContainerFusionTrait
                 }
             }
             $end = PHP_EOL . $this->getIndent() . '}';
+            // Use the read-only entry traversal for maps and Native sources.
+            // It protects the entire source during a scalar reduction.
+            $byEntry = $entries || $source['type'] === Type::OBJECT;
             if ($reduction !== null) {
                 $reduce = $this->stdAlgorithmCallback(
                     $call->args[0]->value, $reduction, $this->stdValueStorage($input), true, borrow: true,
                 );
                 $body .= $this->getIndent(1) . "return $reduce($out, $value);" . $end;
-                return $this->emitStdReduce($call, $reduction, $element, $ref, $body, $entries);
+                return $this->emitStdReduce($call, $reduction, $element, $ref, $body, $byEntry);
             }
             if ($method === 'count') {
                 $body .= $this->getIndent(1) . "(void)$value; return $out + 1;" . $end;
-                return $entries ? "php::stdReduceEntries<php::Int>($ref, $body, 0)"
+                return $byEntry ? "php::stdReduceEntries<php::Int>($ref, $body, 0)"
                     : "php::stdReduce<$element, php::Int>($ref, $body, 0)";
             }
             if ($terminal) {
@@ -182,11 +190,12 @@ trait StdContainerFusionTrait
             $append = isset($input['keyType']) ? "$out.offsetSet($item.first, $value);" : "$out.push_back($value);";
             $body .= $this->getIndent(1) . $append . $end;
             $preallocate = $reserve ? 'true' : 'false';
-            $expr = $entries ? "php::stdTransformEntries<{$input['decl']}, $preallocate>($ref, $body)"
-                : "php::stdTransformFused<{$input['decl']}, $element, $preallocate>($ref, $body)";
+            $root = $this->isNativePointerClass($input['class'] ?? '') ? ', true' : '';
+            $expr = $entries ? "php::stdTransformEntries<{$input['decl']}, $preallocate$root>($ref, $body)"
+                : "php::stdTransformFused<{$input['decl']}, $element, $preallocate$root>($ref, $body)";
             return $this->emitStdMethodContainerResult($call, $input, $expr);
         };
-        return $this->withStdMethodReceiver($first, $source, $emit, false);
+        return $this->withStdMethodReceiver($first, $source, $emit, $call->hasAttribute('nativeContainerDestination'));
     }
 
     private function emitFusedStdQuery(
@@ -207,6 +216,12 @@ trait StdContainerFusionTrait
         $needle = $this->stdMethodValue($input, $call->args[0]->value);
         $index = "php::stdIndexOfFused<$storage>($ref, $body, $needle)";
         return $method === 'contains' ? "($index >= 0)" : $index;
+    }
+
+    private function isFusionElement(array $info): bool
+    {
+        return $this->isFusionScalar($info['type'])
+            || ($info['type'] === Type::OBJECT && $this->isNativePointerClass($info['class'] ?? ''));
     }
 
     private function isFusionScalar(string $type): bool
@@ -238,29 +253,58 @@ trait StdContainerFusionTrait
             return false;
         }
         $types = [];
+        $nativeParams = [];
         foreach ($closure->params as $index => $param) {
             $var = $param->var;
             if (!$var instanceof Expr\Variable || !is_string($var->name)) {
                 return false;
             }
             $types[$var->name] = $signature['params'][$index];
+            $class = $signature['classes'][$index + 1] ?? '';
+            if ($this->isNativePointerClass($class)) {
+                $nativeParams[$var->name] = $class;
+            }
         }
         foreach ($this->collectClosureUses($closure) as $use) {
             if ($use->byRef || !is_string($use->var->name) || $use->var->name === 'this') {
                 return false;
             }
             $name = $this->parseIdentifier($use->var);
+            if ($nativeParams && $this->isNativePointerClass($this->getNativeObjectVarClass($name))) {
+                // Captures may participate in identity checks, never property reads.
+                $types[$use->var->name] = Type::OBJECT;
+                continue;
+            }
             if (!$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name))) {
                 return false;
             }
             $types[$use->var->name] = $this->getRawVarType($name);
         }
-        return $this->stdTransformExprType($expr, $types) === $signature['result'];
+        if ($signature['result'] === Type::OBJECT) {
+            // Only identity maps may produce objects. They keep the original
+            // rooted pointer and cannot introduce a new GC allocation.
+            return $expr instanceof Expr\Variable && is_string($expr->name)
+                && isset($nativeParams[$expr->name])
+                && $nativeParams[$expr->name] === ($signature['classes'][0] ?? '');
+        }
+        return $this->isFusionScalar($signature['result'])
+            && $this->stdTransformExprType($expr, $types, $nativeParams) === $signature['result'];
     }
 
     /** A closed expression set avoids reordering effects, exceptions or dynamic conversions. */
-    private function stdTransformExprType(Expr $expr, array $types): ?string
+    private function stdTransformExprType(Expr $expr, array $types, array $nativeParams = []): ?string
     {
+        if ($expr instanceof Expr\PropertyFetch && $expr->name instanceof Node\Identifier
+            && $expr->var instanceof Expr\Variable && is_string($expr->var->name)
+            && isset($nativeParams[$expr->var->name])) {
+            $field = $this->findNativeObjectProperty($nativeParams[$expr->var->name], $expr->name->name);
+            if ($field === null || !$field->isPublic() || $field->isStatic() || $field->nullable
+                || $field->virtual || $field->getter !== null || $field->cxxType !== null
+                || !$this->isFusionScalar($field->type)) {
+                return null;
+            }
+            return $field->type;
+        }
         if ($expr instanceof Expr\Variable && is_string($expr->name)) {
             return $types[$expr->name] ?? null;
         }
@@ -278,8 +322,8 @@ trait StdContainerFusionTrait
         }
         if ($expr instanceof Expr\BooleanNot || $expr instanceof Expr\UnaryMinus || $expr instanceof Expr\UnaryPlus
             || $expr instanceof Expr\Cast\Double || $expr instanceof Expr\Cast\Bool_) {
-            $operand = $this->stdTransformExprType($expr->expr, $types);
-            if ($operand === null || $operand === Type::STR) {
+            $operand = $this->stdTransformExprType($expr->expr, $types, $nativeParams);
+            if ($operand === null || $operand === Type::STR || $operand === Type::OBJECT) {
                 return null;
             }
             return match (true) {
@@ -291,12 +335,15 @@ trait StdContainerFusionTrait
         if (!$expr instanceof Expr\BinaryOp) {
             return null;
         }
-        $left = $this->stdTransformExprType($expr->left, $types);
-        $right = $this->stdTransformExprType($expr->right, $types);
+        $left = $this->stdTransformExprType($expr->left, $types, $nativeParams);
+        $right = $this->stdTransformExprType($expr->right, $types, $nativeParams);
         if ($left === null || $right === null) {
             return null;
         }
         $op = $expr->getOperatorSigil();
+        if ($left === Type::OBJECT || $right === Type::OBJECT) {
+            return $left === $right && ($op === '===' || $op === '!==') ? Type::BOOL : null;
+        }
         if (in_array($op, ['<', '<=', '>', '>=', '==', '!=', '===', '!==', '&&', '||'], true)) {
             return Type::BOOL;
         }

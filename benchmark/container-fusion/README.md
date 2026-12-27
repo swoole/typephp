@@ -74,3 +74,23 @@ The first row sums all values (2,147,450,880). The other two keep the lower half
 Windows 下将输出和运行路径改为 `.\map-fusion.exe`。程序插入 65,536 个 `uint16` 键值对，键和值均为 0 到 65,535。计时不含输入构造。预热一轮后交替测量九轮，每批调用五次并校验总和。表中耗时为同一台机器上五次独立运行所得中位数的中位数。
 
 第一行对全部元素求和，结果为 2,147,450,880。其余两行保留较小的一半，逐项乘以三并转为 `uint16` 后求和，结果为 894,779,392。两组 Map 对照都保存了 `values()` 返回的 Vector，第二组后续的 Vector 操作已融合。OrderedMap 对照会创建两棵各有 32,768 个节点的中间树，省掉这些分配带来的收益更大。哈希表布局、筛选比例和硬件都会影响实测结果。
+
+## Native objects / 原生对象
+
+```sh
+php bin/tpc.php benchmark/container-fusion/native-workload.php --job 1 --optimize 2 --output ./native-fusion
+./native-fusion
+```
+
+Use `.\native-fusion.exe` on Windows. Both paths read the same 131,072 distinct Native objects. The `uint16` field `id` ranges from 0 to 65,535 twice. Construction is outside the timed region. The staged path saves the filtered object Vector and, for the sum, a second Vector of mapped `uint16` values. The fused path reads the fields directly while keeping the source container rooted for the traversal.
+
+| Pipeline / 调用链 | Staged / 分阶段 | Fused / 融合 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `filter → count` | 2.196 ms | 0.511 ms | 4.30× |
+| `filter → map → reduce` | 3.357 ms | 0.667 ms | 5.03× |
+
+The filter keeps 65,536 objects with `id < 32768`. The map multiplies each ID by three and narrows to `uint16` before the addition, yielding 1,789,558,784. Every batch checks its total. The same machine and timing protocol as the map benchmark were used, with five calls per batch, one warm-up pair, nine measured pairs in alternating order and five independent runs. Speedups are ratios of the median times and depend on object layout and selectivity.
+
+Windows 下将输出和运行路径改为 `.\native-fusion.exe`。两种写法共用 131,072 个不同的原生对象，`uint16` 字段 `id` 从 0 到 65,535 循环两次。对象创建不计时。分阶段写法保存筛选后的对象 Vector，求和时还会保存映射后的 `uint16` Vector。融合写法直接读取属性，遍历期间将源容器登记为 GC 根。
+
+筛选条件 `id < 32768` 保留 65,536 个对象。求和前先把每个 ID 乘以三并转为 `uint16`，预期总和为 1,789,558,784。每批结束后校验结果。测试环境和计时方法与 Map 基准相同，每批调用五次，预热一轮，交替测量九轮，独立运行五次。表中加速比为两列耗时中位数之比，实际收益受对象布局和筛选比例影响。

@@ -618,10 +618,64 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertStringContainsString('(php_item *i) mutable -> php::Bool', $code);
             self::assertStringContainsString('(php::Int acc, php_item *i) mutable -> php::Int', $code);
             self::assertStringContainsString('php::nativeRequireObject(i,', $code);
+            self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
             self::assertStringContainsString('php::NativeRootSlot', $code);
             self::assertStringNotContainsString('typephp_call_cached(', $code);
             self::assertStringNotContainsString('copyStdContainer', $code);
             self::assertStringNotContainsString('std::function<', $code);
+        });
+    }
+
+    public function testNativeFieldPipelinesKeepTypedStorageAndRoots(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 0; public float32 $score = 1.0; }
+#[Native] function stats(std::vector<Row> $v, std::orderedMap<uint16, Row> $tree, std::map<string, Row> $m): void {
+    $a = $v->map(fn(Row $r): uint8 => $r->id * 10)->filter(fn(uint8 $n): bool => $n > 0);
+    $b = $v->map(fn(Row $r): float32 => $r->score + 1.0)
+           ->reduce(fn(float $s, float32 $n): float => $s + $n, 0.0);
+    $c = $tree->filter(fn(Row $r): bool => $r->id > 0)->map(fn(Row $r): Row => $r);
+    $d = $m->values()->filter(fn(Row $r): bool => $r->id > 0)
+           ->reduce(fn(int $s, Row $r): int => $s + $r->id, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php::stdTransformFused<php::StdVector<uint8_t>, php_row *, true>', $code);
+            self::assertStringContainsString('php::stdReduceEntries<php::Float>', $code);
+            self::assertStringContainsString('php::stdTransformEntries<php::StdOrderedMap<uint16_t, php_row *>, false, true>', $code);
+            self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
+            self::assertStringContainsString('php::nativeRequireObject(', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+            self::assertStringNotContainsString('php::stdMapProjection<', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testNativeEffectsAndShortCircuitQueriesRemainStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row {
+    public int $id = 0;
+    public function touch(): int { return ++$this->id; }
+}
+function effects(std::vector<Row> $v, std::array<Row, 2> $slots): void {
+    $a = $v->map(fn(Row $r): int => $r->touch())->count();
+    $b = $v->map(fn(Row $r): Row => new Row())->count();
+    $c = $v->map(fn(Row $r): int => ++$r->id)->count();
+    $d = $slots->map(fn(Row $r): int => $r->id)->first();
+    $e = $slots->filter(fn(Row $r): bool => true)->isEmpty();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::stdReduce', $code);
+            self::assertStringNotContainsString('php::stdEndpointFused<', $code);
+            self::assertStringNotContainsString('php::stdEmptyFused(', $code);
         });
     }
 
@@ -636,8 +690,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
-            self::assertStringContainsString('php::stdTransform<php::StdVector<php_item *>, php_item *, true, true>', $code);
-            self::assertStringContainsString('php::stdTransform<php::StdVector<php_item *>, php_item *, false, true>', $code);
+            self::assertStringContainsString('php::stdTransformFused<php::StdVector<php_item *>, php_item *, true, true>', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
             self::assertStringContainsString('typephp_result = php::stdSlice<php_item *>', $code);
             self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
             self::assertStringNotContainsString('copyStdContainer', $code);

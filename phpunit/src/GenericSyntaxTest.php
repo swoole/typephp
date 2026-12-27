@@ -555,7 +555,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
-    public function testForeachKeepsSnapshotsForEffectsAndUncertainBounds(): void
+    public function testForeachStreamsSignedBoundsButKeepsSnapshotsForEffects(): void
     {
         $this->withSource(<<<'PHP'
 function scan(std::vector<int> $v, int $offset): void {
@@ -576,7 +576,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
-            self::assertSame(4, substr_count($code, 'php::copyStdContainer('));
+            self::assertSame(3, substr_count($code, 'php::copyStdContainer('));
+            self::assertSame(1, substr_count($code, '.filteredWindow(0,'));
+            self::assertSame(1, substr_count($code, '.firstIterator()'));
         });
     }
 
@@ -625,7 +627,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $code = file_get_contents($compiler->convertFile($file));
             self::assertSame(2, substr_count($code, 'php::stdTransform<'));
             self::assertSame(2, substr_count($code, 'php::stdSliceRange<0>'));
-            self::assertSame(2, substr_count($code, 'php::stdSlice<'));
+            self::assertSame(1, substr_count($code, '.filteredWindow(0,'));
+            self::assertSame(1, substr_count($code, 'php::stdSlice<'));
             self::assertSame(1, substr_count($code, 'php::stdMapProjection<'));
         });
     }
@@ -656,7 +659,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
-    public function testDynamicSlicesShareOneSignCheckAndReuseBoundSnapshots(): void
+    public function testNestedDynamicSlicesReuseThePrefixWithoutBuildingIntermediateVectors(): void
     {
         $this->withSource(<<<'PHP'
 function page(std::vector<uint8> $v, int $start, int $limit, int $next): int {
@@ -670,26 +673,26 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $code = file_get_contents($compiler->convertFile($file));
             self::assertSame(1, substr_count($code, 'php::stdSliceRange<2>'));
             self::assertSame(1, substr_count($code, 'php::stdReduceEntries<php::Int>'));
-            self::assertSame(1, substr_count($code, 'php::stdReduce<uint16_t, php::Int>'));
-            self::assertSame(2, substr_count($code, '.take('));
-            self::assertSame(2, substr_count($code, 'php::stdSlice<'));
-            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(2, substr_count($code, '.filteredWindow('));
+            self::assertSame(2, substr_count($code, '.take(0)'));
+            self::assertSame(1, substr_count($code, '.take(1)'));
+            // The filter, map and reducer each capture once, even with two probes.
+            self::assertSame(3, substr_count($code, 'mutable ->'));
+            self::assertSame(1, substr_count($code, '((start) * (limit))'));
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
             self::assertStringNotContainsString('copyStdContainer(', $code);
-            self::assertSame(1, preg_match(
-                '/const bool (\w+) = (\w+) < 0 \|\| (\w+) < 0 \|\| (\w+) < 0;/', $code, $bounds,
-            ));
-            self::assertStringContainsString(".window(0, {$bounds[2]}, {$bounds[3]})", $code);
-            self::assertStringContainsString(".window(1, {$bounds[4]})", $code);
-            self::assertStringContainsString("{$bounds[1]} ? php::stdReduce<", $code);
         });
     }
 
-    public function testSlicesKeepNegativeLiteralsAndSideEffectsStaged(): void
+    public function testFilteredTailsFuseOnlyReplayablePrefixes(): void
     {
         $this->withSource(<<<'PHP'
 function observe(int $n): int { echo $n; return $n; }
 function slices(std::vector<int> $v, int $offset): void {
     $tail = $v->filter(fn(int $x): bool => $x > 0)->slice(-2)->first();
+    $fromEnd = $v->filter(fn(int $x): bool => $x > 0)->slice(-$offset)->last();
+    $unsafe = $v->filter(fn(int $x): bool => 10 % $x === 0)->slice(-2)->count();
     $variable = $v->filter(fn(int $x): bool => $x > 0)->slice(0, observe($offset))->count();
     $ordered = $v->map(fn(int $x): int => observe($x))->slice(0, 1);
     $dynamic = $v->slice(observe(1))->map(fn(int $x): int => $x + 2);
@@ -699,7 +702,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
             self::assertSame(4, substr_count($code, 'php::stdSlice<'));
-            self::assertStringNotContainsString('php::stdSliceRange<', $code);
+            self::assertSame(2, substr_count($code, '.filteredWindow('));
+            self::assertSame(2, substr_count($code, 'php::stdEndpointFused<'));
         });
     }
 
@@ -842,7 +846,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
-    public function testUnusedMapsKeepPredicateInputsAndSliceFallbackStorage(): void
+    public function testFilteredWindowKeepsPredicateInputsAndPrunesUnusedMaps(): void
     {
         $this->withSource(<<<'PHP'
 function stats(std::vector<uint8> $v, int $offset): void {
@@ -856,8 +860,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
             self::assertSame(2, substr_count($code, 'mutable ->'));
-            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
-            self::assertStringContainsString('php::stdSlice<uint16_t>', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringContainsString('.filteredWindow(0,', $code);
             self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
             self::assertStringContainsString('.take(0)', $code);
         });

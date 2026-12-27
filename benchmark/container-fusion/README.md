@@ -122,7 +122,7 @@ Windows 下将输出和运行路径改为 `.\slice-fusion.exe`。输入为 1,048
 
 ### Runtime pagination / 动态分页参数
 
-The same command also measures `sumDynamicPage()`. It takes both `$offset` and `$length` as `int` parameters. Each row compares a saved filter result and slice with the chained `filter → slice → reduce` in the same binary. The table uses five independent runs and the timing protocol above. The negative row exercises the staged fallback.
+The same command also measures `sumDynamicPage()`. It takes both `$offset` and `$length` as `int` parameters. Each row compares a saved filter result and slice with the chained `filter → slice → reduce` in the same binary. The table uses five independent runs and the timing protocol above. These historical results predate phase 13, when negative bounds still used the staged fallback. See the filtered tail benchmark below for the current implementation.
 
 | `slice($offset, $length)` | Staged / 分阶段 | Chained / 链式调用 | Speedup / 加速比 |
 | --- | ---: | ---: | ---: |
@@ -130,11 +130,11 @@ The same command also measures `sumDynamicPage()`. It takes both `$offset` and `
 | `516096, 8192` | 2.4322 ms | 2.4581 ms | 0.99× |
 | `-8192, 8192` | 3.2960 ms | 3.2574 ms | 1.01× |
 
-The early page stops at input 32,767. The last two rows select the same 8,192 even values and check the same sum of 469,753,856. The positive offset scans almost the entire source. The negative offset needs the total number of matches. Neither showed a meaningful speedup. Compare the two paths within each row, as system load varied between measurements.
+The early page stops at input 32,767. The last two rows select the same 8,192 even values and check the same sum of 469,753,856. The positive offset scans almost the entire source. At the time, the negative offset required counting all matches. Neither showed a meaningful speedup. Compare the two paths within each row, as system load varied between measurements.
 
-同一条命令还会测量 `sumDynamicPage()`。该函数用两个 `int` 参数接收偏移量和长度。在同一个二进制程序中，分别测量显式保存筛选结果和切片的写法，以及直接串联 `filter → slice → reduce` 的写法。按上面的计时方法独立运行五次。负偏移一行走分阶段回退路径。
+同一条命令还会测量 `sumDynamicPage()`。该函数用两个 `int` 参数接收偏移量和长度。在同一个二进制程序中，分别测量显式保存筛选结果和切片的写法，以及直接串联 `filter → slice → reduce` 的写法。按上面的计时方法独立运行五次。下表为第十三期之前的历史数据，当时负偏移会回退到分阶段执行。新版性能见下方的筛选后负数切片基准。
 
-靠前的一页在检查第 32,767 个输入元素时就能停止。后两行取到相同的 8,192 个偶数，校验总和均为 469,753,856。正偏移几乎需要遍历所有输入，负偏移需要先得到匹配总数，两者都没有明显加速。测量期间系统负载有波动，建议比较同一行的两种写法。
+靠前的一页在检查第 32,767 个输入元素时就能停止。后两行取到相同的 8,192 个偶数，校验总和均为 469,753,856。正偏移几乎需要遍历所有输入，当时负偏移需要先得到匹配总数，两者都没有明显加速。测量期间系统负载有波动，建议比较同一行的两种写法。
 
 ## Indexed lookups / 按下标查询
 
@@ -273,3 +273,31 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Each run 
 第十一期已经融合 `filter → map`，但每次读取仍会构造完整的结果 Vector。第十二期在位置不变时直接定位并计算一项。过滤后，每次查询都从头开始扫描，到目标项为止。最后一组读取的是最后 128 个匹配项。第一行的高加速比来自省去每次读取前构造大容器的开销。如果先算出结果并保存，再多次读取，就不适用这一加速比。
 
 测试环境同上。容器初始化不计时，每批都用独立计算的总和校验。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次，表中取五次结果的中位数，加速比为两列中位数之比。
+
+## Negative slices after filtering / 筛选后的负数切片
+
+Compile `filtered-tail-workload.php` once per version with matching PHP-X headers. Use the same workload file in both builds. Phase 12 uses TPC `f3485035` and PHP-X `71755d8`. Keep the executables separate and add `.exe` on Windows.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/filtered-tail-workload.php --job 1 --optimize 2 --output ./filtered-tail
+./filtered-tail
+```
+
+The Vector stores 262,144 `uint16` values in four runs of 0 through 65,535. The filter keeps the 131,072 even values. Each query sums the selected matches. The first row uses a literal offset with no length. The other rows pass signed integer arguments at runtime.
+
+| `filter → slice → reduce` | Phase 12 / 第十二期 | Phase 13 / 第十三期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `slice(-1024)` | 691.670 µs | 6.995 µs | 98.88× |
+| `slice(-2048, -1024)` | 783.470 µs | 8.310 µs | 94.28× |
+| `slice(0, -1024)` | 1,330.175 µs | 568.090 µs | 2.34× |
+| `slice(1024, 1024)` | 8.315 µs | 8.385 µs | 0.99× |
+
+A small tail benefits most. Phase 12 materialized the filtered Vector for negative bounds. Phase 13 finds the cutoff from the end and sums in forward order. Excluding the last 1,024 matches still leaves 130,048 values to add. The positive control was already fused and the difference is within run-to-run variation. Sparse matches or large tails may require scanning most of the source twice.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Before timing, the workload saves the filter and slice results separately and sums the page to obtain a reference. Every batch of 20 calls checks its total. After one warm-up batch, each run reports the median time per query across nine batches. Each table entry is the median of five independent runs, alternating which version went first. Speedups divide column medians.
+
+用同一份 `filtered-tail-workload.php` 分别配合第十二期和第十三期的 TPC、PHP-X 头文件编译，保留两个可执行文件。Windows 下文件名加 `.exe`。输入是 262,144 个 `uint16`，由四轮从 0 到 65,535 的递增序列组成。筛选后保留 131,072 个偶数，每次查询对选中的匹配项求和。第一行使用字面量并省略长度，后三行使用运行时参数。
+
+取末尾少量匹配项的收益最大。第十二期遇到负数边界会构造筛选结果 Vector，第十三期从末尾定位边界，再按原顺序求和。排除最后 1,024 项后仍要累加 130,048 项。正偏移对照组此前已可融合，两次测量的差异在各轮波动范围内。匹配项稀疏或取出的尾部很长时，可能需要扫描大部分输入两次。
+
+测试环境同上。计时前先分步保存筛选结果和切片并累加，得到校验值。每批调用 20 次并校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

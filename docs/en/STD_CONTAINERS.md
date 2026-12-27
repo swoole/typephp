@@ -394,9 +394,29 @@ function main(): void {
 
 TPC evaluates each bound once before the traversal. For page 2 the offset is 2. The filter skips past the first two matches (`2` and `4`), then `map()` processes `6` and `8`. With nonnegative bounds, no intermediate Vector is needed. A zero length gives an empty page. Omitting the length keeps all remaining matches.
 
-If any offset or length after filtering is negative, TPC uses the staged path to resolve it against the number of matches at that step. For example, `slice($offset, $size)` with `$offset = -2` and `$size = 2` takes the last two matches. Arguments with side effects, such as `slice($i++, $size)`, keep their original evaluation order and prevent fusion across the slice.
+Signed bounds work with integer literals and typed local integers. Arguments with side effects, such as `slice($i++, $size)`, keep their original evaluation order and prevent fusion across the slice.
 
-In the same workload, taking an early page with runtime parameters took 0.0827 ms versus 2.5947 ms with explicit intermediate Vectors (31.37×). The last page and the negative-offset fallback both took about as long as the staged version.
+#### Take the last matches
+
+A negative offset counts from the end of the **filtered result**. A negative length excludes that many matches from the end. Both preserve the original order.
+
+```php
+$v = std::vector<int>([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+$tail = $v->filter(fn(int $n): bool => $n % 2 === 0)->slice(-2);
+$middle = $v->filter(fn(int $n): bool => $n % 2 === 0)->slice(-3, -1);
+echo $tail[0], ' ', $tail[1], "\n";     // 6 8
+echo $middle[0], ' ', $middle[1], "\n"; // 4 6
+```
+
+The matches are `2, 4, 6, 8`. The first slice keeps the last two. The second starts at `4` and drops the last match, `8`. A zero length yields an empty Vector. If the negative offset goes past the beginning, the slice starts at the first match.
+
+- For the first slice after filtering a Vector, one-dimensional Array or OrderedMap projection, TPC can scan backwards to locate the boundary and then process the selected range forwards. With `slice(0, -2)`, finding the cutoff can be quick, but consuming the retained prefix may still take a full scan.
+- A hash Map projection only supports forward iteration. A later slice may also depend on earlier slice counters. In these cases TPC counts matches in a separate pass, then applies the bounds without storing every match. Each stage uses its own positions.
+- TPC may repeat a pure filter and the maps that feed it. Each step keeps its fixed-width conversions and `float32` rounding. Callbacks with side effects, required Native slot checks or potentially trapping arithmetic keep the staged evaluation order.
+
+A following `reduce()`, query, indexed read or eligible `foreach` can consume the slice directly. Saving the result creates an independent Vector containing only the selected values.
+
+In a local MSVC `/O2` benchmark with 262,144 `uint16` inputs, summing the last 1,024 even numbers took 6.995 µs instead of 691.670 µs. Summing all but the last 1,024 took 568.090 µs instead of 1,330.175 µs. Gains depend on the number and distribution of matches.
 
 #### Stop searching once the result is known
 
@@ -443,7 +463,7 @@ echo $price; // 12
 
 For a Vector or a one-dimensional Array, positions start at zero in the **result**. The first query skips `2`, maps `4` to `40` and stops there. The second asks for a fourth even number. There are only three. Negative indices are out of range.
 
-- With only `map()` and `slice()`, TPC can locate a position directly. `keyExists()` needs only the bounds. After filtering, only values that reach the query advance its position. A negative bound after filtering still uses the staged slice path.
+- With only `map()` and `slice()`, TPC can locate a position directly. `keyExists()` needs only the bounds. After filtering, only values that reach the query advance its position.
 - On Map and OrderedMap, `filter()` and `map()` preserve keys. TPC can find `'tea'` first and test just its value. After `keys()` or `values()`, the argument is a position in iteration order. TPC preserves any hash table rebuild needed to keep that order.
 - `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. A Native object source also keeps the query staged so later null checks still run.
 
@@ -501,7 +521,7 @@ OrderedMap visits `apple`, `milk`, `pear`, `tea` in key order. The page is an in
 
 - **Map** uses the table's current iteration order. It skips entries from the beginning and can stop when the page is full. Taking the last page can still require a full scan. If a preceding operation rebuilds the hash table, TPC preserves that rebuild before choosing positions.
 - **OrderedMap** can seek from the nearer end when the bounds are known, keeping the same result order. A plain `keys()->slice(1, 2)->count()` can use the size alone on either map.
-- Before filtering, negative offsets and lengths are relative to the projection size. After filtering, positions count matches. The same [runtime pagination rules](#use-runtime-pagination-parameters) apply. Negative bounds after a filter require the number of matches. An argument with side effects keeps the original evaluation order.
+- Before filtering, negative offsets and lengths are relative to the projection size. After filtering, positions count matches. The same [runtime pagination rules](#use-runtime-pagination-parameters) apply. An argument with side effects keeps the original evaluation order.
 - A slice of Native values keeps the same object references. TPC preserves callbacks that must check Native parameters before a slice.
 
 In `benchmark/container-fusion/projection-slice-workload.php`, summing a page of 1,024 out of 65,536 entries was 41.13× faster for an early Map page and 1.23× faster for its last page. The corresponding OrderedMap results were 72.61× and 60.14×. These measurements depend on the table layout and page position.
@@ -549,7 +569,7 @@ The first two matches are `100` and `200`. The `uint8` return type narrows their
 
 - A Vector, a one-dimensional Array or a `keys()` / `values()` projection gets consecutive indices starting at zero. A rejected element takes no index. `continue` consumes the current index. A keyed OrderedMap keeps its original keys.
 - `break` and `return` stop the traversal immediately. An empty result leaves existing key and value variables unchanged.
-- TPC looks for a container variable, pure inline callbacks and a by-value loop over simple local scalars. A slice can use runtime bounds before filtering. After filtering, streaming requires nonnegative integer literals.
+- TPC looks for a container variable, pure inline callbacks and a by-value loop over simple local scalars. A fused loop can use runtime or negative slice bounds before and after filtering.
 
 If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Native object inputs also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
 

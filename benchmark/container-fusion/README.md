@@ -301,3 +301,33 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Before ti
 取末尾少量匹配项的收益最大。第十二期遇到负数边界会构造筛选结果 Vector，第十三期从末尾定位边界，再按原顺序求和。排除最后 1,024 项后仍要累加 130,048 项。正偏移对照组此前已可融合，两次测量的差异在各轮波动范围内。匹配项稀疏或取出的尾部很长时，可能需要扫描大部分输入两次。
 
 测试环境同上。计时前先分步保存筛选结果和切片并累加，得到校验值。每批调用 20 次并校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Dynamic pages in foreach / foreach 动态分页
+
+Compile `foreach-page-workload.php` with phase 13 (TPC `72bf1d16`) and phase 14 using PHP-X `a6d391d` for both. Keep the executables separate. On Windows, add the `.exe` suffix.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/foreach-page-workload.php --job 1 --optimize 2 --output ./foreach-page
+./foreach-page
+```
+
+Each query filters a Vector of 262,144 `uint16` values for even numbers, selects 1,024 matches, triples them with `uint16` truncation and sums each mapped value plus its page index. The input repeats 0 through 65,535 four times. The control uses `slice($offset, $size)`. The other cases use `slice($tail ? -$size : $offset, $size)`. The early page skips 1,024 matches. The tail selects the final 1,024 matches.
+
+| Selection / 选页方式 | Phase 13 / 第十三期 | Phase 14 / 第十四期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Variable offset / 变量偏移对照 | 6.315 µs | 5.772 µs | 1.09× |
+| Conditional offset, early page / 条件式偏移，靠前页 | 781.600 µs | 6.550 µs | 119.33× |
+| Conditional offset, last page / 条件式偏移，末页 | 713.508 µs | 5.572 µs | 128.05× |
+| Early page, break after 16 / 靠前页，处理 16 项后退出 | 673.293 µs | 3.143 µs | 214.22× |
+
+Both compilers already stream the control case and its run times overlap. For the conditional offset, phase 13 built the complete filtered Vector, a slice and a mapped Vector. Phase 14 passes the chosen offset to the loop, so it can stop as soon as the body breaks. A negative offset first requires finding the page boundary from the end. The gains depend on where the requested matches occur.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Setup and reference sums are outside timing. Every batch checks 40 calls against an independent calculation. Each process discards one warm-up batch and reports the median time per query over nine batches. The table shows the medians of five runs per version, alternating execution order. Speedups are ratios of those medians.
+
+用第十三期和第十四期的编译器分别编译同一份 `foreach-page-workload.php`，使用相同的 PHP-X 头文件，保留两个可执行文件。Windows 下文件名加 `.exe`。
+
+输入为 262,144 个 `uint16`，由四轮从 0 到 65,535 的递增序列组成。每次查询保留偶数，取其中 1,024 项，乘以 3 后按 `uint16` 截断，再把每项的值和页内下标相加。对照组使用 `slice($offset, $size)`，其余三组使用 `slice($tail ? -$size : $offset, $size)`。靠前页跳过前 1,024 个匹配项，末页取最后 1,024 个匹配项。
+
+两个版本都已融合变量偏移对照组，耗时范围有重叠。使用条件式偏移时，第十三期会先生成完整筛选结果、切片和映射结果三个 Vector。第十四期直接使用选定的偏移量，循环体遇到 `break` 就停止。负偏移需要先从末尾定位边界，实际收益取决于匹配项的位置。
+
+测试环境同上。构造容器和计算校验值不计时。每批调用 40 次，用独立计算的结果校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

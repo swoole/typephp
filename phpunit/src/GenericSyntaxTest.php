@@ -518,6 +518,71 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testForeachFusesConditionalBoundsOnRowsFieldsAndTemporaryReceivers(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native]
+class Pages {
+    public std::vector<int> $items;
+    public function values(): std::vector<int> { return std::vector<int>([1, 2, 3]); }
+}
+function readPage(Pages $p, std::array<int, [2, 3]> $rows, int $i, int $size, bool $tail): int {
+    $sum = 0;
+    foreach ($rows[$i++]->filter(fn(int $n): bool => $n > $i)
+                         ->slice($tail ? -$size : $i, $size) as $x) {
+        $sum += $x;
+    }
+    foreach ($p->items->filter(fn(int $n): bool => $n > 0)
+                      ->slice($i, $size > 0 ? $size : 0) as $v) {
+        $sum += $v;
+    }
+    foreach ($p->values()->filter(fn(int $n): bool => $n > 0)
+                         ->slice($tail && $size > 0 ? -$size : $i, $size) as $n) {
+        return $sum + $n;
+    }
+    return $sum;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, '.firstIterator()'));
+            self::assertSame(3, substr_count($code, '.filteredWindow(0,'));
+            self::assertSame(1, substr_count($code, 'i++'));
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+        });
+    }
+
+    public function testForeachDoesNotMoveConditionalEffectsBeforeFiltering(): void
+    {
+        $this->withSource(<<<'PHP'
+function choose(std::vector<int> $v): int { $v->clear(); return 1; }
+function readPage(std::vector<int> $v, int $offset, int $size, bool $tail): int {
+    $sum = 0;
+    foreach ($v->filter(fn(int $n): bool => $n > 0)
+               ->slice($tail ? choose($v) : $offset, $size) as $n) {
+        $sum += $n;
+    }
+    foreach ($v->filter(fn(int $n): bool => $n > 0)
+               ->slice($offset, $tail ? $size++ : $size) as $m) {
+        $sum += $m;
+    }
+    foreach ($v->filter(fn(int $n): bool => $n > 0)
+               ->slice(choose($v) > 0 ? 0 : $offset, $size) as $k) {
+        $sum += $k;
+    }
+    return $sum;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'php::stdSlice<'));
+            self::assertStringNotContainsString('.firstIterator()', $code);
+        });
+    }
+
     public function testForeachStreamsScalarStagesAndBindsKeysAfterFiltering(): void
     {
         $this->withSource(<<<'PHP'

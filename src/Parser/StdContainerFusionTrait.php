@@ -18,6 +18,11 @@ trait StdContainerFusionTrait
         $cursor = $terminal ? $call->var : $call;
         while ($cursor instanceof Expr\MethodCall && $cursor->name instanceof Node\Identifier) {
             $op = $cursor->name->toLowerString();
+            // A factory such as $store->values() can share a method name
+            // with a container algorithm. Stop at its returned container.
+            if ($chain && $method === 'foreach' && $this->stdMethodReceiver($cursor) === null) {
+                break;
+            }
             if ($op === 'keys' || $op === 'values') {
                 // After projection a lookup refers to an iteration position.
                 if ($lookup) {
@@ -448,24 +453,27 @@ trait StdContainerFusionTrait
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages, $input] = $plan;
+        [$first, $source, $stages] = $plan;
         // A break must never suppress a Native slot check.
-        if ($source['type'] === Type::OBJECT || !$first->var instanceof Expr\Variable
-            || ($name = $this->stdContainerOperand($first->var)) === null) {
+        if ($source['type'] === Type::OBJECT || !$this->canShortCircuitStdStages($stages)) {
             return null;
         }
-        if (!$this->canShortCircuitStdStages($stages)) {
-            return null;
-        }
-        // Keep the user body in its original C++ function. Only the pure
-        // inline transforms are lambdas, with captures taken before binding.
-        return $this->withIndentedBlock(function () use ($node, $name, $plan, $input): string {
+        // Own temporary receivers for the entire loop without placing the
+        // user body in an expression lambda. A return still exits its function.
+        return $this->withStdMethodReceiver(
+            $first, $source, fn(string $name) => $this->renderFusedStdForeach($node, $name, $plan), loop: true,
+        );
+    }
+
+    private function renderFusedStdForeach(Node\Stmt\Foreach_ $node, string $name, array $plan): string
+    {
+        return $this->withIndentedBlock(function () use ($node, $name, $plan): string {
             [$parts, $before, $after] = $this->captureStmtLines(
                 fn() => $this->emitStdForeachHead($node, $name, $plan),
             );
             [$head, $key, $value] = $parts;
             [$loop, $valueVar] = $this->context->withStdContainerIteration(
-                $name, fn() => $this->renderStdForeachLoop($node, $input, $head, $key, $value),
+                $name, fn() => $this->renderStdForeachLoop($node, $plan[3], $head, $key, $value),
             );
             $this->context->forgetObjectDispatchClass($valueVar);
             return '{' . PHP_EOL . $this->formatCapturedStmtLines($before) . $this->getIndent() . $loop . PHP_EOL
@@ -475,8 +483,15 @@ trait StdContainerFusionTrait
 
     private function emitStdForeachHead(Node\Stmt\Foreach_ $node, string $name, array $plan): array
     {
-        [, $source, $stages, $input, , $slices, $windows] = $plan;
-        $ref = $this->stdContainerRef($name);
+        [$first, $source, $stages, $input, , $slices, $windows] = $plan;
+        // Resolve a row such as $rows[$i++] before reading $i in a bound
+        // or callback. Bind a field once for the guard and the iterators.
+        $ref = $this->stdMethodReceiverRef($first, $name);
+        if ($first->var instanceof Expr\PropertyFetch || $first->var instanceof Expr\StaticPropertyFetch) {
+            $field = $this->genTmpVarName();
+            $this->addBeforeStmtLine("auto &$field = $ref;");
+            $ref = $field;
+        }
         if (!$this->isStdArray($name)) {
             $guard = $this->genTmpVarName();
             $this->addBeforeStmtLine("auto $guard = $ref.iterationGuard();");
@@ -523,11 +538,34 @@ trait StdContainerFusionTrait
         if ($expr instanceof Expr\UnaryMinus) {
             return $this->isStdPageBound($expr->expr);
         }
+        if ($expr instanceof Expr\Ternary && $expr->if !== null) {
+            // Keep the conditional intact. Neither branch may depend on
+            // effects or boxed conversions moved across a filter.
+            return $this->isStdPageCondition($expr->cond)
+                && $this->isStdPageBound($expr->if) && $this->isStdPageBound($expr->else);
+        }
         if ($expr instanceof Expr\BinaryOp\Plus || $expr instanceof Expr\BinaryOp\Minus
             || $expr instanceof Expr\BinaryOp\Mul) {
             return $this->isStdPageBound($expr->left) && $this->isStdPageBound($expr->right);
         }
         return false;
+    }
+
+    private function isStdPageCondition(Expr $expr): bool
+    {
+        if ($expr instanceof Expr\BooleanNot) {
+            return $this->isStdPageCondition($expr->expr);
+        }
+        if ($expr instanceof Expr\BinaryOp) {
+            $op = $expr->getOperatorSigil();
+            if ($op === '&&' || $op === '||') {
+                return $this->isStdPageCondition($expr->left) && $this->isStdPageCondition($expr->right);
+            }
+            return in_array($op, ['<', '<=', '>', '>=', '==', '!=', '===', '!=='], true)
+                && $this->isStdPageBound($expr->left) && $this->isStdPageBound($expr->right);
+        }
+        return $this->isScalarBool($expr)
+            || ($expr instanceof Expr\Variable && $this->isPureStdArgument($expr, Type::BOOL));
     }
 
     /** Each bound is used once, either on the source or at its filtered stage. */

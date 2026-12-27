@@ -569,11 +569,41 @@ The first two matches are `100` and `200`. The `uint8` return type narrows their
 
 - A Vector, a one-dimensional Array or a `keys()` / `values()` projection gets consecutive indices starting at zero. A rejected element takes no index. `continue` consumes the current index. A keyed OrderedMap keeps its original keys.
 - `break` and `return` stop the traversal immediately. An empty result leaves existing key and value variables unchanged.
-- TPC looks for a container variable, pure inline callbacks and a by-value loop over simple local scalars. A fused loop can use runtime or negative slice bounds before and after filtering.
+- TPC requires pure inline callbacks and a by-value loop over simple local scalars. A fused loop can use runtime or negative slice bounds before and after filtering.
 
 If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Native object inputs also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
 
 On Windows x64 with MSVC `/O2`, summing all matches from 262,144 `uint16` inputs took 371.673 µs compared with 639.122 µs when the loop consumed a temporary Vector (1.72×). Stopping after 1,024 matches took 1.645 µs compared with 607.920 µs. In this workload the first 1,024 elements all match. Sparse matches require a longer scan.
+
+#### Choose a page at runtime in `foreach`
+
+Put the page calculation in `slice()` to switch between a numbered page and the last few matches. The loop can start without building a Vector for each step.
+
+```php
+$v = std::vector<int>([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+$page = 2;
+$size = 2;
+$fromEnd = false;
+$sum = 0;
+foreach ($v->filter(fn(int $n): bool => $n % 2 === 0)
+           ->slice($fromEnd ? -$size : ($page - 1) * $size, $size)
+           ->map(fn(int $n): int => $n * 10) as $i => $value) {
+    $sum += $value;
+    if ($i === 0) {
+        break;
+    }
+}
+echo $sum, "\n"; // 60
+```
+
+The even numbers are `2, 4, 6, 8, 10`. With two results per page, page 2 contains `6, 8`. Its first key is `0`, so the loop stops after adding `60`. Set `$fromEnd` to `true` to select `8, 10` and get `80`.
+
+- TPC selects the source once and evaluates the bounds before the first iteration. Changing `$page` or `$size` inside the loop does not change the page. An empty page leaves the key and value variables untouched.
+- A typed Boolean or an integer comparison can select between two integer expressions in either bound. The condition and both branches must be free of side effects. With a call such as `slice(nextOffset(), $size)`, TPC keeps the original evaluation order.
+- The source can be a local container, a row of a fixed array, a Native class container property or a container returned by a function or method. For `$rows[$i++]`, the row is selected before a bound or callback reads `$i`. A temporary source stays alive through the loop.
+- `break` and `return` stop forward iteration. A negative offset can require a separate scan to locate the page first. If the loop can modify the source through a call or alias, TPC computes the result before entering the loop.
+
+In a local MSVC `/O2` benchmark with 262,144 `uint16` inputs and a conditional offset, processing a page of 1,024 even numbers took 6.550 µs instead of 781.600 µs. Stopping after 16 results took 3.143 µs instead of 673.293 µs. A plain integer offset already supported fusion.
 
 #### Read Native object properties
 

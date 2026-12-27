@@ -258,15 +258,20 @@ trait StdContainerMethodTrait
         );
     }
 
-    private function withStdMethodReceiver(Expr\MethodCall $call, array $info, callable $emit, bool $void): string
-    {
+    private function withStdMethodReceiver(
+        Expr\MethodCall $call,
+        array $info,
+        callable $emit,
+        bool $void = false,
+        bool $loop = false,
+    ): string {
         if ($call->var instanceof Expr\ArrayDimFetch) {
             return $emit($this->stdDimensionBase($call->var));
         }
         $name = $this->stdContainerOperand($call->var);
         return $name !== null ? $emit($name) : $this->withTemporaryContainer(
             [$call->var, $info, []], $emit,
-            void: $void,
+            loop: $loop, void: $void,
         );
     }
 

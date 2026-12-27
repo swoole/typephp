@@ -411,7 +411,7 @@ echo $total, ' ', $kept, ' ', $large; // 3 2 1
 
 `keyExists()` also needs no mapped value when the mapping cannot affect the key or position being tested. For example, `$prices->map(...)->keyExists('tea')` can check the original key. An OrderedMap followed by `keys()` can skip a value-only mapping. TPC still preserves hash table rebuilds when their iteration order is observable.
 
-This optimization applies to eligible inline callbacks. Calls with side effects, forwarded `std::func` callbacks and Native object parameter checks stay in place. TPC conservatively retains maps containing division or remainder and adds no zero checks. A stored intermediate Vector still contains the mapped values. See `benchmark/container-fusion/map-elision-workload.php` for a comparison with the previous fused implementation.
+This optimization applies to eligible inline callbacks. Calls with side effects, forwarded `std::func` callbacks and necessary Native object parameter checks stay in place. TPC conservatively retains maps containing division or remainder and adds no zero checks. A stored intermediate Vector still contains the mapped values. See `benchmark/container-fusion/map-elision-workload.php` for a comparison with the previous fused implementation.
 
 #### Slice before or after filtering
 
@@ -526,7 +526,7 @@ For a Vector or a one-dimensional Array, positions start at zero in the **result
 
 - With only `map()` and `slice()`, TPC can locate a position directly. `keyExists()` needs only the bounds. After filtering, only values that reach the query advance its position.
 - On Map and OrderedMap, `filter()` and `map()` preserve keys. TPC can find `'tea'` first and test just its value. After `keys()` or `values()`, the argument is a position in iteration order. TPC preserves any hash table rebuild needed to keep that order.
-- `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. For Native objects, TPC checks the input slots of the first object callback before looking up the key.
+- `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. If Native slots may be null, TPC checks the first object callback’s input before looking up the key.
 
 In `benchmark/container-fusion/lookup-workload.php`, the early-hit case inspected only 16,385 of 1,048,576 inputs. It was 197.96× faster for `getOrDefault()` and 149.01× faster for `keyExists()`. A miss requiring the entire scan was 2.85× and 2.39× faster, respectively. The gain depends on how soon the requested position is reached.
 
@@ -605,7 +605,7 @@ The first read maps only the element at index `1`. The second counts matches fro
 - Map and OrderedMap transformations that preserve keys look up the original key and test that entry. After `keys()` or `values()`, `[1]` means the second entry in iteration order. A hash Map rebuild that can change this order still runs first.
 - An invalid sequence index raises `Error` with the index and the actual result size. Even a negative index may require counting all matches. A missing or filtered-out map key raises `Error` as well. Use `getOrDefault()` for an expected miss.
 
-Fusion requires pure inline callbacks and a side-effect-free subscript, such as a literal or a typed local. For `[$i++]` or `[nextIndex()]`, TPC finishes the chain before evaluating the index. Inputs containing Native objects retain eager slot checks. Writes and reference operations keep their existing rules.
+Fusion requires pure inline callbacks and a side-effect-free subscript, such as a literal or a typed local. For `[$i++]` or `[nextIndex()]`, TPC finishes the chain before evaluating the index. Potentially null Native slots retain eager checks. Writes and reference operations keep their existing rules.
 
 On Windows x64 with MSVC `/O2`, reading one `map()` result from 262,144 `uint16` elements took 29.7 ns instead of 848.9 µs. With a filter keeping even numbers, reading near index 1,024 took 1.83 µs instead of 791.46 µs. Near the end it took 253.98 µs instead of 752.04 µs. Each query ran the chain again.
 
@@ -632,7 +632,7 @@ The first two matches are `100` and `200`. The `uint8` return type narrows their
 - `break` and `return` stop the traversal immediately. An empty result leaves existing key and value variables unchanged.
 - TPC requires pure inline callbacks and a by-value loop. The body may work with local scalars and read scalar fields of the current Native object. A fused loop can use runtime or negative slice bounds before and after filtering.
 
-If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Native object inputs also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
+If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Potentially null Native slots also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
 
 On Windows x64 with MSVC `/O2`, summing all matches from 262,144 `uint16` inputs took 371.673 µs compared with 639.122 µs when the loop consumed a temporary Vector (1.72×). Stopping after 1,024 matches took 1.645 µs compared with 607.920 µs. In this workload the first 1,024 elements all match. Sparse matches require a longer scan.
 
@@ -693,9 +693,28 @@ function main(): void {
 Both objects pass the filter. The `uint8` return type converts `1000` and `2000` to `232` and `208` before the `int` addition yields `440`. The pipeline builds neither a filtered object container nor a Vector of mapped values.
 
 - Callbacks may read public, non-nullable scalar instance properties directly on a parameter, including fixed-width integers and `float32`. The property must have no getter hook. Capture a Native object by value to compare identity with `===` or `!==`.
-- `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
+- `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Required null checks and GC roots remain in place.
 - `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. Indexed reads, `keyExists()` and `getOrDefault()` also support Native objects.
 - Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
+
+#### When can a query skip the null checks?
+
+In this example every element comes from `new Sample(...)`. TPC can stop at ID `10` without first scanning the other pointers. Use the `Sample` class above.
+
+```php
+$items = std::vector<Sample>();
+for ($i = 0; $i < 200; ++$i) {
+    $items->push(new Sample($i));
+}
+$hit = $items->filter(fn(Sample $r): bool => $r->id >= 10)->first();
+echo $hit->id; // 10
+```
+
+- TPC tracks local Vector, one-dimensional Array, Map and OrderedMap instances created in the function body. An empty Vector has no null slots. A Vector created with a length and a fixed Array start with uninitialized slots. Use `fill(new Sample(0))` to share one object across all slots, or assign each constant index separately for distinct objects.
+- The proof covers direct `new` and `clone` writes, including appends in a loop. In a fused pipeline it can remove both the preliminary scan for a short-circuit query or `foreach` and per-element argument checks in a full traversal.
+- Container parameters and properties keep their checks. Passing a local container to another function, resizing it or writing a value that could be null ends the proof. A later null slot must still raise `Error` even when the first slot matches. An empty result still makes `first()` throw `UnderflowException`.
+
+On Windows x64 with MSVC `/O2`, finding the first match near the start of a Vector of 131,072 objects took 0.200 µs with the proof and 83.963 µs with a preliminary scan. Counting all matches took 237.944 µs and 500.481 µs respectively. These are median times over 15 paired runs. Both versions used fusion. A late hit or miss still requires visiting most or all elements.
 
 #### Short-circuit queries on Native objects
 
@@ -711,7 +730,7 @@ var_dump($first === $target, $index); // bool(true), int(0)
 TPC can search the results of pure inline callbacks directly, without storing a filtered or mapped Vector. `first()` and `last()` return the original object when the result is an object. Both throw `UnderflowException` on an empty result. `isEmpty()` stops at the first match.
 
 - `contains($target)` and `indexOf($target)` compare Native objects by identity. A different object with the same ID is a miss. The methods return `false` and `-1` respectively on a miss. For a scalar projection, each fixed-width integer conversion and `float32` rounding still happens before comparison.
-- Before searching, TPC scans the pointers passed to the first Native callback. A later uninitialized slot still raises `Error` on an early hit. Even `map(...)->isEmpty()` retains this check when the mapped values are unused. The scan is linear in the number of input slots. A leading `slice()` limits the scan to that range. Plain projections with no object callback add no such check.
+- If slots may be null, TPC scans the pointers passed to the first Native callback before searching. A later uninitialized slot still raises `Error` on an early hit. Even `map(...)->isEmpty()` retains this check when the mapped values are unused. The scan is linear in the number of input slots. A leading `slice()` limits the scan to that range. Plain projections with no object callback add no such check.
 - Use a local variable for the search value. If a function computes it or a callback modifies an object, TPC preserves the original evaluation order. For a hash Map, project `values()` before filtering to search in the current iteration order. An OrderedMap preserves key order.
 
 On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and finding the 1,024th match by identity took 82.64 µs with fusion and 2,367.96 µs with a temporary Vector. When `indexOf()` found no match, the same measurements were 337.34 µs and 2,395.78 µs. Both fused times include the full pointer scan.
@@ -733,7 +752,7 @@ This prints `true`, `false`, `true`. Position `0` refers to the original second 
 
 - On a Vector or a one-dimensional Array, a pure `map()` keeps positions. TPC can map just the requested element, or skip the mapping for `keyExists()`. A filter numbers its matches from zero. An invalid subscript raises `Error` with the number of matches, including for a negative index.
 - Map and OrderedMap retain their keys. TPC can find the key and test that entry against the filter. A rejected entry counts as missing. After `keys()` or `values()`, subscripts refer to positions in iteration order.
-- Before any early exit, TPC validates the slots passed to the first Native callback. This linear scan still runs on a miss or when a mapping is skipped. A leading `slice()` restricts the scan. Without an object callback, an existing null slot still counts as present and `getOrDefault()` returns `null` for it.
+- If slots may be null, TPC validates the first Native callback’s input before any early exit. This linear scan still runs on a miss or when a mapping is skipped. A leading `slice()` restricts the scan. Without an object callback, an existing null slot still counts as present and `getOrDefault()` returns `null` for it.
 - The default must match the result type. A local Native object or `null` can be passed directly. A call such as `getOrDefault($i, makeFallback())` evaluates the default once even on a hit. TPC keeps the intermediate result when an argument can have side effects.
 
 On Windows x64 with MSVC `/O2`, reading position `1023` after filtering 131,072 Native objects took 79.50 µs with fusion and 2,303.90 µs with a temporary Vector. A `getOrDefault()` miss just past the final match took 283.26 µs and 2,280.28 µs respectively, including the pointer checks.
@@ -761,7 +780,7 @@ The filter keeps IDs `100`, `200` and `150`. The page contains `200` and `150` i
 
 - With pure inline callbacks, TPC can write just the requested page into a result Vector. Chaining `count()`, a scalar `reduce()`, a query or an indexed read can also avoid creating the page. Each chain runs independently.
 - Offsets and lengths can be typed local integers. A negative length drops matches from the end. A tail or a nested slice may require another pass to find the boundary. On a Map or OrderedMap, use `values()` to slice by iteration position. Hash Map order can change on rebuild.
-- `slice(0, 2)->filter(...)` passes at most two objects to the filter. `filter(...)->slice(0, 2)` first checks all pointers passed to the filter, even if the page is empty. A later uninitialized slot still raises `Error`. This pointer scan is linear in the input size.
+- `slice(0, 2)->filter(...)` passes at most two objects to the filter. `filter(...)->slice(0, 2)` checks all pointers passed to the filter if any could be null, even if the page is empty. A later uninitialized slot still raises `Error`. This pointer scan is linear in the input size.
 - If a callback writes a field or a function computes a bound, TPC preserves the original evaluation order. Fixed-width conversions and `float32` rounding still occur at each declared boundary.
 
 On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and returning the last 1,024 matches took 176.46 µs with fusion and 2,536.40 µs with a temporary filtered Vector. Mapping those matches to `uint16` and summing them took 183.92 µs and 2,567.28 µs respectively. These times include the pointer checks.
@@ -783,8 +802,8 @@ echo $sum; // 100
 
 TPC can feed each match directly to the loop without building a filtered Vector. An identity `map(fn(Sample $r): Sample => $r)` preserves the pointer. A scalar projection such as `map(fn(Sample $r): uint8 => $r->id * 10)` narrows each result before the loop sees it. For a hash Map, start with `values()` to use its current iteration order. An OrderedMap can keep its keys.
 
-- Before assigning the first key or value, TPC checks the slots passed to the first Native callback. This extra pass reads pointers only. A later uninitialized slot still raises `Error` even with `break`, `return` or a zero-length slice after the callback.
-- `slice(0, 1)->filter(...)` checks only the first slot. `filter(...)->slice(0, 1)` checks the whole input. A slice or projection alone adds no callback checks.
+- If slots may be null, TPC checks the first Native callback’s input before assigning the first key or value. This extra pass reads pointers only. A later uninitialized slot still raises `Error` even with `break`, `return` or a zero-length slice after the callback.
+- When a scan is needed, `slice(0, 1)->filter(...)` checks only the first slot. `filter(...)->slice(0, 1)` checks the whole input. A slice or projection alone adds no callback checks.
 - Direct field reads follow the same rules as in the callback. If the body writes a property or calls a method, TPC first builds the result. If two slots point to the same object, changing the first occurrence cannot affect whether the second one was selected.
 
 On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and summing the 65,536 matching IDs took 655.49 µs with fusion and 2,787.05 µs with a temporary Vector. Stopping after 1,024 matches took 86.02 µs and 2,315.46 µs respectively. Both fused cases include the full pointer check.

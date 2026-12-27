@@ -1338,6 +1338,114 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeSlotProofRemovesOnlyRedundantChecks(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function main(): void {
+    $rows = std::vector<Row>();
+    $rows->reserve(10);
+    for ($i = 0; $i < 10; ++$i) { $rows->push(new Row()); }
+    $kept = $rows->filter(fn(Row $r): bool => $r->id > 0);
+    $first = $kept->first();
+    $n = $rows->filter(fn(Row $r): bool => $r->id > 0)->count();
+    foreach ($rows->filter(fn(Row $r): bool => $r->id > 0) as $row) { ++$n; }
+    $a = std::array<Row, 2>();
+    $a[1] = new Row();
+    $a[0] = new Row();
+    $last = $a->map(fn(Row $r): int => $r->id)->last();
+    $v = std::vector<Row>(4);
+    $v->fill(new Row());
+    $at = $v->filter(fn(Row $r): bool => true)[1];
+    $m = std::map<int, Row>();
+    $m[5] = new Row();
+    $has = $m->filter(fn(Row $r): bool => $r->id > 0)->keyExists(5);
+    $tree = std::orderedMap<int, Row>();
+    $tree[1] = new Row();
+    $id = $tree->values()->map(fn(Row $r): int => $r->id)->first();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertStringContainsString('php::stdOffsetGetFused<', $code);
+            self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
+            self::assertStringContainsString('php::stdKeyExistsFused<', $code);
+            self::assertStringNotContainsString('php::detail::visitFusedEntries(', $code);
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+        });
+    }
+
+    public function testNativeSlotProofForInitializersAndInsertedClones(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+#[Native] class Store { public std::vector<Row> $rows; public Row $item; }
+function main(): void {
+    $row = new Row();
+    $v = std::vector<Row>([new Row(), clone $row]);
+    $v->insert(0, new Row());
+    $id = $v->map(fn(Row $r): int => $r->id)->first();
+    $index = std::orderedMap<int, Row>();
+    $index->insert(1, clone $row);
+    $last = $index->values()->map(fn(Row $r): int => $r->id)->last();
+    $store = new Store();
+    $partial = std::vector<Row>([new Row(), $store->item]);
+    $missing = $partial->map(fn(Row $r): int => $r->id)->first();
+    $store->rows->push(new Row());
+    $field = $store->rows->map(fn(Row $r): int => $r->id)->first();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertSame(2, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringNotContainsString('visitFusedEntries(v_ref,', $code);
+            self::assertStringNotContainsString('visitFusedEntries(index_ref,', $code);
+        });
+    }
+
+    public function testNativeSlotProofStopsAtEscapesAndUncertainWrites(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function change(std::vector<Row> $v): void { $v[0] = null; }
+function check(std::vector<Row> $input, bool $flag, Row $item): void {
+    $items = std::vector<Row>();
+    $item = null;
+    $items->push($item);
+    $unknown = $items->map(fn(Row $r): int => $r->id)->first();
+    $fromArg = $input->map(fn(Row $r): int => $r->id)->first();
+    $a = std::array<Row, 2>();
+    $a[0] = new Row();
+    $a[0] = new Row();
+    if ($flag) { $a[1] = new Row(); }
+    $partial = $a->map(fn(Row $r): int => $r->id)->first();
+    $v = std::vector<Row>();
+    $v[] = new Row();
+    $before = $v->map(fn(Row $r): int => $r->id)->first();
+    change($v);
+    $after = $v->map(fn(Row $r): int => $r->id)->first();
+    $loop = std::vector<Row>();
+    $loop->push(new Row());
+    while ($flag) {
+        $again = $loop->map(fn(Row $r): int => $r->id)->first();
+        $loop[0] = null;
+    }
+    $full = $loop->filter(fn(Row $r): bool => $r->id > 0)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(6, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertSame(5, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertSame(1, substr_count($code, 'php::nativeRequireObject(r,'));
+        });
+    }
+
     public function testAdjacentStdTemporariesReuseTheChainPlanner(): void
     {
         $this->withSource(<<<'PHP'

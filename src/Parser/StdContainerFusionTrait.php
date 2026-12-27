@@ -4,6 +4,8 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\NativeContainerSlotAnalyzer;
+use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
 
 /** Combine adjacent, non-escaping container stages before lowering their receivers. */
@@ -14,6 +16,41 @@ trait StdContainerFusionTrait
         'filter', 'map', 'slice', 'keys', 'values', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
         'getordefault', 'keyexists',
     ];
+
+    /** Analyze only named, locally constructed containers, never parameters or fields. */
+    protected function prepareNativeContainerSlots(array $stmts): void
+    {
+        $factories = [];
+        foreach ($stmts as $stmt) {
+            if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign
+                || !$stmt->expr->var instanceof Expr\Variable || !is_string($stmt->expr->var->name)
+                || !$stmt->expr->expr instanceof Expr\StaticCall) {
+                continue;
+            }
+            $factory = $stmt->expr->expr;
+            $contract = $factory->getAttribute(GenericLowering::FACTORY);
+            $name = $stmt->expr->var->name;
+            if ($contract === null || !$factory->name instanceof Node\Identifier
+                || !in_array($factory->name->toLowerString(), ['vector', 'array', 'map', 'orderedmap'], true)
+                || $this->hasVar($this->escapeVarName($name))) {
+                continue;
+            }
+            $info = $this->parseStdContract($contract);
+            if (isset($info['decl']) && $this->isNativePointerClass($info['class'] ?? '')
+                && count($info['dimensions'] ?? []) <= 1) {
+                $factories[$name] = ['assignment' => $stmt->expr, 'size' => $info['dimensions'][0] ?? 0];
+            }
+        }
+        if (!$factories) {
+            return;
+        }
+        foreach ($this->useFunctions as $import) {
+            if (in_array(strtolower(ltrim($import, '\\')), ['compact', 'get_defined_vars', 'extract'], true)) {
+                return;
+            }
+        }
+        $this->context->nonNullNativeSlots = (new NativeContainerSlotAnalyzer($factories))->analyze($stmts);
+    }
 
     /** Find adjacent consumers only in a complete function body. */
     private function stdPipelineConsumers(array $stmts): array
@@ -304,7 +341,10 @@ trait StdContainerFusionTrait
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
             $stages[] = [$op, $closure, $signature, $storage];
         }
-        $checkSlots = $nativeCallback && ($shortCircuit || $windows > 0);
+        // A static proof and an eager scan both discharge callback checks.
+        // Keep the proof on this plan, never on shared container metadata.
+        $source['provenSlots'] = $nativeCallback && isset($this->context->nonNullNativeSlots[spl_object_id($first->var)]);
+        $checkSlots = $nativeCallback && ($source['provenSlots'] || $shortCircuit || $windows > 0);
         if ($shortCircuit && !$this->canShortCircuitStdStages($stages, $checkSlots)) {
             return null;
         }
@@ -553,6 +593,9 @@ trait StdContainerFusionTrait
     // and identity maps can only forward pointers from this range.
     private function emitStdNativeSlotChecks(array $source, string $ref): void
     {
+        if ($source['provenSlots']) {
+            return;
+        }
         $item = $this->genTmpVarName();
         $value = isset($source['keyType']) ? "$item.second" : $item;
         $class = strtolower(ltrim($source['class'], '\\'));

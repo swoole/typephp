@@ -7826,6 +7826,7 @@ CODE;
             }
 
             $this->prepareNativeObjectLocals($v->stmts, $optimizedLoopVars);
+            $this->prepareNativeContainerSlots($v->stmts);
         }
 
         if ($v->stmts && !$this->class && $this->methodDef === null) {

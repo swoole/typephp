@@ -542,3 +542,31 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input creation is untimed. E
 两组求和都保留奇数 ID，每项最多计入 32,767。定宽转换组将 ID 乘以 3，按 `uint8` 截断后统计小于 64 的值。分页组保留奇数 ID，再统计 `slice(1024, 1024)` 的结果数量。原生对象查询返回第一个 ID 不小于 1,024 的对象的 ID。分页位置和首个命中项的位置会影响收益，计时已包含必要的原生对象指针检查。
 
 测试环境同上。输入构造不计时，每批执行五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。表中两列耗时分别取各自的中位数，加速比先在每轮内相除，再取 15 个比值的中位数，因此可能与两列耗时直接相除的结果不同。
+
+## Phase 22 / 第二十二期 · Native object null checks / 原生对象非空检查
+
+Compile `non-null-workload.php` separately with phase 21 (TPC `c3669e36`) and phase 22 using PHP-X `a6d391d`. Save the binaries under different names. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/non-null-workload.php --job 1 --optimize 2 --output ./non-null
+./non-null
+```
+
+| Query / 查询 | Phase 21 (µs) | Phase 22 (µs) | Paired speedup / 配对加速比 |
+| --- | ---: | ---: | ---: |
+| `filter()->first()` | 83.963 | 0.200 | 457.46× |
+| `filter()->slice($limit, 1024)->count()` | 99.331 | 6.213 | 15.96× |
+| `filter()[32]` | 88.312 | 0.294 | 298.22× |
+| `filter()->count()` | 500.481 | 237.944 | 2.05× |
+
+Both versions already fuse the algorithms. A local Vector holds 131,072 distinct objects, with `uint16` IDs from 0 to 65,535 repeated twice. Every append constructs a new object. Phase 22 removes three preliminary pointer scans and the per-element argument check in the full count. No intermediate container is built in either version.
+
+The page selects 1,024 odd IDs after skipping `$limit` matches. The other queries select IDs at least `$limit`. The threshold ranges from 256 to 415 including warm-up, so the first and 33rd matches are near the beginning. These early hits benefit most. A miss or full count still traverses the entire input.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input creation is untimed. Each process verifies each batch total and reports the median of nine measured batches after one warm-up batch, with 16 queries per batch. Execution order alternates across 15 process pairs. Times are separate medians. Speedup is the median of the within-pair ratios.
+
+分别用第二十一期和第二十二期的编译器编译同一份代码，保留两个可执行文件。两版均已融合，均未创建中间容器。局部 Vector 中有 131,072 个不同的对象，`uint16` ID 从 0 到 65,535 重复两遍。每次追加都直接创建对象，因此第二十二期省去了前三组查询各自的指针预扫描，以及完整计数时逐个元素的回调参数检查。
+
+分页组跳过前 `$limit` 个奇数 ID，再取 1,024 个。其余查询筛选 ID 不小于 `$limit` 的对象。含预热在内，阈值从 256 递增到 415，首个和第 33 个匹配项都靠近开头，因此收益较大。未命中和完整计数仍需遍历全部输入。
+
+测试环境同上。构造输入不计时，每批查询 16 次并校验结果总和。每个进程预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时分别取中位数，加速比则取每轮耗时比的中位数。

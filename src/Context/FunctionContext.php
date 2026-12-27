@@ -59,6 +59,9 @@ class FunctionContext
      */
     public array $nonNullNativeObjects = [];
 
+    /** @var array<int, true> Receiver expression IDs with all Native slots initialized. */
+    public array $nonNullNativeSlots = [];
+
     /**
      * Native Object locals whose allocation is proven not to escape this
      * function and is therefore backed by a NativeStackSlot instead of Wren.
@@ -239,6 +242,7 @@ class FunctionContext
         $this->objects = [];
         $this->nativeObjects = [];
         $this->nonNullNativeObjects = [];
+        $this->nonNullNativeSlots = [];
         $this->nativeStackPromotions = [];
         $this->nativeTemporaryReceivers = [];
         $this->nativeStackAliases = [];

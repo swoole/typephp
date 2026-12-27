@@ -4,6 +4,7 @@ namespace TypePhp\Optimizer;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\CharacterMask;
 use TypePhp\Type;
 
 /** Consume short arrays in loops without constructing intermediate arrays. */
@@ -136,6 +137,9 @@ trait RowBuiltinOptimizer
                 ? $this->rowSplitLength($call, $arg) : $this->rowCount($call, $arg);
         }
         if ($name === 'strlen') {
+            if ($arg instanceof Expr\FuncCall && ($length = $this->rowTransformLength($call, $arg)) !== null) {
+                return $length;
+            }
             $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
             if ($token instanceof Expr\ArrayDimFetch && $this->rowCall($token->var, 'explode', 2, 3)
                 && $this->context->getMaterializedExpression($token) === null
@@ -156,19 +160,57 @@ trait RowBuiltinOptimizer
     /** Borrow a string only while its consumer cannot re-enter PHP. */
     private function rowStringResult(Expr\FuncCall $call, Expr $source, string $body): ?string
     {
+        $default = null;
+        if ($source instanceof Expr\BinaryOp\Coalesce && $source->right instanceof Node\Scalar\String_
+            && $this->context->getMaterializedExpression($source) === null
+            && $this->context->getMaterializedExpression($source->right) === null
+            && $this->getCoalesceResultType($source) === Type::VAR) {
+            $default = $source->right;
+            $source = $source->left;
+        }
         $input = null;
         if (($key = $this->rowFieldKey($source, $input)) === null) {
             return null;
         }
+        // A null probe needs the ordinary read (including ArrayAccess).
+        // Only an absent bucket or an explicit null selects the default.
+        $read = $default === null
+            ? 'if (!field || Z_TYPE_P(field) != IS_STRING) return fallback(); auto *s = Z_STR_P(field); '
+            : 'if (!field || (Z_TYPE_P(field) > IS_NULL && Z_TYPE_P(field) != IS_STRING)) return fallback(); '
+                . 'auto *s = Z_TYPE_P(field) <= IS_NULL ? (' . $this->parseIdentifier($default) . ').str() : Z_STR_P(field); ';
         return $this->guardedRowResult($call, Type::INT, $input,
-            'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); '
-            . 'if (!field || Z_TYPE_P(field) != IS_STRING) return fallback(); '
-            . 'auto *s = Z_STR_P(field); ' . $body);
+            'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $read . $body);
+    }
+
+    private function rowTransformLength(Expr\FuncCall $call, Expr\FuncCall $transform): ?string
+    {
+        if ($this->rowCall($transform, 'str_replace', 3, 3)) {
+            [$search, $replace, $source] = $transform->args;
+            if (!$search->value instanceof Node\Scalar\String_ || !$replace->value instanceof Node\Scalar\String_
+                || $this->context->getMaterializedExpression($search->value) !== null
+                || $this->context->getMaterializedExpression($replace->value) !== null) {
+                return null;
+            }
+            return $this->rowStringResult($call, $source->value,
+                'return typephp_replace_length(' . $this->parseIdentifier($search->value) . ', '
+                . $this->parseIdentifier($replace->value) . ', php::Str(s));');
+        }
+        foreach (['trim' => 3, 'ltrim' => 1, 'rtrim' => 2] as $name => $mode) {
+            if ($this->rowCall($transform, $name, 2, 2)
+                && ($characters = $transform->args[1]->value) instanceof Node\Scalar\String_
+                && $this->context->getMaterializedExpression($characters) === null
+                && ($mask = CharacterMask::parse($characters->value)) !== null) {
+                return $this->rowStringResult($call, $transform->args[0]->value,
+                    'static constexpr php::fn::TrimMask mask(' . $this->trimMaskWords($mask) . '); '
+                    . 'return php::fn::trimLength(php::Str(s), ' . $mode . ', mask);');
+            }
+        }
+        return null;
     }
 
     private function rowStringScan(Expr\FuncCall $call, string $name): ?string
     {
-        if (count($call->args) !== 2 || !$call->args[0]->value instanceof Expr\ArrayDimFetch
+        if (count($call->args) !== 2
             || !($literal = $call->args[1]->value) instanceof Node\Scalar\String_
             || $this->context->getMaterializedExpression($literal) !== null) {
             return null;
@@ -189,8 +231,7 @@ trait RowBuiltinOptimizer
         Expr\FuncCall $call, Expr\FuncCall $split, ?int $index = null, int $missing = 0,
     ): ?string
     {
-        if (!$split->args[1]->value instanceof Expr\ArrayDimFetch
-            || !($delimiter = $split->args[0]->value) instanceof Node\Scalar\String_
+        if (!($delimiter = $split->args[0]->value) instanceof Node\Scalar\String_
             || $delimiter->value === '' || $this->context->getMaterializedExpression($delimiter) !== null) {
             return null;
         }

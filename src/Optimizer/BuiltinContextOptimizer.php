@@ -218,6 +218,20 @@ trait BuiltinContextOptimizer
         return 'typephp_' . $operation . '_equals(' . implode(', ', $args) . ')';
     }
 
+    /**
+     * Keep the selected value boxed for the string helper's type check.
+     * A single BP_VAR_IS read also owns the result of overloaded offsets.
+     */
+    private function mixedStringOperand(Expr $value): ?string
+    {
+        if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\String_
+            && $this->canOptimizeRowBuiltins()
+            && ($value->left instanceof Expr\ArrayDimFetch || $value->left instanceof Expr\Variable)) {
+            return $this->tryLiteralCoalesce($value);
+        }
+        return $this->mixedReadValue($value);
+    }
+
     /** A single field read can invoke user code. Sibling operands must all be pure. */
     private function stringBuiltinOperand(Expr $value, bool $single): ?string
     {
@@ -228,7 +242,7 @@ trait BuiltinContextOptimizer
             || ($value instanceof Expr\Variable && $this->isPureCompositionValue($value, Type::STR))) {
             return $this->parseExpr($value);
         }
-        return $single || $value instanceof Expr\Variable ? $this->mixedReadValue($value) : null;
+        return $single || $value instanceof Expr\Variable ? $this->mixedStringOperand($value) : null;
     }
 
     protected function genPregMatch(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -329,7 +343,7 @@ trait BuiltinContextOptimizer
             return null;
         }
         $source = $call->args[0]->value;
-        $value = $name === 'stripos' ? $this->stringBuiltinOperand($source, true) : $this->mixedReadValue($source);
+        $value = $name === 'stripos' ? $this->stringBuiltinOperand($source, true) : $this->mixedStringOperand($source);
         if ($value === null) {
             return null;
         }
@@ -1165,7 +1179,7 @@ trait BuiltinContextOptimizer
         if ($this->isNestedFieldRead($source, allowMixedKey: true)) {
             return $this->copyNestedField($source);
         }
-        return $this->propertyProbeArguments($source) ?? $this->mixedReadValue($source);
+        return $this->propertyProbeArguments($source) ?? $this->mixedStringOperand($source);
     }
 
     protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
@@ -2058,7 +2072,7 @@ trait BuiltinContextOptimizer
         if ($native && $trim) {
             return null; // genTrimConsumer already handles native strings and masks.
         }
-        $input = $native ? $this->parseExpr($source) : $this->mixedReadValue($source);
+        $input = $native ? $this->parseExpr($source) : $this->mixedStringOperand($source);
         if ($input === null) {
             return null;
         }
@@ -2260,6 +2274,15 @@ trait BuiltinContextOptimizer
         return $this->genTrimConsumer($name, $expr, $config);
     }
 
+    private function trimMaskWords(string $mask): string
+    {
+        $words = [];
+        for ($word = 0; $word < 4; $word++) {
+            $words[] = 'UINT64_C(0x' . bin2hex(strrev(substr($mask, $word * 8, 8))) . ')';
+        }
+        return implode(', ', $words);
+    }
+
     protected function genTrimConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $trim = $expr->args[0]->value ?? null;
@@ -2316,12 +2339,8 @@ trait BuiltinContextOptimizer
         if ($mask !== null) {
             // Literal masks have no argument effects or warnings. Constant
             // initialization needs neither a runtime parser nor a static guard.
-            $words = [];
-            for ($word = 0; $word < 4; $word++) {
-                $words[] = 'UINT64_C(0x' . bin2hex(strrev(substr($mask, $word * 8, 8))) . ')';
-            }
             $maskVar = $this->genTmpVarName();
-            $this->addBeforeStmtLine('static constexpr php::fn::TrimMask ' . $maskVar . '(' . implode(', ', $words) . ');');
+            $this->addBeforeStmtLine('static constexpr php::fn::TrimMask ' . $maskVar . '(' . $this->trimMaskWords($mask) . ');');
             $extra = ', ' . $maskVar;
         }
         if ($name === 'strlen') {

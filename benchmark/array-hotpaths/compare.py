@@ -27,13 +27,13 @@ def main():
     parser.add_argument("--php", default="php")
     parser.add_argument("--workload", choices=("array-hotpaths", "row-batches", "string-batches", "row-functions",
                                               "object-rows", "row-predicates", "numeric-batches", "float-batches",
-                                              "text-fields", "array-fields", "price-fields"),
+                                              "text-fields", "array-fields", "price-fields", "optional-strings"),
                         default="array-hotpaths")
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--rounds", type=int, default=9)
     args = parser.parse_args()
     driver = Path(__file__).resolve().parents[1] / args.workload / "run.php"
-    expected = {"string-batches": 48, "price-fields": 32}.get(args.workload, 24)
+    expected = {"string-batches": 48, "price-fields": 32, "optional-strings": 48}.get(args.workload, 24)
     if args.iterations is None:
         args.iterations = 1_000_000 if args.workload == "array-hotpaths" else 15_625
     if args.iterations < 1 or args.rounds < 1:

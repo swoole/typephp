@@ -53,7 +53,12 @@ trait RowBuiltinOptimizer
             Type::FLOAT => 'if (!row.isFloat()) return fallback(); php::Float n = Z_DVAL_P(row.unwrap_ptr()); ',
             Type::ARRAY => 'if (!row.isArray()) return fallback(); [[maybe_unused]] auto *table = row.array(); ',
         };
-        return '[](const php::Var &row, auto fallback) -> ' . $type . ' { ' . $guard . $body
+        $storage = Type::VAR;
+        if ($inputType === Type::ARRAY && $this->getRawVarType($input) === Type::ARRAY) {
+            $storage = Type::ARRAY;
+            $guard = '';
+        }
+        return '[](const ' . $storage . ' &row, auto fallback) -> ' . $type . ' { ' . $guard . $body
             . ' }(' . $input . ', [&]() -> ' . $type . ' {' . PHP_EOL
             . $this->formatCapturedStmtLines($before)
             . $this->getIndent() . $type . ' ' . $tmp . ' = ' . $result . ';' . PHP_EOL
@@ -167,8 +172,9 @@ trait RowBuiltinOptimizer
     }
 
     /** Borrow a string only while its consumer cannot re-enter PHP. */
-    private function rowStringResult(Expr\FuncCall $call, Expr $source, string $body): ?string
-    {
+    private function rowStringResult(
+        Expr\FuncCall|Expr\BinaryOp $call, Expr $source, string $body, string $type = Type::INT,
+    ): ?string {
         $default = null;
         if ($source instanceof Expr\BinaryOp\Coalesce && $source->right instanceof Node\Scalar\String_
             && $this->context->getMaterializedExpression($source) === null
@@ -179,7 +185,16 @@ trait RowBuiltinOptimizer
         }
         $input = null;
         if (($key = $this->rowFieldPath($source, $input)) === null) {
-            return null;
+            // A loop variable initialized as an array retains native Array
+            // storage. Its fields are still mixed and need the same checks.
+            if (!$source instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($source->dim)
+                || $this->noLiteralStrings || $this->mixedDimensionReadArguments($source, allowArray: true) === null
+                || !$this->isPureCompositionValue($source->var, Type::ARRAY)
+                || $this->getTypedArrayDefinition($source->var) !== null
+                || ($key = $this->arrayProbeKey($source->dim)) === null) {
+                return null;
+            }
+            $input = $this->parseIdentifier($source->var);
         }
         // A null probe needs the ordinary read (including ArrayAccess).
         // Only an absent bucket or an explicit null selects the default.
@@ -187,12 +202,15 @@ trait RowBuiltinOptimizer
             ? 'if (!field || Z_TYPE_P(field) != IS_STRING) return fallback(); auto *s = Z_STR_P(field); '
             : 'if (!field || (Z_TYPE_P(field) > IS_NULL && Z_TYPE_P(field) != IS_STRING)) return fallback(); '
                 . 'auto *s = Z_TYPE_P(field) <= IS_NULL ? (' . $this->parseIdentifier($default) . ').str() : Z_STR_P(field); ';
-        return $this->guardedRowResult($call, Type::INT, $input,
+        return $this->guardedRowResult($call, $type, $input,
             'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $read . $body);
     }
 
     private function rowTransformLength(Expr\FuncCall $call, Expr\FuncCall $transform): ?string
     {
+        if (($length = $this->consumeStringChain($call, $transform, 'strlen')) !== null) {
+            return $length;
+        }
         if ($this->rowCall($transform, 'str_replace', 3, 3)) {
             [$search, $replace, $source] = $transform->args;
             if (!$search->value instanceof Node\Scalar\String_ || !$replace->value instanceof Node\Scalar\String_
@@ -245,6 +263,9 @@ trait RowBuiltinOptimizer
             return null;
         }
         $limit = $split->args[2]->value ?? null;
+        if ($index === null && $limit === null && $split->args[1]->value instanceof Expr\FuncCall) {
+            return $this->consumeStringChain($call, $split->args[1]->value, 'explode', $delimiter);
+        }
         if ($limit !== null && (!$limit instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($limit))) {
             return null;
         }

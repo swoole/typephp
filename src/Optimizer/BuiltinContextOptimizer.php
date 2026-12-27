@@ -20,6 +20,7 @@ use TypePhp\Type;
 trait BuiltinContextOptimizer
 {
     use RowBuiltinOptimizer;
+    use StringChainOptimizer;
 
     /** Consume a strict predicate without materializing the intermediate result. */
     protected function genBuiltinPredicateComparison(Expr\BinaryOp $expr): string|false
@@ -72,6 +73,9 @@ trait BuiltinContextOptimizer
                 $call = $this->normalizeBuiltinSyntax($call);
             }
             if (!$call instanceof Expr\FuncCall) { continue; }
+            if (($test = $this->stringChainComparison($expr, $call, $literal)) !== null) {
+                return $test;
+            }
             if ($literal instanceof Node\Scalar\String_
                 && ($test = $this->strictRowBoundaryKey($call, $literal)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
@@ -379,7 +383,8 @@ trait BuiltinContextOptimizer
             'str_ends_with' => 'EndsWith',
         };
         if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)) {
-            $code = $this->mixedStringTest($expr, $name, $test);
+            $code = $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)
+                ?? $this->mixedStringTest($expr, $name, $test);
             if ($code === null && $this->canSnapshotField($expr->args[0]->value)
                 && $this->canSnapshotField($expr->args[1]->value)) {
                 $source = $this->parseOrderedArg($expr->args[0]);
@@ -447,6 +452,10 @@ trait BuiltinContextOptimizer
 
     protected function genStringSearch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($name === 'substr_count' && $this->rowCall($expr, $name, 2, 2)
+            && ($count = $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)) !== null) {
+            return $count;
+        }
         if (!$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && $this->isContextBuiltinCall($expr, $name, 2, $name === 'substr_count' ? 2 : 3)
             && ($result = $this->guardedStringSearch($name, $expr)) !== null) {

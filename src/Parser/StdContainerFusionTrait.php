@@ -6,7 +6,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use TypePhp\Type;
 
-/** Combine adjacent, non-escaping filter/map stages before lowering their receivers. */
+/** Combine adjacent, non-escaping container stages before lowering their receivers. */
 trait StdContainerFusionTrait
 {
     /** Validate the full chain before evaluating the source or emitting any captures. */
@@ -20,6 +20,16 @@ trait StdContainerFusionTrait
             if ($op === 'keys' || $op === 'values') {
                 if ($cursor->args) {
                     return null;
+                }
+            } elseif ($op === 'slice') {
+                if (count($cursor->args) < 1 || count($cursor->args) > 2) {
+                    return null;
+                }
+                foreach ($cursor->args as $arg) {
+                    if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null
+                        || !$this->isPureStdArgument($arg->value, Type::INT)) {
+                        return null;
+                    }
                 }
             } elseif ($op === 'filter' || $op === 'map') {
                 $arg = $cursor->args[0] ?? null;
@@ -61,8 +71,31 @@ trait StdContainerFusionTrait
         $stages = [];
         $earlyFilter = false;
         $sequence = $source;
+        $slices = [];
+        $windows = 0;
         foreach ($chain as $stage) {
             $op = $stage->name->toLowerString();
+            if ($op === 'slice') {
+                // Slices are ranges over a random-access source. Retain all
+                // preceding Native parameter checks, including empty slots.
+                if (isset($source['keyType']) || ($source['type'] === Type::OBJECT && $stages)) {
+                    return null;
+                }
+                if ($earlyFilter) {
+                    // A negative bound needs the final survivor count.
+                    foreach ($stage->args as $arg) {
+                        if (!$arg->value instanceof Node\Scalar\Int_ || $arg->value->value < 0) {
+                            return null;
+                        }
+                    }
+                    $stages[] = ['slice', $windows];
+                    $slices[] = [$stage, $windows++];
+                } else {
+                    $slices[] = [$stage, -1];
+                }
+                $input = $this->stdAlgorithmResult($stage, $input);
+                continue;
+            }
             if ($op === 'keys' || $op === 'values') {
                 $projection = $this->stdMethodContainerResult($stage, $input);
                 if ($projection === null || !$this->isFusionElement($projection)) {
@@ -92,17 +125,17 @@ trait StdContainerFusionTrait
         // Avoid full-length allocations for wider elements after filtering.
         $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
             || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
-        return [$first, $source, $stages, $input, $reserve];
+        return [$first, $source, $stages, $input, $reserve, $slices, $windows];
     }
 
     private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
     {
-        $terminal = !in_array($method, ['filter', 'map', 'keys', 'values'], true);
+        $terminal = !in_array($method, ['filter', 'map', 'slice', 'keys', 'values'], true);
         $plan = $this->planStdFusion($call, $method, $terminal);
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages, $input, $reserve] = $plan;
+        [$first, $source, $stages, $input, $reserve, $slices, $windows] = $plan;
         $reduction = null;
         if ($method === 'reduce') {
             $reducer = $call->args[0]->value;
@@ -123,7 +156,7 @@ trait StdContainerFusionTrait
             return null;
         }
         $emit = function (string $name) use (
-            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
+            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction, $slices, $windows,
         ): string {
             if ($first->var instanceof Expr\ArrayDimFetch) {
                 // Resolve a row such as $rows[$i++] before capturing $i or
@@ -133,6 +166,22 @@ trait StdContainerFusionTrait
                 $this->addBeforeStmtLine("const auto &$ref = $row;");
             } else {
                 $ref = $this->stdContainerRef($name);
+            }
+            if ($slices) {
+                $range = $this->genTmpVarName();
+                $this->addBeforeStmtLine("auto $range = php::stdSliceRange<$windows>($ref);");
+                foreach ($slices as [$slice, $slot]) {
+                    $bounds = $this->stdIndex($source, $slice->args[0]->value);
+                    if (isset($slice->args[1])) {
+                        $bounds .= ', ' . $this->stdIndex($source, $slice->args[1]->value);
+                    }
+                    $this->addBeforeStmtLine($slot < 0
+                        ? "$range.slice($bounds);" : "$range.window($slot, $bounds);");
+                }
+                $ref = $range;
+                if (!$stages && ($method === 'count' || $method === 'isempty')) {
+                    return $method === 'count' ? "$ref.size()" : "($ref.size() == 0)";
+                }
             }
             $element = $this->getStdContainerElementType($this->stdValueStorage($source), $source['class'] ?? null);
             $entries = isset($source['keyType']);
@@ -151,6 +200,10 @@ trait StdContainerFusionTrait
             $skip = $fold ? "return $out;" : ($terminal ? 'return false;' : 'return;');
             $body = "[&]($params) {" . PHP_EOL;
             foreach ($stages as $stage) {
+                if ($stage[0] === 'slice') {
+                    $body .= $this->getIndent(1) . "if (!$ref.take({$stage[1]})) $skip" . PHP_EOL;
+                    continue;
+                }
                 if ($stage[0] === 'keys') {
                     $value = "$item.first";
                     continue;
@@ -170,7 +223,7 @@ trait StdContainerFusionTrait
             $end = PHP_EOL . $this->getIndent() . '}';
             // Use the read-only entry traversal for maps and Native sources.
             // It protects the entire source during a scalar reduction.
-            $byEntry = $entries || $source['type'] === Type::OBJECT;
+            $byEntry = $entries || $slices || $source['type'] === Type::OBJECT;
             if ($reduction !== null) {
                 $reduce = $this->stdAlgorithmCallback(
                     $call->args[0]->value, $reduction, $this->stdValueStorage($input), true, borrow: true,

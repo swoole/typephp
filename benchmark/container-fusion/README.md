@@ -1,4 +1,4 @@
-# Vector filter/map fusion
+# Std container algorithm fusion
 
 Run from the TypePHP repository root with a matching PHP-X SDK. Compile with TPC because the workload uses TypePHP generics.
 
@@ -94,3 +94,28 @@ The filter keeps 65,536 objects with `id < 32768`. The map multiplies each ID by
 Windows 下将输出和运行路径改为 `.\native-fusion.exe`。两种写法共用 131,072 个不同的原生对象，`uint16` 字段 `id` 从 0 到 65,535 循环两次。对象创建不计时。分阶段写法保存筛选后的对象 Vector，求和时还会保存映射后的 `uint16` Vector。融合写法直接读取属性，遍历期间将源容器登记为 GC 根。
 
 筛选条件 `id < 32768` 保留 65,536 个对象。求和前先把每个 ID 乘以三并转为 `uint16`，预期总和为 1,789,558,784。每批结束后校验结果。测试环境和计时方法与 Map 基准相同，每批调用五次，预热一轮，交替测量九轮，独立运行五次。表中加速比为两列耗时中位数之比，实际收益受对象布局和筛选比例影响。
+
+## Slice fusion / 切片融合
+
+```sh
+php bin/tpc.php benchmark/container-fusion/slice-workload.php --job 1 --optimize 2 --output ./slice-fusion
+./slice-fusion
+```
+
+Use `.\slice-fusion.exe` on Windows. The input is a Vector of 1,048,576 `uint16` values repeating 0 through 65,535. Input construction is outside the timed region. The staged path saves each intermediate Vector. The fused path uses the same bounds and arithmetic in a single chain.
+
+| Pipeline / 调用链 | Staged / 分阶段 | Fused / 融合 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `slice(262144, 524288) → reduce` | 2.3714 ms | 1.0033 ms | 2.36× |
+| `filter → slice(8192, 8192) → reduce` | 2.7181 ms | 0.0768 ms | 35.39× |
+| `filter → slice(516096, 8192) → reduce` | 2.7401 ms | 2.4587 ms | 1.11× |
+
+The first case sums the middle half without copying it. The next two select even numbers and sum pages of equal size. The early page requires inspecting only 32,767 input elements. The last page requires 1,048,575. This difference explains why early termination matters more than removing the intermediate vectors for this workload. Results depend on page position, selectivity and hardware.
+
+On the same Windows x64 machine, each run alternated the order of the two paths, discarded one warm-up pair and measured nine pairs of ten calls per path. The program verifies the sum after every batch (17,179,607,040, 201,318,400 and 469,753,856 per call, respectively). Each time is the median of five independent runs' per-call medians. Speedups are ratios of the two time columns.
+
+Windows 下将输出和运行路径改为 `.\slice-fusion.exe`。输入为 1,048,576 个 `uint16`，取值从 0 到 65,535 循环重复。输入构造不计时。分阶段写法保存每个中间 Vector，融合写法使用相同的切片边界和运算，直接链式调用。
+
+第一组对中间一半元素求和，融合后省去了切片复制。后两组筛选偶数后分别对靠前的一页和最后一页求和。两页大小相同，前者只需检查 32,767 个输入元素，后者需要检查 1,048,575 个。这个例子中，提前停止遍历比省去中间容器带来的收益更大。实际加速比取决于分页位置、命中率和硬件。
+
+在上述 Windows x64 机器上，两种写法交替先后顺序，预热一轮，再测九轮，每批调用十次。每批结束后校验总和，三组单次结果依次为 17,179,607,040、201,318,400 和 469,753,856。每次运行取单次调用耗时的中位数，独立运行五次后再取中位数。加速比为两列耗时之比。

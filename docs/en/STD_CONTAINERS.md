@@ -292,7 +292,7 @@ By-value captures take a snapshot when the closure is created. Inline closures c
 
 ### Algorithm fusion
 
-TPC can combine two or more consecutive `filter()` and `map()` calls on a Vector or a one-dimensional Array into one traversal. The methods can repeat in any order. No annotation is required.
+TPC can combine two or more consecutive `filter()` and `map()` calls on a Vector or a one-dimensional Array into one traversal. The methods can repeat in any order. No annotation is required. TPC can also fuse `slice()` when it can determine the range or count matches as it scans.
 
 ```php
 $v = std::vector<uint8>([100, 200]);
@@ -329,6 +329,28 @@ The mapped values are `232`, `208` and `10`. The first two pass the filter and a
 The reducer must also be an inline callback without side effects. A literal or a statically typed local scalar works as the initial value. If a function computes that value, TPC finishes the preceding transforms before calling the function to preserve evaluation order.
 
 In the same benchmark, the baseline already fused `filter → map` and stored the resulting Vector in a local variable. Chaining `reduce()` directly reduced the time from 2.821 ms to 0.860 ms (3.28×). Chaining `count()` reduced it from 2.325 ms to 0.533 ms (4.36×).
+
+#### Slice before or after filtering
+
+TPC can fuse `slice()` with other operations on a Vector or a one-dimensional Array. The position of the slice determines what its offset counts.
+
+```php
+$v = std::vector<int>([1, 2, 3, 4, 5, 6, 7, 8]);
+$sum = $v->slice(-4, -1)->reduce(fn(int $s, int $n): int => $s + $n, 0);
+echo $sum; // 18
+
+$page = $v->filter(fn(int $n): bool => $n % 2 === 0)
+          ->slice(1, 2)
+          ->map(fn(int $n): int => $n * 10);
+// [40, 60]
+```
+
+- **Before the first filter**, the size is known. TPC can use integer locals, negative offsets and negative lengths. The sum reads only `5, 6, 7`. Consecutive slices narrow the same range. A direct `slice($offset, $length)->count()` or `slice($offset, $length)->isEmpty()` can use the bounds alone.
+- **After a filter**, the offset counts matching elements. With nonnegative integer literals, the second chain skips `2`, maps `4` and `6`, then stops before reading `7`. Each slice counts only the elements that reach it. Omitting the length takes the rest. A negative or variable bound here keeps the ordinary staged behavior because the final number of matches may be needed.
+
+You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. Saving the slice in a variable produces an independent Vector. Native elements retain their object identity. TPC can slice a Native source before a read-only transform. It keeps earlier Native callbacks and effectful arguments in order so no required null checks or side effects are skipped.
+
+In the `slice-workload.php` benchmark, summing the middle half was 2.36× faster. Filtering even numbers and summing an early page was 35.39× faster, compared with 1.11× for the last page. Both pages contain 8,192 elements. Only the early page avoids most of the scan.
 
 #### Stop searching once the result is known
 

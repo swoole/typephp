@@ -474,6 +474,51 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testSlicesUseSourceBoundsAndSeparateSurvivorCounters(): void
+    {
+        $this->withSource(<<<'PHP'
+function pages(std::vector<uint8> $v, std::array<int, 4> $a, int $start, int $limit): void {
+    $sum = $v->slice($start, $limit)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0);
+    $length = $a->slice(-3)->slice(1, -1)->count();
+    $page = $v->filter(fn(uint8 $x): bool => $x > 0)->slice(1, 2)->map(fn(uint8 $x): uint8 => $x * 3);
+    $last = $a->filter(fn(int $x): bool => $x > 0)->slice(0, 3)
+              ->filter(fn(int $x): bool => $x < 5)->slice(1)->last();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdSliceRange<0>'));
+            self::assertSame(1, substr_count($code, 'php::stdSliceRange<1>'));
+            self::assertSame(1, substr_count($code, 'php::stdSliceRange<2>'));
+            self::assertSame(3, substr_count($code, '.take('));
+            self::assertSame(1, substr_count($code, 'php::stdReduceEntries<php::Int>'));
+            self::assertSame(1, substr_count($code, 'php::stdTransformFused<'));
+            self::assertStringContainsString('php::stdEndpointFused<true, php::Int>', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+        });
+    }
+
+    public function testSlicesKeepUnknownSurvivorBoundsAndSideEffectsStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+function observe(int $n): int { echo $n; return $n; }
+function slices(std::vector<int> $v, int $offset): void {
+    $tail = $v->filter(fn(int $x): bool => $x > 0)->slice(-2)->first();
+    $variable = $v->filter(fn(int $x): bool => $x > 0)->slice(0, $offset)->count();
+    $ordered = $v->map(fn(int $x): int => observe($x))->slice(0, 1);
+    $dynamic = $v->slice(observe(1))->map(fn(int $x): int => $x + 2);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::stdSlice<'));
+            self::assertStringNotContainsString('php::stdSliceRange<', $code);
+        });
+    }
+
     public function testScalarQueriesSearchThePipelineWithoutBuildingAVector(): void
     {
         $this->withSource(<<<'PHP'
@@ -888,6 +933,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
         yield 'map fusion key width' => ['function f(std::map<uint16, uint8> $m) { $m->keys()->map(fn(uint8 $k): int => $k); }', 'must match container element storage'];
         yield 'map fusion bad projection arity' => ['function f(std::orderedMap<int, int> $m) { $m->values(1)->count(); }', 'positional argument'];
+        yield 'fusion slice wrong length' => [$bytes . '$v->slice(0, true)->count(); }', 'key must have type'];
+        yield 'fusion slice missing offset' => [$bytes . '$v->slice()->first(); }', 'positional argument'];
         yield 'fusion wrong index needle' => [$bytes . '$v->map(fn(uint8 $x): bool => $x > 0)->indexOf("yes"); }', 'value must have type'];
         yield 'fusion wrong query width' => [$bytes . '$v->filter(fn(uint16 $x): bool => true)->first(); }', 'must match container element storage'];
         yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];

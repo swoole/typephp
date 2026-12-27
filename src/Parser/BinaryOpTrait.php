@@ -2133,6 +2133,129 @@ trait BinaryOpTrait
         return strcasecmp($expr->name->toString(), 'true') === 0 ? 'true' : 'false';
     }
 
+    /** Literal strings live in the request table. Other constants need only a stack zval. */
+    private function filterLiteral(Expr $value, string &$code): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Node\Scalar\String_) {
+            return '(' . $this->getLiteralString($value->value) . ').unwrap_ptr()';
+        }
+        if ($value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($value)) {
+            $init = 'ZVAL_LONG(&%s, ' . $this->parseIdentifier($value) . ')';
+        } elseif (($bool = $this->nativeBoolLiteral($value)) !== null) {
+            $init = 'ZVAL_BOOL(&%s, ' . $bool . ')';
+        } elseif ($this->isNull($value)) {
+            $init = 'ZVAL_NULL(&%s)';
+        } else {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $code .= 'zval ' . $slot . '; ' . sprintf($init, $slot) . '; ';
+        return '(&' . $slot . ')';
+    }
+
+    /** Probe only replayable reads. nullptr requires ordinary evaluation even under ??. */
+    private function filterOperand(Expr $value, string &$code): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        $coalesce = $value instanceof BinaryOp\Coalesce;
+        $read = $coalesce ? $value->left : $value;
+        $input = null;
+        if (($path = $this->rowFieldPath($read, $input)) !== null) {
+            $probe = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+        } elseif ($coalesce && ($local = $this->rowLocal($read)) !== null) {
+            $probe = $local . '.unwrap_ptr()';
+        } elseif (!$coalesce) {
+            if ($value instanceof Expr\Variable && is_string($value->name) && !$this->isSuperGlobal($value->name)
+                && $this->getDirectArrayOperandType($value, $local = $this->parseIdentifier($value)) === Type::STR) {
+                return $local . '.unwrap_ptr()';
+            }
+            return $this->filterLiteral($value, $code);
+        } else {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $code .= 'const zval *' . $slot . ' = ' . $probe . '; ';
+        if ($coalesce) {
+            if (($default = $this->filterLiteral($value->right, $code)) === null) {
+                return null;
+            }
+            $code .= 'if (' . $slot . ' && Z_TYPE_P(' . $slot . ') <= IS_NULL) ' . $slot . ' = ' . $default . '; ';
+        }
+        return $slot;
+    }
+
+    /** Consume a coalesced needle directly. Only lists of scalar constants can skip array construction. */
+    private function filterMembership(Expr\FuncCall $call, bool $negated): ?string
+    {
+        if (!$this->rowCall($call, 'in_array', 3, 3) || $this->nativeBoolLiteral($call->args[2]->value) !== 'true'
+            || !($needle = $call->args[0]->value) instanceof BinaryOp\Coalesce
+            || !($list = $call->args[1]->value) instanceof Expr\Array_ || !$list->items || count($list->items) > 8
+            || $this->context->getMaterializedExpression($list) !== null) {
+            return null;
+        }
+        $tests = [];
+        foreach ($list->items as $item) {
+            if (!$item || $item->unpack || $item->byRef || $item->key !== null
+                || ($test = $this->literalIdentityTest($item->value)) === null) {
+                return null;
+            }
+            $tests[] = $test;
+        }
+        $code = '';
+        if (($slot = $this->filterOperand($needle, $code)) === null) {
+            return null;
+        }
+        return $code . 'if (' . $slot . ') return ' . ($negated ? '!' : '') . '[](const zval *subject) { return '
+            . implode(' || ', $tests) . '; }(' . $slot . ');';
+    }
+
+    /** Leave callbacks, missing direct fields and non-scalar comparisons to the ordered condition. */
+    private function rowFilterGuard(BinaryOp $cond): ?string
+    {
+        if (!$cond->left instanceof BinaryOp\Coalesce && !$cond->right instanceof BinaryOp\Coalesce
+            && !($cond->left instanceof Expr\ArrayDimFetch && $cond->right instanceof Expr\ArrayDimFetch)) {
+            return null;
+        }
+        $op = $cond->getOperatorSigil();
+        if (!in_array($op, ['===', '!==', '==', '!='], true)) {
+            return null;
+        }
+        $code = '';
+        if (($left = $this->filterOperand($cond->left, $code)) === null
+            || ($right = $this->filterOperand($cond->right, $code)) === null) {
+            return null;
+        }
+        $checks = [];
+        foreach ([[$cond->left, $left], [$cond->right, $right]] as [$operand, $slot]) {
+            if ($operand instanceof BinaryOp\Coalesce || $operand instanceof Expr\ArrayDimFetch) {
+                $checks[] = $slot . ' && Z_TYPE_P(' . $slot . ') > IS_UNDEF && Z_TYPE_P(' . $slot . ') < IS_ARRAY';
+            }
+        }
+        // Parse only the dynamic side of a loose comparison with a known
+        // integer. Floats, exponent notation and overflow still go to Zend.
+        if ($op === '==' || $op === '!=') {
+            [$literal, $slot] = $cond->left instanceof Node\Scalar
+                ? [$cond->left, $right] : [$cond->right, $left];
+            if (($literal instanceof Node\Scalar\String_ && preg_match('/^[+-]?[0-9]{1,9}$/D', $literal->value))
+                || ($literal instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($literal))) {
+                $number = $this->genTmpVarName();
+                $code .= 'zend_long ' . $number . '; if (' . $slot . ' && Z_TYPE_P(' . $slot . ') == IS_STRING '
+                    . '&& is_numeric_string(Z_STRVAL_P(' . $slot . '), Z_STRLEN_P(' . $slot . '), &'
+                    . $number . ', nullptr, false) == IS_LONG) return ' . $number . ' ' . $op . ' '
+                    . $this->genIntegerLiteral((int)$literal->value) . '; ';
+            }
+        }
+        $strict = $this->escapeBool($op === '===' || $op === '!==');
+        $negate = $op[0] === '!' ? '!' : '';
+        return $code . 'if (' . implode(' && ', $checks) . ') '
+            . 'return ' . $negate . 'typephp_detail::compareValues<' . $strict . '>(' . $left . ', ' . $right . ');';
+    }
+
     /** Consume checked integer expressions without boxing comparison operands. */
     private function integerFieldCondition(BinaryOp $cond): ?string
     {
@@ -2156,13 +2279,22 @@ trait BinaryOpTrait
     }
 
     /** Probe literal paths without invoking PHP. Leave callbacks and coercion to the ordered comparison. */
-    private function integerDimensionGuard(NodeAbstract $cond): ?string
+    private function dimensionConditionGuard(NodeAbstract $cond): ?string
     {
-        if (!$cond instanceof BinaryOp || !$this->canOptimizeRowBuiltins()
+        if (!$cond instanceof Expr || !$this->canOptimizeRowBuiltins()
             || $this->context->getMaterializedExpression($cond) !== null) {
             return null;
         }
+        if (!$cond instanceof BinaryOp) {
+            $negated = $cond instanceof Expr\BooleanNot;
+            $call = $negated ? $cond->expr : $cond;
+            return !$this->noLiteralStrings && $call instanceof Expr\FuncCall
+                ? $this->filterMembership($call, $negated) : null;
+        }
         if (($guard = $this->integerFieldCondition($cond)) !== null) {
+            return $guard;
+        }
+        if (!$this->noLiteralStrings && ($guard = $this->rowFilterGuard($cond)) !== null) {
             return $guard;
         }
         if ($cond instanceof BinaryOp\Coalesce && $this->nativeBoolLiteral($cond->right) === 'false'
@@ -2188,15 +2320,20 @@ trait BinaryOpTrait
                 continue;
             }
             $read = $operand;
+            $value = null;
             if ($operand instanceof BinaryOp\Coalesce && $operand->right instanceof Node\Scalar\Int_
                 && $this->isNativeIntegerValue($operand->right)
                 && $this->context->getMaterializedExpression($operand) === null) {
                 $read = $operand->left;
+                if (($local = $this->rowLocal($read)) !== null) {
+                    $value = 'typephp_integer_dim(' . $local . '.unwrap_ptr(), {'
+                        . $this->parseIdentifier($operand->right) . ', true})';
+                }
             }
-            if (!$read instanceof Expr\ArrayDimFetch) {
+            if ($value === null && !$read instanceof Expr\ArrayDimFetch) {
                 return null;
             }
-            $value = $this->integerLookupTerm($operand);
+            $value ??= $this->integerLookupTerm($operand);
             if ($value === null) {
                 if (($probe = $this->integerDimensionTerm($operand, true)) === null) {
                     return null;

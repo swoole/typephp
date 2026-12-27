@@ -29,7 +29,8 @@ def main():
                                               "object-rows", "row-predicates", "numeric-batches", "float-batches",
                                               "text-fields", "array-fields", "price-fields", "optional-strings",
                                               "integer-fields", "nested-fields", "column-fields", "string-chains",
-                                              "row-choices", "row-matches", "row-switches", "row-lookups"),
+                                              "row-choices", "row-matches", "row-switches", "row-lookups",
+                                              "row-filters"),
                         default="array-hotpaths")
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--rounds", type=int, default=9)
@@ -38,7 +39,7 @@ def main():
     expected = {"string-batches": 48, "price-fields": 32, "optional-strings": 48,
                 "integer-fields": 48, "nested-fields": 48, "column-fields": 48,
                 "string-chains": 48, "row-choices": 48, "row-matches": 40,
-                "row-switches": 32, "row-lookups": 40}.get(args.workload, 24)
+                "row-switches": 32, "row-lookups": 40, "row-filters": 40}.get(args.workload, 24)
     if args.iterations is None:
         args.iterations = 1_000_000 if args.workload == "array-hotpaths" else 15_625
     if args.iterations < 1 or args.rounds < 1:

@@ -2487,7 +2487,7 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->getIndent() . $openPrefix . '(' . $test . ') {' . PHP_EOL;
         }
         // Check eligibility before lowering a nested ?? materializes its result.
-        $guard = $this->integerDimensionGuard($cond);
+        $guard = $this->dimensionConditionGuard($cond);
         [$condExpr, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($cond);
         $code = '';
         $code .= $this->formatCapturedStmtLines($beforeStmts);

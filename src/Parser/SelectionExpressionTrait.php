@@ -741,6 +741,28 @@ trait SelectionExpressionTrait
         return $code;
     }
 
+    /** Strict scalar comparison shared by match arms and literal membership tests. */
+    private function literalIdentityTest(Expr $label): ?string
+    {
+        if ($this->context->getMaterializedExpression($label) !== null) {
+            return null;
+        }
+        if ($label instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($label)) {
+            return '(Z_TYPE_P(subject) == IS_LONG && Z_LVAL_P(subject) == ' . $this->parseIdentifier($label) . ')';
+        }
+        if ($label instanceof Node\Scalar\String_ && StringLiteralGenerator::fitsLiteral($label->value)) {
+            return '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals_literal(Z_STR_P(subject), '
+                . $this->genCharPtr($label->value, true) . '))';
+        }
+        if ($this->isNull($label)) {
+            return 'Z_TYPE_P(subject) == IS_NULL';
+        }
+        if (($bool = $this->nativeBoolLiteral($label)) !== null) {
+            return 'Z_TYPE_P(subject) == ' . ($bool === 'true' ? 'IS_TRUE' : 'IS_FALSE');
+        }
+        return null;
+    }
+
     /**
      * Only literal conditions may be tested on a borrowed slot. Keep source
      * order for duplicate labels. The default is evaluated after every test.
@@ -755,21 +777,10 @@ trait SelectionExpressionTrait
             }
             $tests = [];
             foreach ($arm->conds as $label) {
-                if ($this->context->getMaterializedExpression($label) !== null) {
+                if (($test = $this->literalIdentityTest($label)) === null) {
                     return null;
                 }
-                if ($label instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($label)) {
-                    $tests[] = '(Z_TYPE_P(subject) == IS_LONG && Z_LVAL_P(subject) == ' . $this->parseIdentifier($label) . ')';
-                } elseif ($label instanceof Node\Scalar\String_ && StringLiteralGenerator::fitsLiteral($label->value)) {
-                    $tests[] = '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals_literal(Z_STR_P(subject), '
-                        . $this->genCharPtr($label->value, true) . '))';
-                } elseif ($this->isNull($label)) {
-                    $tests[] = 'Z_TYPE_P(subject) == IS_NULL';
-                } elseif (($bool = $this->nativeBoolLiteral($label)) !== null) {
-                    $tests[] = 'Z_TYPE_P(subject) == ' . ($bool === 'true' ? 'IS_TRUE' : 'IS_FALSE');
-                } else {
-                    return null;
-                }
+                $tests[] = $test;
             }
             $conditions[$index] = implode(' || ', $tests);
         }

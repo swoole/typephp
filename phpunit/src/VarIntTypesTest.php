@@ -35,7 +35,7 @@ final class VarIntTypesTest extends BaseTest
             TYPEPHP_ROOT_PATH . '/phpunit/code/varint-types-case-insensitive.php',
         );
 
-        self::assertStringContainsString('php::Var integer = 42L;', $code);
+        self::assertMatchesRegularExpression('/php::Var integer = 42L{1,2};/', $code);
         self::assertStringContainsString('php::Float floating = php::toFloat(1.5);', $code);
         self::assertStringContainsString('php::Bool boolean = php::toBool(true);', $code);
     }
@@ -52,8 +52,8 @@ final class VarIntTypesTest extends BaseTest
         $this->compilePrepared($compiler, $varIntSource);
         $defaultCode = $this->compilePrepared($compiler, $defaultSource);
 
-        self::assertStringContainsString('php::Int integer = php::toInt(42L);', $defaultCode);
-        self::assertStringNotContainsString('php::Var integer = 42L;', $defaultCode);
+        self::assertMatchesRegularExpression('/php::Int integer = php::toInt\(42L{1,2}\);/', $defaultCode);
+        self::assertDoesNotMatchRegularExpression('/php::Var integer = 42L{1,2};/', $defaultCode);
     }
 
     public function testNativeIntegerReusedAsForeachKeyKeepsNativeStorage(): void
@@ -118,7 +118,7 @@ final class VarIntTypesTest extends BaseTest
         );
 
         self::assertStringContainsString('php::Int index', $code);
-        self::assertMatchesRegularExpression('/index = php::toInt\(typephp_read_dim\(tmp_var_\d+, 0L?/', $code);
+        self::assertMatchesRegularExpression('/index = php::toInt\(typephp_read_dim\(tmp_var_\d+, 0L{1,2}\)\);/', $code);
         self::assertStringContainsString('php::toInt(', $code);
     }
 

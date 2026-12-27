@@ -9,9 +9,7 @@ final class StdContainerArithmeticTest extends BaseTest
     private function translate(string $source): string
     {
         global $translator;
-        $directory = sys_get_temp_dir() . '/std-arithmetic-' . bin2hex(random_bytes(6));
-        mkdir($directory);
-        $file = $directory . '/operators.php';
+        $file = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'std-arithmetic-' . bin2hex(random_bytes(12)) . '.php';
         file_put_contents($file, '<?php ' . $source);
         try {
             $translator = CompilerTest::create(TYPEPHP_ROOT_PATH);
@@ -20,7 +18,6 @@ final class StdContainerArithmeticTest extends BaseTest
             return file_get_contents($translator->convertFile($file));
         } finally {
             unlink($file);
-            rmdir($directory);
         }
     }
 

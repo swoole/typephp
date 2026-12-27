@@ -13,12 +13,12 @@ class BigNumericValidationTest extends \BaseTest
         $cppFile = $compiler->convertFile($testFile);
         $cpp = file_get_contents($cppFile);
 
-        $this->assertStringContainsString(
-            'php::Decimal::mul(value, php::toDecimal(1000L))',
+        $this->assertMatchesRegularExpression(
+            '/php::Decimal::mul\(value, php::toDecimal\(1000L{1,2}\)\)/',
             $cpp,
         );
-        $this->assertStringNotContainsString(
-            'php::toDecimal(php::toString(1000L))',
+        $this->assertDoesNotMatchRegularExpression(
+            '/php::toDecimal\(php::toString\(1000L{1,2}\)\)/',
             $cpp,
         );
         $this->assertStringContainsString(

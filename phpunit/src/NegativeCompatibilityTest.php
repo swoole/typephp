@@ -39,7 +39,7 @@ final class NegativeCompatibilityTest extends PHPUnit\Framework\TestCase
 
     protected function setUp(): void
     {
-        $this->testRoot = sys_get_temp_dir() . '/typephp-negative-' . bin2hex(random_bytes(8));
+        $this->testRoot = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'typephp-negative-' . bin2hex(random_bytes(8));
         mkdir($this->testRoot, 0777, true);
     }
 
@@ -71,7 +71,7 @@ final class NegativeCompatibilityTest extends PHPUnit\Framework\TestCase
         string $expectedDiagnostic,
         string $source,
     ): void {
-        $file = $this->testRoot . '/program.php';
+        $file = $this->testRoot . DIRECTORY_SEPARATOR . 'program.php';
         file_put_contents($file, $source);
 
         global $translator;

@@ -17,26 +17,22 @@ final class LocalVariableInitializerTest extends \BaseTest
         $code = file_get_contents($generated);
 
         self::assertIsString($code);
-        self::assertStringContainsString('php::Int integer = php::toInt(42L);', $code);
-        self::assertStringContainsString('php::Int negative = php::toInt(-7L);', $code);
+        self::assertMatchesRegularExpression('/php::Int integer = php::toInt\(42L{1,2}\);/', $code);
+        self::assertMatchesRegularExpression('/php::Int negative = php::toInt\(-7L{1,2}\);/', $code);
         self::assertStringContainsString('php::Float floating = php::toFloat(1.25);', $code);
         self::assertStringContainsString('php::Bool boolean = php::toBool(true);', $code);
         self::assertMatchesRegularExpression('/php::Str string = get_str\(\d+\);/', $code);
         self::assertStringContainsString('php::Var nullValue = php::null;', $code);
         self::assertStringContainsString('php::Var explicitAny;', $code);
-        self::assertStringContainsString('explicitAny = 100L;', $code);
+        self::assertMatchesRegularExpression('/explicitAny = 100L{1,2};/', $code);
 
         self::assertStringContainsString('php::Int nested = 0;', $code);
-        self::assertStringContainsString('nested = php::toInt(9L);', $code);
+        self::assertMatchesRegularExpression('/nested = php::toInt\(9L{1,2}\);/', $code);
         self::assertStringContainsString('php::Int computed = 0;', $code);
-        self::assertStringContainsString('computed = php::toInt(((40L) + (2L)));', $code);
+        self::assertMatchesRegularExpression('/computed = php::toInt\(\(\(40L{1,2}\) \+ \(2L{1,2}\)\)\);/', $code);
 
-        $afterDeclaration = substr(
-            $code,
-            strpos($code, 'php::Int integer = php::toInt(42L);')
-                + strlen('php::Int integer = php::toInt(42L);'),
-        );
-        self::assertStringNotContainsString('integer = php::toInt(42L);', $afterDeclaration);
+        // The declaration must be the only assignment of this literal.
+        self::assertSame(1, preg_match_all('/\binteger = php::toInt\(42L{1,2}\);/', $code));
     }
 
     public function testVarIntModeBoxesOnlyIntegerLiterals(): void
@@ -52,8 +48,8 @@ final class LocalVariableInitializerTest extends \BaseTest
         $code = file_get_contents($generated);
 
         self::assertIsString($code);
-        self::assertStringContainsString('php::Var integer = 42L;', $code);
-        self::assertStringContainsString('php::Var negative = -7L;', $code);
+        self::assertMatchesRegularExpression('/php::Var integer = 42L{1,2};/', $code);
+        self::assertMatchesRegularExpression('/php::Var negative = -7L{1,2};/', $code);
         self::assertStringContainsString('php::Float floating = php::toFloat(1.25);', $code);
         self::assertStringContainsString('php::Bool boolean = php::toBool(true);', $code);
         self::assertMatchesRegularExpression('/php::Str string = get_str\(\d+\);/', $code);
@@ -107,7 +103,7 @@ final class LocalVariableInitializerTest extends \BaseTest
 
         self::assertIsString($code);
         self::assertStringContainsString('php::Str selfValue = get_str(', $code);
-        self::assertStringContainsString('php::Int parentValue = php::toInt(128L);', $code);
+        self::assertMatchesRegularExpression('/php::Int parentValue = php::toInt\(128L{1,2}\);/', $code);
         self::assertStringContainsString('php::Str concreteValue = get_str(', $code);
         self::assertStringContainsString('php::Str selfClass = get_str(', $code);
         self::assertStringContainsString('php::Str parentClass = get_str(', $code);
@@ -120,7 +116,7 @@ final class LocalVariableInitializerTest extends \BaseTest
         );
         self::assertStringContainsString('lateStatic = php::constant(_typephp_called_ce', $code);
         self::assertStringContainsString('php::Var external = get_str(', $code);
-        self::assertStringNotContainsString("php::Var external;\n", $code);
+        self::assertStringNotContainsString('php::Var external;', $code);
         self::assertStringContainsString('php::Var runtimeClassConstant;', $code);
         self::assertStringContainsString('runtimeClassConstant = php::constant(', $code);
         self::assertStringContainsString('php::Var dynamicClass;', $code);

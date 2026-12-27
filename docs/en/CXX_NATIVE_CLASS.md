@@ -16,7 +16,7 @@ A C++ Native Class stores third-party C++ values such as buffers, sockets, and s
 | `#[Native]` in `.stub.php` with neither `#[CxxExtends]` nor `#[CxxType]` | Ordinary Native Class | Developer supplies `.cpp` | **Only `.h`** |
 | `#[Native]` in `.stub.php` with `#[CxxExtends]` or at least one `#[CxxType]` field | C++ Native Class with optional ordinary fields | Developer supplies `.cpp` or `.cc` | Dedicated `.h` and `.gc.cc` as described in Section 6 |
 
-`#[CxxInclude]` only declares header dependencies. It does not change the object model. Regular `.php` files cannot use `#[CxxExtends]` or `#[CxxType]`.
+In `.stub.php`, either `#[CxxInclude]` or `#[CxxExtends]` on a class implies `#[Native]`. Explicit annotations remain valid. A class with only `#[CxxInclude]` follows ordinary Native Class rules. Regular `.php` files cannot use `#[CxxInclude]`, `#[CxxExtends]` or `#[CxxType]`.
 
 ### 1.2 Ordinary Native stub example
 
@@ -62,7 +62,6 @@ Either C++ Native Class condition in Section 1.1 activates the following rules.
 ```php
 <?php
 
-#[Native]
 #[CxxInclude([
     "<cstdint>",
     "<map>",
@@ -227,7 +226,6 @@ This non-repeatable class attribute takes one positional argument. Both `::class
 
 ```php
 <?php
-#[Native]
 #[CxxInclude(["my_header.h"])]
 #[CxxExtends(my_lib\BufferBase::class)]
 class NativeReader

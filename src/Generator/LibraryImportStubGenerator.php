@@ -17,6 +17,7 @@ use PhpParser\PrettyPrinter;
 use TypePhp\Exception\SyntaxError;
 use TypePhp\Transform\CompileTimeAttribute;
 use TypePhp\Transform\CompileTimeAttributeRegistry;
+use TypePhp\Transform\NativeClassAttributeLowering;
 
 final class LibraryImportStubGenerator
 {
@@ -104,7 +105,7 @@ final class LibraryImportStubGenerator
         if ($this->hasNoExportAttribute($stmt)) {
             return null;
         }
-        if ($stmt instanceof Node\Stmt\Class_ && $this->hasNativeAttribute($stmt)) {
+        if ($stmt instanceof Node\Stmt\Class_ && NativeClassAttributeLowering::declaresNativeClass($stmt)) {
             $name = isset($stmt->namespacedName)
                 ? $stmt->namespacedName->toString()
                 : ($stmt->name?->toString() ?? '<anonymous>');
@@ -170,18 +171,6 @@ final class LibraryImportStubGenerator
         }
 
         return null;
-    }
-
-    private function hasNativeAttribute(Node\Stmt\Class_ $class): bool
-    {
-        foreach ($class->attrGroups as $group) {
-            foreach ($group->attrs as $attribute) {
-                if (CompileTimeAttribute::is($attribute, 'Native')) {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private function hasNoExportAttribute(Node $node): bool

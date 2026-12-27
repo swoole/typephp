@@ -16,7 +16,7 @@ C++ Native Class 让 TypePHP 在 Native Object 内直接存放第三方 C++ 值�
 | `.stub.php` 中的 `#[Native]`，无 `#[CxxExtends]` 和 `#[CxxType]` | 普通 Native Class | 开发者提供 `.cpp` | **仅 `.h`** |
 | `.stub.php` 中的 `#[Native]`，声明 `#[CxxExtends]` 或至少一个 `#[CxxType]` 字段 | C++ Native Class，允许混合字段 | 开发者提供 `.cpp` 或 `.cc` | 专用 `.h` 和 `.gc.cc`，见第 6 节 |
 
-`#[CxxInclude]` 只声明头文件依赖，不改变对象模型。普通 `.php` 中不能使用 `#[CxxExtends]` 和 `#[CxxType]`。
+在 `.stub.php` 中，类上的 `#[CxxInclude]` 或 `#[CxxExtends]` 都隐含 `#[Native]`。显式标注仍然有效。只有 `#[CxxInclude]` 时，类是普通 Native Class。普通 `.php` 文件不能使用 `#[CxxInclude]`、`#[CxxExtends]` 或 `#[CxxType]`。
 
 ### 1.2 普通 Native stub 示例
 
@@ -62,7 +62,6 @@ php::Int php_nativecounter::add(php::Int delta) {
 ```php
 <?php
 
-#[Native]
 #[CxxInclude([
     "<cstdint>",
     "<map>",
@@ -227,7 +226,6 @@ void php_copyreaders(php::StdMap<php::Str, php_reader *> &result,
 
 ```php
 <?php
-#[Native]
 #[CxxInclude(["my_header.h"])]
 #[CxxExtends(my_lib\BufferBase::class)]
 class NativeReader

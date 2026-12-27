@@ -29,11 +29,11 @@ final class NativeStubDeclaration
         return $this->cppBase !== null || $this->hasOpaqueFields;
     }
 
-    /** Discovery sees the resolved Native attribute, preprocessing sees the lowered marker. */
+    /** Recognize both source attributes and the marker set during lowering. */
     public static function analyze(Class_ $class, bool $isStub): ?self
     {
         if (!$isStub || $class->name === null
-            || (!NativeClassAttributeLowering::isNative($class) && CompileTimeAttribute::find($class, 'Native') === null)
+            || !NativeClassAttributeLowering::declaresNativeClass($class)
         ) {
             return null;
         }

@@ -207,6 +207,27 @@ PHP);
         self::assertStringNotContainsString('ZEND_FUNCTION(', $code);
     }
 
+    public function testCxxAttributesAloneImplyNativeAcrossFiles(): void
+    {
+        global $translator;
+        $this->translate('function consume(HeaderOnly $a, Reader $b): void {}', <<<'PHP'
+use CxxInclude as Headers;
+#[Headers(["<string>"])] class HeaderOnly { public int32 $count = 0; }
+#[CxxExtends("lib::Reader")] class Reader {}
+PHP, true);
+        self::assertTrue($translator->isNativeClassForStub('HeaderOnly'));
+        self::assertTrue($translator->isNativeClassForStub('Reader'));
+        self::assertFalse($translator->getClassDef('HeaderOnly')->nativeStub->isCxxNative());
+        self::assertTrue($translator->getClassDef('Reader')->nativeStub->isCxxNative());
+    }
+
+    public function testCxxAttributesStillRequireAStub(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('CxxInclude requires a class in .stub.php');
+        $this->translate('#[CxxInclude(["<string>"])] class LocalClass {}', '');
+    }
+
     /** @dataProvider invalidStaticDeclarations */
     public function testInvalidStaticDeclaration(string $source, string $error): void
     {

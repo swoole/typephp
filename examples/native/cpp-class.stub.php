@@ -1,6 +1,5 @@
 <?php
 
-#[Native]
 #[CxxInclude([
     "<cstdint>",
     "<map>",

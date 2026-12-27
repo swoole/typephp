@@ -149,8 +149,8 @@ abstract class Preprocessor extends CompilerBase
      * PHP permits forward class references across both declaration and file
      * order. Native fields need the same property while choosing a concrete
      * C++ pointer type, so waiting for prepareClass() would be order-dependent.
-     * Only files which mention both an attribute and "Native" are parsed in
-     * this lightweight pass; ordinary projects pay no second parse cost.
+     * Only inspect files mentioning a native class marker, including imports
+     * of CxxInclude and CxxExtends under aliases.
      *
      * @param list<string> $files
      */
@@ -163,7 +163,8 @@ abstract class Preprocessor extends CompilerBase
             $source = file_get_contents($file);
             if (!is_string($source)
                 || !str_contains($source, '#[')
-                || stripos($source, 'native') === false
+                || (stripos($source, 'native') === false && stripos($source, 'CxxInclude') === false
+                    && stripos($source, 'CxxExtends') === false)
             ) {
                 continue;
             }
@@ -194,8 +195,7 @@ abstract class Preprocessor extends CompilerBase
         foreach ($finder->findInstanceOf($ast, Node\Stmt\ClassLike::class) as $class) {
             if ((!$class instanceof Node\Stmt\Class_ && !$class instanceof Node\Stmt\Enum_)
                 || $class->name === null
-                || (!NativeClassAttributeLowering::isNative($class)
-                    && CompileTimeAttribute::find($class, 'Native') === null)
+                || !NativeClassAttributeLowering::declaresNativeClass($class)
             ) {
                 continue;
             }
@@ -2075,7 +2075,7 @@ abstract class Preprocessor extends CompilerBase
             }
             foreach (['CxxExtends', 'CxxInclude'] as $attribute) {
                 if ($stub === null && ($source = CompileTimeAttribute::find($class, $attribute))) {
-                    $this->fatalCompileTimeAttribute($class, $attribute, "$attribute requires a #[Native] class in .stub.php", $source);
+                    $this->fatalCompileTimeAttribute($class, $attribute, "$attribute requires a class in .stub.php", $source);
                 }
             }
         }

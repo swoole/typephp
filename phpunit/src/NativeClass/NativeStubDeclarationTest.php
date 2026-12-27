@@ -41,7 +41,7 @@ final class NativeStubDeclarationTest extends TestCase
             <?php
             namespace App;
             use CxxExtends as Base;
-            #[\Native, Base(Lib\Reader::class)] class Reader {}
+            #[Base(Lib\Reader::class)] class Reader {}
             #[\Native, CxxExtends(Lib\Reader::class)] class LocalAttribute {}
             class Regular {}
             PHP, false);
@@ -60,13 +60,14 @@ final class NativeStubDeclarationTest extends TestCase
             <?php
             namespace App;
             use my_lib\BufferBase as Base;
-            #[\Native, \CxxInclude(["lib.h"])] class Counter extends ParentCounter {}
+            #[\CxxInclude(["lib.h"])] class Counter extends ParentCounter {}
             #[\Native, \CxxExtends(Base::class)] class Reader {}
             #[\Native] class Buffer { #[\CxxType(\std\string::class)] private $data; }
             #[\Native, \CxxExtends("lib::Reader<std::pair<int, int>, 4>")]
             final class Wrapped { #[\CxxType("int")] private $data; }
             PHP);
 
+        self::assertTrue(NativeClassAttributeLowering::isNative($ordinary));
         $normal = $this->analyze($ordinary);
         self::assertFalse($normal->isCxxNative());
         self::assertSame($ordinary->flags, $normal->flags);

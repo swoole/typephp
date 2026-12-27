@@ -26,9 +26,23 @@ final class NativeClassAttributeLowering extends NodeVisitorAbstract
         if (!$node instanceof Node\Stmt\Class_ && !$node instanceof Node\Stmt\Enum_ && !$node instanceof Node\Stmt\Function_) {
             return;
         }
-        if (CompileTimeAttribute::consume($node, 'Native')) {
+        if (CompileTimeAttribute::consume($node, 'Native') || self::hasCxxClassAttribute($node)) {
             $node->setAttribute(self::ATTRIBUTE, true);
         }
+    }
+
+    private static function hasCxxClassAttribute(Node $node): bool
+    {
+        return $node instanceof Node\Stmt\Class_
+            && (CompileTimeAttribute::find($node, 'CxxInclude') !== null
+                || CompileTimeAttribute::find($node, 'CxxExtends') !== null);
+    }
+
+    /** Discovery and library stubs also inspect trees before attribute lowering. */
+    public static function declaresNativeClass(Node\Stmt\ClassLike $class): bool
+    {
+        return self::isNative($class) || CompileTimeAttribute::find($class, 'Native') !== null
+            || self::hasCxxClassAttribute($class);
     }
 
     public static function isNative(Node $node): bool

@@ -326,6 +326,9 @@ trait SelectionExpressionTrait
 
     protected function parseCoalesceSelection(Expr\BinaryOp\Coalesce $expr, string $type): string
     {
+        if ($type === Type::VAR && ($token = $this->rowSplitValue($expr)) !== null) {
+            return $token;
+        }
         if ($type === Type::VAR && ($value = $this->tryLiteralCoalesce($expr)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
             $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
@@ -958,6 +961,16 @@ trait SelectionExpressionTrait
         return $code;
     }
 
+
+    /** Ordinary callback reads must report missing keys when a guarded loop falls back. */
+    private function callbackOffsetRead(Expr\ArrayDimFetch $field): ?string
+    {
+        if ($this->noLiteralStrings || $this->isArrayDimFetchUpdate($field) || !$this->isRowFieldKey($field->dim)
+            || ($args = $this->mixedDimensionReadArguments($field, allowArray: true)) === null) {
+            return null;
+        }
+        return $this->selectionOffsetRead($field, $args, false);
+    }
 
     /**
      * A direct read must distinguish a missing bucket from a stored null.

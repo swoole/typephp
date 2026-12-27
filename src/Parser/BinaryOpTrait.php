@@ -29,6 +29,7 @@ trait BinaryOpTrait
         $this->demoteAutoDecimalLiteralAgainstFloat($left, $right);
 
         if (in_array($op, ['<', '<=', '>', '>='], true)
+            && !($this->context->inClosure && $left instanceof Expr\ArrayDimFetch)
             && ($right instanceof Node\Scalar\Int_ || ($right instanceof Expr\Variable && is_string($right->name)))
             && $this->context->getMaterializedExpression($right) === null
             && $this->canSnapshotField($left)) {
@@ -50,8 +51,11 @@ trait BinaryOpTrait
         }
 
         // Preserve string operands; their conversion belongs to Zend at runtime.
-        $leftExpr  = $this->parseOrderedBinaryOperand($left, $right);
-        $rightExpr = $this->parseOrderedBinaryOperand($right);
+        $total = $op === '+' || $op === '-';
+        $leftExpr = ($total && $right instanceof BinaryOp\Coalesce ? $this->snapshotTotalField($left) : null)
+            ?? $this->parseOrderedBinaryOperand($left, $right);
+        $rightExpr = ($total && $left instanceof BinaryOp\Coalesce ? $this->snapshotTotalField($right) : null)
+            ?? $this->parseOrderedBinaryOperand($right);
 
         $this->checkVarMustExist($left, $leftExpr);
         $this->checkVarMustExist($right, $rightExpr);
@@ -930,6 +934,26 @@ trait BinaryOpTrait
         return $this->parseOrderedOperand($expr, true, inlineValue: $inline);
     }
 
+    /** Only the coalesced operand suppresses a missing-key warning. */
+    private function snapshotTotalField(NodeAbstract $field): ?string
+    {
+        if (!$field instanceof Expr\ArrayDimFetch || !$this->canOptimizeRowBuiltins()
+            || $this->context->getMaterializedExpression($field) !== null || !$this->canSnapshotField($field)
+            || ($args = $this->mixedDimensionReadArguments($field)) === null
+            || ($read = $this->selectionOffsetRead($field, $args, false)) === null) {
+            return null;
+        }
+        return $this->snapshotOffsetValue($read);
+    }
+
+    private function snapshotOffsetValue(string $read): string
+    {
+        $tmp = $this->addTmpVar(Type::VAR);
+        $this->addBeforeStmtLine($tmp . ' = ' . $read . ';');
+        $this->addAfterStmtLine('typephp_release_field(' . $tmp . ');');
+        return $tmp;
+    }
+
     private function canSnapshotField(NodeAbstract $expr): bool
     {
         if ($expr instanceof Expr\ArrayDimFetch) {
@@ -953,6 +977,12 @@ trait BinaryOpTrait
     ): string
     {
         $this->assertExprCanBeUsedAsValue($expr, 'operand');
+        // Callback arguments and arithmetic operands both perform ordinary
+        // reads. A missing key must warn before any later operand is read.
+        if (!$preserveReference && $this->context->inClosure && $expr instanceof Expr\ArrayDimFetch
+            && ($read = $this->callbackOffsetRead($expr)) !== null) {
+            return $this->snapshotOffsetValue($read);
+        }
         if (!$forceMaterialize && !$this->shouldMaterializeOrderedOperand($expr)) {
             $value = $numeric ? $this->parseNumericIdentifier($expr) : $this->parseIdentifier($expr);
             return $this->normalizeNativeObjectValueExpr($expr, $value);
@@ -1242,6 +1272,9 @@ trait BinaryOpTrait
         // Keep ordinary binding/type validation before applying the proof.
         // A constant result must not bypass TypePHP's static diagnostics.
         $constant = $this->context->localStrings?->constant($expr);
+        if ($constant === null && ($join = $this->tryRowConcat($expr)) !== null) {
+            return $join;
+        }
         $foldParts = $constant === null && $this->context->localStrings !== null
             && !$this->shouldMaterializeOrderedOperand($expr);
         $code = $this->parseFlattenedConcat($expr, [], $foldParts);
@@ -1960,6 +1993,9 @@ trait BinaryOpTrait
                 return null;
             }
             $this->assertExprCanBeUsedAsValue($value, 'comparison operand');
+        } elseif ($this->context->inClosure && $value instanceof Expr\ArrayDimFetch
+            && ($read = $this->callbackOffsetRead($value)) !== null) {
+            $args = $this->snapshotOffsetValue($read);
         } else {
             $args = $this->fieldReadArguments($value);
             if ($args === null) {
@@ -2152,12 +2188,14 @@ trait BinaryOpTrait
             return null;
         }
         $slot = $this->genTmpVarName();
-        $code .= 'zval ' . $slot . '; ' . sprintf($init, $slot) . '; ';
+        // ZVAL_COPY reads the payload even when ZVAL_NULL or ZVAL_BOOL
+        // only wrote the tag. Initialize that storage before exposing it.
+        $code .= 'zval ' . $slot . ($value instanceof Node\Scalar\Int_ ? '; ' : '{}; ') . sprintf($init, $slot) . '; ';
         return '(&' . $slot . ')';
     }
 
     /** Probe only replayable reads. nullptr requires ordinary evaluation even under ??. */
-    private function filterOperand(Expr $value, string &$code): ?string
+    private function filterOperand(Expr $value, string &$code, bool $allowArray = false, ?array $callbackInputs = null): ?string
     {
         if ($this->context->getMaterializedExpression($value) !== null) {
             return null;
@@ -2165,7 +2203,11 @@ trait BinaryOpTrait
         $coalesce = $value instanceof BinaryOp\Coalesce;
         $read = $coalesce ? $value->left : $value;
         $input = null;
-        if (($path = $this->rowFieldPath($read, $input)) !== null) {
+        if ($callbackInputs !== null) {
+            if (($probe = $this->callbackFieldProbe($read, $callbackInputs, true)) === null) {
+                return null;
+            }
+        } elseif (($path = $this->rowFieldPath($read, $input, $allowArray)) !== null) {
             $probe = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
         } elseif ($coalesce && ($local = $this->rowLocal($read)) !== null) {
             $probe = $local . '.unwrap_ptr()';
@@ -2189,11 +2231,10 @@ trait BinaryOpTrait
         return $slot;
     }
 
-    /** Consume a coalesced needle directly. Only lists of scalar constants can skip array construction. */
-    private function filterMembership(Expr\FuncCall $call, bool $negated): ?string
+    /** Strict membership in a short scalar list needs no PHP array. */
+    private function literalMembershipTest(Expr\FuncCall $call): ?string
     {
         if (!$this->rowCall($call, 'in_array', 3, 3) || $this->nativeBoolLiteral($call->args[2]->value) !== 'true'
-            || !($needle = $call->args[0]->value) instanceof BinaryOp\Coalesce
             || !($list = $call->args[1]->value) instanceof Expr\Array_ || !$list->items || count($list->items) > 8
             || $this->context->getMaterializedExpression($list) !== null) {
             return null;
@@ -2206,12 +2247,62 @@ trait BinaryOpTrait
             }
             $tests[] = $test;
         }
+        return implode(' || ', $tests);
+    }
+
+    private function filterMembership(Expr\FuncCall $call, bool $negated): ?string
+    {
         $code = '';
-        if (($slot = $this->filterOperand($needle, $code)) === null) {
+        if (!($needle = $call->args[0]->value ?? null) instanceof BinaryOp\Coalesce
+            || ($test = $this->literalMembershipTest($call)) === null
+            || ($slot = $this->filterOperand($needle, $code)) === null) {
             return null;
         }
         return $code . 'if (' . $slot . ') return ' . ($negated ? '!' : '') . '[](const zval *subject) { return '
-            . implode(' || ', $tests) . '; }(' . $slot . ');';
+            . $test . '; }(' . $slot . ');';
+    }
+
+    /** A string offset under ?? is one byte or the literal default, with no warning on a miss. */
+    private function coalescedByteGuard(BinaryOp $cond): ?string
+    {
+        if (!$cond instanceof BinaryOp\Identical && !$cond instanceof BinaryOp\NotIdentical) {
+            return null;
+        }
+        [$choice, $literal] = $cond->left instanceof BinaryOp\Coalesce
+            ? [$cond->left, $cond->right] : [$cond->right, $cond->left];
+        if (!$choice instanceof BinaryOp\Coalesce || !$literal instanceof Node\Scalar\String_
+            || !($default = $choice->right) instanceof Node\Scalar\String_
+            || !($read = $choice->left) instanceof Expr\ArrayDimFetch || !$read->dim
+            || !$this->isSimpleIntegerOperand($read->dim) || $this->getTypedArrayAccessDefinition($read) !== null
+            || $this->getLiteralArrayElement($read) !== null) {
+            return null;
+        }
+        foreach ([$choice, $literal, $default, $read] as $operand) {
+            if ($this->context->getMaterializedExpression($operand) !== null) {
+                return null;
+            }
+        }
+        $input = null;
+        if (($path = $this->rowFieldPath($read->var, $input, allowArray: true)) !== null) {
+            $source = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+        } elseif (($local = $this->rowLocal($read->var)) !== null) {
+            $source = $local . '.unwrap_ptr()';
+        } else {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $index = $this->genTmpVarName();
+        $equal = $cond instanceof BinaryOp\Identical;
+        $miss = $this->escapeBool(($default->value === $literal->value) === $equal);
+        $match = strlen($literal->value) === 1
+            ? 'static_cast<unsigned char>(Z_STRVAL_P(' . $slot . ')[' . $index . ']) '
+                . ($equal ? '==' : '!=') . ' ' . ord($literal->value)
+            : $this->escapeBool(!$equal);
+        return 'if (const auto *' . $slot . ' = ' . $source . ') { '
+            . 'if (Z_TYPE_P(' . $slot . ') <= IS_NULL) return ' . $miss . '; '
+            . 'if (Z_TYPE_P(' . $slot . ') == IS_STRING) { const auto ' . $index
+            . ' = php::String::normalizeOffset(' . $this->parseExpr($read->dim) . ', Z_STRLEN_P(' . $slot . ')); '
+            . 'return ' . $index . ' < 0 ? ' . $miss . ' : ' . $match . '; } } ';
     }
 
     /** Leave callbacks, missing direct fields and non-scalar comparisons to the ordered condition. */
@@ -2285,6 +2376,9 @@ trait BinaryOpTrait
             || $this->context->getMaterializedExpression($cond) !== null) {
             return null;
         }
+        if (!$this->noLiteralStrings && ($split = $this->splitConditionGuard($cond)) !== null) {
+            return $split;
+        }
         if (!$cond instanceof BinaryOp) {
             $negated = $cond instanceof Expr\BooleanNot;
             $call = $negated ? $cond->expr : $cond;
@@ -2294,8 +2388,12 @@ trait BinaryOpTrait
         if (($guard = $this->integerFieldCondition($cond)) !== null) {
             return $guard;
         }
-        if (!$this->noLiteralStrings && ($guard = $this->rowFilterGuard($cond)) !== null) {
-            return $guard;
+        if (!$this->noLiteralStrings) {
+            $byte = $this->coalescedByteGuard($cond);
+            $guard = $this->rowFilterGuard($cond);
+            if ($byte !== null || $guard !== null) {
+                return $byte . $guard;
+            }
         }
         if ($cond instanceof BinaryOp\Coalesce && $this->nativeBoolLiteral($cond->right) === 'false'
             && ($lookup = $this->rowLookupRead($cond->left)) !== null) {

@@ -1286,7 +1286,16 @@ trait ClosureGenerator
                 'closure return value'
             );
         }
-        [$code, $beforeStmts, $afterStmts] = $this->captureStmtLines(fn () => $this->parseExpr($expr->expr));
+        [$code, $beforeStmts, $afterStmts] = $this->captureStmtLines(function () use ($expr) {
+            // A direct arrow return is a value read, including when a guarded
+            // filter replays the callback to report a missing field.
+            $value = $expr->expr;
+            if (!$expr->byRef && $value instanceof Expr\ArrayDimFetch
+                && ($read = $this->callbackOffsetRead($value)) !== null) {
+                return $read;
+            }
+            return $this->parseExpr($value);
+        });
         $beforeCode = $this->formatCapturedStmtLines($beforeStmts);
         $afterCode = $this->formatCapturedStmtLines($afterStmts);
         if ($this->isCallExpr($expr->expr)) {
@@ -1301,6 +1310,14 @@ trait ClosureGenerator
         if ($expr->returnType instanceof Node\Identifier && strtolower($expr->returnType->name) === 'void'
             && !$expr->expr instanceof Expr\Throw_ && !$expr->expr instanceof Expr\Exit_) {
             $this->fatalError($expr, 'A void arrow function cannot return a value');
+        }
+        // A specialized builtin such as min(int, int) can have a mixed PHP
+        // signature but already produce the exact native return value.
+        if ($afterCode === '' && !$expr->byRef && $expr->expr instanceof Expr\FuncCall
+            && $this->context->closureNativeReturnType === Type::INT
+            && $this->getLoweredExpressionType($expr->expr) === Type::INT
+            && !$this->hasUnpackCallArg($expr->expr->getRawArgs())) {
+            return $beforeCode . $this->getIndent() . 'return ' . $code . ';';
         }
         if ($this->isClosureScalarReturnProven($expr->expr)) {
             $code = $this->unboxClosureScalarResult($expr->expr, $code);

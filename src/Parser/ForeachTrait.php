@@ -11,9 +11,11 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
+use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\Int_;
 use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Foreach_;
+use PhpParser\Node\Stmt\If_;
 use TypePhp\Type;
 
 trait ForeachTrait
@@ -29,20 +31,18 @@ trait ForeachTrait
                 if ($item->byRef) {
                     $this->fatalError($item, 'Foreach list destructuring cannot bind items by reference');
                 }
-                if ($item->value instanceof Expr\List_) {
-                    $key = $item->key ? $this->parseArrayKey($item->key, true) : (string) $k;
-                    $nestedTmpVar = $this->genTmpVarName();
-                    $this->addLocalVar($nestedTmpVar, Type::VAR);
-                    $code .= $this->getIndent() . $nestedTmpVar . ' = ' . $listTmpVar . '.item(' . $key . ');' . PHP_EOL;
-                    $code .= $this->parseForeachItemAsList($nestedTmpVar, $item->value->items);
-                    continue;
-                }
                 $value = new Expr\ArrayDimFetch(
                     new Expr\Variable($listTmpVar, $item->getAttributes()),
                     $item->key ?? new Int_($k, $item->getAttributes()),
                     $item->getAttributes(),
                 );
-                if ($this->isTypedForeachTarget($item->value)) {
+                if ($item->value instanceof Expr\List_) {
+                    // Acquire the parent once, using the same owned read as a leaf.
+                    $slot = $this->addTmpVar(Type::VAR);
+                    $target = new Expr\Variable($slot, $item->getAttributes());
+                    $code .= $this->getIndent() . $this->parseDestructuringWrite($target, $value) . ';' . PHP_EOL;
+                    $code .= $this->parseForeachItemAsList($slot, $item->value->items);
+                } elseif ($this->isTypedForeachTarget($item->value)) {
                     [$slot, $write] = $this->typedForeachBinding($item->value);
                     $code .= $this->getIndent() . $slot . ' = ' . $this->parseExprAsValue($value) . ';' . PHP_EOL . $write;
                 } else {
@@ -246,6 +246,164 @@ trait ForeachTrait
         return implode(', ', $args);
     }
 
+    /** Only tests of the current value and constants can run before committing loop writes. */
+    private function foreachValueTest(Expr $condition, string $target, bool &$truth): ?string
+    {
+        if ($this->context->getMaterializedExpression($condition) !== null) {
+            return null;
+        }
+        if ($condition instanceof Expr\BinaryOp\BooleanOr || $condition instanceof Expr\BinaryOp\BooleanAnd) {
+            $left = $this->foreachValueTest($condition->left, $target, $truth);
+            $right = $this->foreachValueTest($condition->right, $target, $truth);
+            $op = $condition->getOperatorSigil();
+            return $left !== null && $right !== null ? "($left $op $right)" : null;
+        }
+        if ($condition instanceof Expr\BooleanNot) {
+            $test = $this->foreachValueTest($condition->expr, $target, $truth);
+            return $test === null ? null : '!(' . $test . ')';
+        }
+        $isTarget = static fn($value) => $value instanceof Expr\Variable && $value->name === $target;
+        if ($condition instanceof Expr\Isset_ && count($condition->vars) === 1 && $isTarget($condition->vars[0])) {
+            return 'Z_TYPE_P(subject) > IS_NULL';
+        }
+        if ($isTarget($condition) || ($condition instanceof Expr\Empty_ && $isTarget($condition->expr))) {
+            $truth = true;
+            return ($condition instanceof Expr\Empty_ ? '!' : '') . 'i_zend_is_true(subject)';
+        }
+        if ($condition instanceof Expr\BinaryOp\Identical || $condition instanceof Expr\BinaryOp\NotIdentical) {
+            $literal = $isTarget($condition->left) ? $condition->right
+                : ($isTarget($condition->right) ? $condition->left : null);
+            if ($literal === null || ($test = $this->literalIdentityTest($literal)) === null) {
+                return null;
+            }
+            return $condition instanceof Expr\BinaryOp\NotIdentical ? '!(' . $test . ')' : $test;
+        }
+        if (!$condition instanceof Expr\FuncCall || !$condition->name instanceof Name
+            || !$isTarget($condition->args[0]->value ?? null)) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($condition->name)['lower'];
+        if ($name === 'in_array') {
+            $test = $this->literalMembershipTest($condition);
+            return $test === null ? null : '(' . $test . ')';
+        }
+        $config = $this->getFuncCallConfig()[$name] ?? null;
+        if (!is_array($config) || !$this->rowCall($condition, $name, 1, 1)) {
+            return null;
+        }
+        $test = $config['fieldTest'] ?? $this->predicateMask($config);
+        return $test === null ? null : $this->slotTypeTest($test, 'subject');
+    }
+
+    /** @return array{string, string, string}|null Field path, predicate name and test on the borrowed slot. */
+    private function foreachFieldPredicate(Expr $condition, string $target): ?array
+    {
+        if (($check = $this->rowTypeCheck($condition)) === null
+            || ($path = $this->callbackFieldProbe($condition->args[0]->value, $target)) === null) {
+            return null;
+        }
+        return [$path, $check[0], $this->slotTypeTest($check[1], 'field')];
+    }
+
+    /** A type guard and its second test may share one ordinary array read. */
+    private function packedFieldCount(Expr $condition, string $target): ?string
+    {
+        if ($this->noLiteralStrings || $this->context->getMaterializedExpression($condition) !== null
+            || !($condition instanceof Expr\BinaryOp\BooleanAnd || $condition instanceof Expr\BinaryOp\BooleanOr)
+            || ($first = $this->foreachFieldPredicate($condition->left, $target)) === null
+            || $this->context->getMaterializedExpression($condition->right) !== null) {
+            return null;
+        }
+        [$path, $name, $test] = $first;
+        $right = $condition->right;
+        if (($second = $this->foreachFieldPredicate($right, $target)) !== null && $second[0] === $path) {
+            $other = $second[2];
+        } elseif ($condition instanceof Expr\BinaryOp\BooleanAnd && $right instanceof Expr\BinaryOp
+            && in_array($right->getOperatorSigil(), ['>', '>=', '<', '<='], true)
+            && $right->right instanceof Int_ && $this->isNativeIntegerValue($right->right)) {
+            $read = $right->left;
+            if ($name === 'is_array' && $this->rowCall($read, 'count', 1, 1)) {
+                $read = $read->args[0]->value;
+                $operand = 'static_cast<php::Int>(zend_array_count(Z_ARRVAL_P(field)))';
+            } elseif ($name === 'is_int') {
+                $operand = 'Z_LVAL_P(field)';
+            } else {
+                return null;
+            }
+            if ($this->callbackFieldProbe($read, $target) !== $path) {
+                return null;
+            }
+            $other = $operand . ' ' . $right->getOperatorSigil() . ' ' . $this->parseIdentifier($right->right);
+        } else {
+            return null;
+        }
+        // A missing bucket or an overloaded offset needs the original
+        // short-circuit expression, including both reads when appropriate.
+        return 'const auto *row = subject; const auto *field = ' . $path . '; '
+            . 'if (UNEXPECTED(!field || field == php::undef())) return false; '
+            . 'hits += ((' . $test . ') ' . $condition->getOperatorSigil() . ' (' . $other . ')); ';
+    }
+
+    /** No target writes are observable during a pure count over a dense list. */
+    private function packedCountGuard(Foreach_ $node, string $source): string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->bigintTypes || $this->decimalTypes
+            || $node->keyVar || count($node->stmts) !== 1 || !$node->stmts[0] instanceof If_
+            || !$node->expr instanceof Expr\Variable || $this->getDirectArrayOperandType($node->expr, $source) !== Type::ARRAY
+            || ($target = $this->rowLocal($node->valueVar)) === null || $target === $source) {
+            return '';
+        }
+        $branch = $node->stmts[0];
+        if ($branch->else || $branch->elseifs || count($branch->stmts) !== 1 || !$branch->stmts[0] instanceof Expression) {
+            return '';
+        }
+        $truth = false;
+        $inc = $branch->stmts[0]->expr;
+        if (!($inc instanceof Expr\PreInc || $inc instanceof Expr\PostInc)
+            || !$inc->var instanceof Expr\Variable || !is_string($inc->var->name)
+            || $this->getNativeScalarOperandType($inc->var, $sum = $this->parseIdentifier($inc->var)) !== Type::INT) {
+            return '';
+        }
+        $condition = $branch->cond;
+        $params = $args = '';
+        if (($test = $this->foreachValueTest($condition, $node->valueVar->name, $truth)) !== null) {
+            $count = 'hits += (' . $test . '); ';
+        } elseif ($condition instanceof Expr\FuncCall && ($plan = $this->packedMembershipScan($condition)) !== null
+            && ($needle = $condition->args[0]->value) instanceof Expr\Variable
+            && $needle->name === $node->valueVar->name && $this->context->getMaterializedExpression($needle) === null) {
+            [$values, $scan] = $plan;
+            $params = ', const zval *values';
+            $args = ', ' . $values . '.const_ptr()';
+            $count = 'const int found = ' . $scan . '(subject, values); if (found < 0) return false; hits += found; ';
+        } elseif (($count = $this->packedFieldCount($condition, $node->valueVar->name)) === null) {
+            return '';
+        }
+
+        // Object casts and NaN diagnostics can invoke PHP during a truth test.
+        $unsafe = 'Z_TYPE_P(subject) >= IS_REFERENCE';
+        if ($truth) {
+            $unsafe .= ' || Z_TYPE_P(subject) == IS_OBJECT'
+                . ' || (Z_TYPE_P(subject) == IS_DOUBLE && zend_isnan(Z_DVAL_P(subject)))';
+        }
+        // Never release an old container/object early. It may have a destructor.
+        // If it already holds the last entry, the source pins it for the whole scan.
+        return 'if (![](const php::Array &source, php::Var &target, php::Int &sum' . $params . ') { '
+            . 'if (UNEXPECTED(EG(exception) || !source.isArray())) return false; '
+            . 'const auto *table = source.array(); '
+            . 'if (!HT_IS_PACKED(table) || table->nNumUsed != table->nNumOfElements) return false; '
+            . 'if (!table->nNumUsed) return true; '
+            . 'const auto *last = &table->arPacked[table->nNumUsed - 1]; '
+            . 'auto *out = target.ptr(); const bool keep = Z_TYPE_P(out) > IS_STRING; '
+            . 'if (keep && (Z_TYPE_P(out) >= IS_REFERENCE || Z_TYPE_P(out) != Z_TYPE_P(last) '
+            . '|| Z_COUNTED_P(out) != Z_COUNTED_P(last))) return false; '
+            . 'php::Int hits = 0; for (uint32_t i = 0; i < table->nNumUsed; ++i) { '
+            . 'const auto *subject = &table->arPacked[i]; if (UNEXPECTED(' . $unsafe . ')) return false; '
+            . $count . '} '
+            . 'php::Int result; if (php::detail::intAddOverflow(sum, hits, &result)) return false; '
+            . 'if (!keep && !php::detail::tryAssignPlainValue(out, last)) return false; '
+            . 'sum = result; return true; }(' . $source . ', ' . $target . ', ' . $sum . $args . ')) ';
+    }
+
     protected function parseForeachIterable(
         Foreach_ $node,
         string $iterable,
@@ -271,6 +429,8 @@ trait ForeachTrait
                 ? $this->packedIntegerReductionArgs($node) : '';
             if ($reduction !== '' && $snapshotType === Type::VAR && $this->isPlainMixedLocal($node->expr, $iterable)) {
                 $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction . ')) ';
+            } elseif ($snapshotType === Type::ARRAY && $assignments === '' && $reduction === '') {
+                $guard = $this->packedCountGuard($node, $iterable);
             }
             $code = $this->getIndent() . $declaration . PHP_EOL;
             if ($reduction !== '' && $snapshotType === Type::ARRAY) {

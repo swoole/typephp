@@ -185,7 +185,7 @@ trait ArrayExpressionTrait
      */
     private function rowLookupProbe(Expr $base, Expr $key, bool $allowLiteral = false): ?string
     {
-        if ((!$key instanceof Expr\ArrayDimFetch && !$key instanceof Expr\Variable)
+        if ((!$key instanceof Expr\ArrayDimFetch && !$key instanceof Expr\Variable && !$key instanceof Expr\BinaryOp\Coalesce)
             || !$this->canOptimizeRowBuiltins() || $this->context->getMaterializedExpression($base) !== null
             || $this->context->getMaterializedExpression($key) !== null) {
             return null;
@@ -193,6 +193,14 @@ trait ArrayExpressionTrait
         $input = null;
         if (($path = $this->rowFieldPath($key, $input)) !== null) {
             $offset = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+        } elseif ($key instanceof Expr\BinaryOp\Coalesce && $key->right instanceof Node\Scalar\String_
+            && $this->context->getMaterializedExpression($key->right) === null
+            && ($path = $this->rowFieldPath($key->left, $input)) !== null) {
+            // Only a missing or null field selects the literal. A null pointer
+            // requests ordinary evaluation, including overloaded offsets.
+            $offset = '[](const zval *key, const zval *otherwise) { return key && Z_TYPE_P(key) <= IS_NULL '
+                . '? otherwise : key; }(php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . '), ('
+                . $this->parseIdentifier($key->right) . ').const_ptr())';
         } elseif (($local = $this->rowLocal($key)) !== null) {
             $offset = $local . '.unwrap_ptr()';
         } else {
@@ -244,12 +252,31 @@ trait ArrayExpressionTrait
             . 'return ' . $test . '; }(' . $lookup . ', [&]() { return ' . $fallback . '; })';
     }
 
+    /** Probe a grouped field only in an isset context. Missing groups are
+     * silent, but a non-array group may implement ArrayAccess. */
+    private function coalescedRowLookup(NodeAbstract $read, bool $allowLiteral = false): ?string
+    {
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\ArrayDimFetch) {
+            return $this->rowLookupRead($read, $allowLiteral);
+        }
+        if (!$this->canOptimizeRowBuiltins() || !$this->isRowFieldKey($read->dim)
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->getTypedArrayAccessDefinition($read) !== null
+            || ($group = $this->rowLookupRead($read->var)) === null
+            || ($field = $this->arrayProbeKey($read->dim)) === null) {
+            return null;
+        }
+        return '[](const zval *group, auto field) -> const zval * { '
+            . 'if (!group || Z_TYPE_P(group) <= IS_NULL) return group; '
+            . 'return php::detail::probeDim(group, field); }(' . $group . ', ' . $field . ')';
+    }
+
     /** Consume the bucket before evaluating another operand or committing the sum. */
     private function integerLookupTerm(Expr $term): ?string
     {
         $coalesce = $term instanceof Expr\BinaryOp\Coalesce;
         if ($this->context->getMaterializedExpression($term) !== null
-            || ($lookup = $this->rowLookupRead($coalesce ? $term->left : $term, true)) === null) {
+            || ($lookup = $coalesce ? $this->coalescedRowLookup($term->left, true) : $this->rowLookupRead($term, true)) === null) {
             return null;
         }
         if (!$coalesce) {
@@ -338,7 +365,7 @@ trait ArrayExpressionTrait
             || !$read->dim || !$this->canOptimizeRowBuiltins() || !$this->isSimpleIntegerOperand($read->dim)
             || $this->context->getMaterializedExpression($read) !== null
             || $this->getTypedArrayAccessDefinition($read) !== null
-            || ($key = $this->rowFieldKey($read->var, $input)) === null) {
+            || ($key = $this->rowFieldKey($read->var, $input, allowArray: true)) === null) {
             return null;
         }
         $parameter = $read->var->dim instanceof Node\Scalar\Int_ ? 'const auto &key' : 'zend_string *key';
@@ -370,9 +397,14 @@ trait ArrayExpressionTrait
         return [$input, $this->parseExpr($read->dim)];
     }
 
-    protected function mixedStringOffsetTest(Expr\ArrayDimFetch $read, ?Node\Scalar\String_ $literal = null): ?string
-    {
+    protected function mixedStringOffsetTest(
+        Expr\ArrayDimFetch $read, ?Node\Scalar\String_ $literal = null, bool $empty = false,
+    ): ?string {
         if ($read->var instanceof Expr\ArrayDimFetch) {
+            if ($empty) {
+                return $this->rowByteProbe($read, "return i < 0 || Z_STRVAL_P(field)[i] == '0';",
+                    'typephp_empty_dim(base, key, offset)');
+            }
             if ($literal === null) {
                 return $this->rowByteProbe($read, 'return i >= 0;', 'typephp_isset_dim(base, key, offset)');
             }
@@ -391,7 +423,9 @@ trait ArrayExpressionTrait
         [$input, $offset] = $operands;
         $body = '[](php::Var &input, php::Int offset) -> bool { if (input.isString()) { '
             . 'const auto *s = Z_STR_P(input.unwrap_ptr()); const auto i = php::String::normalizeOffset(offset, ZSTR_LEN(s)); ';
-        if ($literal === null) {
+        if ($empty) {
+            $body .= "return i < 0 || ZSTR_VAL(s)[i] == '0'; } return typephp_empty_dim(input, offset);";
+        } elseif ($literal === null) {
             $body .= 'return i >= 0; } return typephp_isset_dim(input, offset);';
         } else {
             // Out-of-range reads must retain the ordinary diagnostics. A zero
@@ -809,6 +843,9 @@ trait ArrayExpressionTrait
         if ($packedFields && $reads) {
             $node->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             $node->setAttribute(self::ATTR_OWNED_RESULT, true);
+            if (count($reads) === count($items) && $this->canOptimizeRowBuiltins()) {
+                return $this->formatPackedFieldArray($list);
+            }
         }
         return Type::ARRAY . '{' . PHP_EOL .
             implode(', ' . PHP_EOL, $list) . PHP_EOL .
@@ -827,6 +864,8 @@ trait ArrayExpressionTrait
     {
         $reads = [];
         $properties = [];
+        $transforms = [];
+        $inLoop = $this->canOptimizeRowBuiltins();
         foreach ($items as $index => $item) {
             $value = $item->value;
             if ($value instanceof Node\Scalar\String_ || $value instanceof Node\Scalar\Int_
@@ -835,8 +874,38 @@ trait ArrayExpressionTrait
             }
             if ($this->propertyProbeReceiver($value) !== null) {
                 $properties[$index] = $value;
+            } elseif ($this->context->inClosure && $value instanceof Expr\ArrayDimFetch
+                && ($read = $this->callbackOffsetRead($value)) !== null) {
+                $reads[$index] = $read;
             } elseif (($copy = $this->copyDimensionValue($value)) !== null) {
                 $reads[$index] = $copy;
+            } elseif ($inLoop && $value instanceof Expr\ArrayDimFetch && $value->dim instanceof Node\Scalar\Int_
+                && ($args = $this->mixedDimensionReadArguments($value)) !== null) {
+                // Preserve integer offsets for packed arrays, strings and ArrayAccess.
+                $reads[$index] = 'typephp_detail::consumeValue([](const zval *field) { '
+                    . 'return php::copyValue(*field); }, ' . $args . ')';
+            } elseif ($inLoop && $value instanceof Expr\ArrayDimFetch
+                && $value->var instanceof Expr\ArrayDimFetch && $this->isNestedFieldRead($value)) {
+                $reads[$index] = $this->copyNestedField($value);
+            } elseif ($inLoop && $value instanceof Expr\BinaryOp\Coalesce
+                && $value->left instanceof Expr\ArrayDimFetch
+                && ($read = $this->tryLiteralCoalesce($value)) !== null) {
+                // BP_VAR_IS returns an owned value without hoisting the next field's read.
+                $reads[$index] = $read;
+            } elseif ($inLoop && $value instanceof Expr\FuncCall && $this->rowStringTransform($value) !== null) {
+                $source = $value->args[0]->value;
+                if ($source instanceof Expr\BinaryOp\Coalesce && $source->right instanceof Node\Scalar\String_) {
+                    if ($this->context->getMaterializedExpression($source) !== null
+                        || $this->context->getMaterializedExpression($source->right) !== null) {
+                        return [];
+                    }
+                    $source = $source->left;
+                }
+                $input = null;
+                if ($this->rowFieldPath($source, $input) === null) {
+                    return [];
+                }
+                $transforms[$index] = $value;
             } else {
                 return [];
             }
@@ -845,7 +914,32 @@ trait ArrayExpressionTrait
         foreach ($properties as $index => $property) {
             $reads[$index] = 'typephp_copy_property(' . $this->propertyProbeArguments($property) . ')';
         }
+        // Finish the call and release its argument before the next initializer can run PHP.
+        foreach ($transforms as $index => $call) {
+            $reads[$index] = $this->rowBuiltinFallback($call, Type::STR, false) . '()';
+        }
         return $reads;
+    }
+
+    /**
+     * Every field helper returns an owned, dereferenced snapshot. Capture
+     * them in PHP order before allocating the table so a throwing getter
+     * unwinds the completed entries. The packed fill then only moves zvals.
+     *
+     * @param list<string> $entries
+     */
+    private function formatPackedFieldArray(array $entries): string
+    {
+        $name = $this->newArrayLiteralStorageName();
+        $table = $this->newArrayLiteralStorageName();
+        $values = implode(', ' . PHP_EOL, array_map(fn(string $entry): string =>
+            $this->getIndent() . $this->indentStr . '{' . ltrim($entry) . '}', $entries));
+        return '([&]() -> php::Array { php::detail::ValueCapture ' . $name . '[] = {' . PHP_EOL
+            . $values . PHP_EOL . $this->getIndent() . '}; '
+            . 'auto *' . $table . ' = zend_new_array(' . count($entries) . '); zend_hash_real_init(' . $table . ', true); '
+            . 'ZEND_HASH_FILL_PACKED(' . $table . ') { for (auto &entry : ' . $name . ') { '
+            . 'auto *value = entry.value.ptr(); ZEND_HASH_FILL_ADD(value); ZVAL_UNDEF(value); '
+            . '} } ZEND_HASH_FILL_END(); return php::Array::adoptArray(' . $table . '); }())';
     }
 
     /**

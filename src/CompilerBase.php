@@ -3536,7 +3536,11 @@ abstract class CompilerBase implements PropertyAccessContext
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $finalReturn . ';');
             return $tmpVar . ' = ' . $returnExpr . ';';
         }
-        $expr = $this->parseExprAsValue($v->expr);
+        // Preserve missing-key diagnostics on the same reads as arrow returns.
+        $expr = $this->context->inClosure && $v->expr instanceof Expr\ArrayDimFetch
+            ? $this->callbackOffsetRead($v->expr)
+            : null;
+        $expr ??= $this->parseExprAsValue($v->expr);
         $returnType = $this->getReturnType();
 
         // The return value of an anonymous function is always var.
@@ -5598,6 +5602,9 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function parseInterpolatedString(Node\Scalar\InterpolatedString $expr, bool $forAppend = false): string
     {
         $parts = $expr->parts;
+        if (!$forAppend && ($join = $this->tryRowConcat($expr)) !== null) {
+            return $join;
+        }
         if (($typed = $this->tryIntegerConcat($parts)) !== null) {
             return $typed;
         }
@@ -5902,8 +5909,8 @@ abstract class CompilerBase implements PropertyAccessContext
             return $directPresence;
         }
         if ($op === self::OP_EMPTY && !$getValue) {
-            if (($byte = $this->rowByteProbe($node, "return i < 0 || Z_STRVAL_P(field)[i] == '0';",
-                'typephp_empty_dim(base, key, offset)')) !== null) {
+            if ($node instanceof Expr\ArrayDimFetch && $this->canOptimizeRowBuiltins()
+                && ($byte = $this->mixedStringOffsetTest($node, empty: true)) !== null) {
                 return $byte;
             }
             if (($args = $this->getArrayProbeArguments($node)) !== null) {

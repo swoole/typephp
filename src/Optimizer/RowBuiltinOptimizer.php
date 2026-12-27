@@ -20,6 +20,19 @@ trait RowBuiltinOptimizer
         return $this->isPlainMixedLocal($source, $local) ? $local : null;
     }
 
+    /** Borrow a slot only for reads that may be replayed on a guard miss. */
+    private function rowValueSlot(Expr $arg, string &$reads): ?string
+    {
+        if (($local = $this->rowLocal($arg)) !== null) {
+            return $local . '.unwrap_ptr()';
+        }
+        if ($arg instanceof Expr\Variable || $arg instanceof Expr\ArrayDimFetch
+            || ($arg instanceof Expr\BinaryOp\Coalesce && $arg->right instanceof Node\Scalar\String_)) {
+            return $this->filterOperand($arg, $reads, allowArray: true);
+        }
+        return null;
+    }
+
     private function canOptimizeRowBuiltins(): bool
     {
         return $this->context->inContinuableLoop && !$this->isWasiTarget() && !$this->isNanoMode()
@@ -36,18 +49,34 @@ trait RowBuiltinOptimizer
      * The probe must not invoke PHP or modify a value. Compile the normal
      * expression once, including its ordered temporaries, for all misses.
      */
-    private function guardedRowResult(
-        Expr\FuncCall|Expr\BinaryOp $call, string $type, string $input, string $body, string $inputType = Type::ARRAY,
-    ): string
-    {
+    private function rowBuiltinFallback(
+        Expr\FuncCall|Expr\BinaryOp|Expr\ArrayDimFetch|Node\Scalar\InterpolatedString $call, string $type, bool $convert,
+    ): string {
         $ordinary = clone $call;
         $ordinary->setAttribute('rowBuiltinFallback', true);
         [$result, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
-        if ($type === Type::BOOL || $type === Type::FLOAT || ($inputType !== Type::ARRAY && $type !== Type::VAR)) {
+        if ($call instanceof Expr\ArrayDimFetch) {
+            // An item view must not outlive the temporary array returned by the call.
+            $result = 'php::copyValue(' . $result . ')';
+        }
+        if ($convert) {
             $result = $this->convertExprFromType($type, $result);
         }
         $tmp = $this->genTmpVarName();
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $type);
+        return '[&]() -> ' . $type . ' {' . PHP_EOL
+            . $this->formatCapturedStmtLines($before)
+            . $this->getIndent() . $type . ' ' . $tmp . ' = ' . $result . ';' . PHP_EOL
+            . $this->formatCapturedStmtLines($after)
+            . $this->getIndent() . 'return ' . $tmp . '; }';
+    }
+
+    private function guardedRowResult(
+        Expr\FuncCall|Expr\BinaryOp $call, string $type, string $input, string $body, string $inputType = Type::ARRAY,
+    ): string
+    {
+        $fallback = $this->rowBuiltinFallback($call, $type,
+            $type === Type::BOOL || $type === Type::FLOAT || ($inputType !== Type::ARRAY && $type !== Type::VAR));
         $guard = match ($inputType) {
             Type::INT => 'if (!row.isInt()) return fallback(); php::Int n = Z_LVAL_P(row.unwrap_ptr()); ',
             Type::FLOAT => 'if (!row.isFloat()) return fallback(); php::Float n = Z_DVAL_P(row.unwrap_ptr()); ',
@@ -59,11 +88,47 @@ trait RowBuiltinOptimizer
             $guard = '';
         }
         return '[](const ' . $storage . ' &row, auto fallback) -> ' . $type . ' { ' . $guard . $body
-            . ' }(' . $input . ', [&]() -> ' . $type . ' {' . PHP_EOL
-            . $this->formatCapturedStmtLines($before)
-            . $this->getIndent() . $type . ' ' . $tmp . ' = ' . $result . ';' . PHP_EOL
-            . $this->formatCapturedStmtLines($after)
-            . $this->getIndent() . 'return ' . $tmp . '; })';
+            . ' }(' . $input . ', ' . $fallback . ')';
+    }
+
+    /** Use the same predicate metadata as typephp_field_is on a borrowed zval. */
+    private function slotTypeTest(string $test, string $slot = 'slot'): string
+    {
+        return $test === 'php::fn::is_numeric_value'
+            ? $test . '(' . $slot . ')' : '((' . $test . ') & (1U << Z_TYPE_P(' . $slot . '))) != 0';
+    }
+
+    /** @return array{string, string}|null Resolved builtin and its exact zval test. */
+    private function rowTypeCheck(Expr $condition): ?array
+    {
+        if (!$condition instanceof Expr\FuncCall || !$condition->name instanceof Node\Name) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($condition->name)['lower'];
+        if (!str_starts_with($name, 'is_') || !$this->rowCall($condition, $name, 1, 1)) {
+            return null;
+        }
+        $config = $this->getFuncCallConfig()[$name] ?? [];
+        $test = $config['fieldTest'] ?? $this->predicateMask($config);
+        return $test === null ? null : [$name, $test];
+    }
+
+    private function rowTypePredicate(Expr\FuncCall $call, Expr $value, string $test): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $call->getAttribute('rowBuiltinFallback')
+            || $call->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($call) !== null
+            || !($value instanceof Expr\BinaryOp\Coalesce
+                || ($value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\ArrayDimFetch))) {
+            return null;
+        }
+        $code = '';
+        if (($slot = $this->filterOperand($value, $code)) === null) {
+            return null;
+        }
+        return '[&]() { ' . $code . 'return [](const zval *slot, auto fallback) -> bool { '
+            . 'if (UNEXPECTED(!slot || Z_ISUNDEF_P(slot))) return fallback(); '
+            . 'return ' . $this->slotTypeTest($test) . '; }(' . $slot . ', '
+            . $this->rowBuiltinFallback($call, Type::BOOL, true) . '); }()';
     }
 
     private function rowBuiltin(string $name, Expr\FuncCall $call): ?string
@@ -76,7 +141,9 @@ trait RowBuiltinOptimizer
             if (($call->args[1]->value ?? null) instanceof Expr\ArrayDimFetch) {
                 return $this->rowArrayLookup($call, $name);
             }
-            return $name === 'in_array' ? $this->strictRowMembership($call, $name) : null;
+            return $name === 'in_array'
+                ? $this->strictRowMembership($call, $name) ?? $this->localTableMembership($call)
+                : null;
         }
         if ($name === 'array_key_first' || $name === 'array_key_last') {
             $source = $call->args[0]->value;
@@ -85,6 +152,10 @@ trait RowBuiltinOptimizer
                 : null;
         }
         if (in_array($name, ['strspn', 'strcspn', 'strcmp', 'strcasecmp'], true)) {
+            if (($name === 'strcmp' || $name === 'strcasecmp') && count($call->args) === 2
+                && ($pair = $this->rowStringPair($call, $call, $name)) !== null) {
+                return $pair;
+            }
             return $this->rowStringScan($call, $name);
         }
         if ($name === 'intdiv') {
@@ -184,17 +255,8 @@ trait RowBuiltinOptimizer
             $source = $source->left;
         }
         $input = null;
-        if (($key = $this->rowFieldPath($source, $input)) === null) {
-            // A loop variable initialized as an array retains native Array
-            // storage. Its fields are still mixed and need the same checks.
-            if (!$source instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($source->dim)
-                || $this->noLiteralStrings || $this->mixedDimensionReadArguments($source, allowArray: true) === null
-                || !$this->isPureCompositionValue($source->var, Type::ARRAY)
-                || $this->getTypedArrayDefinition($source->var) !== null
-                || ($key = $this->arrayProbeKey($source->dim)) === null) {
-                return null;
-            }
-            $input = $this->parseIdentifier($source->var);
+        if (($key = $this->rowFieldPath($source, $input, allowArray: true)) === null) {
+            return null;
         }
         // A null probe needs the ordinary read (including ArrayAccess).
         // Only an absent bucket or an explicit null selects the default.
@@ -250,7 +312,25 @@ trait RowBuiltinOptimizer
             $body .= 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); auto pos = bytes.' . $find
                 . '(text.data(), 0, text.length()); return pos == std::string_view::npos ? bytes.size() : pos;';
         }
-        return $this->rowStringResult($call, $call->args[0]->value, $body);
+        $source = $call->args[0]->value;
+        if (($local = $this->rowLocal($source)) !== null) {
+            return '[](const php::Var &input, auto fallback) -> php::Int { '
+                . 'if (!input.isString()) return fallback(); auto *s = Z_STR_P(input.unwrap_ptr()); ' . $body
+                . ' }(' . $local . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+        }
+        return $this->rowStringResult($call, $source, $body);
+    }
+
+    /** Skip complete separators without allocating the preceding tokens. */
+    private function skipSplitTokens(string $view, int $count, string $missing): string
+    {
+        if ($count === 0) {
+            return '';
+        }
+        return 'for (php::Int left = ' . $count . '; left > 0; --left) { '
+            . 'auto pos = ' . $view . '.find(sep.data(), 0, sep.length()); '
+            . 'if (pos == std::string_view::npos) return ' . $missing . '; '
+            . $view . '.remove_prefix(pos + sep.length()); } ';
     }
 
     /** Count tokens or scan only as far as the requested token. */
@@ -282,10 +362,7 @@ trait RowBuiltinOptimizer
             // A positive index is only optimized with an explicit ?? default.
             // The last token of a limited split includes the entire remainder.
             $body = 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); const auto &sep = ' . $sep . '; '
-                . 'for (php::Int left = ' . $index . '; left > 0; --left) { '
-                . 'auto pos = bytes.find(sep.data(), 0, sep.length()); '
-                . 'if (pos == std::string_view::npos) return ' . $missing . '; '
-                . 'bytes.remove_prefix(pos + sep.length()); } ';
+                . $this->skipSplitTokens('bytes', $index, (string)$missing);
             if ($limit === null || $index < $limit->value - 1) {
                 $body .= 'return bytes.substr(0, bytes.find(sep.data(), 0, sep.length())).size();';
             } else {
@@ -294,7 +371,15 @@ trait RowBuiltinOptimizer
         } else {
             return null;
         }
-        return $this->rowStringResult($call, $split->args[1]->value, $body);
+        // A length probe already tested the source. Its fallback needs the ordinary read.
+        if ($index !== null) {
+            $split->setAttribute('rowSplitConsumed', true);
+        }
+        $result = $this->rowStringResult($call, $split->args[1]->value, $body);
+        if ($index !== null && $result === null) {
+            $split->setAttribute('rowSplitConsumed', false);
+        }
+        return $result;
     }
 
     /**
@@ -324,6 +409,59 @@ trait RowBuiltinOptimizer
         return $this->guardedRowResult($call, $type, $input,
             'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $missing
             . 'if (!field || Z_TYPE_P(field) != IS_ARRAY) return fallback(); table = Z_ARRVAL_P(field); ' . $body);
+    }
+
+    /**
+     * The scan returns -1 before any comparison that may call PHP.
+     * The caller can then replay the original call or the entire count.
+     *
+     * @return array{string, string}|null Local table and read-only scan.
+     */
+    private function packedMembershipScan(Expr\FuncCall $call): ?array
+    {
+        if (!$this->rowCall($call, 'in_array', 2, 3)
+            || !($source = $call->args[1]->value) instanceof Expr\Variable
+            || !is_string($source->name) || $this->isSuperGlobal($source->name)
+            || $this->getTypedArrayDefinition($source) !== null
+            || $this->context->getMaterializedExpression($source) !== null
+            || $this->getDirectArrayOperandType($source, $table = $this->parseIdentifier($source)) !== Type::ARRAY) {
+            return null;
+        }
+        $flag = $call->args[2]->value ?? null;
+        $mode = $flag === null ? 'false' : $this->nativeBoolLiteral($flag);
+        if ($mode === null || ($flag !== null && $this->context->getMaterializedExpression($flag) !== null)) {
+            return null;
+        }
+        $strict = $mode === 'true';
+        $different = $strict ? 'if (Z_TYPE_P(item) < IS_REFERENCE) continue; ' : '';
+        $compare = $strict ? 'zend_string_equals' : 'zend_fast_equal_strings';
+        $scan = static fn(string $type, string $test): string =>
+            'if (Z_TYPE_P(needle) == ' . $type . ') { '
+            . 'for (uint32_t i = 0; i < table->nNumUsed; ++i) { const auto *item = &table->arPacked[i]; '
+            . 'if (UNEXPECTED(Z_TYPE_P(item) != ' . $type . ')) { ' . $different . 'return -1; } '
+            . 'if (' . $test . ') return 1; } return 0; } ';
+        return [$table, '[](const zval *needle, const zval *values) -> int { '
+            . 'if (!needle || Z_TYPE_P(values) != IS_ARRAY || EG(exception)) return -1; '
+            . 'const auto *table = Z_ARRVAL_P(values); if (!HT_IS_PACKED(table)) return -1; '
+            . $scan('IS_LONG', 'Z_LVAL_P(needle) == Z_LVAL_P(item)')
+            . $scan('IS_STRING', $compare . '(Z_STR_P(needle), Z_STR_P(item))')
+            . 'return -1; }'];
+    }
+
+    private function localTableMembership(Expr\FuncCall $call): ?string
+    {
+        $needle = $call->args[0]->value;
+        $reads = '';
+        if ($this->noLiteralStrings
+            || ($plan = $this->packedMembershipScan($call)) === null
+            || ($slot = $this->rowValueSlot($needle, $reads)) === null) {
+            return null;
+        }
+        [$table, $scan] = $plan;
+        $result = $this->genTmpVarName();
+        return '[&]() -> bool { ' . $reads . 'const int ' . $result . ' = ' . $scan . '(' . $slot . ', '
+            . $table . '.const_ptr()); if (' . $result . ' >= 0) return ' . $result . ' != 0; return '
+            . $this->rowBuiltinFallback($call, Type::BOOL, true) . '(); }()';
     }
 
     private function rowArrayLookup(Expr\FuncCall $call, string $name): ?string
@@ -497,7 +635,7 @@ trait RowBuiltinOptimizer
     }
 
     /** Only probeDim accepts a path. The byte-offset helper takes exactly one field key. */
-    private function rowFieldPath(Expr $field, ?string &$input): ?string
+    private function rowFieldPath(Expr $field, ?string &$input, bool $allowArray = false): ?string
     {
         $keys = [];
         while ($field instanceof Expr\ArrayDimFetch && $field->var instanceof Expr\ArrayDimFetch) {
@@ -510,7 +648,7 @@ trait RowBuiltinOptimizer
             $keys[] = $key;
             $field = $field->var;
         }
-        $root = $this->rowFieldKey($field, $input);
+        $root = $this->rowFieldKey($field, $input, $allowArray);
         if ($root === null || !$keys) {
             return $root;
         }
@@ -518,13 +656,20 @@ trait RowBuiltinOptimizer
         return implode(', ', array_reverse($keys));
     }
 
-    /** Resolve only literal offsets of the same mixed local, without invoking ArrayAccess. */
-    private function rowFieldKey(Expr $field, ?string &$input): ?string
+    /** Resolve only literal offsets of the same local, without invoking ArrayAccess. */
+    private function rowFieldKey(Expr $field, ?string &$input, bool $allowArray = false): ?string
     {
         if (!$field instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($field->dim)
-            || $this->noLiteralStrings || $this->mixedDimensionReadArguments($field) === null
-            || ($key = $this->arrayProbeKey($field->dim)) === null
-            || ($local = $this->rowLocal($field->var)) === null || ($input !== null && $input !== $local)) {
+            || $this->noLiteralStrings || $this->mixedDimensionReadArguments($field, allowArray: $allowArray) === null
+            || ($key = $this->arrayProbeKey($field->dim)) === null) {
+            return null;
+        }
+        $local = $this->rowLocal($field->var);
+        if ($local === null && $allowArray && $this->isPureCompositionValue($field->var, Type::ARRAY)
+            && $this->getTypedArrayDefinition($field->var) === null) {
+            $local = $this->parseIdentifier($field->var);
+        }
+        if ($local === null || ($input !== null && $input !== $local)) {
             return null;
         }
         $input = $local;
@@ -597,6 +742,12 @@ trait RowBuiltinOptimizer
             || ($right = $this->integerFieldTerm($value->right, $input, $steps, $miss, $depth + 1)) === null) {
             return null;
         }
+        return $this->checkedIntegerTerm($op, $left, $right, $steps, $miss);
+    }
+
+    /** @param list<string> $steps */
+    private function checkedIntegerTerm(string $op, string $left, string $right, array &$steps, string $miss): string
+    {
         // Overflow changes the type of this subexpression, even if the final
         // mask or division would fit in a native integer.
         $check = match ($op) {

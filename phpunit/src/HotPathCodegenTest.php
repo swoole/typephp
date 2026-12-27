@@ -17,7 +17,11 @@ final class HotPathCodegenTest extends \BaseTest
             '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(\*tmp_var_\d+\).*?typephp_update_dim<php::DimUpdate::Add>/s',
             $body,
         );
-        self::assertStringContainsString('typephp_append_owned_array(pairs, php::Array{', $body);
+        self::assertMatchesRegularExpression(
+            '/typephp_append_owned_array\(pairs, [^;]*typephp_copy_dim\(row, [^;]*typephp_copy_dim\(row, '
+            . '[^;]*;\s*auto \*\w+ = zend_new_array\(2\);.*?ZEND_HASH_FILL_PACKED\(/s',
+            $body,
+        );
 
         self::assertSame(1, preg_match('/php_hotpathgroupresult\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_update_dim<', $match[1]);

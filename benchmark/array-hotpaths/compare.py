@@ -30,7 +30,16 @@ def main():
                                               "text-fields", "array-fields", "price-fields", "optional-strings",
                                               "integer-fields", "nested-fields", "column-fields", "string-chains",
                                               "row-choices", "row-matches", "row-switches", "row-lookups",
-                                              "row-filters"),
+                                              "row-filters", "row-searches", "row-types", "list-filters",
+                                              "path-tests", "split-tests", "row-counters", "group-totals",
+                                              "group-stats", "group-updates", "string-maps", "string-joins",
+                                              "row-formats", "row-appends", "split-fields", "row-projections",
+                                              "column-projections", "row-destructuring", "split-lists", "table-searches",
+                                              "filter-callbacks", "map-callbacks", "reduce-callbacks", "query-callbacks",
+                                              "scalar-callbacks", "captured-callbacks", "sort-callbacks", "map-strings",
+                                              "map-records", "map-labels", "map-captures", "map-choices",
+                                              "type-callbacks", "string-callbacks", "map-pairs", "keyed-filters",
+                                              "closure-callbacks", "reduce-captures", "length-callbacks"),
                         default="array-hotpaths")
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--rounds", type=int, default=9)
@@ -39,7 +48,19 @@ def main():
     expected = {"string-batches": 48, "price-fields": 32, "optional-strings": 48,
                 "integer-fields": 48, "nested-fields": 48, "column-fields": 48,
                 "string-chains": 48, "row-choices": 48, "row-matches": 40,
-                "row-switches": 32, "row-lookups": 40, "row-filters": 40}.get(args.workload, 24)
+                "row-switches": 32, "row-lookups": 40, "row-filters": 40,
+                "row-searches": 40, "row-types": 40, "list-filters": 40,
+                "path-tests": 40, "split-tests": 40, "row-counters": 40, "group-totals": 40,
+                "group-stats": 40, "group-updates": 40, "string-maps": 40,
+                "string-joins": 40, "row-formats": 40, "row-appends": 40, "split-fields": 40,
+                "row-projections": 40, "column-projections": 40, "row-destructuring": 40,
+                "split-lists": 40, "table-searches": 40, "filter-callbacks": 40,
+                "map-callbacks": 40, "reduce-callbacks": 40, "query-callbacks": 40,
+                "scalar-callbacks": 40, "captured-callbacks": 40, "sort-callbacks": 40,
+                "map-strings": 40, "map-records": 40, "map-labels": 40,
+                "map-captures": 40, "map-choices": 40, "type-callbacks": 40,
+                "string-callbacks": 40, "map-pairs": 40, "keyed-filters": 48,
+                "closure-callbacks": 48, "reduce-captures": 40, "length-callbacks": 40}.get(args.workload, 24)
     if args.iterations is None:
         args.iterations = 1_000_000 if args.workload == "array-hotpaths" else 15_625
     if args.iterations < 1 or args.rounds < 1:

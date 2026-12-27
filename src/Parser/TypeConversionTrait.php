@@ -24,6 +24,11 @@ trait TypeConversionTrait
         }
         if ($field instanceof Node\Expr\BinaryOp\Coalesce) {
             $cast = $this->tryLiteralCoalesce($field, $type);
+        } elseif ($this->context->inClosure && $type === Type::BOOL && $field instanceof Node\Expr\ArrayDimFetch
+            && ($read = $this->callbackOffsetRead($field)) !== null) {
+            // Negation and boolean operators read their operands normally.
+            // Keep a missing-key warning inside the selected branch.
+            $cast = 'php::toBool(' . $read . ')';
         } elseif (($field instanceof Node\Expr\ArrayDimFetch || $field instanceof Node\Expr\PropertyFetch)
             && $this->detectTypeOfExpr($field) === Type::VAR) {
             $args = $this->fieldReadArguments($field);

@@ -4,11 +4,401 @@ namespace TypePhp\Optimizer;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Type;
 
-/** Consume a chain of byte-oriented string operations on one row field. */
+/** Optimize byte-oriented string operations on row fields. */
 trait StringChainOptimizer
 {
+    private function rowStringTransform(Expr\FuncCall $call): ?string
+    {
+        if (!$call->name instanceof Node\Name) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($call->name)['lower'];
+        return in_array($name, ['trim', 'ltrim', 'rtrim', 'strtolower', 'strtoupper'], true)
+            && $this->rowCall($call, $name, 1, 1) ? $name : null;
+    }
+
+    /**
+     * Borrow only replayable fields. Any conversion that can invoke PHP
+     * must see the original expression and its normal evaluation order.
+     */
+    private function tryRowConcat(Expr $expr, ?string $target = null): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $expr->getAttribute('rowBuiltinFallback')
+            || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        return $this->rowConcat($expr, $target);
+    }
+
+    /** Build an expression, an append, or a guarded array_map result writer. */
+    private function rowConcat(
+        Expr $expr, ?string $target = null, ?array $mapInputs = null, ?array &$captures = null,
+    ): ?string {
+        if ($expr instanceof Node\Scalar\InterpolatedString) {
+            $parts = $expr->parts;
+            if (count($parts) < 2 || count($parts) > 8) {
+                return null;
+            }
+        } elseif ($expr instanceof Expr\BinaryOp\Concat) {
+            $parts = [];
+            for ($node = $expr; $node instanceof Expr\BinaryOp\Concat; $node = $node->left) {
+                if (count($parts) >= 7 || $this->context->getMaterializedExpression($node) !== null) {
+                    return null;
+                }
+                $parts[] = $node->right;
+            }
+            $parts[] = $node;
+            $parts = array_reverse($parts);
+        } elseif ($target !== null && ($expr instanceof Expr\FuncCall
+            || ($expr instanceof Expr\ArrayDimFetch && $expr->var instanceof Expr\ArrayDimFetch))) {
+            $parts = [$expr];
+        } else {
+            return null;
+        }
+        $reads = '';
+        $args = [];
+        $partType = $target === null ? 'TypePhpFormatPart' : 'php::detail::LocalConcatPart';
+        $fallback = null;
+        foreach ($parts as $part) {
+            if ($this->context->getMaterializedExpression($part) !== null) {
+                return null;
+            }
+            if ($part instanceof Node\Scalar\String_ || $part instanceof Node\InterpolatedStringPart) {
+                if ($part->hasAttribute('noLiteralString') || !StringLiteralGenerator::fitsLiteral($part->value)) {
+                    return null;
+                }
+                $args[] = $target === null
+                    ? 'TypePhpFormatPart::literal(' . $this->genCharPtr($part->value, true) . ')'
+                    : '&(' . $this->getLiteralString($part->value) . ')';
+                continue;
+            }
+            if ($mapInputs !== null && $part instanceof Expr\Variable && is_string($part->name) && !isset($mapInputs[$part->name])) {
+                if (($text = $this->callbackCapture($part, Type::STR, $mapInputs, null, $captures)) !== null) {
+                    $reads .= 'if (!' . $text . '.isString()) return false; ';
+                    $args[] = 'TypePhpFormatPart(' . $text . '.str())';
+                } elseif (($number = $this->callbackCapture($part, Type::INT, $mapInputs, null, $captures)) !== null) {
+                    $args[] = 'TypePhpFormatPart(' . $number . ')';
+                } else {
+                    return null;
+                }
+                continue;
+            }
+            $op = null;
+            if ($part instanceof Expr\FuncCall) {
+                $op = $this->rowStringTransform($part);
+                if ($op === null) {
+                    return null;
+                }
+                $part = $part->args[0]->value;
+            }
+            $field = $part instanceof Expr\BinaryOp\Coalesce ? $part->left : $part;
+            if ((!$field instanceof Expr\ArrayDimFetch && $mapInputs === null)
+                || ($slot = $this->filterOperand($part, $reads, allowArray: true, callbackInputs: $mapInputs)) === null) {
+                return null;
+            }
+            if ($mapInputs === null) {
+                $fallback ??= $this->genTmpVarName();
+            }
+            $miss = $fallback === null ? 'false' : $fallback . '()';
+            $type = 'Z_TYPE_P(' . $slot . ')';
+            $other = $op === null ? ' && ' . $type . ' != IS_LONG' : '';
+            $reads .= 'if (!' . $slot . ' || (' . $type . ' != IS_STRING' . $other . ')) return ' . $miss . '; ';
+            $s = 'Z_STR_P(' . $slot . ')';
+            if ($op === null) {
+                $args[] = '(' . $type . ' == IS_STRING ? ' . $partType . '(' . $s
+                    . ') : ' . $partType . '(Z_LVAL_P(' . $slot . ')))';
+            } elseif ($op === 'strtolower' || $op === 'strtoupper') {
+                $convert = $op === 'strtolower' ? 'zend_string_tolower' : 'zend_string_toupper';
+                $args[] = $partType . '(php::Str(' . $convert . '(' . $s . '), php::Ctor::Move).str())';
+            } else {
+                $mode = match ($op) { 'ltrim' => 1, 'rtrim' => 2, 'trim' => 3 };
+                if ($target !== null) {
+                    // Extending the target can invalidate a view into its interior.
+                    $args[] = 'php::Str(php_trim(' . $s . ', nullptr, 0, ' . $mode . '), php::Ctor::Move).str()';
+                    continue;
+                }
+                $span = $this->genTmpVarName();
+                $reads .= 'auto ' . $span . ' = php::detail::trimSpan({ZSTR_VAL(' . $s . '), ZSTR_LEN('
+                    . $s . ')}, ' . $mode . ', php::detail::defaultTrimByte); ';
+                $args[] = 'std::string_view(' . $span . '.data, ' . $span . '.length)';
+            }
+        }
+        if ($reads === '') {
+            return null;
+        }
+        if ($mapInputs !== null) {
+            // Leave result untouched on a miss. The caller discards earlier
+            // rows before invoking the original callback, including conversions.
+            return $reads . 'auto *joined = typephp_try_format(' . implode(', ', $args) . '); '
+                . 'if (!joined) return false; ZVAL_STR(result, joined); ';
+        }
+        if ($target !== null) {
+            // tryAppendParts checks aliasing and size before changing the target.
+            $ordinary = clone $expr;
+            $ordinary->setAttribute('rowBuiltinFallback', true);
+            [$right, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
+            return '([&]() { auto ' . $fallback . ' = [&]() { ' . $this->formatCapturedStmtLines($before)
+                . $target . '.append(' . $right . '); ' . $this->formatCapturedStmtLines($after) . '}; '
+                . $reads . 'if (!php::tryAppendParts(' . $target . ', {' . implode(', ', $args) . '})) '
+                . $fallback . '(); }(), ' . $target . ')';
+        }
+        return $this->formatRowParts($expr, $fallback, $reads, $args);
+    }
+
+    /** @param list<string> $args */
+    private function formatRowParts(Expr $expr, string $fallback, string $reads, array $args): string
+    {
+        // Keep case conversions in the call expression so their temporary
+        // strings live through the final copy. Oversized results use the original expression.
+        $result = $this->genTmpVarName();
+        return '[&]() -> php::Str { auto ' . $fallback . ' = ' . $this->rowBuiltinFallback($expr, Type::STR, false)
+            . '; ' . $reads . 'auto *' . $result . ' = typephp_try_format(' . implode(', ', $args) . '); '
+            . 'return ' . $result . ' ? php::Str(' . $result . ', php::Ctor::Move) : ' . $fallback . '(); }()';
+    }
+
+    /** @return array{Expr\ArrayDimFetch, string, bool, bool}|null Read, test, missing result and silent read. */
+    private function splitTokenCondition(Expr $condition): ?array
+    {
+        if ($condition instanceof Expr\Isset_ && count($condition->vars) === 1
+            && $condition->vars[0] instanceof Expr\ArrayDimFetch) {
+            return [$condition->vars[0], 'true', false, true];
+        }
+        if ($condition instanceof Expr\Empty_ && $condition->expr instanceof Expr\ArrayDimFetch) {
+            return [$condition->expr, '(bytes.empty() || bytes == "0")', true, true];
+        }
+        if (!$condition instanceof Expr\BinaryOp\Identical && !$condition instanceof Expr\BinaryOp\NotIdentical) {
+            return null;
+        }
+        [$value, $literal] = $condition->left instanceof Expr\ArrayDimFetch
+            || $condition->left instanceof Expr\BinaryOp\Coalesce
+            ? [$condition->left, $condition->right] : [$condition->right, $condition->left];
+        $silent = $value instanceof Expr\BinaryOp\Coalesce;
+        $read = $silent ? $value->left : $value;
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\FuncCall
+            || $this->context->getMaterializedExpression($value) !== null
+            || $this->context->getMaterializedExpression($literal) !== null
+            || (!$literal instanceof Node\Scalar\String_ && !$this->isNull($literal))) {
+            return null;
+        }
+        $default = $silent ? $value->right : null;
+        if ($default !== null && ($this->context->getMaterializedExpression($default) !== null
+            || (!$default instanceof Node\Scalar\String_ && !$this->isNull($default)))) {
+            return null;
+        }
+        $equal = $condition instanceof Expr\BinaryOp\Identical;
+        $missing = (($default->value ?? null) === ($literal->value ?? null)) === $equal;
+        $test = $this->escapeBool(!$equal);
+        if ($literal instanceof Node\Scalar\String_) {
+            if (!StringLiteralGenerator::fitsLiteral($literal->value)) {
+                return null;
+            }
+            $test = 'bytes ' . ($equal ? '==' : '!=') . ' std::string_view{'
+                . $this->genCharPtr($literal->value, true) . ', ' . strlen($literal->value) . '}';
+        }
+        return [$read, $test, $missing, $silent];
+    }
+
+    private function splitConditionGuard(Expr $condition): ?string
+    {
+        $negate = $condition instanceof Expr\BooleanNot;
+        $expr = $negate ? $condition->expr : $condition;
+        if ($this->context->getMaterializedExpression($expr) !== null
+            || ($plan = $this->splitTokenCondition($expr)) === null) {
+            return null;
+        }
+        [$read, $test, $missing, $silent] = $plan;
+        $guard = $this->splitTokenGuard($read, $test, $this->escapeBool($missing), $silent, $negate);
+        if ($guard !== null) {
+            // The condition already probes this read. Don't probe it again on a miss.
+            $read->var->setAttribute('rowSplitConsumed', true);
+        }
+        return $guard;
+    }
+
+    /** Materialize only the selected token, keeping missing and empty strings distinct. */
+    private function rowSplitValue(Expr\ArrayDimFetch|Expr\BinaryOp\Coalesce $expr): ?string
+    {
+        $silent = $expr instanceof Expr\BinaryOp\Coalesce;
+        $read = $silent ? $expr->left : $expr;
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\FuncCall
+            || !$this->canOptimizeRowBuiltins() || $this->noLiteralStrings
+            || $read->var->getAttribute('rowSplitConsumed') || $expr->getAttribute('rowBuiltinFallback')
+            || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        $miss = 'php::Var(nullptr)';
+        if ($silent) {
+            $default = $expr->right;
+            if ($this->context->getMaterializedExpression($default) !== null) {
+                return null;
+            }
+            if ($default instanceof Node\Scalar\String_ && !$default->hasAttribute('noLiteralString')) {
+                $miss = $this->parseIdentifier($default);
+            } elseif (!$this->isNull($default)) {
+                return null;
+            }
+        }
+        $guard = $this->splitTokenGuard($read, null, $miss, $silent);
+        if ($guard === null) {
+            return null;
+        }
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return '[&]() -> php::Var { ' . $guard . ' return '
+            . $this->rowBuiltinFallback($expr, Type::VAR, false) . '(); }()';
+    }
+
+    /** @return array{Node\Scalar\String_, ?int}|null Literal delimiter and normalized limit. */
+    private function literalSplitSpec(Expr $split): ?array
+    {
+        if (!$this->rowCall($split, 'explode', 2, 3)
+            || !($sep = $split->args[0]->value) instanceof Node\Scalar\String_ || $sep->value === ''
+            || $this->context->getMaterializedExpression($sep) !== null) {
+            return null;
+        }
+        $limit = null;
+        if (isset($split->args[2])) {
+            $arg = $split->args[2]->value;
+            if (!$this->isSimpleIntegerOperand($arg) || ($limit = $this->constantIntValue($arg)) === null
+                || $limit < -2147483647) {
+                return null;
+            }
+            $limit = $limit === 0 ? 1 : $limit;
+        }
+        return [$sep, $limit];
+    }
+
+    /** A positive limit keeps the entire remainder. A negative one discards trailing tokens. */
+    private function splitTokenGuard(
+        Expr\ArrayDimFetch $read, ?string $test, string $miss, bool $silent, bool $negate = false,
+    ): ?string {
+        $split = $read->var;
+        if (!$read->dim instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($read->dim)
+            || $read->dim->value < 0 || $this->context->getMaterializedExpression($read) !== null
+            || ($spec = $this->literalSplitSpec($split)) === null) {
+            return null;
+        }
+        [$sep, $limit] = $spec;
+        $index = $read->dim->value;
+        if (!$silent && ($index !== 0 || ($limit !== null && $limit < 0))) {
+            return null; // A direct read of a missing token must warn.
+        }
+        $code = '';
+        if (($input = $this->rowValueSlot($split->args[1]->value, $code)) === null) {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $code .= 'if (const auto *' . $slot . ' = ' . $input . '; ' . $slot . ' && Z_TYPE_P(' . $slot
+            . ') == IS_STRING) return ' . ($negate ? '!' : '');
+        if ($limit !== null && $limit > 0 && $index >= $limit) {
+            return $code . $miss . ';';
+        }
+        $body = $this->skipSplitTokens('bytes', $index, $miss);
+        if ($limit !== null && $limit < 0) {
+            $body .= 'auto rest = bytes; ' . $this->skipSplitTokens('rest', -$limit, $miss);
+        }
+        if (($limit === null || $index !== $limit - 1) && $test !== 'true' && $test !== 'false') {
+            $body .= 'bytes = bytes.substr(0, bytes.find(sep.data(), 0, sep.length())); ';
+        }
+        $type = $test === null ? Type::VAR : 'bool';
+        $result = $test ?? 'php::Str(bytes.data(), bytes.size())';
+        return $code . '[](std::string_view bytes, const php::Str &sep) -> ' . $type . ' { '
+            . $body . 'return ' . $result . '; }(std::string_view{Z_STRVAL_P(' . $slot . '), Z_STRLEN_P(' . $slot
+            . ')}, ' . $this->parseIdentifier($sep) . ');';
+    }
+
+    /**
+     * Split only as far as the last requested column. A missing column must
+     * use normal destructuring so any warning sees the earlier assignments.
+     * @param array{Node\Scalar\String_, ?int} $spec
+     */
+    private function splitListGuard(Expr\List_ $list, Expr\FuncCall $split, array $spec): ?string
+    {
+        [$sep, $limit] = $spec;
+        $targets = [];
+        foreach ($list->items as $index => $item) {
+            if (!$item) {
+                continue;
+            }
+            if ($item->key || $item->byRef || $item->unpack || ($local = $this->rowLocal($item->value)) === null) {
+                return null;
+            }
+            $targets[$index] = $local;
+        }
+        $last = array_key_last($targets);
+        $reads = '';
+        if ($last === null || ($limit > 0 && $last >= $limit)
+            || ($input = $this->rowValueSlot($split->args[1]->value, $reads)) === null) {
+            return null;
+        }
+        $params = $checks = $capture = $commit = '';
+        foreach ($targets as $i => $_) {
+            $params .= ', php::Var &out' . $i;
+            // Keep writes through references and reentrant destruction on the ordinary path.
+            $checks .= ' || Z_TYPE_P(out' . $i . '.ptr()) > IS_STRING';
+            // The source may also be a destination. Own every requested token
+            // before replacing any local, including repeated destinations.
+            $capture .= 'php::Var token' . $i . '{php::Str(parts[' . $i . '].data(), parts[' . $i . '].size())}; ';
+            $commit .= 'typephp_assign_field(out' . $i . ', std::move(token' . $i . ')); ';
+        }
+        $body = 'if (!input || Z_TYPE_P(input) != IS_STRING || EG(exception)' . $checks . ') return false; '
+            . 'std::string_view bytes(Z_STRVAL_P(input), Z_STRLEN_P(input)), parts[' . ($last + 1) . ']; ';
+        if ($last > 0) {
+            $body .= 'for (size_t i = 0; i < ' . $last . '; ++i) { '
+                . 'auto pos = bytes.find(sep.data(), 0, sep.length()); if (pos == std::string_view::npos) return false; '
+                . 'parts[i] = bytes.substr(0, pos); bytes.remove_prefix(pos + sep.length()); } ';
+        }
+        if ($limit < 0) {
+            $body .= 'auto rest = bytes; ' . $this->skipSplitTokens('rest', -$limit, 'false');
+        }
+        $body .= 'parts[' . $last . '] = ' . ($limit === $last + 1
+            ? 'bytes; ' : 'bytes.substr(0, bytes.find(sep.data(), 0, sep.length())); ');
+        return '[&]() { ' . $reads . 'return [](const zval *input, const php::Str &sep' . $params . ') { '
+            . $body . $capture . $commit . 'return true; }(' . $input . ', ' . $this->parseIdentifier($sep)
+            . ', ' . implode(', ', $targets) . '); }()';
+    }
+
+    /** A miss runs both original arguments in PHP order before invoking the builtin. */
+    private function rowStringPair(Expr\FuncCall|Expr\BinaryOp $operation, Expr\FuncCall $call, string $test): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $operation->getAttribute('rowBuiltinFallback')
+            || $call->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($call) !== null
+            || $call->args[1]->value instanceof Node\Scalar\String_) {
+            return null;
+        }
+        $reads = '';
+        if (($left = $this->rowValueSlot($call->args[0]->value, $reads)) === null
+            || ($right = $this->rowValueSlot($call->args[1]->value, $reads)) === null) {
+            return null;
+        }
+        $type = $test === 'strcmp' || $test === 'strcasecmp' ? Type::INT : Type::BOOL;
+        $result = $this->rowStringPairResult($test);
+        $fallback = $this->rowBuiltinFallback($operation, $type, true);
+        $probe = '[](const zval *a, const zval *b, auto fallback) -> ' . $type . ' { '
+            . 'if (UNEXPECTED(!a || !b || Z_TYPE_P(a) != IS_STRING || Z_TYPE_P(b) != IS_STRING)) return fallback(); '
+            . 'auto *s = Z_STR_P(a); auto *t = Z_STR_P(b); return ' . $result . '; }('
+            . $left . ', ' . $right . ', ' . $fallback . ')';
+        return $reads === '' ? $probe : '[&]() { ' . $reads . 'return ' . $probe . '; }()';
+    }
+
+    /** Both operands are checked zend_string pointers named s and t. */
+    private function rowStringPairResult(string $test): string
+    {
+        return match ($test) {
+            'strcmp', 'strcasecmp' => 'zend_binary_' . $test . '(ZSTR_VAL(s), ZSTR_LEN(s), ZSTR_VAL(t), ZSTR_LEN(t))',
+            'str_starts_with' => 'zend_string_starts_with(s, t)',
+            'str_ends_with' => 'ZSTR_LEN(s) >= ZSTR_LEN(t) && memcmp(ZSTR_VAL(s) + (ZSTR_LEN(s) - ZSTR_LEN(t)), '
+                . 'ZSTR_VAL(t), ZSTR_LEN(t)) == 0',
+            'istarts' => 'ZSTR_LEN(s) >= ZSTR_LEN(t) && zend_binary_strcasecmp(ZSTR_VAL(s), ZSTR_LEN(t), '
+                . 'ZSTR_VAL(t), ZSTR_LEN(t)) == 0',
+            'str_contains', 'absent', 'iabsent' => ($test === 'iabsent' ? 'php_memnistr' : 'php_memnstr')
+                . '(ZSTR_VAL(s), ZSTR_VAL(t), ZSTR_LEN(t), ZSTR_VAL(s) + ZSTR_LEN(s)) '
+                . ($test === 'str_contains' ? '!=' : '==') . ' nullptr',
+        };
+    }
+
     private function stringChainComparison(Expr\BinaryOp $expr, Expr\FuncCall $call, Expr $literal): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || $expr->getAttribute('rowBuiltinFallback')
@@ -26,6 +416,21 @@ trait StringChainOptimizer
         if (!$zero && $this->nativeBoolLiteral($literal) !== 'false') {
             return null;
         }
+        // For === false the direction and position of a match do not matter.
+        // Only a forward search can turn === 0 into a prefix test.
+        if ($call->name instanceof Node\Name && count($call->args) === 2) {
+            $name = $this->resolveStaticFunctionCallTarget($call->name)['lower'];
+            $test = match ($name) {
+                'strpos' => $zero ? 'str_starts_with' : 'absent',
+                'stripos' => $zero ? 'istarts' : 'iabsent',
+                'strrpos', 'strstr' => $zero ? null : 'absent',
+                default => null,
+            };
+            if ($test !== null && $this->rowCall($call, $name, 2, 2)
+                && ($pair = $this->rowStringPair($positive, $call, $test)) !== null) {
+                return $pair;
+            }
+        }
         if ($this->rowCall($call, 'strpos', 2, 2)) {
             $test = $zero ? 'str_starts_with' : 'absent';
         } elseif ($zero && $this->rowCall($call, 'strcmp', 2, 2)) {
@@ -41,15 +446,10 @@ trait StringChainOptimizer
     /**
      * PHP's ASCII case changes preserve byte positions and the default trim set.
      * Keep only the outermost full case change and apply the other steps in order.
+     * @return array{Expr, string, ?string, ?string}|null Input, span operations, case change and single operation.
      */
-    private function consumeStringChain(
-        Expr\FuncCall|Expr\BinaryOp $operation, Expr $source, string $test, ?Expr $needle = null,
-    ): ?string {
-        if (!$source instanceof Expr\FuncCall || $operation->getAttribute('rowBuiltinFallback')
-            || !$this->canOptimizeRowBuiltins() || ($needle !== null && (!$needle instanceof Node\Scalar\String_
-                || $this->context->getMaterializedExpression($needle) !== null))) {
-            return null;
-        }
+    private function stringChainPlan(Expr\FuncCall $source, bool $lengthOnly): ?array
+    {
         $case = null;
         $steps = [];
         for ($depth = 0; $depth < 4 && $source instanceof Expr\FuncCall; ++$depth) {
@@ -69,20 +469,33 @@ trait StringChainOptimizer
                 $steps[] = 'span = php::detail::trimSpan(span, ' . $mode . ', php::detail::defaultTrimByte); ';
             } elseif ($name === 'strtolower' || $name === 'strtoupper') {
                 $case ??= $name;
-            } elseif ($test !== 'strlen' || ($name !== 'ucfirst' && $name !== 'lcfirst')) {
+            } elseif (!$lengthOnly || ($name !== 'ucfirst' && $name !== 'lcfirst')) {
                 return null;
             }
             $source = $source->args[0]->value;
         }
+        return [$source, implode('', array_reverse($steps)), $case, $depth === 1 ? $name : null];
+    }
+
+    private function consumeStringChain(
+        Expr\FuncCall|Expr\BinaryOp $operation, Expr $source, string $test, ?Expr $needle = null,
+    ): ?string {
+        if (!$source instanceof Expr\FuncCall || $operation->getAttribute('rowBuiltinFallback')
+            || !$this->canOptimizeRowBuiltins() || ($needle !== null && (!$needle instanceof Node\Scalar\String_
+                || $this->context->getMaterializedExpression($needle) !== null))
+            || ($plan = $this->stringChainPlan($source, $test === 'strlen')) === null) {
+            return null;
+        }
+        [$source, $steps, $case, $single] = $plan;
         // transformedStringLength already handles one trim, slice or full
         // case change on a mixed field without replaying the expression.
-        if ($depth === 1 && $test === 'strlen' && $name !== 'ucfirst' && $name !== 'lcfirst') {
+        if ($single !== null && $test === 'strlen' && $single !== 'ucfirst' && $single !== 'lcfirst') {
             $field = $source instanceof Expr\BinaryOp\Coalesce ? $source->left : $source;
             if (!$field instanceof Expr\ArrayDimFetch || !$this->isPureCompositionValue($field->var, Type::ARRAY)) {
                 return null;
             }
         }
-        $body = 'php::detail::StringSpan span{ZSTR_VAL(s), ZSTR_LEN(s)}; ' . implode('', array_reverse($steps));
+        $body = 'php::detail::StringSpan span{ZSTR_VAL(s), ZSTR_LEN(s)}; ' . $steps;
         if ($test === 'strlen') {
             return $this->rowStringResult($operation, $source, $body . 'return span.length;');
         }

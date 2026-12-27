@@ -100,9 +100,106 @@ content hashes so changes to those inputs remain visible.
   row fields and mixed keys in sums, arithmetic, presence tests and filters.
 - [row-filters/](row-filters/README.md) compares 40 loop conditions using
   optional fields, scalar comparisons and strict membership in literal lists.
+- [row-searches/](row-searches/README.md) compares 40 string searches and
+  comparisons using row fields, optional values and runtime search terms.
+- [row-types/](row-types/README.md) compares 40 type checks on mixed lists,
+  nested fields and optional values, including short-circuit conditions.
+- [list-filters/](list-filters/README.md) compares 40 conditions that count
+  mixed list entries using truth tests, strict comparisons and membership.
+- [path-tests/](path-tests/README.md) compares 40 string conditions on
+  lists and rows, including offsets, missing values and prefix checks.
+- [split-tests/](split-tests/README.md) compares 40 conditions on tokens
+  from `explode`, with strict comparisons, defaults and presence tests.
+- [row-counters/](row-counters/README.md) compares 40 grouped counter
+  updates with row keys, numeric strings, nested fields and default keys.
+- [group-totals/](group-totals/README.md) compares 40 ways to build counts
+  and totals from empty arrays using `??` and `??=`.
+- [group-stats/](group-stats/README.md) compares 40 nested counter and
+  sum updates using named and indexed fields in each group.
+- [group-updates/](group-updates/README.md) compares 40 ways to update
+  counts and totals in previously initialized groups.
+- [string-maps/](string-maps/README.md) compares 40 loops that write
+  trimmed, sliced or case-converted fields to lists and keyed arrays.
+- [string-joins/](string-joins/README.md) compares 40 loops that concatenate
+  row fields, identifiers and text into lists and keyed arrays.
+- [row-formats/](row-formats/README.md) compares 40 loops that interpolate
+  fields and format labels with literal `sprintf` patterns.
+- [row-appends/](row-appends/README.md) compares 40 loops that append
+  row fields, delimiters and transformed strings to a local buffer.
+- [split-fields/](split-fields/README.md) compares 40 loops that extract
+  one field from `explode` into a list or keyed array.
+- [row-projections/](row-projections/README.md) compares 40 loops that build
+  lists and records from direct, nested and optional fields.
+- [column-projections/](column-projections/README.md) compares 40 loops that
+  select and transform integer-indexed columns into lists and records.
+- [row-destructuring/](row-destructuring/README.md) compares 40 `foreach`
+  loops that unpack positional, named and nested rows for calculations and filters.
+- [split-lists/](split-lists/README.md) compares 40 loops that assign
+  `explode` results to local variables with positional destructuring.
+- [table-searches/](table-searches/README.md) compares 40 membership,
+  search and key checks against arrays built at runtime.
+- [filter-callbacks/](filter-callbacks/README.md) compares 40 combinations
+  of row predicates and consumers of `array_filter` results.
+- [map-callbacks/](map-callbacks/README.md) compares 40 uses of
+  `array_map` to project fields, transform strings and compute amounts.
+- [reduce-callbacks/](reduce-callbacks/README.md) compares 40 reductions
+  of rows with typed and untyped arrow functions.
+- [query-callbacks/](query-callbacks/README.md) compares 40 early and
+  full scans with the PHP 8.4 array query functions.
+- [scalar-callbacks/](scalar-callbacks/README.md) covers 40 maps, filters
+  and queries on integer and string lists.
+- [captured-callbacks/](captured-callbacks/README.md) covers 40 filters
+  and queries with captured thresholds and search strings.
+- [sort-callbacks/](sort-callbacks/README.md) compares 40 uses of
+  `usort` and `uasort` with single and compound comparisons.
+- [map-strings/](map-strings/README.md) covers 40 combinations of
+  trimming, case conversion, slicing and byte counts in `array_map`.
+- [map-records/](map-records/README.md) compares 40 uses of `array_map`
+  that return lists and records with transformed or reordered fields.
+- [map-labels/](map-labels/README.md) compares 40 uses of concatenation
+  and interpolation in `array_map` callbacks on lists and keyed rows.
+- [map-captures/](map-captures/README.md) measures 40 `array_map`
+  callbacks that use integer or string values from the enclosing function.
+- [map-choices/](map-choices/README.md) measures 40 `array_map` callbacks
+  that return conditional values, booleans or records with computed fields.
+- [type-callbacks/](type-callbacks/README.md) measures 40 type checks
+  in filters, maps and short-circuit queries on mixed values and records.
+- [string-callbacks/](string-callbacks/README.md) measures 40 prefix,
+  suffix and substring checks in filters, maps and short-circuit queries.
+- [map-pairs/](map-pairs/README.md) compares 40 two-array maps that
+  calculate amounts, join strings and build lists or keyed records.
+- [keyed-filters/](keyed-filters/README.md) compares 48 filters that
+  examine the key alone or combine it with a value or record field.
+- [closure-callbacks/](closure-callbacks/README.md) compares 48 maps,
+  filters, queries, reductions and sorts with single-return closures.
+- [reduce-captures/](reduce-captures/README.md) measures 40 reductions
+  with captured integers and strings in arrow functions and closures.
+- [length-callbacks/](length-callbacks/README.md) measures 40 filters,
+  maps, queries and reductions that compare string lengths.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.
+
+The 38 reports from [row-searches](row-searches/README.md) through
+[length-callbacks](length-callbacks/README.md) cover 1,536 cases. Each
+compares the change at that stage with `095a7359` and Zend PHP 8.5.13
+using 15 rounds. The sorting workload uses 4,096 batches of 64 entries
+per case per round. Record and label mapping and single-return closures
+use 8,192 such batches.
+Maps with captures or conditions, callbacks with type, string or length checks,
+keyed filters and reductions with captures use 15,625. Two-array maps
+use 15,625 batches of 64 pairs. The other
+workloads use two million input rows per case per round.
+Short-circuiting queries can visit fewer rows. The reports include the
+non-debug `-O2` build checks and reproduction commands.
+
+All 689 cases above 1.30 times Zend's median in the baseline finished
+within the limit. Across all 1,536 cases, 78 still took longer than Zend.
+The highest ratio was 1.246 for [the integer key check](table-searches/README.md).
+Against the earlier TypePHP binary, 101 medians increased. The largest
+increase was [the exact length check](path-tests/README.md), from 12.39
+to 16.56 ms, compared with 17.63 ms for Zend. These are per-case
+measurements from successive runs on one host.
 
 Run the property benchmark from the repository root:
 

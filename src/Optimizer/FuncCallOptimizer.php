@@ -22,6 +22,8 @@ use PhpParser\Node;
  */
 trait FuncCallOptimizer
 {
+    use SortCallbackOptimizer;
+
     protected const string ARG_TYPE_VAR = 'v';
     protected const string ARG_TYPE_STR = 's';
     protected const string ARG_TYPE_INT = 'i';
@@ -436,6 +438,12 @@ trait FuncCallOptimizer
 
     protected function parseFuncCallWithOptimizer(string $name, Node\Expr\FuncCall $expr): string|false
     {
+        if ($name === 'usort' || $name === 'uasort') {
+            return $this->genRowSort($name, $expr);
+        }
+        if (in_array($name, ['array_filter', 'array_map', 'array_find', 'array_find_key', 'array_any', 'array_all'], true)) {
+            return $this->genRowCallback($name, $expr);
+        }
         $config = $this->getFuncCallConfig()[$name] ?? null;
         if ($config === null) {
             if ($name === 'strspn' || $name === 'strcspn') {
@@ -553,6 +561,17 @@ trait FuncCallOptimizer
         $test = $config['fieldTest'] ?? $this->predicateMask($config);
         if ($test !== null && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
             $value = $expr->args[0]->value;
+            // A replayed callback must report a missing key before applying
+            // the predicate. A coalesced argument still uses BP_VAR_IS below.
+            if ($this->context->inClosure && $value instanceof Node\Expr\ArrayDimFetch
+                && ($read = $this->callbackTypeOperand($value)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return '[](const php::Var &input) { return ' . $this->slotTypeTest($test, 'input.unwrap_ptr()')
+                    . '; }(' . $read . ')';
+            }
+            if (($probe = $this->rowTypePredicate($expr, $value, $test)) !== null) {
+                return $probe;
+            }
             if ($value instanceof Node\Expr\BinaryOp\Coalesce && $this->isNull($value->right)) {
                 $args = $this->coalesceReadArguments($value);
                 $test .= ', BP_VAR_IS';
@@ -588,6 +607,28 @@ trait FuncCallOptimizer
         }
 
         return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
+    /** Use Zend's ordinary read for each literal offset, including non-array intermediates. */
+    private function callbackTypeOperand(Node\Expr\ArrayDimFetch $field): ?string
+    {
+        if ($this->noLiteralStrings || !$this->isRowFieldKey($field->dim)
+            || $this->context->getMaterializedExpression($field) !== null
+            || $this->getTypedArrayAccessDefinition($field) !== null) {
+            return null;
+        }
+        if ($field->var instanceof Node\Expr\ArrayDimFetch) {
+            if (($parent = $this->callbackTypeOperand($field->var)) === null) {
+                return null;
+            }
+            $args = $parent . ', ' . $this->parseIdentifier($field->dim);
+        } elseif (($args = $this->mixedDimensionReadArguments($field, allowArray: true)) === null) {
+            return null;
+        }
+        // The parent and result must remain owned across offsetGet and error handlers.
+        return '[](php::Var parent, php::Var key) { php::Var result; '
+            . 'zend_fetch_dimension_const(result.ptr(), parent.unwrap_ptr(), key.unwrap_ptr(), BP_VAR_R); '
+            . 'php::throwErrorIfOccurred(); return result; }(' . $args . ')';
     }
 
     // =========================================================================
@@ -1657,6 +1698,12 @@ trait FuncCallOptimizer
                 } elseif ($key === null && $mixed && ($this->isPureCompositionValue($index, Type::STR)
                     || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureCompositionValue($index, Type::INT)))) {
                     $key = $this->getArg($e, 0);
+                }
+                if ($key === null && !$e->getAttribute('rowBuiltinFallback') && $this->rowCall($e, $n, 2, 2)
+                    && ($lookup = $this->rowLookupProbe($base, $index)) !== null) {
+                    // A nested or defaulted key may need ordered temporaries on a miss.
+                    return '[](const zval *slot, auto fallback) { return slot ? slot != php::undef() : fallback(); }('
+                        . $lookup . ', ' . $this->rowBuiltinFallback($e, Type::BOOL, true) . ')';
                 }
                 if ($key !== null) {
                     $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);

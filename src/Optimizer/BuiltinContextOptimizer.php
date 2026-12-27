@@ -14,6 +14,7 @@ use TypePhp\Analysis\BinaryFormat;
 use TypePhp\Analysis\CharacterMask;
 use TypePhp\Analysis\PrintfFormat;
 use TypePhp\Generator\StringLiteralGenerator;
+use TypePhp\Syntax\AsyncLowering;
 use TypePhp\Type;
 
 /** Optimize proven builtin compositions while preserving evaluation boundaries. */
@@ -228,6 +229,12 @@ trait BuiltinContextOptimizer
      */
     private function mixedStringOperand(Expr $value): ?string
     {
+        // The ordinary callback still reads a missing key before the
+        // builtin checks its argument type. Coalescing stays silent below.
+        if ($this->context->inClosure && $value instanceof Expr\ArrayDimFetch
+            && ($read = $this->callbackOffsetRead($value)) !== null) {
+            return $read;
+        }
         if ($value instanceof Expr\ArrayDimFetch && $value->dim instanceof Node\Scalar\Int_
             && $this->canOptimizeRowBuiltins() && $this->isNativeIntegerValue($value->dim)
             && ($args = $this->mixedDimensionReadArguments($value)) !== null) {
@@ -319,7 +326,11 @@ trait BuiltinContextOptimizer
         if ($parts === null || !StringLiteralGenerator::fitsLiteral($format)) {
             return false;
         }
-        $arguments = $parameters = [];
+        if ($count > 1 && ($row = $this->tryRowSprintf($expr, $parts)) !== null) {
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return $row;
+        }
+        $arguments = $parameters = $values = [];
         for ($i = 0; $i < $count; ++$i) {
             $value = $expr->args[$i + 1]->value;
             $input = $this->stringBuiltinOperand($value, $count === 1);
@@ -342,22 +353,58 @@ trait BuiltinContextOptimizer
             }
             $arguments[] = $input;
             $parameters[] = 'const php::Variant &p' . $i;
+            $values[] = 'p' . $i;
         }
-        $output = [];
-        foreach ($parts as $part) {
-            if (is_string($part)) {
-                $output[] = 'TypePhpFormatPart::literal(' . $this->genCharPtr($part, true) . ')';
-            } elseif ($part['code'] === 's') {
-                $output[] = 'TypePhpFormatPart::text(p' . $part['index'] . ')';
-            } else {
-                $output[] = 'TypePhpFormatPart::decimal(p' . $part['index'] . ', ' . $part['width'] . ')';
-            }
-        }
+        $output = $this->sprintfParts($parts, $values);
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
         return 'typephp_sprintf(' . $this->builtinResolver($name) . ', ' . $this->getLiteralString($format)
             . ', [](' . implode(', ', $parameters) . ') { return typephp_try_format('
             . implode(', ', $output) . '); }, ' . implode(', ', $arguments) . ')';
+    }
+
+    /** Read in argument order, then substitute by position, including repeated fields. */
+    private function tryRowSprintf(Expr\FuncCall $expr, array $parts): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $expr->getAttribute('rowBuiltinFallback')
+            || $expr->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        $reads = '';
+        $values = [];
+        $fallback = null;
+        foreach (array_slice($expr->args, 1) as $arg) {
+            $value = $arg->value;
+            $field = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
+            if (!$field instanceof Expr\ArrayDimFetch
+                || ($slot = $this->filterOperand($value, $reads, allowArray: true)) === null) {
+                return null;
+            }
+            $fallback ??= $this->genTmpVarName();
+            $reads .= 'if (!' . $slot . ' || Z_ISUNDEF_P(' . $slot . ')) return ' . $fallback . '(); ';
+            $values[] = 'php::Var(' . $slot . ')';
+        }
+        return $this->formatRowParts($expr, $fallback, $reads, $this->sprintfParts($parts, $values));
+    }
+
+    /**
+     * @param list<string|array{index:int,code:string,width:int}> $parts
+     * @param list<string> $values
+     * @return list<string>
+     */
+    private function sprintfParts(array $parts, array $values): array
+    {
+        $output = [];
+        foreach ($parts as $part) {
+            if (is_string($part)) {
+                $output[] = 'TypePhpFormatPart::literal(' . $this->genCharPtr($part, true) . ')';
+            } elseif ($part['code'] === 's') {
+                $output[] = 'TypePhpFormatPart::text(' . $values[$part['index']] . ')';
+            } else {
+                $output[] = 'TypePhpFormatPart::decimal(' . $values[$part['index']] . ', ' . $part['width'] . ')';
+            }
+        }
+        return $output;
     }
 
     private function mixedStringTest(Expr\FuncCall $call, string $name, string $test): ?string
@@ -383,7 +430,8 @@ trait BuiltinContextOptimizer
             'str_ends_with' => 'EndsWith',
         };
         if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)) {
-            $code = $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)
+            $code = $this->rowStringPair($expr, $expr, $name)
+                ?? $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)
                 ?? $this->mixedStringTest($expr, $name, $test);
             if ($code === null && $this->canSnapshotField($expr->args[0]->value)
                 && $this->canSnapshotField($expr->args[1]->value)) {
@@ -578,6 +626,15 @@ trait BuiltinContextOptimizer
                 return 'typephp_mixed_substr(' . $this->builtinResolver($name) . ', ' . $value . ', '
                     . $this->parseExpr($offset) . ($length === null ? '' : ', ' . $this->parseExpr($length)) . ')';
             }
+            if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+                && $this->rowCall($expr, 'substr', 2, 3) && ($clip = $this->stringChainSlice($expr)) !== null) {
+                // Own the slice before a destination write can separate the input.
+                $body = 'php::detail::StringSpan span{ZSTR_VAL(s), ZSTR_LEN(s)}; ' . $clip
+                    . 'return span.length == ZSTR_LEN(s) ? php::Str(s) : php::Str(span.data, span.length);';
+                if (($result = $this->rowStringResult($expr, $source, $body, Type::STR)) !== null) {
+                    return $result;
+                }
+            }
         }
         return $this->dispatchFuncCall($name, $expr, $config);
     }
@@ -616,6 +673,9 @@ trait BuiltinContextOptimizer
     {
         $split = $expr->var;
         $index = $expr->dim;
+        if ($split instanceof Expr\FuncCall && ($token = $this->rowSplitValue($expr)) !== null) {
+            return $token;
+        }
         if ($split instanceof Expr\FuncCall && ($mixed = $this->mixedExplode($split, $expr)) !== null) {
             return $mixed;
         }
@@ -1213,6 +1273,14 @@ trait BuiltinContextOptimizer
 
     protected function genSubstringConsumer(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if (($name === 'ltrim' || $name === 'rtrim') && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 1, 1)) {
+            $mode = $name === 'ltrim' ? 1 : 2;
+            $body = 'return php::Str(php_trim(s, nullptr, 0, ' . $mode . '), php::Ctor::Move);';
+            if (($result = $this->rowStringResult($expr, $expr->args[0]->value, $body, Type::STR)) !== null) {
+                return $result;
+            }
+        }
         $replace = $name === 'str_replace';
         $case = $name === 'strtolower' || $name === 'strtoupper';
         $first = $name === 'ucfirst' || $name === 'lcfirst';
@@ -1714,28 +1782,775 @@ trait BuiltinContextOptimizer
         return $this->buildNativeLocalClosureCapturePlan($this->collectClosureUses($arrow), $arrow);
     }
 
+    /** Inspect the original return expression without changing the fallback closure's scope. */
+    private function rowCallbackExpression(Expr $callback, bool $allowUses = false): ?Expr
+    {
+        if ((!$callback instanceof Expr\ArrowFunction && !$callback instanceof Expr\Closure)
+            || $callback->byRef || $callback->attrGroups || $callback->getAttribute(AsyncLowering::BLOCK)
+            || $this->context->getMaterializedExpression($callback) !== null) {
+            return null;
+        }
+        if ($callback instanceof Expr\ArrowFunction) {
+            return $callback->expr;
+        }
+        if (count($callback->stmts) !== 1 || !$callback->stmts[0] instanceof Node\Stmt\Return_
+            || (!$allowUses && $callback->uses)) {
+            return null;
+        }
+        return $callback->stmts[0]->expr;
+    }
+
+    /**
+     * A conventional closure cannot implicitly capture an outer local.
+     * Even unused imports may have observable effects at creation time.
+     * @param array<string, string> $captures
+     */
+    private function callbackUsesMatch(Expr\ArrowFunction|Expr\Closure $callback, array $captures): bool
+    {
+        if ($callback instanceof Expr\ArrowFunction) {
+            return true;
+        }
+        foreach ($callback->uses as $use) {
+            if ($use->byRef || !is_string($use->var->name)
+                || !isset($captures[$name = $this->escapeVarName($use->var->name)])) {
+                return false;
+            }
+            unset($captures[$name]);
+        }
+        return !$captures;
+    }
+
     protected function genIntegerArrayReduce(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
-            || !$this->isContextBuiltinCall($expr, $name, 3, 3)
+            || !$this->rowCall($expr, $name, 3, 3)
             || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)
             || !($source = $expr->args[0]->value) instanceof Expr\Variable
             || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->getTypedArrayDefinition($source) !== null
             || $this->context->getMaterializedExpression($source) !== null
-            || !($arrow = $expr->args[1]->value) instanceof Expr\ArrowFunction
-            || $this->context->getMaterializedExpression($arrow) !== null
-            || !$this->isNativeIntegerValue($expr->args[2]->value)
-            || ($plan = $this->integerCallbackPlan($arrow, 2)) === null) {
+            || ($body = $this->rowCallbackExpression($callback = $expr->args[1]->value, allowUses: true)) === null
+            || !$this->isNativeIntegerValue($expr->args[2]->value)) {
+            return false;
+        }
+        $plan = $callback instanceof Expr\ArrowFunction ? $this->integerCallbackPlan($callback, 2) : null;
+        $captures = [];
+        if ($plan === null && ($step = $this->rowReducerStep($callback, $body, $captures)) === null) {
             return false;
         }
         $input = $this->parseExprAsValue($source);
         $initial = $this->parseExprAsValue($expr->args[2]->value);
-        $reducer = $this->genLocalLambda($arrow, $plan);
-        $fallback = $this->parseExprAsValue($arrow);
+        $reducer = $plan === null ? null : $this->genLocalLambda($callback, $plan);
+        $fallback = '[&] { return php::call(' . $this->getFuncPtr($name)
+            . ', php::BuiltinArgs{{}, php::VarList{' . $input . ', ' . $this->parseExprAsValue($callback)
+            . ', ' . $initial . '}}); }';
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
-        return 'php::detail::reduceIntegers(' . $input . ', ' . $initial . ', ' . $reducer
-            . ', [&] { return php::call(' . $this->getFuncPtr($name)
-            . ', php::BuiltinArgs{{}, php::VarList{' . $input . ', ' . $fallback . ', ' . $initial . '}}); })';
+        if ($reducer !== null) {
+            return 'php::detail::reduceIntegers(' . $input . ', ' . $initial . ', ' . $reducer . ', ' . $fallback . ')';
+        }
+        // The accumulator is private until the last row succeeds. No callback,
+        // conversion or diagnostic may run before a replay from the original seed.
+        return '[' . $this->callbackBindings($captures) . '](const php::Array &source, php::Int total, auto fallback) -> php::Var { '
+            . 'if (EG(exception) || !source.isArray()) return fallback(); '
+            . 'auto reduceRow = [' . ($captures ? '&' : '') . '](const zval *row, php::Int &carry) -> int { '
+            . 'if (Z_TYPE_P(row) != IS_ARRAY) return -1; ' . $step . 'return 0; }; '
+            . 'zval *item; ZEND_HASH_FOREACH_VAL(source.array(), item) { '
+            . 'if (UNEXPECTED(reduceRow(item, total) < 0)) return fallback(); '
+            . '} ZEND_HASH_FOREACH_END(); return php::Var(total); }(' . $input . ', ' . $initial . ', ' . $fallback . ')';
+    }
+
+    /** @param array<string, string> $captures */
+    private function rowReducerStep(Expr\ArrowFunction|Expr\Closure $callback, Expr $body, array &$captures): ?string
+    {
+        if ($this->noLiteralStrings || $this->bigintTypes || $this->decimalTypes
+            || count($callback->params) !== 2
+            || ($callback->returnType && (!$callback->returnType instanceof Node\Identifier
+                || !in_array($callback->returnType->toLowerString(), ['int', 'mixed'], true)))) {
+            return null;
+        }
+        foreach ($callback->params as $index => $param) {
+            if ($param->byRef || $param->variadic || $param->default || $param->attrGroups
+                || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
+                || ($param->type && (!$param->type instanceof Node\Identifier
+                    || !in_array($param->type->toLowerString(), [$index ? 'array' : 'int', 'mixed'], true)))) {
+                return null;
+            }
+        }
+        $steps = [];
+        $inputs = [$callback->params[1]->var->name => 'row'];
+        $carry = $callback->params[0]->var->name;
+        $result = $this->callbackIntegerTerm($body, $inputs, $steps, $carry, captures: $captures);
+        // A comparison bound or search needle named like the accumulator
+        // refers to this invocation's carry, even if an outer local exists.
+        if ($result === null || !$steps || isset($captures[$this->escapeVarName($carry)])
+            || !$this->callbackUsesMatch($callback, $captures)) {
+            return null;
+        }
+        return implode('', $steps) . 'carry = ' . $result . '; ';
+    }
+
+    /** @param list<string> $steps Guarded reads and arithmetic in evaluation order. */
+    private function callbackIntegerTerm(
+        Expr $expr, array $inputs, array &$steps, ?string $carry = null, int $depth = 0,
+        ?array &$captures = null,
+    ): ?string {
+        if ($depth > 5 || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        $miss = $carry === null ? 'false' : '-1';
+        if ($carry !== null && $expr instanceof Expr\Variable && $expr->name === $carry) {
+            return 'carry';
+        }
+        if ($expr instanceof Expr\Variable && (!is_string($expr->name) || !isset($inputs[$expr->name]))) {
+            return $this->callbackCapture($expr, Type::INT, $inputs, null, $captures);
+        }
+        if ($expr instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr)) {
+            return $this->parseIdentifier($expr);
+        }
+        if ($carry !== null && $expr instanceof Expr\Ternary && $expr->if !== null) {
+            $yes = $no = [];
+            if (($test = $this->filterRowCondition($expr->cond, $inputs, false, captures: $captures)) === null
+                || ($a = $this->callbackIntegerTerm($expr->if, $inputs, $yes, $carry, $depth + 1, $captures)) === null
+                || ($b = $this->callbackIntegerTerm($expr->else, $inputs, $no, $carry, $depth + 1, $captures)) === null) {
+                return null;
+            }
+            // Keep all probes and overflow checks inside the selected arm.
+            $choice = $this->genTmpVarName();
+            $steps[] = 'php::Int ' . $choice . '; { bool match; ' . $test
+                . 'if (match) { ' . implode('', $yes) . $choice . ' = ' . $a . '; } '
+                . 'else { ' . implode('', $no) . $choice . ' = ' . $b . '; } } ';
+            return $choice;
+        }
+        if ($expr instanceof Expr\BinaryOp && in_array($expr->getOperatorSigil(), ['+', '-', '*'], true)) {
+            $op = $expr->getOperatorSigil();
+            [$left, $right] = [$expr->left, $expr->right];
+        } elseif (($min = $this->rowCall($expr, 'min', 2, 2)) || $this->rowCall($expr, 'max', 2, 2)) {
+            $op = $min ? 'min' : 'max';
+            [$left, $right] = [$expr->args[0]->value, $expr->args[1]->value];
+        } else {
+            $length = $this->rowCall($expr, 'strlen', 1, 1);
+            $default = null;
+            if ($expr instanceof Expr\BinaryOp\Coalesce) {
+                $default = $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+                    ? $this->parseIdentifier($expr->right)
+                    : $this->callbackCapture($expr->right, Type::INT, $inputs, null, $captures);
+                if ($default === null) {
+                    return null;
+                }
+            }
+            $field = $length ? $expr->args[0]->value : ($default !== null ? $expr->left : $expr);
+            if (($probe = $this->callbackFieldProbe($field, $inputs, $carry === null)) === null) {
+                return null;
+            }
+            $slot = 'field' . count($steps);
+            $type = $length ? 'IS_STRING' : 'IS_LONG';
+            $guard = 'Z_TYPE_P(' . $slot . ') != ' . $type;
+            if ($default !== null) {
+                $guard = '(Z_TYPE_P(' . $slot . ') > IS_NULL && ' . $guard . ')';
+            }
+            $steps[] = 'const auto *' . $slot . ' = ' . $probe . '; if (!' . $slot . ' || ' . $guard
+                . ') return ' . $miss . '; ';
+            if ($length) {
+                return 'static_cast<php::Int>(Z_STRLEN_P(' . $slot . '))';
+            }
+            $number = 'Z_LVAL_P(' . $slot . ')';
+            return $default !== null ? '(Z_TYPE_P(' . $slot . ') <= IS_NULL ? ' . $default
+                . ' : ' . $number . ')' : $number;
+        }
+        if (($a = $this->callbackIntegerTerm($left, $inputs, $steps, $carry, $depth + 1, $captures)) === null
+            || ($b = $this->callbackIntegerTerm($right, $inputs, $steps, $carry, $depth + 1, $captures)) === null) {
+            return null;
+        }
+        if ($op === 'min' || $op === 'max') {
+            $tmp = 'number' . count($steps);
+            $steps[] = 'php::Int ' . $tmp . ' = (std::' . $op . '<php::Int>)(' . $a . ', ' . $b . '); ';
+            return $tmp;
+        }
+        return $this->checkedIntegerTerm($op, $a, $b, $steps, $miss);
+    }
+
+    /** @param array<string, string>|null $captures Outer CV names mapped to private C++ snapshot names. */
+    private function callbackCapture(
+        Expr $value, string $type, array $inputs, ?string $keyParam, ?array &$captures,
+    ): ?string {
+        if ($captures === null || !$value instanceof Expr\Variable || !is_string($value->name)
+            || isset($inputs[$value->name]) || $value->name === $keyParam
+            || $this->context->getMaterializedExpression($value) !== null
+            || !$this->isPureCompositionValue($value, $type)) {
+            return null;
+        }
+        $local = $this->escapeVarName($value->name);
+        return $captures[$local] ??= $this->genTmpVarName() . '_capture';
+    }
+
+    /** Bind by value before declaring loop locals that may shadow PHP names.
+     * @param array<string, string> $captures
+     */
+    private function callbackBindings(array $captures): string
+    {
+        $bindings = [];
+        foreach ($captures as $local => $snapshot) {
+            $bindings[] = $snapshot . ' = ' . $local;
+        }
+        return implode(', ', $bindings);
+    }
+
+    private function callbackSubject(Expr $input, array $inputs, ?string $keyParam, string &$reads): ?string
+    {
+        if ($keyParam !== null && $input instanceof Expr\Variable && $input->name === $keyParam
+            && $this->context->getMaterializedExpression($input) === null) {
+            return 'offset';
+        }
+        return $this->filterOperand($input, $reads, callbackInputs: $inputs);
+    }
+
+    /** @param array<string, string>|null $captures */
+    private function callbackLengthComparison(
+        Expr\BinaryOp $expr, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?string {
+        $op = match ($expr->getOperatorSigil()) {
+            '===', '==' => '==',
+            '!==', '!=' => '!=',
+            '<', '<=', '>', '>=' => $expr->getOperatorSigil(),
+            default => null,
+        };
+        if ($op === null) {
+            return null;
+        }
+        $reads = '';
+        $terms = [];
+        foreach ([$expr->left, $expr->right] as $side) {
+            if ($this->rowCall($side, 'strlen', 1, 1)) {
+                $slot = $this->callbackSubject($side->args[0]->value, $inputs, $keyParam, $reads);
+                if ($slot === null) {
+                    return null;
+                }
+                $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING)) return ' . $miss . '; ';
+                // PHP compares signed integers, even when the bound is negative.
+                $terms[] = 'static_cast<php::Int>(Z_STRLEN_P(' . $slot . '))';
+            } elseif ($side instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($side)) {
+                $terms[] = $this->parseIdentifier($side);
+            } elseif (($bound = $this->callbackCapture($side, Type::INT, $inputs, $keyParam, $captures)) !== null) {
+                $terms[] = $bound;
+            } else {
+                return null;
+            }
+        }
+        return '{ ' . $reads . 'match = ' . $terms[0] . ' ' . $op . ' ' . $terms[1] . '; } ';
+    }
+
+    /**
+     * @param array<string, string>|null $captures
+     * @return array{string, string}|null Guarded reads and a boolean expression.
+     */
+    private function callbackPredicate(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?array {
+        $check = $this->rowTypeCheck($call);
+        if ($check === null && (!$call->name instanceof Node\Name
+            || !in_array($name = $call->name->toLowerString(), ['str_starts_with', 'str_ends_with', 'str_contains'], true)
+            || !$this->rowCall($call, $name, 2, 2))) {
+            return null;
+        }
+        $reads = '';
+        if (($slot = $this->callbackSubject($call->args[0]->value, $inputs, $keyParam, $reads)) === null) {
+            return null;
+        }
+        if ($check !== null) {
+            // Only ?? can replace a missing field. Even is_null needs its diagnostic.
+            if ($reads !== '') {
+                $reads .= 'if (UNEXPECTED(!' . $slot . ' || ' . $slot . ' == php::undef())) return ' . $miss . '; ';
+            }
+            return [$reads, $this->slotTypeTest($check[1], $slot)];
+        }
+        $search = $call->args[1]->value;
+        if ($search instanceof Node\Scalar\String_ && $this->context->getMaterializedExpression($search) === null) {
+            $needle = $this->getLiteralString($search->value);
+            $guard = '';
+        } elseif (($needle = $this->callbackCapture($search, Type::STR, $inputs, $keyParam, $captures)) !== null) {
+            $guard = ' || !' . $needle . '.isString()';
+        } else {
+            return null;
+        }
+        // Even an empty needle must validate the haystack before returning true.
+        $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING' . $guard
+            . ')) return ' . $miss . '; auto *s = Z_STR_P(' . $slot . '); auto *t = ' . $needle . '.str(); ';
+        return [$reads, $this->rowStringPairResult($name)];
+    }
+
+    /**
+     * Read only the callback arguments and fixed-storage scalar snapshots.
+     * Each successful branch sets match. A failed probe returns the caller's
+     * miss value before any observable operation.
+     * @param array<string, string>|null $captures Null disables outer reads.
+     */
+    private function filterRowCondition(
+        Expr $expr, array $inputs, bool $returnsBool, ?string $keyParam = null, ?array &$captures = null,
+        bool $map = false,
+    ): ?string {
+        if ($this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        if ($expr instanceof Expr\BinaryOp\BooleanAnd || $expr instanceof Expr\BinaryOp\BooleanOr) {
+            $left = $this->filterRowCondition($expr->left, $inputs, false, $keyParam, $captures, $map);
+            $right = $this->filterRowCondition($expr->right, $inputs, false, $keyParam, $captures, $map);
+            $when = $expr instanceof Expr\BinaryOp\BooleanAnd ? 'match' : '!match';
+            return $left === null || $right === null ? null : '{ ' . $left . 'if (' . $when . ') ' . $right . '} ';
+        }
+        if ($expr instanceof Expr\BooleanNot) {
+            $inner = $this->filterRowCondition($expr->expr, $inputs, false, $keyParam, $captures, $map);
+            return $inner === null ? null : '{ ' . $inner . 'match = !match; } ';
+        }
+        if ($expr instanceof Expr\BinaryOp
+            && ($this->rowCall($expr->left, 'strlen', 1, 1) || $this->rowCall($expr->right, 'strlen', 1, 1))) {
+            return $this->callbackLengthComparison($expr, $inputs, $keyParam, $map ? 'false' : '-1', $captures);
+        }
+        if ($expr instanceof Expr\FuncCall
+            && ($check = $this->callbackPredicate($expr, $inputs, $keyParam, $map ? 'false' : '-1', $captures)) !== null) {
+            return '{ ' . $check[0] . 'match = ' . $check[1] . '; } ';
+        }
+
+        $field = $expr;
+        $guard = ' || subject == php::undef()';
+        if ($expr instanceof Expr\BinaryOp\Identical || $expr instanceof Expr\BinaryOp\NotIdentical) {
+            $field = $expr->left;
+            if (($int = $this->callbackCapture($expr->right, Type::INT, $inputs, $keyParam, $captures)) !== null) {
+                $test = '(Z_TYPE_P(subject) == IS_LONG && Z_LVAL_P(subject) == ' . $int . ')';
+            } elseif (($str = $this->callbackCapture($expr->right, Type::STR, $inputs, $keyParam, $captures)) !== null) {
+                $guard .= ' || !' . $str . '.isString()';
+                $test = '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals(Z_STR_P(subject), ' . $str . '.str()))';
+            } elseif (($test = $this->literalIdentityTest($expr->right)) === null) {
+                return null;
+            }
+            if ($expr instanceof Expr\BinaryOp\NotIdentical) {
+                $test = '!(' . $test . ')';
+            }
+        } elseif ($expr instanceof Expr\BinaryOp && in_array($expr->getOperatorSigil(), ['<', '>', '<=', '>='], true)) {
+            if ($expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)) {
+                $bound = $this->parseIdentifier($expr->right);
+            } elseif (($bound = $this->callbackCapture($expr->right, Type::INT, $inputs, $keyParam, $captures)) === null) {
+                return null;
+            }
+            $field = $expr->left;
+            $guard = ' || Z_TYPE_P(subject) != IS_LONG';
+            $test = 'Z_LVAL_P(subject) ' . $expr->getOperatorSigil() . ' ' . $bound;
+        } elseif ($expr instanceof Expr\FuncCall && ($test = $this->literalMembershipTest($expr)) !== null) {
+            $field = $expr->args[0]->value;
+        } elseif ($expr instanceof Expr\Isset_ && count($expr->vars) === 1) {
+            $field = $expr->vars[0];
+            $guard = '';
+            $test = 'Z_TYPE_P(subject) > IS_NULL';
+        } elseif ($returnsBool && ($expr instanceof Expr\ArrayDimFetch || $expr instanceof Expr\Variable)) {
+            // Raw returns must satisfy the declared bool type without coercion.
+            $guard = ' || (Z_TYPE_P(subject) != IS_TRUE && Z_TYPE_P(subject) != IS_FALSE)';
+            $test = 'Z_TYPE_P(subject) == IS_TRUE';
+        } else {
+            if ($expr instanceof Expr\Empty_) {
+                $field = $expr->expr;
+                $guard = '';
+            }
+            $guard .= ' || Z_TYPE_P(subject) == IS_OBJECT || (Z_TYPE_P(subject) == IS_DOUBLE && zend_isnan(Z_DVAL_P(subject)))';
+            $test = ($expr instanceof Expr\Empty_ ? '!' : '') . 'i_zend_is_true(subject)';
+        }
+        $probe = $keyParam !== null && $field instanceof Expr\Variable && $field->name === $keyParam
+            && $this->context->getMaterializedExpression($field) === null
+            ? 'offset' : $this->callbackFieldProbe($field, $inputs, $map || $keyParam !== null);
+        return $probe === null ? null : '{ const auto *subject = ' . $probe
+            . '; if (UNEXPECTED(!subject' . $guard . ')) return ' . ($map ? 'false' : '-1') . '; '
+            . 'match = ' . $test . '; } ';
+    }
+
+    /**
+     * A guarded caller can read the argument itself. A single field path
+     * outside a callback has the implicit C++ base named row.
+     * @param string|array<string, string> $inputs PHP names mapped to borrowed zval pointers
+     */
+    private function callbackFieldProbe(Expr $field, string|array $inputs, bool $allowValue = false): ?string
+    {
+        if (is_string($inputs)) {
+            $inputs = [$inputs => 'row'];
+        }
+        $keys = [];
+        while ($field instanceof Expr\ArrayDimFetch) {
+            if (!$this->isRowFieldKey($field->dim) || $this->context->getMaterializedExpression($field) !== null
+                || ($key = $this->arrayProbeKey($field->dim)) === null) {
+                return null;
+            }
+            $keys[] = $key;
+            $field = $field->var;
+        }
+        if (!$field instanceof Expr\Variable || !is_string($field->name) || !isset($inputs[$field->name])
+            || $this->context->getMaterializedExpression($field) !== null) {
+            return null;
+        }
+        $base = $inputs[$field->name];
+        if (!$keys) {
+            return $allowValue ? $base : null;
+        }
+        return 'php::detail::probeDim(' . $base . ', ' . implode(', ', array_reverse($keys)) . ')';
+    }
+
+    /** @return array{Expr, string}|null Source and result writer for a checked string field. */
+    private function mapStringResult(Expr\FuncCall $call, string $type): ?array
+    {
+        $length = $this->rowCall($call, 'strlen', 1, 1);
+        if ($type !== 'mixed' && $type !== ($length ? 'int' : 'string')) {
+            return null;
+        }
+        $input = $length ? $call->args[0]->value : $call;
+        if (!$input instanceof Expr\FuncCall) {
+            return [$input, 'ZVAL_LONG(result, Z_STRLEN_P(field)); '];
+        }
+        if (($plan = $this->stringChainPlan($input, $length)) === null) {
+            return null;
+        }
+        [$input, $steps, $case, $single] = $plan;
+        if (!$length && $single !== null && $single !== 'substr') {
+            return [$input, match ($single) {
+                'strtolower' => 'ZVAL_STR(result, zend_string_tolower(Z_STR_P(field))); ',
+                'strtoupper' => 'ZVAL_STR(result, zend_string_toupper(Z_STR_P(field))); ',
+                'trim', 'ltrim', 'rtrim' => 'ZVAL_STR(result, php_trim(Z_STR_P(field), nullptr, 0, '
+                    . match ($single) { 'ltrim' => 1, 'rtrim' => 2, 'trim' => 3 } . ')); ',
+            }];
+        }
+
+        // The input owns the bytes throughout the projection. Allocate only
+        // for the final slice and never change the shared source in place.
+        $code = 'php::detail::StringSpan span{Z_STRVAL_P(field), Z_STRLEN_P(field)}; ' . $steps;
+        if ($length) {
+            return [$input, $code . 'ZVAL_LONG(result, span.length); '];
+        }
+        $code .= 'if (!span.length) { ZVAL_EMPTY_STRING(result); } else if (span.length == Z_STRLEN_P(field)) { ';
+        if ($case === null) {
+            return [$input, $code . 'ZVAL_COPY(result, field); } else { ZVAL_STRINGL(result, span.data, span.length); } '];
+        }
+        $convert = $case === 'strtolower' ? 'tolower' : 'toupper';
+        return [$input, $code . 'ZVAL_STR(result, zend_string_' . $convert . '(Z_STR_P(field))); } else { '
+            . 'auto *out = zend_string_alloc(span.length, false); '
+            . 'zend_str_' . $convert . '_copy(ZSTR_VAL(out), span.data, span.length); '
+            . 'ZSTR_VAL(out)[span.length] = 0; ZVAL_STR(result, out); } '];
+    }
+
+    /**
+     * Each successful writer transfers one owned value to the record. A
+     * subsequent guard miss destroys the partial array before PHP can run.
+     */
+    private function mapRecord(Expr\Array_ $record, array $inputs, array &$captures): ?string
+    {
+        if (!$record->items || count($record->items) > 16 || $this->context->getMaterializedExpression($record) !== null) {
+            return null;
+        }
+        $keys = [];
+        $body = 'php::Array record(static_cast<size_t>(' . count($record->items) . ')); zval part; zval *result = &part; ';
+        foreach ($record->items as $item) {
+            if (!$item || $item->byRef || $item->unpack
+                || ($write = $this->mapRowValue($item->value, $inputs, 'mixed', $captures)) === null) {
+                return null;
+            }
+            $key = $item->key;
+            if ($key === null) {
+                $insert = 'zend_hash_next_index_insert_new(record.array(), result); ';
+            } elseif ($this->isExactStringKey($key) && !isset($keys[$key->value])
+                && ($literal = $this->arrayProbeKey($key)) !== null) {
+                $keys[$key->value] = true;
+                $insert = 'zend_hash_add_new(record.array(), ' . $literal . ', result); ';
+            } else {
+                return null;
+            }
+            $body .= '{ ' . $write . $insert . '} ';
+        }
+        return $body . 'record.returnValueTo(output); ';
+    }
+
+    /** Write a single owned zval only after all guards for this row have passed. */
+    private function mapRowValue(
+        Expr $value, array $inputs, string $type, array &$captures, int $depth = 0,
+    ): ?string {
+        if ($depth > 5 || $this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Expr\Ternary) {
+            if ($value->if === null
+                || ($test = $this->filterRowCondition($value->cond, $inputs, false, captures: $captures, map: true)) === null
+                || ($yes = $this->mapRowValue($value->if, $inputs, $type, $captures, $depth + 1)) === null
+                || ($no = $this->mapRowValue($value->else, $inputs, $type, $captures, $depth + 1)) === null) {
+                return null;
+            }
+            // A skipped arm must never read an offset or perform a conversion.
+            return 'bool match; ' . $test . 'if (match) { ' . $yes . '} else { ' . $no . '} ';
+        }
+        if ($value instanceof Expr\BooleanNot || $value instanceof Expr\Isset_ || $value instanceof Expr\Empty_
+            || ($value instanceof Expr\BinaryOp && in_array($value->getOperatorSigil(),
+                ['===', '!==', '==', '!=', '>', '>=', '<', '<=', '&&', '||'], true))) {
+            if (($type !== 'mixed' && $type !== 'bool')
+                || ($test = $this->filterRowCondition($value, $inputs, false, captures: $captures, map: true)) === null) {
+                return null;
+            }
+            return 'bool match; ' . $test . 'ZVAL_BOOL(result, match); ';
+        }
+        if ($value instanceof Expr\Variable && (!is_string($value->name) || !isset($inputs[$value->name]))) {
+            if (($type === 'int' || $type === 'mixed')
+                && ($int = $this->callbackCapture($value, Type::INT, $inputs, null, $captures)) !== null) {
+                return 'ZVAL_LONG(result, ' . $int . '); ';
+            }
+            if (($type === 'string' || $type === 'mixed')
+                && ($str = $this->callbackCapture($value, Type::STR, $inputs, null, $captures)) !== null) {
+                return 'if (!' . $str . '.isString()) return false; ZVAL_STR_COPY(result, ' . $str . '.str()); ';
+            }
+            return null;
+        }
+        if ($value instanceof Node\Scalar\String_ || $value instanceof Node\Scalar\Int_ || $value instanceof Expr\ConstFetch) {
+            $code = '';
+            if (($type === 'int' && !$value instanceof Node\Scalar\Int_)
+                || ($type === 'string' && !$value instanceof Node\Scalar\String_)
+                || ($type === 'bool' && $this->nativeBoolLiteral($value) === null)
+                || ($literal = $this->filterLiteral($value, $code)) === null) {
+                return null;
+            }
+            return $code . 'ZVAL_COPY(result, ' . $literal . '); ';
+        }
+        if ($value instanceof Expr\BinaryOp\Concat || $value instanceof Node\Scalar\InterpolatedString) {
+            return $type === 'mixed' || $type === 'string'
+                ? $this->rowConcat($value, mapInputs: $inputs, captures: $captures) : null;
+        }
+        if (($value instanceof Expr\BinaryOp && in_array($value->getOperatorSigil(), ['+', '-', '*'], true))
+            || $this->rowCall($value, 'min', 2, 2) || $this->rowCall($value, 'max', 2, 2)) {
+            if ($type !== 'mixed' && $type !== 'int') {
+                return null;
+            }
+            $steps = [];
+            if (($result = $this->callbackIntegerTerm($value, $inputs, $steps, captures: $captures)) === null) {
+                return null;
+            }
+            return implode('', $steps) . 'ZVAL_LONG(result, ' . $result . '); ';
+        }
+
+        $writer = null;
+        if ($value instanceof Expr\FuncCall) {
+            if (($type === 'mixed' || $type === 'bool')
+                && ($check = $this->callbackPredicate($value, $inputs, null, 'false', $captures)) !== null) {
+                return $check[0] . 'ZVAL_BOOL(result, ' . $check[1] . '); ';
+            }
+            if (($mapping = $this->mapStringResult($value, $type)) === null) {
+                return null;
+            }
+            [$value, $writer] = $mapping;
+        }
+        $coalesce = $value instanceof Expr\BinaryOp\Coalesce;
+        if ($this->context->getMaterializedExpression($value) !== null
+            || ($probe = $this->callbackFieldProbe($coalesce ? $value->left : $value, $inputs, true)) === null) {
+            return null;
+        }
+        $code = 'const zval *field = ' . $probe . '; if (!field) return false; ';
+        if ($coalesce) {
+            if (($default = $this->filterLiteral($value->right, $code)) === null) {
+                return null;
+            }
+            $code .= 'if (Z_TYPE_P(field) <= IS_NULL) field = ' . $default . '; ';
+        } else {
+            $code .= 'if (field == php::undef()) return false; ';
+        }
+        // A declared result must match without scalar coercion. The callback
+        // handles weak mode, invalid return values and non-string arguments.
+        $code .= match ($writer === null ? $type : 'string') {
+            'string' => 'if (Z_TYPE_P(field) != IS_STRING) return false; ',
+            'int' => 'if (Z_TYPE_P(field) != IS_LONG) return false; ',
+            'bool' => 'if (Z_TYPE_P(field) != IS_TRUE && Z_TYPE_P(field) != IS_FALSE) return false; ',
+            'mixed' => '',
+        };
+        return $code . ($writer ?? 'ZVAL_COPY(result, field); ');
+    }
+
+    /**
+     * Pair entries by iteration order, ignoring both sets of keys. Leave
+     * unequal lengths to PHP so it can supply null and check parameter types.
+     * Both sources are plain local arrays. All probes are replayable.
+     */
+    private function genPairMap(
+        Expr\FuncCall $call, Expr\Variable $first, Expr\Variable $second, string $project, array $captures,
+    ): string {
+        return '[' . $this->callbackBindings($captures)
+            . '](const php::Array &source, const php::Array &other, auto fallback) -> php::Array { '
+            . 'if (!EG(exception) && source.isArray() && other.isArray() '
+            . '&& source.array()->nNumOfElements == other.array()->nNumOfElements) { '
+            . 'auto *table = source.array(); auto *right = other.array(); ' . $project
+            . 'uint32_t pos = 0; bool valid = true; zval *item; ZEND_HASH_FOREACH_VAL(table, item) { '
+            . 'const zval *peer = nullptr; while (pos < right->nNumUsed) { '
+            . 'peer = ZEND_HASH_ELEMENT(right, pos); ++pos; if (!Z_ISUNDEF_P(peer)) break; } '
+            . 'if (UNEXPECTED(!peer || Z_ISUNDEF_P(peer))) { valid = false; break; } '
+            . 'zval result; if (UNEXPECTED(!project(item, peer, &result))) { valid = false; break; } '
+            . 'zend_hash_next_index_insert_new(mapped.array(), &result); '
+            . '} ZEND_HASH_FOREACH_END(); if (valid) return mapped; } return fallback(); }('
+            . $this->parseExprAsValue($first) . ', ' . $this->parseExprAsValue($second) . ', '
+            . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
+    }
+
+    private function genRowCallback(string $name, Expr\FuncCall $call): string|false
+    {
+        $map = $name === 'array_map';
+        $pair = $map && count($call->args) === 3;
+        $query = !$map && $name !== 'array_filter';
+        $keyed = $name === 'array_filter' && count($call->args) === 3;
+        $keyOnly = false;
+        if ($keyed) {
+            $mode = $call->args[2]->value ?? null;
+            if (!$mode instanceof Expr\ConstFetch || $this->context->getMaterializedExpression($mode) !== null
+                || !in_array($constant = $this->resolveGlobalFoldableConstantName($mode),
+                    ['ARRAY_FILTER_USE_KEY', 'ARRAY_FILTER_USE_BOTH'], true)) {
+                return false;
+            }
+            $keyOnly = $constant === 'ARRAY_FILTER_USE_KEY';
+        }
+        // Only value parameters can be bases of array field probes. The
+        // optional key always comes last, including the key-only form.
+        $slots = $keyOnly ? [] : ($pair ? ['row', 'peer'] : ['row']);
+        $hasKey = $keyed || $query;
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->noLiteralStrings
+            || $this->bigintTypes || $this->decimalTypes || !$this->usesNativeScalarStorage(Type::INT)
+            || $call->getAttribute('rowBuiltinFallback') || !$this->rowCall($call, $name, 2, $query ? 2 : 3)
+            || !$this->hasOptimizerSafeReflectedArguments($name, $call, [])
+            || !($source = $call->args[$map ? 1 : 0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->getTypedArrayDefinition($source) !== null
+            || $this->context->getMaterializedExpression($source) !== null
+            || ($result = $this->rowCallbackExpression($callback = $call->args[$map ? 0 : 1]->value, allowUses: true)) === null
+            || count($callback->params) !== count($slots) + (int) $hasKey
+            || ($callback->returnType && !$callback->returnType instanceof Node\Identifier)) {
+            return false;
+        }
+        if ($pair && (!($second = $call->args[2]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($second, Type::ARRAY) || $this->getTypedArrayDefinition($second) !== null
+            || $this->context->getMaterializedExpression($second) !== null)) {
+            return false;
+        }
+        $inputs = [];
+        $allowed = $map || $keyed ? ['array', 'mixed', 'int', 'string'] : ['array', 'mixed', 'string'];
+        foreach ($slots as $index => $slot) {
+            $param = $callback->params[$index];
+            if ($param->byRef || $param->variadic || $param->default || $param->attrGroups
+                || !$param->var instanceof Expr\Variable || !is_string($param->var->name) || isset($inputs[$param->var->name])
+                || ($param->type && (!$param->type instanceof Node\Identifier
+                    || !in_array($param->type->toLowerString(), $allowed, true)))) {
+                return false;
+            }
+            $inputs[$param->var->name] = $slot;
+        }
+        $type = $callback->returnType?->toLowerString() ?? 'mixed';
+        $captures = [];
+        if ($map) {
+            $record = $result instanceof Expr\Array_;
+            if ($record) {
+                if (!in_array($type, ['mixed', 'array'], true)
+                    || ($value = $this->mapRecord($result, $inputs, $captures)) === null) {
+                    return false;
+                }
+            } elseif (!in_array($type, ['mixed', 'int', 'string', 'bool'], true)
+                || ($value = $this->mapRowValue($result, $inputs, $type, $captures)) === null) {
+                return false;
+            }
+            if (!$this->callbackUsesMatch($callback, $captures)) {
+                return false;
+            }
+            // Never bypass parameter coercion or copy a reference into the result.
+            $guards = [];
+            foreach ($callback->params as $arg) {
+                $guards[] = 'Z_TYPE_P(' . $inputs[$arg->var->name] . ') ' . match ($arg->type?->toLowerString()) {
+                    'array' => '!= IS_ARRAY',
+                    'int' => '!= IS_LONG',
+                    'string' => '!= IS_STRING',
+                    default => '> IS_ARRAY',
+                };
+            }
+            $body = 'auto project = [' . ($captures ? '&' : '') . '](const zval *row, '
+                . ($pair ? 'const zval *peer, ' : '') . 'zval *'
+                . ($record ? 'output' : 'result') . ') -> bool { '
+                . 'if (' . implode(' || ', $guards) . ') return false; ' . $value . 'return true; }; '
+                . 'php::Array mapped(static_cast<size_t>(table->nNumOfElements)); ';
+            if ($pair) {
+                return $this->genPairMap($call, $source, $second, $body, $captures);
+            }
+            $step = 'zval result; if (UNEXPECTED(!project(item, &result))) { valid = false; break; } '
+                . 'if (key) zend_hash_add_new(mapped.array(), key, &result); '
+                . 'else zend_hash_index_add_new(mapped.array(), index, &result); ';
+            $output = 'mapped';
+        } else {
+            $key = $hasKey ? $callback->params[count($slots)] : null;
+            if ($key && ($key->byRef || $key->variadic || $key->default || $key->attrGroups
+                || !$key->var instanceof Expr\Variable || !is_string($key->var->name) || isset($inputs[$key->var->name])
+                || ($key->type && (!$key->type instanceof Node\Identifier
+                    || !in_array($key->type->toLowerString(), ['int', 'string', 'mixed'], true))))) {
+                return false;
+            }
+            if (($callback->returnType && $type !== 'bool')
+                || ($test = $this->filterRowCondition(
+                    $result, $inputs, $type === 'bool', $key?->var->name, $captures,
+                )) === null || !$this->callbackUsesMatch($callback, $captures)) {
+                return false;
+            }
+            // Mixed arguments may be scalars. Field probes check their own
+            // containers. Leave reference and indirect buckets to PHP.
+            $guard = match ($keyOnly ? null : $callback->params[0]->type?->toLowerString()) {
+                'array' => '!= IS_ARRAY',
+                'string' => '!= IS_STRING',
+                'int' => '!= IS_LONG',
+                default => '>= IS_REFERENCE',
+            };
+            $accept = 'auto accept = [' . ($captures ? '&' : '') . '](const zval *row'
+                . ($key ? ', [[maybe_unused]] const zval *offset' : '') . ') -> int { '
+                . 'if (Z_TYPE_P(row) ' . $guard . ') return -1; bool match; ' . $test . 'return match; }; ';
+            if ($query) {
+                return $this->genRowQuery($name, $call, $source, $accept, $key->type?->toLowerString(), $this->callbackBindings($captures));
+            }
+            $body = $accept . 'php::Array filtered; ';
+            $step = $key ? $this->callbackKey($key->type?->toLowerString(), '{ valid = false; break; }') : '';
+            $step .= 'const int keep = accept(item' . ($key ? ', &offset' : '') . '); '
+                . 'if (UNEXPECTED(keep < 0)) { valid = false; break; } '
+                . 'if (!keep) continue; Z_TRY_ADDREF_P(item); if (key) zend_hash_add_new(filtered.array(), key, item); '
+                . 'else zend_hash_index_add_new(filtered.array(), index, item); ';
+            $output = 'filtered';
+        }
+        // Discard partial output before invoking PHP. A fallback callback may
+        // inspect or mutate the original input, including through references.
+        return '[' . $this->callbackBindings($captures) . '](const php::Array &source, auto fallback) -> php::Array { '
+            . 'if (!EG(exception) && source.isArray()) { auto *table = source.array(); '
+            . $body . 'bool valid = true; zend_ulong index; zend_string *key; zval *item; '
+            . 'ZEND_HASH_FOREACH_KEY_VAL(table, index, key, item) { ' . $step
+            . '} ZEND_HASH_FOREACH_END(); if (valid) return ' . $output . '; } return fallback(); }('
+            . $this->parseExprAsValue($source) . ', ' . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
+    }
+
+    /** Borrow the current key only for the predicate, preserving its exact PHP type. */
+    private function callbackKey(?string $keyType, string $miss): string
+    {
+        $guard = match ($keyType) {
+            'int' => 'if (key) ' . $miss . ' ',
+            'string' => 'if (!key) ' . $miss . ' ',
+            default => '',
+        };
+        return $guard . 'zval offset; if (key) { ZVAL_STR(&offset, key); } '
+            . 'else { ZVAL_LONG(&offset, static_cast<php::Int>(index)); } ';
+    }
+
+    /**
+     * Check each visited key and row immediately before the predicate. Later
+     * rows may have invalid types or observable offsets and must stay untouched.
+     */
+    private function genRowQuery(
+        string $name, Expr\FuncCall $call, Expr\Variable $source, string $accept, ?string $keyType, string $bindings,
+    ): string {
+        [$type, $hit, $end] = match ($name) {
+            'array_any' => [Type::BOOL, 'true', 'false'],
+            'array_all' => [Type::BOOL, 'false', 'true'],
+            'array_find' => [Type::VAR, 'php::copyValue(*item)', 'php::Var(nullptr)'],
+            'array_find_key' => [Type::VAR, 'key ? php::Var(key) : php::Var(static_cast<php::Int>(index))', 'php::Var(nullptr)'],
+        };
+        $stop = $name === 'array_all' ? '!accepted' : 'accepted';
+        return '[' . $bindings . '](const php::Array &source, auto fallback) -> ' . $type . ' { '
+            . 'if (EG(exception) || !source.isArray()) return fallback(); '
+            . $accept
+            . 'zend_ulong index; zend_string *key; zval *item; '
+            . 'ZEND_HASH_FOREACH_KEY_VAL(source.array(), index, key, item) { ' . $this->callbackKey($keyType, 'return fallback();')
+            . 'const int accepted = accept(item, &offset); if (UNEXPECTED(accepted < 0)) return fallback(); '
+            . 'if (' . $stop . ') return ' . $hit . '; } ZEND_HASH_FOREACH_END(); return ' . $end . '; }('
+            . $this->parseExprAsValue($source) . ', ' . $this->rowBuiltinFallback($call, $type, $type === Type::BOOL) . ')';
     }
 
     private function genIntegerFilterCount(Expr\FuncCall $expr, Expr\FuncCall $filter, Expr\ArrowFunction $arrow): string|false
@@ -2281,6 +3096,14 @@ trait BuiltinContextOptimizer
                 && $this->getNativeObjectPropertyType($field) === Type::STR) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'static_cast<php::Int>((' . $this->parseExpr($value) . ').length())';
+            }
+            // A replayed callback must report missing offsets before strlen
+            // checks the argument type. Coalescing stays silent above.
+            if ($this->context->inClosure && $value instanceof Expr\ArrayDimFetch
+                && ($read = $this->callbackTypeOperand($value)) !== null
+                && ($call = $this->genMixedStrlen($this->builtinResolver($name), $read)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return $call;
             }
             if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments($value, allowArray: true)) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);

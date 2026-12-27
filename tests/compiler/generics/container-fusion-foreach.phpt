@@ -98,6 +98,7 @@ function main(): void {
         echo "checked later slot\n";
     }
 }
+?>
 --EXPECT--
 int(440)
 int(2)

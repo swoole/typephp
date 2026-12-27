@@ -11,6 +11,8 @@ use TypePhp\Type;
 /** Resolve typed algorithm results before selecting the container return ABI. */
 trait StdContainerAlgorithmTrait
 {
+    use StdContainerFusionTrait;
+
     private function stdAlgorithmSignature(Expr\MethodCall $call, array $info): array
     {
         $method = strtolower($call->name->name);
@@ -96,14 +98,14 @@ trait StdContainerAlgorithmTrait
         }
     }
 
-    private function stdAlgorithmResult(Expr\MethodCall $call, array $info): array
+    private function stdAlgorithmResult(Expr\MethodCall $call, array $info, ?array $signature = null): array
     {
         $method = strtolower($call->name->name);
         if (count($info['dimensions'] ?? []) > 1) {
             $this->fatalError($call, "$method() requires a one-dimensional array");
         }
         if ($method === 'map') {
-            $signature = $this->stdAlgorithmSignature($call, $info);
+            $signature ??= $this->stdAlgorithmSignature($call, $info);
             $class = $signature['classes'][0] ?? null;
             if ($class !== null) {
                 $class = $this->getClassDef($class)?->getNamespacedName(false)
@@ -187,8 +189,13 @@ trait StdContainerAlgorithmTrait
         return ['params' => $params, 'result' => $result, 'storage' => $storage, 'direct' => $direct];
     }
 
-    private function stdAlgorithmCallback(Expr $expr, array $signature, string $element, bool $reduce): string
-    {
+    private function stdAlgorithmCallback(
+        Expr $expr,
+        array $signature,
+        string $element,
+        bool $reduce,
+        bool $borrow = false,
+    ): string {
         $nativeType = $this->nativeCallbackType($signature);
         $literal = $expr instanceof Expr\ArrowFunction || $expr instanceof Expr\Closure;
         $inline = null;
@@ -213,7 +220,7 @@ trait StdContainerAlgorithmTrait
         if ($inline['direct'] ?? false) {
             // The lambda owns both the input conversions and the declared return
             // checks. No per-element callable bridge or result conversion is needed.
-            return "std::move($name)";
+            return $borrow ? $name : "std::move($name)";
         }
         if (!$direct || ($nativeType !== null && !$literal)) {
             $empty = $direct ? "!$name" : "$name.isNull()";

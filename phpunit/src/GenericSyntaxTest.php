@@ -360,11 +360,82 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertMatchesRegularExpression('/\[\]\(php::Int acc, uint64_t \w+\) mutable -> php::Int/', $code);
             self::assertStringContainsString('php::Int n = static_cast<php::Int>(', $code);
             self::assertStringContainsString('php::Float x = static_cast<php::Float>(', $code);
-            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(1, substr_count($code, 'php::stdTransformFused<'));
+            self::assertStringNotContainsString('php::stdTransform<', $code);
             self::assertStringNotContainsString('[](php::Var', $code);
             self::assertStringNotContainsString('typephp_call_cached(', $code);
             self::assertStringNotContainsString('php::toBoolExact(', $code);
             self::assertStringNotContainsString('php::toIntExact(', $code);
+        });
+    }
+
+    public function testScalarPipelinesHaveOnlyOneTransformAndOneBox(): void
+    {
+        $this->withSource(<<<'PHP'
+function pipelines(std::vector<uint8> $v, std::array<float32, 2> $a, int $scale): void {
+    $one = $v->map(fn(uint8 $n): uint8 => $n * 10)
+             ->filter(fn(uint8 $n): bool => $n > 220)
+             ->filter(fn(int $n): bool => $n % 2 === 0)
+             ->map(function(int $n) use ($scale): uint16 { return $n * $scale; });
+    $two = $a->map(fn(float32 $n): float32 => $n + 1.0)
+             ->map(fn(float32 $n): float => $n + 1.0)
+             ->filter(fn(float $n): bool => $n > 0.0);
+    $three = $v->filter(fn($n) => $n > 0)->filter(fn($n) => $n < 10);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'php::stdTransformFused<'));
+            self::assertSame(3, substr_count($code, 'php::copyStdContainer('));
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+            self::assertStringContainsString('stdTransformFused<php::StdVector<uint16_t>, uint8_t, false>', $code);
+            self::assertStringContainsString('stdTransformFused<php::StdVector<php::Float>, float, true>', $code);
+            self::assertStringContainsString('stdTransformFused<php::StdVector<uint8_t>, uint8_t, true>', $code);
+            self::assertMatchesRegularExpression('/\(uint8_t \w+\) mutable -> uint8_t/', $code);
+            self::assertMatchesRegularExpression('/\(float \w+\) mutable -> float/', $code);
+        });
+    }
+
+    public function testFusionKeepsNativeDivisionAndRemainder(): void
+    {
+        $this->withSource(<<<'PHP'
+function divide(std::vector<int> $v, int $divisor): void {
+    $out = $v->map(fn(int $n): int => $n / $divisor)
+             ->filter(fn(int $n): bool => 10 % $n === 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'php::stdTransformFused<'));
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+            self::assertStringNotContainsString('php::fn::mod(', $code);
+        });
+    }
+
+    public function testNonFusiblePipelinesStayStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+function other(int $n): int { return $n; }
+function pipelines(std::vector<int> $v, std::map<int,int> $m, std::func<(int): int> $op): void {
+    $a = $v->filter(fn(int $n): bool => $n > 0)->map(fn(int $n): int => other($n));
+    $b = $v->map(fn(int $n): int => $n + 1)->map($op);
+    $c = $v->map(fn(int $n): int => $n << 1)->filter(fn(int $n): bool => $n > 0);
+    $d = $m->filter(fn(int $n): bool => $n > 0)->map(fn(int $n): int => $n + 1);
+    $count = 0;
+    $e = $v->filter(function(int $n) use (&$count): bool { $count++; return true; })
+           ->map(fn(int $n): int => $n * 2);
+    $f = $v->map(fn(int $n): int => $n + 1);
+    $g = $f->map(fn(int $n): int => $n * 2);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringNotContainsString('php::stdTransformFused<', $code);
+            self::assertSame(12, substr_count($code, 'php::stdTransform<'));
         });
     }
 
@@ -619,6 +690,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
         $bytes = 'function f(std::vector<uint8> $v) { ';
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
+        yield 'fusion storage boundary' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->filter(fn(uint8 $x): bool => true); }', 'must match container element storage'];
+        yield 'fusion invalid inner predicate' => [$bytes . '$v->filter(fn(uint8 $x): int => $x)->map(fn(int $x): int => $x); }', 'return type'];
+        yield 'fusion invalid inner arity' => [$bytes . '$v->filter(fn(uint8 $x): bool => true, 2)->map(fn(int $x): int => $x); }', 'positional argument'];
         yield 'inline signedness' => [$bytes . '$a = $v->map(fn(int8 $x): int => $x); }', 'must match container element storage'];
         yield 'inline width mismatch' => [$bytes . '$v->sort(fn(uint8 $a, uint16 $b): int => $a <=> $b); }', 'must match container element storage'];
         yield 'inline ordinary int' => [$local . '$a = $v->filter(fn(uint8 $x): bool => true); }', 'must match container element storage'];

@@ -145,6 +145,12 @@ trait StdContainerMethodTrait
         if (!isset($info['decl'])) {
             return $this->parseTypedArrayMethod($call, $method, $info);
         }
+        if (($method === 'filter' || $method === 'map') && $call->var instanceof Expr\MethodCall) {
+            $fused = $this->tryFuseStdTransforms($call);
+            if ($fused !== null) {
+                return $fused;
+            }
+        }
         $emit = function (string $name) use ($call, $method, $info, $structural): string {
             if ($structural) {
                 $this->assertStdContainerStructureMutable($call, $name);
@@ -232,13 +238,20 @@ trait StdContainerMethodTrait
             return $row === null ? $this->promoteStdValue($info, $result)
                 : $this->emitStdMethodContainerResult($call, $row, $result);
         };
+        return $this->withStdMethodReceiver(
+            $call, $info, $emit, $type === Type::VOID || $call->hasAttribute('nativeContainerDestination'),
+        );
+    }
+
+    private function withStdMethodReceiver(Expr\MethodCall $call, array $info, callable $emit, bool $void): string
+    {
         if ($call->var instanceof Expr\ArrayDimFetch) {
             return $emit($this->stdDimensionBase($call->var));
         }
         $name = $this->stdContainerOperand($call->var);
         return $name !== null ? $emit($name) : $this->withTemporaryContainer(
             [$call->var, $info, []], $emit,
-            void: $type === Type::VOID || $call->hasAttribute('nativeContainerDestination'),
+            void: $void,
         );
     }
 

@@ -37,7 +37,7 @@ trait RowBuiltinOptimizer
      * expression once, including its ordered temporaries, for all misses.
      */
     private function guardedRowResult(
-        Expr\FuncCall $call, string $type, string $input, string $body, string $inputType = Type::ARRAY,
+        Expr\FuncCall|Expr\BinaryOp $call, string $type, string $input, string $body, string $inputType = Type::ARRAY,
     ): string
     {
         $ordinary = clone $call;
@@ -86,12 +86,15 @@ trait RowBuiltinOptimizer
             // Positive divisors exclude zero and PHP_INT_MIN / -1. Preserve
             // Zend's argument checks and coercions for every non-integer.
             if (count($call->args) !== 2 || !($divisor = $call->args[1]->value) instanceof Node\Scalar\Int_
-                || $divisor->value <= 0 || !$this->isNativeIntegerValue($divisor)
-                || ($local = $this->rowLocal($call->args[0]->value)) === null) {
+                || $divisor->value <= 0 || !$this->isNativeIntegerValue($divisor)) {
                 return null;
             }
-            return $this->guardedRowResult($call, Type::INT, $local,
-                'return n / ' . $this->parseIdentifier($divisor) . ';', Type::INT);
+            $source = $call->args[0]->value;
+            $body = 'return n / ' . $this->parseIdentifier($divisor) . ';';
+            if (($local = $this->rowLocal($source)) !== null) {
+                return $this->guardedRowResult($call, Type::INT, $local, $body, Type::INT);
+            }
+            return $this->integerFieldResult($call, $source, $body, Type::INT);
         }
         if (in_array($name, ['floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite'], true)) {
             $source = $call->args[0]->value;
@@ -458,6 +461,106 @@ trait RowBuiltinOptimizer
         return '(' . $this->parseIdentifier($field->dim) . ').str()';
     }
 
+    /**
+     * Only read literal keys on one local. A failed check must leave every
+     * operand untouched so the original operation can run in PHP order.
+     * @param list<string> $steps
+     */
+    private function integerFieldTerm(
+        Expr $value, ?string &$input, array &$steps, string $miss, int $depth = 0,
+    ): ?string {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($value)) {
+            return $this->parseIdentifier($value);
+        }
+        if ($value instanceof Expr\BitwiseNot && $value->expr instanceof Node\Scalar\Int_
+            && $this->isNativeIntegerValue($value->expr)) {
+            return '(~static_cast<php::Int>(' . $this->parseIdentifier($value->expr) . '))';
+        }
+        $missing = '';
+        if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\Int_
+            && $this->isNativeIntegerValue($value->right)) {
+            $missing = ', {' . $this->parseIdentifier($value->right) . ', true}';
+            $value = $value->left;
+            if (!$value instanceof Expr\ArrayDimFetch) {
+                return null;
+            }
+        }
+        if ($value instanceof Expr\ArrayDimFetch) {
+            if (($key = $this->rowFieldKey($value, $input)) === null) {
+                return null;
+            }
+            $slot = 'field' . count($steps);
+            $steps[] = 'auto ' . $slot . ' = typephp_integer_dim(php::detail::probeDim(row.unwrap_ptr(), '
+                . $key . ')' . $missing . '); if (!' . $slot . '.valid) return ' . $miss . '; ';
+            return $slot . '.value';
+        }
+        if ($depth < 3 && $value instanceof Expr\UnaryMinus) {
+            $term = $this->integerFieldTerm($value->expr, $input, $steps, $miss, $depth + 1);
+            if ($term === null) {
+                return null;
+            }
+            $steps[] = 'if (' . $term . ' == ZEND_LONG_MIN) return ' . $miss . '; ';
+            return '(-' . $term . ')';
+        }
+        if ($depth >= 3 || !$value instanceof Expr\BinaryOp) {
+            return null;
+        }
+        $op = $value->getOperatorSigil();
+        // Keep shift counts valid on 32-bit targets too. Positive constant
+        // divisors rule out both division by zero and MIN % -1.
+        if (!in_array($op, ['+', '-', '*', '%', '<<', '>>', '&', '|', '^'], true)
+            || ($op === '%' && (!$value->right instanceof Node\Scalar\Int_ || $value->right->value <= 0))
+            || (($op === '<<' || $op === '>>') && (!$value->right instanceof Node\Scalar\Int_
+                || $value->right->value < 0 || $value->right->value >= 32))) {
+            return null;
+        }
+        if (($left = $this->integerFieldTerm($value->left, $input, $steps, $miss, $depth + 1)) === null
+            || ($right = $this->integerFieldTerm($value->right, $input, $steps, $miss, $depth + 1)) === null) {
+            return null;
+        }
+        // Overflow changes the type of this subexpression, even if the final
+        // mask or division would fit in a native integer.
+        $check = match ($op) {
+            '+' => 'intAddOverflow', '-' => 'intSubOverflow', '*' => 'intMulOverflow', default => null,
+        };
+        if ($check !== null) {
+            $tmp = 'number' . count($steps);
+            $steps[] = 'php::Int ' . $tmp . '; if (php::detail::' . $check . '(' . $left . ', ' . $right
+                . ', &' . $tmp . ')) return ' . $miss . '; ';
+            return $tmp;
+        }
+        if ($op === '<<') {
+            $left = 'static_cast<zend_ulong>(' . $left . ')';
+        }
+        return 'static_cast<php::Int>(' . $left . ' ' . $op . ' ' . $right . ')';
+    }
+
+    /** @return array{string, string, string}|null Receiver, checked reads and integer result. */
+    private function integerFieldPlan(Expr $source, string $miss): ?array
+    {
+        $input = null;
+        $steps = [];
+        $term = $this->integerFieldTerm($source, $input, $steps, $miss);
+        if ($term === null || $input === null) {
+            return null;
+        }
+        return [$input, implode('', $steps), $term];
+    }
+
+    private function integerFieldResult(
+        Expr\FuncCall|Expr\BinaryOp $expr, Expr $source, string $body, string $type = Type::VAR,
+    ): ?string
+    {
+        if (($plan = $this->integerFieldPlan($source, 'fallback()')) === null) {
+            return null;
+        }
+        [$input, $reads, $term] = $plan;
+        return $this->guardedRowResult($expr, $type, $input, $reads . 'php::Int n = ' . $term . '; ' . $body);
+    }
+
     private function floatFieldResult(Expr\FuncCall $call, string $type, Expr $source, string $body): ?string
     {
         $plan = $this->floatFieldPlan($source, 'fallback()');
@@ -473,6 +576,12 @@ trait RowBuiltinOptimizer
         $input = null;
         if ($name === 'abs') {
             $diff = $call->args[0]->value;
+            if (count($call->args) === 1 && $this->isArithmeticValue($diff)
+                && !($diff instanceof Expr\BinaryOp\Minus && $diff->left instanceof Expr\ArrayDimFetch
+                    && $diff->right instanceof Expr\ArrayDimFetch)) {
+                return $this->integerFieldResult($call, $diff,
+                    'if (n == ZEND_LONG_MIN) return fallback(); return n < 0 ? -n : n;');
+            }
             if (count($call->args) !== 1 || !$diff instanceof Expr\BinaryOp\Minus
                 || $this->context->getMaterializedExpression($diff) !== null
                 || ($left = $this->rowFieldKey($diff->left, $input)) === null
@@ -531,6 +640,9 @@ trait RowBuiltinOptimizer
         }
         if ($boundType === Type::FLOAT && ($node instanceof Expr\ArrayDimFetch || $this->isArithmeticValue($node))) {
             return $this->floatFieldResult($call, Type::VAR, $node, $bounds);
+        }
+        if ($boundType === Type::INT && $this->isArithmeticValue($node)) {
+            return $this->integerFieldResult($call, $node, $bounds);
         }
         if ($boundType !== Type::INT || ($key = $this->rowFieldKey($node, $input)) === null) {
             return null;

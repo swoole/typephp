@@ -2675,6 +2675,14 @@ trait AssignOpTrait
         if (count($terms) > 8) {
             return null;
         }
+        // Reject compound terms before integerDimensionTerm hoists a key for
+        // an earlier field. The expression optimizer handles these separately.
+        foreach ($terms as $term) {
+            if (!$term instanceof Expr\ArrayDimFetch && !$term instanceof Expr\BinaryOp\Coalesce
+                && !$term instanceof Variable && !$term instanceof Expr\Ternary) {
+                return null;
+            }
+        }
         $args = [];
         $slots = [];
         $hasDimension = false;
@@ -2736,16 +2744,32 @@ trait AssignOpTrait
 
     protected function parseAssignOpPlus(Expr\AssignOp\Plus $expr): string
     {
+        if (($sum = $this->tryAccumulateDimensions($expr)) !== null) {
+            return $sum;
+        }
         if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && $this->canOptimizeRowBuiltins()
             && $expr->var instanceof Variable && is_string($expr->var->name)
-            && $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var)) === Type::FLOAT
-            && !$expr->expr instanceof Expr\ArrayDimFetch
-            && ($plan = $this->floatFieldPlan($expr->expr, 'false')) !== null) {
-            [$input, $reads, $term] = $plan;
-            return $this->guardedAccumulation($expr, '[](const php::Var &row, php::Float &total) { '
-                . $reads . 'total += ' . $term . '; return true; }(' . $input . ', ' . $target . ')');
+            && !$expr->expr instanceof Expr\ArrayDimFetch) {
+            $type = $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var));
+            if ($type === Type::FLOAT && ($plan = $this->floatFieldPlan($expr->expr, 'false')) !== null) {
+                [$input, $reads, $term] = $plan;
+                return $this->guardedAccumulation($expr, '[](const php::Var &row, php::Float &total) { '
+                    . $reads . 'total += ' . $term . '; return true; }(' . $input . ', ' . $target . ')');
+            }
+            if ($type === Type::INT && ($expr->expr instanceof Expr\BinaryOp || $expr->expr instanceof Expr\UnaryMinus)
+                && ($plan = $this->integerFieldPlan($expr->expr, 'false')) !== null) {
+                [$input, $reads, $term] = $plan;
+                // The fallback already has the original operands. Do not probe
+                // the same operation again when compiling the ordinary +=.
+                $ordinary = clone $expr;
+                $ordinary->expr = clone $expr->expr;
+                $ordinary->expr->setAttribute('rowBuiltinFallback', true);
+                return $this->guardedAccumulation($ordinary, '[](const php::Var &row, php::Int &total) { '
+                    . $reads . 'return typephp_accumulate_integers(total, {' . $term . ', true}); }('
+                    . $input . ', ' . $target . ')');
+            }
         }
-        return $this->tryAccumulateDimensions($expr) ?? $this->parseAssignOp($expr, '+=');
+        return $this->parseAssignOp($expr, '+=');
     }
 
     protected function parseAssignOpMinus(Expr\AssignOp\Minus $expr): string

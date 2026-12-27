@@ -82,6 +82,8 @@ content hashes so changes to those inputs remain visible.
   floating point fields with quantities, discounts, rounding and limits.
 - [optional-strings/](optional-strings/README.md) compares 48 loops that
   read optional string fields before trimming, slicing, searching or splitting.
+- [integer-fields/](integer-fields/README.md) compares 48 loops that
+  use arithmetic, shifts, masks and integer functions on array records.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

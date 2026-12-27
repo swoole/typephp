@@ -1759,22 +1759,33 @@ trait BinaryOpTrait
             ?? $this->convertBoolExpr($this->parseBinaryOp($expr->left, $expr->right, '<'));
     }
 
+    private function parseIntegerBinaryOp(Expr\BinaryOp $expr): string
+    {
+        if (($python = $this->parsePythonBinaryOperator($expr)) !== null) {
+            return $python;
+        }
+        if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+            && ($expr->left instanceof Expr\ArrayDimFetch || $expr->left instanceof Expr\BinaryOp
+                || $expr->right instanceof Expr\ArrayDimFetch)
+            && ($result = $this->integerFieldResult($expr, $expr, 'return n;')) !== null) {
+            return $result;
+        }
+        return $this->parseBinaryOp($expr->left, $expr->right, $expr->getOperatorSigil());
+    }
+
     protected function parseBinaryOpShiftLeft(Expr\BinaryOp\ShiftLeft $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '<<');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseBinaryOpShiftRight(Expr\BinaryOp\ShiftRight $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '>>');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseBinaryOpMod(Expr\BinaryOp\Mod $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '%');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseBinaryOpGreater(Expr\BinaryOp\Greater $expr): string
@@ -1831,20 +1842,17 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpBitwiseAnd(Expr\BinaryOp\BitwiseAnd $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '&');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseBinaryOpBitwiseOr(Expr\BinaryOp\BitwiseOr $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '|');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseBinaryOpBitwiseXor(Expr\BinaryOp\BitwiseXor $expr): string
     {
-        return $this->parsePythonBinaryOperator($expr)
-            ?? $this->parseBinaryOp($expr->left, $expr->right, '^');
+        return $this->parseIntegerBinaryOp($expr);
     }
 
     protected function parseCompareExpr(NodeAbstract $expr): string
@@ -2121,12 +2129,45 @@ trait BinaryOpTrait
         return strcasecmp($expr->name->toString(), 'true') === 0 ? 'true' : 'false';
     }
 
+    /** Consume a mask or shift in a condition without boxing its result. */
+    private function integerFieldCondition(BinaryOp $cond): ?string
+    {
+        $source = $cond;
+        $test = ' != 0';
+        $op = $cond->getOperatorSigil();
+        if (in_array($op, ['===', '!==', '<', '<=', '>', '>='], true)) {
+            if (!$cond->left instanceof BinaryOp || !$cond->right instanceof Node\Scalar\Int_
+                || !$this->isNativeIntegerValue($cond->right)) {
+                return null;
+            }
+            $source = $cond->left;
+            $test = ' ' . match ($op) {
+                '===' => '==', '!==' => '!=', default => $op,
+            } . ' ' . $this->parseIdentifier($cond->right);
+        }
+        if (!in_array($source->getOperatorSigil(), ['&', '|', '^', '<<', '>>', '%'], true)
+            || ($plan = $this->integerFieldPlan($source, 'std::nullopt')) === null) {
+            return null;
+        }
+        [$input, $reads, $term] = $plan;
+        // A false result is a successful probe. Only a miss falls through to
+        // the original condition, including its ordered temporary statements.
+        $result = $this->genTmpVarName();
+        return 'if (auto ' . $result . ' = [](const php::Var &row) -> std::optional<bool> { '
+            . $reads . 'return ' . $term . $test . '; }(' . $input . ')) return *' . $result . ';';
+    }
+
     /** Probe literal paths without invoking PHP. Leave callbacks and coercion to the ordered comparison. */
     private function integerDimensionGuard(NodeAbstract $cond): ?string
     {
         if (!$cond instanceof BinaryOp || !$this->canOptimizeRowBuiltins()
-            || !in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
-            || $this->context->getMaterializedExpression($cond) !== null
+            || $this->context->getMaterializedExpression($cond) !== null) {
+            return null;
+        }
+        if (($guard = $this->integerFieldCondition($cond)) !== null) {
+            return $guard;
+        }
+        if (!in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
             || !($cond->left instanceof BinaryOp\Coalesce || $cond->right instanceof BinaryOp\Coalesce
                 || ($cond->left instanceof Expr\ArrayDimFetch && $cond->right instanceof Expr\ArrayDimFetch))) {
             return null;

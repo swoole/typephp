@@ -27,6 +27,8 @@ trait StdContainerFusionTrait
                     return null;
                 }
             } elseif ($op === 'slice') {
+                // Even count() or contains() observes which entries a slice selects.
+                $orderIndependent = false;
                 if (count($cursor->args) < 1 || count($cursor->args) > 2) {
                     return null;
                 }
@@ -74,6 +76,7 @@ trait StdContainerFusionTrait
         $input = $source;
         $stages = [];
         $earlyFilter = false;
+        $nativeCallback = false;
         $sequence = $source;
         $slices = [];
         $windows = 0;
@@ -81,9 +84,9 @@ trait StdContainerFusionTrait
         foreach ($chain as $stage) {
             $op = $stage->name->toLowerString();
             if ($op === 'slice') {
-                // Slices are ranges over a random-access source. Retain all
-                // preceding Native parameter checks, including empty slots.
-                if (isset($source['keyType']) || ($source['type'] === Type::OBJECT && $stages)) {
+                // Map positions exist only after keys()/values(). A slice must
+                // never skip preceding Native parameter checks on empty slots.
+                if (isset($input['keyType']) || $nativeCallback) {
                     return null;
                 }
                 foreach ($stage->args as $arg) {
@@ -96,12 +99,9 @@ trait StdContainerFusionTrait
                         $dynamic = true;
                     }
                 }
-                if ($earlyFilter) {
-                    $stages[] = ['slice', $windows];
-                    $slices[] = [$stage, $windows++];
-                } else {
-                    $slices[] = [$stage, -1];
-                }
+                $slot = $earlyFilter ? $windows++ : -1;
+                $stages[] = ['slice', $slot, count($slices)];
+                $slices[] = [$stage, $slot];
                 $input = $this->stdAlgorithmResult($stage, $input);
                 continue;
             }
@@ -112,9 +112,7 @@ trait StdContainerFusionTrait
                 }
                 $input = $projection;
                 $sequence = $projection;
-                if ($op === 'keys') {
-                    $stages[] = ['keys'];
-                }
+                $stages[] = [$op, $this->stdValueStorage($projection)];
                 continue;
             }
             if ($unordered && isset($input['keyType']) && !$orderIndependent) {
@@ -125,6 +123,7 @@ trait StdContainerFusionTrait
             if (!$this->isPureStdTransform($closure, $signature)) {
                 return null;
             }
+            $nativeCallback = $nativeCallback || $input['type'] === Type::OBJECT;
             $storage = $this->stdValueStorage($input);
             if ($op === 'filter' && $stage !== $call) {
                 $earlyFilter = true;
@@ -132,7 +131,7 @@ trait StdContainerFusionTrait
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
             $stages[] = [$op, $closure, $signature, $storage, $input];
         }
-        $stages = $this->pruneUnusedStdMaps($stages, $method);
+        $stages = $this->pruneUnusedStdMaps($stages, $method, $dynamic);
         $lookupMode = '';
         if ($lookup) {
             // Projection preserves size, but reading a projected value by
@@ -148,16 +147,21 @@ trait StdContainerFusionTrait
 
     // Run after signature and purity checks. Slices and size queries depend
     // on positions, whereas a filter consumes the value at its own stage.
-    private function pruneUnusedStdMaps(array $stages, string $method): array
+    private function pruneUnusedStdMaps(array $stages, string $method, bool $dynamic): array
     {
         $needsValue = !in_array($method, ['count', 'isempty', 'keyexists'], true);
         for ($i = count($stages) - 1; $i >= 0; --$i) {
             $stage = $stages[$i];
-            if ($stage[0] === 'slice') {
+            // The negative-bound fallback replays projections and slices at
+            // their original positions. Only filtered windows need a fast-path stage.
+            if ($stage[0] === 'values' || $stage[0] === 'slice') {
+                if (!$dynamic && ($stage[0] === 'values' || $stage[1] < 0)) {
+                    unset($stages[$i]);
+                }
                 continue;
             }
             if ($stage[0] === 'keys') {
-                if (!$needsValue) {
+                if (!$needsValue && !$dynamic) {
                     unset($stages[$i]);
                 }
                 // A keys() projection discards the incoming values.
@@ -239,13 +243,11 @@ trait StdContainerFusionTrait
             } else {
                 $ref = $this->stdContainerRef($name);
             }
-            $fallback = '';
+            $fallback = $dynamic ? $ref : '';
             $negative = '';
-            $windowBounds = [];
+            $sliceBounds = [];
             if ($slices) {
-                [$ref, $negative, $fallback, $windowBounds] = $this->emitStdSliceRange(
-                    $ref, $source, $slices, $windows, $dynamic,
-                );
+                [$ref, $negative, $sliceBounds] = $this->emitStdSliceRange($ref, $slices, $windows, $dynamic);
             }
             if (!$stages && ($method === 'count' || $method === 'isempty')) {
                 return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
@@ -274,14 +276,25 @@ trait StdContainerFusionTrait
                 if ($stage[0] === 'slice') {
                     $slot = $stage[1];
                     if ($dynamic) {
-                        $bounds = $windowBounds[$slot];
+                        $bounds = $sliceBounds[$stage[2]];
                         $fallback = $this->stagedStdStep("php::stdSlice<$fallbackStorage>($fallback, $bounds)");
                     }
-                    $body .= $this->getIndent(1) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
+                    if ($slot >= 0) {
+                        $body .= $this->getIndent(1) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
+                    }
                     continue;
                 }
-                if ($stage[0] === 'keys') {
-                    $value = "$item.first";
+                if ($stage[0] === 'keys' || $stage[0] === 'values') {
+                    $keys = $stage[0] === 'keys';
+                    if ($keys) {
+                        $value = "$item.first";
+                        $fallbackStorage = $stage[1];
+                    }
+                    if ($dynamic) {
+                        $vector = Type::STD_VECTOR . "<$fallbackStorage>";
+                        $projectKeys = $keys ? 'true' : 'false';
+                        $fallback = $this->stagedStdStep("php::stdMapProjection<$vector, $projectKeys>($fallback)");
+                    }
                     continue;
                 }
                 [$op, $closure, $signature, $storage, $output] = $stage;
@@ -369,17 +382,18 @@ trait StdContainerFusionTrait
     }
 
     /** Bind the receiver and each slice argument once, before selecting a traversal. */
-    private function emitStdSliceRange(string $ref, array $source, array $slices, int $windows, bool $dynamic): array
+    private function emitStdSliceRange(string $ref, array $slices, int $windows, bool $dynamic): array
     {
         $range = $this->genTmpVarName();
         $this->addBeforeStmtLine("auto $range = php::stdSliceRange<$windows>($ref);");
         $tests = [];
         $windowBounds = [];
-        $fallback = $dynamic ? $ref : '';
+        $sliceBounds = [];
         foreach ($slices as [$slice, $slot]) {
             $args = [];
             foreach ($slice->args as $arg) {
-                $value = $this->stdIndex($source, $arg->value);
+                // Projection offsets are integer positions, never map keys.
+                $value = $this->stdIndex([], $arg->value);
                 if ($dynamic && !$arg->value instanceof Node\Scalar\Int_) {
                     $tmp = $this->genTmpVarName();
                     $this->addBeforeStmtLine("const php::Int $tmp = $value;");
@@ -391,14 +405,11 @@ trait StdContainerFusionTrait
                 $args[] = $value;
             }
             $bounds = implode(', ', $args);
+            $sliceBounds[] = $bounds;
             if ($slot >= 0) {
-                $windowBounds[] = $bounds;
-                continue;
-            }
-            $this->addBeforeStmtLine("$range.slice($bounds);");
-            if ($dynamic) {
-                $storage = $this->stdValueStorage($source);
-                $fallback = $this->stagedStdStep("php::stdSlice<$storage>($fallback, $bounds)");
+                $windowBounds[$slot] = $bounds;
+            } else {
+                $this->addBeforeStmtLine("$range.slice($bounds);");
             }
         }
         $negative = '';
@@ -410,7 +421,7 @@ trait StdContainerFusionTrait
             $guard = $dynamic ? "if (!$negative) " : '';
             $this->addBeforeStmtLine("$guard$range.window($slot, $bounds);");
         }
-        return [$range, $negative, $fallback, $windowBounds];
+        return [$range, $negative, $sliceBounds];
     }
 
     // Each staged operation has its own full expression. Release its input

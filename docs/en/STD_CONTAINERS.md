@@ -472,11 +472,39 @@ The first pipeline visits prices in key order and writes matching keys directly 
 
 | Pipeline | Fusion rules |
 | --- | --- |
-| Map or OrderedMap starting with `keys()` or `values()` | Subsequent filters, maps, reductions, counts and queries can fuse. Calls such as `keys()->count()` and `values()->isEmpty()` read the source size directly. |
+| Map or OrderedMap starting with `keys()` or `values()` | Subsequent slices, filters, maps, reductions, counts and queries can fuse. Calls such as `keys()->count()` and `values()->isEmpty()` read the source size directly. |
 | OrderedMap starting with `filter()` or `map()` | Process values in key order, preserving the original keys and their storage type. You can continue with a reduction, a query or a projection of keys or values. |
 | Map starting with `filter()` or `map()` | A final `count()`, `isEmpty()`, `contains()`, `keyExists()` or `getOrDefault()` can skip intermediate maps. Other pipelines retain rebuilds that may change iteration order. A subsequent projection can still fuse with later operations. |
 
 Map has no fixed iteration order. `$map->values()->last()` returns the last value in the current iteration order and requires a full forward scan. Use OrderedMap when key order matters. Dynamic values and callbacks with side effects retain staged execution.
+
+#### Slice projected keys or values
+
+Chain `slice()` directly after `keys()` or `values()` to take a page without copying the entire projection. The offset is a zero-based integer position, even when the map uses string keys. The length counts entries.
+
+```php
+$prices = std::orderedMap<string, uint16>();
+$prices['tea'] = 12;
+$prices['apple'] = 8;
+$prices['milk'] = 10;
+$prices['pear'] = 9;
+
+$page = $prices->keys()->slice(1, 2);
+echo $page->first(), ' ', $page->last(), "\n"; // milk pear
+
+$total = $prices->values()->slice(-2)
+                ->reduce(fn(int $sum, uint16 $n): int => $sum + $n, 0);
+echo $total; // 21
+```
+
+OrderedMap visits `apple`, `milk`, `pear`, `tea` in key order. The page is an independent Vector containing `milk` and `pear`. The sum reads the last two prices (`9 + 12`) without creating either a full projection or a page Vector.
+
+- **Map** uses the table's current iteration order. It skips entries from the beginning and can stop when the page is full. Taking the last page can still require a full scan. If a preceding operation rebuilds the hash table, TPC preserves that rebuild before choosing positions.
+- **OrderedMap** can seek from the nearer end when the bounds are known, keeping the same result order. A plain `keys()->slice(1, 2)->count()` can use the size alone on either map.
+- Before filtering, negative offsets and lengths are relative to the projection size. After filtering, positions count matches. The same [runtime pagination rules](#use-runtime-pagination-parameters) apply. Negative bounds after a filter require the number of matches. An argument with side effects keeps the original evaluation order.
+- A slice of Native values keeps the same object references. TPC preserves callbacks that must check Native parameters before a slice.
+
+In `benchmark/container-fusion/projection-slice-workload.php`, summing a page of 1,024 out of 65,536 entries was 41.13× faster for an early Map page and 1.23× faster for its last page. The corresponding OrderedMap results were 72.61× and 60.14×. These measurements depend on the table layout and page position.
 
 #### Read Native object properties
 

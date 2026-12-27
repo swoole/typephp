@@ -472,11 +472,39 @@ echo $total; // 46
 
 | 写法 | 融合规则 |
 | --- | --- |
-| Map 或 OrderedMap 先调用 `keys()`、`values()` | 后续可融合 `filter()`、`map()`、累加、计数和查询。`keys()->count()` 和 `values()->isEmpty()` 等直接读取源容器大小。 |
+| Map 或 OrderedMap 先调用 `keys()`、`values()` | 后续可融合 `slice()`、`filter()`、`map()`、累加、计数和查询。`keys()->count()` 和 `values()->isEmpty()` 等直接读取源容器大小。 |
 | OrderedMap 直接调用 `filter()`、`map()` | 按键顺序处理值，保留原键及其存储类型。可以继续累加、查询或提取键和值。 |
 | Map 直接调用 `filter()`、`map()` | 以 `count()`、`isEmpty()`、`contains()`、`keyExists()`、`getOrDefault()` 结束时可以省去中间 Map。其他情况会保留可能改变遍历顺序的重建步骤，之后仍可融合提取键或值的操作。 |
 
 普通 Map 没有固定的遍历顺序。`$map->values()->last()` 返回当前遍历顺序中的最后一个值，需要正向扫描整张表。若业务依赖键顺序，请使用 OrderedMap。动态值和带副作用的回调仍走原有分阶段路径。
+
+#### 对提取的键或值切片
+
+在 `keys()` 或 `values()` 后直接调用 `slice()` 取一页数据，可以省去复制全部键或值的开销。即使 Map 使用字符串键，偏移量也表示从 0 开始的整数位置，长度表示要取的元素个数。
+
+```php
+$prices = std::orderedMap<string, uint16>();
+$prices['tea'] = 12;
+$prices['apple'] = 8;
+$prices['milk'] = 10;
+$prices['pear'] = 9;
+
+$page = $prices->keys()->slice(1, 2);
+echo $page->first(), ' ', $page->last(), "\n"; // milk pear
+
+$total = $prices->values()->slice(-2)
+                ->reduce(fn(int $sum, uint16 $n): int => $sum + $n, 0);
+echo $total; // 21
+```
+
+OrderedMap 按键顺序依次访问 `apple`、`milk`、`pear`、`tea`。第一个示例得到独立的 Vector，包含 `milk` 和 `pear`。求和示例直接累加最后两个价格（`9 + 12`），无需创建完整的值列表或切片 Vector。
+
+- **Map** 按哈希表当前的遍历顺序从头跳过指定数量的元素，取满即可停止。取最后一页仍可能需要扫描整张表。如果前面的操作会重建哈希表，TPC 会先保留该重建步骤，再按新表的顺序选取元素。
+- **OrderedMap** 在边界已知时可以从较近的一端定位，输出顺序保持不变。两种容器直接调用 `keys()->slice(1, 2)->count()` 时，都只需根据容器大小计算切片长度。
+- 筛选前的负偏移和负长度按投影总长度计算。筛选后按匹配项计数，遵循相同的[动态分页规则](#使用动态分页参数)。筛选后使用负数边界需要先确定匹配总数。带副作用的参数仍按原顺序求值。
+- 对原生对象的值列表切片时，结果元素仍指向原来的对象。切片前需要检查原生对象参数的回调也会保留。
+
+在 `benchmark/container-fusion/projection-slice-workload.php` 的 65,536 个元素中，每页取 1,024 个元素求和。Map 靠前的一页加速约 41.13 倍，最后一页约 1.23 倍。OrderedMap 对应的结果为 72.61 倍和 60.14 倍。实际耗时受哈希表布局和分页位置影响。
 
 #### 读取原生对象的属性
 

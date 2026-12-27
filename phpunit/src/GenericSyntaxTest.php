@@ -474,6 +474,56 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testProjectedSlicesTraverseMapEntriesWithoutBuildingAProjection(): void
+    {
+        $this->withSource(<<<'PHP'
+function pages(std::map<uint8, uint16> $m, std::orderedMap<string, uint8> $t, int $pos): void {
+    $keys = $m->keys()->slice($pos, 2);
+    $sum = $m->values()->slice(-3)->reduce(fn(int $s, uint16 $n): int => $s + $n, 0);
+    $last = $m->keys()->slice(1, 3)->last();
+    $value = $t->values()->slice(1, 2)->getOrDefault(1, 0);
+    $name = $t->filter(fn(uint8 $x): bool => $x > 2)->keys()->slice(0, 2)->last();
+    $count = $t->keys()->slice(-3, -1)->count();
+    $page = $m->values()->filter(fn(uint16 $n): bool => $n > 0)->slice(2, 1)
+              ->map(fn(uint16 $n): uint8 => $n * 10);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdSliceRange<0>'));
+            self::assertSame(2, substr_count($code, 'php::stdSliceRange<1>'));
+            self::assertSame(2, substr_count($code, 'php::stdTransformEntries<'));
+            self::assertSame(2, substr_count($code, 'php::copyStdContainer('));
+            self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
+            self::assertStringContainsString('php::stdGetOrDefaultFused<php::StdLookup::Sequence, uint8_t>', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::stdMapProjection<', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+        });
+    }
+
+    public function testProjectedSlicesKeepHashRebuildsAndEffectfulBounds(): void
+    {
+        $this->withSource(<<<'PHP'
+function offset(): int { echo 'bound'; return 1; }
+function pages(std::map<int, int> $m, std::orderedMap<string, int> $t): void {
+    $a = $m->filter(fn(int $x): bool => $x > 0)->values()->slice(1, 2)->contains(1);
+    $b = $m->map(fn(int $x): int => $x + 1)->keys()->slice(1, 3)->last();
+    $c = $t->filter(fn(int $x): bool => $x > 0)->values()->slice(-2)->count();
+    $d = $m->keys()->slice(offset(), 1);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(2, substr_count($code, 'php::stdSliceRange<0>'));
+            self::assertSame(2, substr_count($code, 'php::stdSlice<'));
+            self::assertSame(1, substr_count($code, 'php::stdMapProjection<'));
+        });
+    }
+
     public function testSlicesUseSourceBoundsAndSeparateSurvivorCounters(): void
     {
         $this->withSource(<<<'PHP'
@@ -1075,6 +1125,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
         yield 'map fusion key width' => ['function f(std::map<uint16, uint8> $m) { $m->keys()->map(fn(uint8 $k): int => $k); }', 'must match container element storage'];
         yield 'map fusion bad projection arity' => ['function f(std::orderedMap<int, int> $m) { $m->values(1)->count(); }', 'positional argument'];
+        yield 'projection slice wrong offset' => ['function f(std::orderedMap<string, int> $m) { $m->keys()->slice("a")->count(); }', 'key must have type'];
+        yield 'projection slice wrong width' => ['function f(std::map<uint16, uint8> $m) { $m->keys()->slice(1)->map(fn(uint8 $n): int => $n); }', 'must match container element storage'];
         yield 'fusion slice wrong length' => [$bytes . '$v->slice(0, true)->count(); }', 'key must have type'];
         yield 'fusion slice missing offset' => [$bytes . '$v->slice()->first(); }', 'positional argument'];
         yield 'fusion wrong lookup index' => [$bytes . '$v->filter(fn(uint8 $x): bool => true)->keyExists("1"); }', 'key must have type'];

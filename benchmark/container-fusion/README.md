@@ -192,3 +192,33 @@ Measurements used the Windows x64 machine above. Input creation is outside the t
 前两组相对于输入长度的复杂度降为 O(1)，测得的耗时包含调用和计时循环开销。第三组仍需遍历输入，省去了每个匹配项的字符串转换，本次约加速 42.54 倍。部分 C++ 编译器本身也能消除冗余算术，实际收益与编译器、输入规模和元素类型有关。
 
 沿用上述 Windows x64 环境，输入构造不计时。每组从每批两次调用开始翻倍，直到耗时达到 5 ms 或每批达到 1,048,576 次。程序逐批校验结果，记录九批单次调用耗时的中位数。两个可执行文件交替先后顺序，各独立运行五次，表中报告五次结果的中位数。
+
+## Slicing Map projections / Map 投影切片
+
+Compile `projection-slice-workload.php` once with the phase 9 compiler (`ab1cbe47`, PHP-X `5d84a29`) and again with phase 10 and its matching PHP-X headers. Use the same workload file for both versions, since the earlier checkout does not include it. Keep the resulting executables separate.
+
+```sh
+php bin/tpc.php benchmark/container-fusion/projection-slice-workload.php --job 1 --optimize 2 --output ./projection-slice
+./projection-slice
+```
+
+Use `.\projection-slice.exe` on Windows. Each map has 65,536 `uint16` keys and values. Each query sums 1,024 entries. Phase 9 builds a projection Vector and a slice Vector before reducing. Phase 10 reduces the selected entries directly. The workload computes reference sums from the same Map before timing because hash iteration order can vary. OrderedMap key sums are 1,048,064 and 66,584,064.
+
+| Pipeline / 调用链 | Phase 9 / 第九期 | Phase 10 / 第十期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Map `values → slice(512, 1024) → reduce` | 277.19 µs | 6.74 µs | 41.13× |
+| Map `values → slice(-1024, 1024) → reduce` | 292.49 µs | 237.11 µs | 1.23× |
+| OrderedMap `keys → slice(512, 1024) → reduce` | 994.76 µs | 13.70 µs | 72.61× |
+| OrderedMap `keys → slice(-1024, 1024) → reduce` | 930.99 µs | 15.48 µs | 60.14× |
+
+The hash table has forward iterators. The early page needs only 1,536 entries, while the last page requires walking the entire table. OrderedMap can seek from the closer end and still process the selected keys in ascending order.
+
+On the Windows x64 setup above, construction and reference sums are outside the timed region. Each case checks its total after each batch of ten calls, discards one warm-up batch and reports the median per-call time across nine measured batches. The table uses the median of five independent runs per version, alternating which executable runs first. Speedups are ratios of column medians. Timings varied substantially between runs, especially the phase 9 OrderedMap early page (500–1,933 µs). Treat these numbers as local measurements.
+
+使用第九期编译器（`ab1cbe47`、PHP-X `5d84a29`）和第十期编译器及其配套的 PHP-X 头文件分别编译同一份 `projection-slice-workload.php`，保留两个可执行文件。第九期仓库没有这份新基准，运行时请指定同一份源文件。Windows 下输出和运行路径使用 `.\projection-slice.exe`。
+
+两个容器各有 65,536 个 `uint16` 键值对，每次取 1,024 项求和。第九期先构造完整投影和切片两个 Vector，再累加。第十期直接累加选中的条目。普通 Map 遍历顺序可能变化，程序在计时前从同一张表提取值并计算校验和。OrderedMap 的两页键之和依次为 1,048,064 和 66,584,064。
+
+普通 Map 只能向前遍历。靠前的一页只需经过 1,536 项，最后一页仍要经过整张表。OrderedMap 可以从较近的一端定位，再按键升序处理选中的元素。
+
+沿用上述 Windows x64 环境，构造容器和计算校验和不计时。每批调用十次并校验结果，预热一批后测量九批，取每次调用耗时的中位数。两个版本交替先后顺序，各独立运行五次，再对结果取中位数。加速比为两列中位数之比。不同轮次的耗时波动较大，尤其是第九期 OrderedMap 靠前的一页（500–1,933 µs），表中数字仅代表本机测量结果。

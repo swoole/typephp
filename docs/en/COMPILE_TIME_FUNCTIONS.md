@@ -9,7 +9,7 @@ TypePHP reserves no global function names for compiler directives. Three global 
 - `std::*` provides built-in functions. `std::readBuffer($str)` returns a `ReadBuffer` and `std::writeBuffer(int $capacity = 0)` returns a `WriteBuffer` with the requested capacity in bytes.
 - `Type::*` is used only in compile-time attributes such as `#[MethodsFor(Type::Int)]`.
 - `Bin::*` selects width, signedness and byte order in direct numeric buffer calls such as
-  `$r->readInt(Bin::UInt32BE)`. The compiler validates the format and emits a C++ template call.
+  `$r->readInt(Bin::UInt32BE)`. The compiler selects C++ templates for fixed widths and direct codec calls for `Bin::VarInt` and `Bin::UVarInt`.
   There is no runtime class or enum for `Bin`. Type hints, reflection, variables and dynamic calls cannot carry a format.
 
 The global `ReadBuffer` and `WriteBuffer` classes require Zend. Their numeric codecs are compiler intrinsics.

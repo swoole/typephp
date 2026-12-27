@@ -699,7 +699,8 @@ trait MethodCallTrait
         }
         $method = strtolower($expr->name->name);
         $number = in_array($method, ['readint', 'writeint', 'readfloat', 'writefloat'], true);
-        if (!$number && (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name))) {
+        $takesLength = $method === 'slice' || $method === 'truncate';
+        if (!$number && !$takesLength && (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name))) {
             return null;
         }
         $count = count($expr->args);
@@ -712,10 +713,12 @@ trait MethodCallTrait
             'eof' => [$method, Type::BOOL, [], 'readbuffer'],
             'readbyte' => ['readByte', Type::INT, [], 'readbuffer'],
             'readbytes' => ['readBytes', Type::STR, $count ? [Type::INT] : [], 'readbuffer'],
+            'slice' => ['slice', Type::OBJECT, [Type::INT], 'readbuffer'],
             'readint' => ['readInt', Type::INT, [], 'readbuffer'],
             'readfloat' => ['readFloat', Type::FLOAT, [], 'readbuffer'],
             'capacity' => [$method, Type::INT, [], 'writebuffer'],
             'clear' => [$method, Type::VOID, [], 'writebuffer'],
+            'truncate' => [$method, Type::VOID, [Type::INT], 'writebuffer'],
             'reserve' => [$method, Type::VOID, [Type::INT], 'writebuffer'],
             'fill' => [$method, Type::VOID, [Type::INT, Type::INT], 'writebuffer'],
             'writebyte' => ['writeByte', Type::VOID, [Type::INT], 'writebuffer'],
@@ -753,22 +756,38 @@ trait MethodCallTrait
                 || !$arg->value->name instanceof Node\Identifier || !$this->isBinFormatName($arg->value->class)) {
                 $this->fatalError($expr, "{$name}() requires a literal Bin constant");
             }
-            $codec = $this->bufferCodec($arg->value->name, str_ends_with($method, 'float'));
-            $name .= '<' . $codec . '>';
+            $format = $arg->value->name;
+            $floating = str_ends_with($method, 'float');
+            if (in_array($format->name, ['VarInt', 'UVarInt'], true)) {
+                if ($floating) {
+                    $this->fatalError($format, "Incompatible Bin::{$format->name} for float");
+                }
+                $name = ($method === 'readint' ? 'read' : 'write') . $format->name;
+            } else {
+                $name .= '<' . $this->bufferCodec($format, $floating) . '>';
+            }
         } elseif ($count !== $arity || $expr->isFirstClassCallable()) {
             return null;
         }
         $capture = null;
+        $parameter = $takesLength ? 'length' : ($number ? 'value' : null);
         foreach ($types as $i => $type) {
             $arg = $args[$i];
             if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
-                || ($arg->name && ($arg->name->name !== 'value' || !$number))) {
+                || ($arg->name && $arg->name->name !== $parameter)) {
                 if ($number) {
                     $this->fatalError($expr, 'Expected a single value before the Bin constant');
                 }
                 return null;
             }
             $value = $arg->value;
+            // Fuse only direct calls on typed variables with a side-effect-free length.
+            if ($method === 'writebytes' && $value instanceof Expr\MethodCall
+                && $value->name instanceof Node\Identifier && strcasecmp($value->name->name, 'readBytes') === 0
+                && $this->context->getMaterializedExpression($value) === null
+                && ($read = $this->directBufferMethod($value)) !== null) {
+                return ['transfer', Type::VOID, [new Node\Arg($value->var), ...$read[2]], null];
+            }
             if (($value instanceof Expr\UnaryMinus || $value instanceof Expr\UnaryPlus)
                 && ($value->expr instanceof Node\Scalar\Int_ || $value->expr instanceof Node\Scalar\Float_)) {
                 $value = $value->expr;
@@ -779,12 +798,15 @@ trait MethodCallTrait
                     || ($type === Type::FLOAT && $this->isPureCompositionValue($value, Type::INT)))) {
                 continue;
             }
-            if (!$number) {
+            if (!$number && !$takesLength) {
                 return null;
             }
             // An expression may rebind the receiver. Capture it before evaluating the value.
             $capture = $this->detectTypeOfExpr($arg->value);
             if ($capture !== $type && !($type === Type::FLOAT && $capture === Type::INT)) {
+                if ($takesLength) {
+                    return null;
+                }
                 $this->fatalError($arg->value, 'Expected a statically typed numeric value for ' . $method . '()');
             }
         }

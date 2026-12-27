@@ -1,5 +1,5 @@
 --TEST--
-All 26 compile-time buffer formats agree with pack, including unaligned signed values
+All 26 fixed-width buffer formats agree with pack, including unaligned signed values
 --FILE--
 <?php
 function main(): void {

@@ -3026,6 +3026,10 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if ($this->isMethodCall($expr) and $this->isNamedMethod($expr->name)) {
             $method = $this->parseIdentifier($expr->name);
+            if (strcasecmp($method, 'slice') === 0 && strcasecmp($callReceiverClass ?? '', 'ReadBuffer') === 0
+                && !$expr->isFirstClassCallable()) {
+                return 'ReadBuffer';
+            }
             if ($method === 'toObject' and !empty($expr->args)) {
                 return $this->resolveClassNameArg($expr->args[0]->value);
             }

@@ -53,6 +53,36 @@ final class BufferByteTest extends BaseTest
         self::assertStringNotContainsString('Bin', $code);
     }
 
+    public function testSliceAndVariableIntegersUseNativeCalls(): void
+    {
+        $code = $this->generateBody(<<<'PHP'
+            $w = std::writeBuffer();
+            $w->writeByte(4);
+            $w->writeInt(-123, Bin::VarInt);
+            $w->writeInt(300, Bin::UVarInt);
+            $w->truncate(length: $w->length());
+            $r = std::readBuffer($w->toString());
+            $child = $r->slice(length: $r->readInt(Bin::UInt8));
+            echo $child->readInt(Bin::VarInt), $child->readInt(Bin::UVarInt);
+            PHP);
+        foreach (['slice', 'truncate', 'writeVarInt', 'writeUVarInt', 'readVarInt', 'readUVarInt'] as $name) {
+            self::assertStringContainsString("php::buffer::{$name}(", $code);
+        }
+        self::assertStringNotContainsString('typephp_call_method_cached(', $code);
+        self::assertStringNotContainsString('Bin', $code);
+    }
+
+    public function testFuseOnlyDirectTransfersWithSimpleLengths(): void
+    {
+        $body = '$r = std::readBuffer("abcd"); $w = std::writeBuffer(); $n = 1;';
+        $code = $this->generateBody($body . '$w->writeBytes($r->readBytes($n)); $w->writeBytes($r->readBytes());');
+        self::assertSame(2, substr_count($code, 'php::buffer::transfer('));
+        self::assertStringNotContainsString('php::buffer::readBytes(', $code);
+        self::assertStringNotContainsString('typephp_call_method_cached(', $code);
+        $code = $this->generateBody($body . '$w->writeBytes($r->readBytes($n++));');
+        self::assertStringNotContainsString('php::buffer::transfer(', $code);
+    }
+
     private function generateBody(string $body): string
     {
         $file = tempnam(sys_get_temp_dir(), 'buffer-');
@@ -66,6 +96,11 @@ final class BufferByteTest extends BaseTest
 
     public static function invalidCalls(): iterable
     {
+        yield ['$b = std::readBuffer(""); $b->truncate(0);', 'ReadBuffer::truncate'];
+        yield ['$b = std::writeBuffer(); $b->slice(0);', 'WriteBuffer::slice'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VarInt);', 'Incompatible Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeFloat(1.0, Bin::UVarInt);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UVarIntLE);', 'Unknown Bin'];
         yield ['std::buffer();', 'std::buffer() was removed'];
         yield ['std::buffer("abc");', 'std::buffer() was removed'];
         yield ['std::writeBuffer("");', 'std::writeBuffer() expects an integer capacity'];

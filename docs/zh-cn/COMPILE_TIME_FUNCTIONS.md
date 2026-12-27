@@ -9,7 +9,7 @@ TypePHP 不为编译器指令保留全局函数名。以下三个全局名称各
 - `std::*` 承载内置函数。`std::readBuffer($str)` 返回 `ReadBuffer`，`std::writeBuffer(int $capacity = 0)` 返回预留指定字节数的 `WriteBuffer`。
 - `Type::*` 仅用于编译期注解，例如 `#[MethodsFor(Type::Int)]`。
 - `Bin::*` 描述字节宽度、符号和字节序，仅作为[缓冲区](BUFFER.md)数值读写方法的直接格式参数，
-  例如 `$r->readInt(Bin::UInt32BE)`。编译器校验格式并生成对应的 C++ 模板调用。
+  例如 `$r->readInt(Bin::UInt32BE)`。编译器为定宽格式生成 C++ 模板调用，为 `Bin::VarInt` 和 `Bin::UVarInt` 生成直接编解码调用。
   `Bin` 没有运行时类或枚举，不可用于类型声明、反射、变量传递或动态调用。
 
 全局 `ReadBuffer` 和 `WriteBuffer` 是 Zend 运行时类，格式化数值读写是编译器内建操作。

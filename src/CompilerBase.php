@@ -2562,13 +2562,15 @@ abstract class CompilerBase implements PropertyAccessContext
         $last = array_key_last($stmts);
         $store = null;
         $consumers = $this->stdPipelineConsumers($stmts);
+        $paired = [];
         $forwarded = null;
         foreach ($stmts as $i => $v) {
             // Resolve the source after earlier declarations have been lowered.
-            $v = $forwarded ?? $v;
+            $v = $paired[$i] ?? $forwarded ?? $v;
             $forwarded = null;
-            if (isset($consumers[$i])) {
-                $forwarded = $this->forwardStdTemporary($v, $consumers[$i]);
+            $uses = $consumers[$i] ?? [];
+            if (count($uses) === 1) {
+                $forwarded = $this->forwardStdTemporary($v, $uses[0]);
                 if ($forwarded !== null) {
                     continue;
                 }
@@ -2585,6 +2587,13 @@ abstract class CompilerBase implements PropertyAccessContext
             }
             switch ($class) {
                 case 'Stmt_Expression':
+                    if (count($uses) === 2 && ($pair = $this->tryFuseStdPair($v, $uses)) !== null) {
+                        // Keep both result assignments at their original statement sites.
+                        $result = $pair[0];
+                        $paired[$i + 1] = $pair[1];
+                        $paired[$i + 2] = $pair[2];
+                        break;
+                    }
                     $v->expr->setAttribute(self::ATTR_STATEMENT_EXPRESSION, true);
                     $discarded = $this->resolveDiscardedCall($v->expr);
                     if (isset($discarded->containerReturn['nativeResult'])) {

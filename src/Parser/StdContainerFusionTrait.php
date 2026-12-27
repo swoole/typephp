@@ -61,7 +61,10 @@ trait StdContainerFusionTrait
         $this->context->nonNullNativeSlots = (new NativeContainerSlotAnalyzer($factories))->analyze($stmts, $parameters);
     }
 
-    /** Find adjacent consumers only in a complete function body. */
+    /**
+     * Find adjacent consumers only in a complete function body.
+     * @return array<int, list<Node\Stmt>> One or two consumers by producer index.
+     */
     private function stdPipelineConsumers(array $stmts): array
     {
         if ($this->debug || $this->inGeneratorBody || $this->context->inClosure
@@ -113,12 +116,160 @@ trait StdContainerFusionTrait
         if ($unsafe !== null) {
             return [];
         }
+        $linear = array_is_list($stmts);
         foreach ($next as $i => $stmt) {
-            if ($uses[$stmts[$i]->expr->var->name] !== 2) {
+            $occurrences = $uses[$stmts[$i]->expr->var->name];
+            if ($occurrences === 2) {
+                $next[$i] = [$stmt];
+            } elseif ($occurrences === 3 && $linear && isset($stmts[$i + 2])) {
+                $next[$i] = [$stmt, $stmts[$i + 2]];
+            } else {
                 unset($next[$i]);
             }
         }
         return $next;
+    }
+
+    /**
+     * Only a fresh local followed immediately by two independent scalar
+     * assignments is eligible. Complete all checks before emitting either one.
+     */
+    private function tryFuseStdPair(Node\Stmt\Expression $stmt, array $uses): ?array
+    {
+        $name = $stmt->expr->var->name;
+        $producer = $stmt->expr->expr;
+        if ($name === 'this' || $this->isSuperGlobal($name) || $this->hasVar($this->escapeVarName($name))) {
+            return null;
+        }
+        $first = $producer;
+        while ($first->var instanceof Expr\MethodCall) {
+            $first = $first->var;
+        }
+        if (!$first->var instanceof Expr\Variable || !is_string($first->var->name)) {
+            return null;
+        }
+        $source = $this->escapeVarName($first->var->name);
+        if (!$this->isStdVector($source) && !$this->isStdArray($source)) {
+            return null;
+        }
+
+        $targets = [$name => true];
+        $calls = [];
+        foreach ($uses as $use) {
+            if (!$use instanceof Node\Stmt\Expression || !$use->expr instanceof Expr\Assign) {
+                return null;
+            }
+            $target = $use->expr->var;
+            if (!$target instanceof Expr\Variable || !is_string($target->name) || isset($targets[$target->name])
+                || $target->name === 'this' || $this->isSuperGlobal($target->name)
+                || $this->hasVar($this->escapeVarName($target->name))) {
+                return null;
+            }
+            $targets[$target->name] = true;
+            $call = $use->expr->expr;
+            if ($call instanceof Expr\FuncCall && $this->isContextBuiltinCall($call, 'count', 1, 1)) {
+                $call = new Expr\MethodCall($call->args[0]->value, 'count');
+            }
+            if (!$call instanceof Expr\MethodCall || !$call->var instanceof Expr\Variable
+                || $call->var->name !== $name || !$call->name instanceof Node\Identifier) {
+                return null;
+            }
+            $method = $call->name->toLowerString();
+            if (!in_array($method, ['count', 'reduce'], true) || $this->stdMethodArgumentError($call, $method) !== null) {
+                return null;
+            }
+            $calls[] = $method === 'count' ? null : $call;
+        }
+
+        // Reuse the guarded foreach plan: the shared loop needs every mapped
+        // value, even when one of the consumers only counts the matches.
+        if ($calls === [null, null]) {
+            return null;
+        }
+        $plan = $this->planStdFusion($producer, 'foreach', false);
+        if ($plan === null || $plan[0] !== $first) {
+            return null;
+        }
+        $reductions = [];
+        foreach ($calls as $call) {
+            if ($call === null) {
+                $reductions[] = null;
+                continue;
+            }
+            // Neither result exists yet. Reject dependencies before resolving
+            // the signature, but allow a shadowing callback parameter.
+            $callback = $call->args[0]->value;
+            $seed = $call->args[1]->value;
+            if (!$callback instanceof Expr\ArrowFunction && !$callback instanceof Expr\Closure) {
+                return null;
+            }
+            if ($seed instanceof Expr\Variable) {
+                if (!is_string($seed->name) || isset($targets[$seed->name])) {
+                    return null;
+                }
+            } elseif (!$seed instanceof Node\Scalar && !$this->isScalarBool($seed)
+                && !(($seed instanceof Expr\UnaryMinus || $seed instanceof Expr\UnaryPlus)
+                    && $seed->expr instanceof Node\Scalar)) {
+                return null;
+            }
+            foreach ($this->collectClosureUses($callback) as $capture) {
+                if (!is_string($capture->var->name) || isset($targets[$capture->var->name])) {
+                    return null;
+                }
+            }
+            $signature = $this->prepareStdReduction($call, $plan[3], $plan[8]);
+            if ($signature === null || !$this->canSkipStdCallback($callback, $signature, true, $plan[8])) {
+                return null;
+            }
+            $reductions[] = $signature;
+        }
+
+        $outputs = [];
+        $assignments = [];
+        foreach ($uses as $index => $use) {
+            $output = $this->addTmpVar($reductions[$index]['result'] ?? Type::INT);
+            $outputs[] = $output;
+            $assignment = clone $use;
+            $assignment->expr = clone $use->expr;
+            $assignment->expr->expr = new Expr\Variable($output);
+            $assignments[] = $assignment;
+        }
+        $code = $this->withIndentedBlock(function () use ($source, $plan, $calls, $reductions, $outputs): string {
+            [$loop, $before, $after] = $this->captureStmtLines(
+                fn() => $this->emitStdPairLoop($source, $plan, $calls, $reductions, $outputs),
+            );
+            return '{' . PHP_EOL . $this->formatCapturedStmtLines($before) . $this->getIndent() . $loop . PHP_EOL
+                . $this->formatCapturedStmtLines($after) . $this->getIndent(0) . '}';
+        });
+        return [$code, $assignments[0], $assignments[1]];
+    }
+
+    private function emitStdPairLoop(string $source, array $plan, array $calls, array $reductions, array $outputs): string
+    {
+        [$head, , $value] = $this->emitStdFusionLoopHead($source, $plan);
+        $tail = '';
+        foreach ($calls as $index => $call) {
+            $output = $outputs[$index];
+            if ($call === null) {
+                $this->addBeforeStmtLine("$output = 0;");
+                $head .= $this->getIndent(2) . "++$output;" . PHP_EOL;
+                continue;
+            }
+            $signature = $reductions[$index];
+            $callback = $this->stdAlgorithmCallback(
+                $call->args[0]->value, $signature, $this->stdValueStorage($plan[3]), true, borrow: true,
+            );
+            // Keep the accumulator in its declared storage even for an empty
+            // input. Promote it to its PHP scalar type only after the loop.
+            $info = ['type' => $signature['result'], 'class' => null, 'valueStorage' => $signature['widths'][0] ?? null];
+            $initial = $this->stdMethodValue($info, $call->args[1]->value);
+            $type = $this->getStdContainerElementType($this->stdValueStorage($info), null);
+            $acc = $this->genTmpVarName();
+            $this->addBeforeStmtLine("$type $acc = $initial;");
+            $head .= $this->getIndent(2) . "$acc = $callback($acc, $value);" . PHP_EOL;
+            $tail .= PHP_EOL . $this->getIndent() . "$output = " . $this->promoteStdValue($info, $acc) . ';';
+        }
+        return $head . $this->getIndent() . '}' . $tail;
     }
 
     /** Clone just the receiver path. Other uses and the original AST stay intact. */
@@ -509,6 +660,25 @@ trait StdContainerFusionTrait
         return $this->tryFuseStdTransforms($node, 'offsetget');
     }
 
+    private function prepareStdReduction(Expr\MethodCall $call, array $input, bool $checkSlots): ?array
+    {
+        $reducer = $call->args[0]->value;
+        if (!$reducer instanceof Expr\ArrowFunction && !$reducer instanceof Expr\Closure) {
+            return null;
+        }
+        $reduction = $this->stdAlgorithmSignature($call, $input);
+        if ($checkSlots && $input['type'] === Type::OBJECT) {
+            // Only identity maps and filters can forward an object to this reducer.
+            $reduction['checkedNative'] = true;
+        }
+        // A seed expression that mutates the source must run after the transforms.
+        if (!$this->isFusionScalar($reduction['result']) || !$this->isPureStdTransform($reducer, $reduction)
+            || !$this->isPureStdArgument($call->args[1]->value, $reduction['result'])) {
+            return null;
+        }
+        return $reduction;
+    }
+
     /** Shared by speculative forwarding and emission. Never evaluate a receiver or capture here. */
     private function prepareStdTransforms(
         Expr\MethodCall|Expr\ArrayDimFetch $call,
@@ -537,18 +707,8 @@ trait StdContainerFusionTrait
         }
         $reduction = null;
         if ($method === 'reduce') {
-            $reducer = $call->args[0]->value;
-            if (!$reducer instanceof Expr\ArrowFunction && !$reducer instanceof Expr\Closure) {
-                return null;
-            }
-            $reduction = $this->stdAlgorithmSignature($call, $input);
-            if ($checkSlots && $input['type'] === Type::OBJECT) {
-                // Only identity maps and filters can forward an object to this reducer.
-                $reduction['checkedNative'] = true;
-            }
-            // A seed expression that mutates the source must run after the transforms.
-            if (!$this->isFusionScalar($reduction['result']) || !$this->isPureStdTransform($reducer, $reduction)
-                || !$this->isPureStdArgument($call->args[1]->value, $reduction['result'])) {
+            $reduction = $this->prepareStdReduction($call, $input, $checkSlots);
+            if ($reduction === null) {
                 return null;
             }
         }

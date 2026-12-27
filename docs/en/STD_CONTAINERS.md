@@ -329,10 +329,31 @@ The result is `25 + 35 = 60`. Each intermediate variable is read exactly once, i
 
 - Start with a named Std container, such as a local Vector or a typed Map parameter. In the outer body of a function or method, assign the results of `filter()`, `map()`, `slice()`, `keys()` or `values()` to fresh local variables. The usual fusion rules still apply.
 - The next statement can assign another result to a fresh local, return it or iterate with an eligible by-value `foreach`. Direct queries, indexed reads and the built-in `count()` also work. For example, `return count($selected);` immediately after the first filter counts matches without a Vector.
-- If you read `$selected` again, pass it to a function, capture it, reassign it or insert another statement before its use, TPC keeps that result. Stages with side effects retain their evaluation order. This optimization does not cross control-flow boundaries or run inside nested blocks, closures, generators or debug builds.
+- TPC keeps the result if you pass it to a function, capture it, reassign it or insert another statement before its use. A second read normally keeps the result, with the exception of the paired statistics below. Stages with side effects retain their evaluation order. This optimization does not cross control-flow boundaries or run inside nested blocks, closures, generators or debug builds.
 - Each step still performs its declared fixed-width conversion or `float32` rounding. Native objects keep their identity and required checks. A hash Map rebuild is preserved when it can change the observed order.
 
 In a Windows x64 benchmark with 131,072 IDs, splitting a filter, capped map and sum across adjacent statements ran 6.38× faster than with the previous compiler. Filtering Native objects and reading the first match at ID 1,024 ran 30.15× faster, including pointer checks. Both figures are median speedups over 15 paired runs.
+
+#### Compute two statistics in one loop
+
+If you need both the number of qualifying prices and their total, put the two assignments immediately after the filter.
+
+```php
+$prices = std::vector<int>([10, 20, 30, 40]);
+$selected = $prices->filter(fn(int $price): bool => $price >= 30);
+$count = $selected->count();
+$total = $selected->reduce(fn(int $sum, int $price): int => $sum + $price, 0);
+var_dump($count, $total); // 2, 70
+```
+
+The prices `30` and `40` qualify. TPC can increment the count and update the sum for each match without storing the selected prices. The original three statements still determine when the two results become available.
+
+- Start from a named Vector or one-dimensional Array. At the top level of a function or method, assign a chain of `filter()`, `map()` or `slice()` calls to a fresh local. Use it exactly twice in the next two statements, assigning each statistic to a different fresh local.
+- Combine `count()` and a scalar `reduce()` in either order, or use two independent scalar reductions. The single-argument built-in `count($selected)` also works. Each reducer keeps its own seed, element order, fixed-width conversions and `float32` rounding. An empty result leaves both accumulators at their converted initial values.
+- Use pure inline callbacks. Read-only Native object fields are supported. Required null checks stay in place and an object can occur in more than one slot. A negative slice may still need a preliminary pass to locate the requested range.
+- If the second calculation uses `$count` as its initial value or captures it, TPC completes the first calculation before starting the second. It also keeps the intermediate container for a third use, intervening statements, observable side effects, Map or OrderedMap sources and short-circuit consumers such as `first()`.
+
+On Windows x64 with MSVC `/O2`, filtering 131,072 `uint16` values with about half matching made count plus sum 8.65× faster and sum plus sum of squares 1.48× faster. These are median speedups from 15 paired runs of the same source with and without this optimization.
 
 #### Choose a value with a ternary expression
 
@@ -389,7 +410,7 @@ The filter keeps `1`, `3` and `5`. The slice skips the first match, so `count()`
 
 - This applies to the single-argument built-in `count()` on a Vector, a one-dimensional Array, a Map or an OrderedMap. For example, `count($map->values()->filter(...))` counts matching values without a separate projection Vector.
 - TPC may skip a pure `map()` whose values are unused. If a later filter reads those values, fixed-width conversions and `float32` rounding still happen before the filter. Required Native object checks still run, even outside a requested page.
-- A callback that changes an object still runs. Using a result more than once keeps the container. Ordinary PHP arrays, `Countable` objects and two-argument `count()` keep their existing behavior.
+- A callback that changes an object still runs. Two independent statistics can share a traversal under the rules above. Ordinary PHP arrays, `Countable` objects and two-argument `count()` keep their existing behavior.
 
 In a Windows x64 benchmark with 131,072 elements, counting odd `uint16` values was 4.55× faster and counting Native objects with odd IDs was 3.41× faster than building a filtered Vector first. These are median speedups across 15 paired runs.
 

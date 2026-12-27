@@ -628,3 +628,37 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Construction and filling are
 两版均已融合。第二十五期省去四次预扫描和完整计数时逐个元素的回调参数检查。命中靠前时收益大，未命中时仍需完整搜索。
 
 环境同上，构造和填充不计时。每批查询 16 次并校验总和。每个进程预热一批后测量九批，取单次耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时分别取中位数，加速比取每轮耗时比的中位数。
+
+## Phase 24 · Two consumers / 第二十四期 · 两项统计共享一次遍历
+
+Compile the same [workload](multiple-consumers-workload.php) once with the phase 25 compiler (`c78e3c1b`, before this change) and once with phase 24 enabled. Use PHP-X `a6d391d` for both. Keep separate binaries for the paired runs.
+
+第二十四期在第二十五期之后实现。用第二十五期编译器（`c78e3c1b`）和本次编译器分别编译[同一份代码](multiple-consumers-workload.php)，两版均使用 PHP-X `a6d391d`。将生成的两个程序分别保存，用于配对测试。
+
+```bash
+php bin/tpc.php benchmark/container-fusion/multiple-consumers-workload.php --job 1 --optimize 2 --output ./multiple-consumers
+./multiple-consumers
+```
+
+| Statistics / 统计 | Limit / 阈值 (`$n < $limit`) | Matches / 命中率 | Before / 优化前 (µs) | After / 优化后 (µs) | Paired speedup / 配对加速比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Count and sum / 计数与求和 | 0 | 0% | 143.238 | 121.088 | 1.21× |
+| | 41 | 0.99% | 165.250 | 119.225 | 1.39× |
+| | 2048 | 49.98% | 1007.788 | 118.513 | 8.65× |
+| | 4096 | 100% | 545.300 | 114.312 | 4.77× |
+| Sum and sum of squares / 求和与平方和 | 0 | 0% | 143.825 | 135.975 | 1.10× |
+| | 41 | 0.99% | 159.825 | 149.700 | 1.06× |
+| | 2048 | 49.98% | 1018.538 | 702.975 | 1.48× |
+| | 4096 | 100% | 587.775 | 186.550 | 3.20× |
+
+Each query filters 131,072 reproducible pseudorandom `uint16` values from 0 to 4095. The four thresholds select 0, 1,295, 65,511 and 131,072 elements. An indexed loop computes the expected results outside the timed region. Every timed query checks both results.
+
+Reading the size of an existing Vector takes constant time. Fusion saves the writes and reads of the filtered Vector. With two reductions, it also saves a second scan of that Vector. At 0.99% matches, the two reductions gained only 6%. The benefit depends on selectivity and the work per match.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Each process discards one warm-up batch and reports the median time per query over nine batches of eight queries. The two binaries alternate order across 15 pairs. Each time column shows its own median. Speedup is the median of the 15 within-pair ratios.
+
+每次查询从 131,072 个取值为 0 至 4095 的 `uint16` 伪随机数中筛选元素。随机种子固定，四个阈值分别命中 0、1,295、65,511 和 131,072 个元素。计时前用下标循环算出预期值，计时期间每次查询都校验两项结果。
+
+读取现有 Vector 的长度只需常数时间。融合省去了对筛选结果的写入和读取。两次归约还可以省去对结果的第二次遍历。命中率为 0.99% 时，两次归约仅加速 6%。实际收益取决于命中率和每次命中后的计算量。
+
+测试环境同上。每批执行 8 次查询，每个进程预热一批，再测量九批，取单次查询耗时的中位数。两个程序配对运行 15 轮，每轮交换先后顺序。两列耗时各自取中位数，加速比取 15 轮配对耗时比的中位数。

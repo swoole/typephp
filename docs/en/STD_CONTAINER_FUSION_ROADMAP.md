@@ -2,21 +2,15 @@
 
 [Current fusion rules](STD_CONTAINERS.md) · [中文](../zh-cn/STD_CONTAINER_FUSION_ROADMAP.md)
 
-As of phase 25, all three proposals below remain open. The numbers follow the original discussion. Phase 24 is the next candidate for evaluation. Phases 26 and 27 are deferred.
+Phase 24 was implemented after phase 25. Phases 26 and 27 remain deferred.
 
-## Phase 24 · Multiple consumers of one result (under consideration)
+## Phase 24 · Two consumers of one result (implemented)
 
-```php
-$selected = $v->filter(fn(int $n): bool => $n > 100);
-$count = $selected->count();
-$sum = $selected->reduce(fn(int $s, int $n): int => $s + $n, 0);
-```
+TPC can now combine two adjacent assignments using `count()` and a scalar `reduce()` in either order, or two independent scalar reductions. See [Compute two statistics in one loop](STD_CONTAINERS.md#compute-two-statistics-in-one-loop) for the supported syntax.
 
-Phase 21 eliminates single-use temporaries. Here TPC still builds a container because two statements read the result. An initial experiment could combine adjacent `count()` and scalar `reduce()` consumers in one loop. This would save storing and rereading the matches. Reading the size of an existing container already takes constant time.
+The planner reuses the guarded loop for Vector and one-dimensional Array pipelines. It checks both consumers before generating code, retains each accumulator's storage type and assigns the results in source order. Dependencies through captures or seeds, other uses and observable side effects keep the original evaluation order. Map sources, more than two consumers and early-exit consumers remain outside this optimization.
 
-- Check that filtering, reduction, seed evaluation and captures can safely interleave. Preserve the original order if the second consumer depends on the first result or if assignment order, exceptions, aliases or object changes are observable.
-- Preserve fixed-width conversions and `float32` rounding at each stage. A consumer that finishes early must not terminate the other consumer or bypass required Native object checks.
-- Compare execution time, temporary allocations and peak memory across several match rates before deciding whether to add this analysis.
+The [paired benchmark](../../benchmark/container-fusion/README.md) compares identical source programs. Reading the size of an existing container is constant time. Savings come from avoiding the intermediate storage and subsequent reads of selected elements. With two reductions, the loop also removes a second traversal of those elements.
 
 ## Phase 26 · Independent statements and nested blocks (deferred)
 
@@ -36,4 +30,4 @@ $sum = $v->filter(fn(int $x): bool => $x > 100)
          ->reduce(fn(int $s, int $n): int => $s + $n, 0);
 ```
 
-The two filters currently execute independently. Consider detecting a common prefix only after phase 24 can share a traversal across consumers. Compare source versions, callback parameter and return types, captured values and iteration order. Even identical callback text cannot justify sharing when a container or object field changes between reads, or an exception is observable.
+The two filters currently execute independently. A future extension could feed a proven common prefix into the phase 24 loop. Compare source versions, callback parameter and return types, captured values and iteration order. Even identical callback text cannot justify sharing when a container or object field changes between reads, or an exception is observable.

@@ -1522,6 +1522,80 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testTwoConsumersShareTheTypedPipelineAndKeepBothAccumulators(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function totals(std::vector<uint16> $v, std::array<uint8, 3> $a, std::vector<Row> $rows, int $min): void {
+    $kept = $v->filter(fn(uint16 $n): bool => $n >= $min);
+    $count = $kept->count();
+    $sum = $kept->reduce(fn(int $sum, uint16 $n): int => $sum + $n, 0);
+    $mapped = $a->map(fn(uint8 $n): uint8 => $n * 3);
+    $wrapped = $mapped->reduce(fn(uint8 $s, uint8 $n): uint8 => $s + $n, 250);
+    $rounded = $mapped->reduce(fn(float32 $s, uint8 $n): float32 => $s + $n, 0.0);
+    $selected = $rows->filter(fn(Row $r): bool => $r->id > 0);
+    $total = $selected->reduce(fn(int $s, Row $r): int => $s + $r->id, 0);
+    $size = count($selected);
+    $page = $v->filter(fn(uint16 $n): bool => $n > 0)->slice(-2);
+    $n1 = count($page);
+    $s1 = $page->reduce(fn(int $s, uint16 $n): int => $s + $n, 10);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'for ('));
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertSame(1, substr_count($code, '.filteredWindow('));
+            self::assertMatchesRegularExpression('/uint8_t \w+ = static_cast<uint8_t>/', $code);
+            self::assertMatchesRegularExpression('/float \w+ = static_cast<float>/', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdReduce', $code);
+            self::assertStringNotContainsString('php::copyStdContainer', $code);
+        });
+    }
+
+    public function testTwoConsumersKeepObservableOrDependentIntermediates(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 0; }
+function totals(std::vector<int> $v, std::map<int, int> $m, std::vector<Row> $rows, int $d): void {
+    $a = $v->filter(fn(int $x): bool => $x > 0);
+    $na = count($a);
+    $sa = $a->reduce(fn(int $s, int $x): int => $s + $x * $na, 0);
+    $b = $v->filter(fn(int $x): bool => $x > 0);
+    $nb = $b->count();
+    $sb = $b->reduce(fn(int $s, int $x): int => $s + $x, $nb);
+    $c = $v->filter(fn(int $x): bool => $x > 0);
+    $nc = count($c);
+    $sc = $c->reduce(fn(int $s, int $x): int => $s + $x, 0);
+    $also = $c->first();
+    $map = $m->filter(fn(int $x): bool => $x > 0);
+    $nm = $map->count();
+    $sm = $map->reduce(fn(int $s, int $x): int => $s + $x, 0);
+    $e = $rows->filter(fn(Row $r): bool => true);
+    $ne = $e->count();
+    $se = $e->reduce(fn(int $s, Row $r): int => $s + ++$r->id, 0);
+    $f = $v->filter(fn(int $x): bool => $x > 0);
+    $nf = $f->count();
+    $sf = $f->reduce(fn(int $s, int $x): int => $s + $x % $d, 0);
+    $g = $v->filter(fn(int $x): bool => $x > 0);
+    $ng = $g->first();
+    $sg = $g->reduce(fn(int $s, int $x): int => $s + $x, 0);
+    $h = $v->filter(fn(int $x): bool => $x > 0);
+    $nh = $h->count();
+    $unrelated = 42;
+    $sh = $h->reduce(fn(int $s, int $x): int => $s + $x, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(8, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(8, substr_count($code, 'php::stdReduce<'));
+        });
+    }
+
     public function testAdjacentStdTemporariesReuseTheChainPlanner(): void
     {
         $this->withSource(<<<'PHP'

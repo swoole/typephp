@@ -500,6 +500,88 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeLookupsKeepPointersAndValidateSlotsBeforeSearching(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 0; public float32 $score = 1.0; }
+#[Native] function lookup(std::vector<Row> $v, std::map<uint16, Row> $m,
+                        std::orderedMap<string, Row> $tree, Row $fallback, int $i): void {
+    $a = $v->map(fn(Row $r): Row => $r)[$i];
+    $b = $v->filter(fn(Row $r): bool => $r->id > 0)[$i + 1];
+    $c = $m->filter(fn(Row $r): bool => $r->id > 1)[-1];
+    $d = $tree->filter(fn(Row $r): bool => $r !== $fallback)->getOrDefault('a', $fallback);
+    $e = $v->filter(fn(Row $r): bool => $r->id > 0)->getOrDefault($i, null);
+    $f = $m->filter(fn(Row $r): bool => $r === $fallback)->keyExists(1);
+    $g = $v->filter(fn(Row $r): bool => true)->keyExists($i);
+    $h = $v->map(fn(Row $r): uint8 => $r->id * 10)->getOrDefault($i, 300);
+    $j = $v->map(fn(Row $r): float32 => $r->score + 1.0)[$i];
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(9, substr_count($code, 'php::detail::visitFusedEntries('));
+            foreach (['Index', 'Sequence', 'Key'] as $mode) {
+                self::assertStringContainsString("stdOffsetGetFused<php::StdLookup::$mode, php_row *>", $code);
+            }
+            foreach (['Sequence', 'Key'] as $mode) {
+                self::assertStringContainsString("stdGetOrDefaultFused<php::StdLookup::$mode, php_row *>", $code);
+                self::assertStringContainsString("stdKeyExistsFused<php::StdLookup::$mode>", $code);
+            }
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Index, uint8_t>', $code);
+            self::assertStringContainsString('stdOffsetGetFused<php::StdLookup::Index, float>', $code);
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testNativeLookupElidesMapsWithoutElidingRequiredChecks(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function lookup(std::array<Row, 3> $slots, std::map<string, Row> $m, Row $fallback): void {
+    $a = $slots->map(fn(Row $r): int => $r->id)->keyExists(0);
+    $b = $slots->slice(1)->getOrDefault(0, $fallback);
+    $c = $m->values()[0];
+    $d = $m->keys()->keyExists(0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertMatchesRegularExpression('/visitFusedEntries\(slots_ref,.*nativeRequireObject\(.*stdKeyExists\(slots_ref,/s', $code);
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Index, php_row *>', $code);
+            self::assertStringContainsString('stdOffsetGetFused<php::StdLookup::Sequence, php_row *>', $code);
+            self::assertStringNotContainsString('mutable ->', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdMapProjection', $code);
+        });
+    }
+
+    public function testNativeLookupsKeepEffectfulKeysDefaultsAndCallbacksStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function lookup(std::vector<Row> $v, int $i): void {
+    $a = $v->filter(fn(Row $r): bool => true)[$i++];
+    $b = $v->filter(fn(Row $r): bool => true)->keyExists(++$i);
+    $c = $v->filter(fn(Row $r): bool => true)->getOrDefault(0, new Row());
+    $d = $v->map(fn(Row $r): int => ++$r->id)[0];
+    $e = $v->map(fn(Row $r): int => $r->id % $i)->getOrDefault(0, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::StdLookup::', $code);
+            self::assertStringNotContainsString('php::detail::visitFusedEntries(', $code);
+        });
+    }
+
     public function testIndexedReadsKeepEffectsAndDoNotRewriteWrites(): void
     {
         $this->withSource(<<<'PHP'
@@ -1514,6 +1596,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'wrong native insert' => [$native . '$items->insert(0, new B()); }', 'native class'];
         yield 'wrong native needle' => [$native . '$items->contains(new B()); }', 'native class'];
         yield 'wrong native default' => [$native . '$items->getOrDefault(0, new B()); }', 'native class'];
+        yield 'wrong fused native default' => [
+            $native . '$b = new B(); $items->filter(fn(A $a): bool => true)->getOrDefault(0, $b); }', 'native class',
+        ];
         yield 'native copy cannot escape' => [$native . '$x = std::any($items->copy()); }', 'Native'];
         yield 'foreach dict index' => ['function f(array $raw) { $d = std::dict<string,int>(); foreach ($raw as $d[0]) {} }', 'key must have type'];
         yield 'foreach dict key target' => ['function f(array $raw) { $d = std::dict<int,int>(); foreach ($raw as $d["x"] => $v) {} }', 'key must have type'];

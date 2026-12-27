@@ -70,12 +70,10 @@ trait StdContainerFusionTrait
             || count($source['dimensions'] ?? []) > 1 || !$this->isFusionElement($source)) {
             return null;
         }
-        // Indexed lookups have separate key, default and error ordering.
-        if ($source['type'] === Type::OBJECT && $lookup) {
-            return null;
-        }
+        // A lookup may visit just one key, or no entries at all. Check the
+        // first Native callback's input even when keyExists discards its map.
         $nativeQuery = $source['type'] === Type::OBJECT
-            && in_array($method, ['first', 'last', 'isempty', 'contains', 'indexof'], true);
+            && ($lookup || in_array($method, ['first', 'last', 'isempty', 'contains', 'indexof'], true));
         // Rebuilding a hash map can reorder entries. A projection made before
         // any transform freezes the original iteration order as a sequence.
         $unordered = $source['kind'] === 'map';
@@ -143,8 +141,9 @@ trait StdContainerFusionTrait
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
             $stages[] = [$op, $closure, $signature, $storage];
         }
-        $checkSlots = $nativeCallback && ($nativeQuery || $method === 'foreach');
-        if (($nativeQuery || $method === 'foreach') && !$this->canShortCircuitStdStages($stages, $checkSlots)) {
+        $shortCircuit = $nativeQuery || $method === 'foreach' || $method === 'offsetget';
+        $checkSlots = $nativeCallback && $shortCircuit;
+        if ($shortCircuit && !$this->canShortCircuitStdStages($stages, $checkSlots)) {
             return null;
         }
         $stages = $this->pruneUnusedStdMaps($stages, $method, $checkSlots);
@@ -228,16 +227,7 @@ trait StdContainerFusionTrait
         if ($node->dim === null || !$node->var instanceof Expr\MethodCall) {
             return null;
         }
-        // Keep receiver evaluation, captures and bounds inside the original
-        // expression, including short-circuit operands and conditional branches.
-        [$value, $before, $after] = $this->captureStmtLines(
-            fn() => $this->tryFuseStdTransforms($node, 'offsetget'),
-        );
-        if ($value === null) {
-            return null;
-        }
-        $code = '[&]() {' . PHP_EOL . $this->formatCapturedStmtLines($before);
-        return $this->finishStdValueLambda($code, $value, $after);
+        return $this->tryFuseStdTransforms($node, 'offsetget');
     }
 
     private function tryFuseStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?string
@@ -252,9 +242,6 @@ trait StdContainerFusionTrait
             // Both operands are eager, even on a hit. A mutation in either
             // operand must see the completed intermediate container.
             $key = $call instanceof Expr\ArrayDimFetch ? $call->dim : $call->args[0]->value;
-            if ($call instanceof Expr\ArrayDimFetch && !$this->canShortCircuitStdStages($stages)) {
-                return null;
-            }
             $keyType = $input['keyType'] ?? Type::INT;
             if (!$this->isPureStdArgument($key, $keyType)
                 && !($keyType === Type::INT && $this->isStdPageBound($key))) {
@@ -293,7 +280,7 @@ trait StdContainerFusionTrait
                 [$ref, $bounds] = $this->emitStdSliceRange($ref, $slices, $windows);
             }
             if ($checkSlots) {
-                // Even an isEmpty() that discards every map must check its input.
+                // Check before any key, fallback or size-only fast path.
                 $this->emitStdNativeSlotChecks($source, $ref);
             }
             if (!$stages && ($method === 'count' || $method === 'isempty')) {
@@ -351,9 +338,9 @@ trait StdContainerFusionTrait
                 : "php::stdTransformFused<{$input['decl']}, $element, $preallocate$root>($ref, $body)";
             return $this->emitStdMethodContainerResult($call, $input, $expr);
         };
-        if ($checkSlots) {
-            // Keep a potentially throwing slot scan inside the query, including
-            // when it is in an unevaluated branch of a larger expression.
+        if ($checkSlots || $method === 'offsetget') {
+            // Keep receiver evaluation, bounds and any throwing slot checks
+            // inside the original expression, including conditional branches.
             [$value, $before, $after] = $this->captureStmtLines(
                 fn() => $this->withStdMethodReceiver($first, $source, $emit),
             );
@@ -666,19 +653,17 @@ trait StdContainerFusionTrait
         string $ref,
         string $body,
     ): string {
-        if ($call instanceof Expr\ArrayDimFetch) {
-            $key = $this->stdIndex($input, $call->dim);
-            $storage = $this->stdValueStorage($input);
-            $expr = "php::stdOffsetGetFused<php::StdLookup::$mode, $storage>($ref, $body, $key)";
-            return $this->promoteStdValue($input, $expr);
-        }
-        $key = $this->stdIndex($input, $call->args[0]->value);
+        $key = $this->stdIndex($input, $call instanceof Expr\ArrayDimFetch ? $call->dim : $call->args[0]->value);
         if ($method === 'keyexists') {
             return "php::stdKeyExistsFused<php::StdLookup::$mode>($ref, $body, $key)";
         }
+        $storage = $this->getStdContainerElementType($this->stdValueStorage($input), $input['class'] ?? null);
+        if ($call instanceof Expr\ArrayDimFetch) {
+            $expr = "php::stdOffsetGetFused<php::StdLookup::$mode, $storage>($ref, $body, $key)";
+            return $this->promoteStdValue($input, $expr);
+        }
         $key = $this->snapshotContainerKey($input, $key);
         $default = $this->stdMethodValue($input, $call->args[1]->value);
-        $storage = $this->stdValueStorage($input);
         $expr = "php::stdGetOrDefaultFused<php::StdLookup::$mode, $storage>($ref, $body, $key, $default)";
         return $this->promoteStdValue($input, $expr);
     }
@@ -723,7 +708,7 @@ trait StdContainerFusionTrait
         }
         if ($argument instanceof Expr\Variable && is_string($argument->name)) {
             $name = $this->parseIdentifier($argument);
-            // stdMethodValue still validates the concrete class of a Native needle.
+            // stdMethodValue checks the concrete class of a Native needle or fallback.
             return $this->hasLocalVar($name) && ($type === Type::OBJECT
                 ? $this->isNativeObjectVar($name) : $this->getRawVarType($name) === $type);
         }

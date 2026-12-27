@@ -465,7 +465,7 @@ For a Vector or a one-dimensional Array, positions start at zero in the **result
 
 - With only `map()` and `slice()`, TPC can locate a position directly. `keyExists()` needs only the bounds. After filtering, only values that reach the query advance its position.
 - On Map and OrderedMap, `filter()` and `map()` preserve keys. TPC can find `'tea'` first and test just its value. After `keys()` or `values()`, the argument is a position in iteration order. TPC preserves any hash table rebuild needed to keep that order.
-- `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. A Native object source also keeps the query staged so later null checks still run.
+- `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. For Native objects, TPC checks the input slots of the first object callback before looking up the key.
 
 In `benchmark/container-fusion/lookup-workload.php`, the early-hit case inspected only 16,385 of 1,048,576 inputs. It was 197.96× faster for `getOrDefault()` and 149.01× faster for `keyExists()`. A miss requiring the entire scan was 2.85× and 2.39× faster, respectively. The gain depends on how soon the requested position is reached.
 
@@ -633,7 +633,7 @@ Both objects pass the filter. The `uint8` return type converts `1000` and `2000`
 
 - Callbacks may read public, non-nullable scalar instance properties directly on a parameter, including fixed-width integers and `float32`. The property must have no getter hook. Capture a Native object by value to compare identity with `===` or `!==`.
 - `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
-- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, indexed reads, `keyExists()` and `getOrDefault()` still wait for the preceding stages to finish.
+- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. Indexed reads, `keyExists()` and `getOrDefault()` also support Native objects.
 - Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
 
 #### Short-circuit queries on Native objects
@@ -654,6 +654,28 @@ TPC can search the results of pure inline callbacks directly, without storing a 
 - Use a local variable for the search value. If a function computes it or a callback modifies an object, TPC preserves the original evaluation order. For a hash Map, project `values()` before filtering to search in the current iteration order. An OrderedMap preserves key order.
 
 On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and finding the 1,024th match by identity took 82.64 µs with fusion and 2,367.96 µs with a temporary Vector. When `indexOf()` found no match, the same measurements were 337.34 µs and 2,395.78 µs. Both fused times include the full pointer scan.
+
+#### Look up a Native object by position or key
+
+Use `[index]` when the entry must exist, `keyExists()` to test for a position or key, and `getOrDefault()` when a miss is expected. In the `Sample` example above, only the object with ID `200` passes the filter.
+
+```php
+$fallback = new Sample(0);
+$row = $rows->filter(fn(Sample $r): bool => $r->id > 100)[0];
+$exists = $rows->filter(fn(Sample $r): bool => $r->id > 100)->keyExists(1);
+$other = $rows->filter(fn(Sample $r): bool => $r->id > 100)
+              ->getOrDefault(1, $fallback);
+var_dump($row === $rows[1], $exists, $other === $fallback);
+```
+
+This prints `true`, `false`, `true`. Position `0` refers to the original second object. There is no position `1` after filtering, so the last query returns the same `$fallback` object. Each query runs independently.
+
+- On a Vector or a one-dimensional Array, a pure `map()` keeps positions. TPC can map just the requested element, or skip the mapping for `keyExists()`. A filter numbers its matches from zero. An invalid subscript raises `Error` with the number of matches, including for a negative index.
+- Map and OrderedMap retain their keys. TPC can find the key and test that entry against the filter. A rejected entry counts as missing. After `keys()` or `values()`, subscripts refer to positions in iteration order.
+- Before any early exit, TPC validates the slots passed to the first Native callback. This linear scan still runs on a miss or when a mapping is skipped. A leading `slice()` restricts the scan. Without an object callback, an existing null slot still counts as present and `getOrDefault()` returns `null` for it.
+- The default must match the result type. A local Native object or `null` can be passed directly. A call such as `getOrDefault($i, makeFallback())` evaluates the default once even on a hit. TPC keeps the intermediate result when an argument can have side effects.
+
+On Windows x64 with MSVC `/O2`, reading position `1023` after filtering 131,072 Native objects took 79.50 µs with fusion and 2,303.90 µs with a temporary Vector. A `getOrDefault()` miss just past the final match took 283.26 µs and 2,280.28 µs respectively, including the pointer checks.
 
 #### Iterate over Native objects with `foreach`
 

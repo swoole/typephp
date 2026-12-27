@@ -393,3 +393,36 @@ Vector 中有 131,072 个不同的原生对象。`uint16` 类型的 ID 从 0 到
 第十五期先生成筛选结果 Vector 再查找。第十六期先检查全部输入指针是否有空槽，再按需执行筛选条件。`last()` 从 Vector 尾部反向查找。未命中时仍需对全部对象执行筛选，但可以省去结果容器。即使很早命中，指针检查的耗时仍随输入规模线性增长。
 
 测试环境同上。构造对象和选取目标不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Phase 17 / 第十七期 · Indexed reads on Native objects / 原生对象下标访问
+
+Compile `native-lookup-workload.php` with phase 16 (TPC `5a94399d`) and phase 17, both using PHP-X `a6d391d`. Keep the two executables separate. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/native-lookup-workload.php --job 1 --optimize 2 --output ./native-lookup
+./native-lookup
+```
+
+The Vector holds 131,072 distinct Native objects with `uint16` IDs running from 0 to 65,535 twice. The Map uses the first 32,768 objects, keyed by their IDs as `uint32`. The first case triples each ID and narrows the product to `uint16`. All other cases select odd IDs. Vector position 1,023 after filtering has ID 2,047. Position 65,536 is just past the last match. Map key 2,048 exists in the source but fails the filter.
+
+| Lookup / 查询 | Phase 16 / 第十六期 | Phase 17 / 第十七期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Vector `map(...)[32768]` | 2,593.32 µs | 150.68 µs | 17.21× |
+| Vector `filter(...)[1023]` | 2,303.90 µs | 79.50 µs | 28.98× |
+| Vector `keyExists(1023)` | 2,409.34 µs | 82.12 µs | 29.34× |
+| Vector `getOrDefault(1023, ...)`, hit / 命中 | 2,358.90 µs | 85.00 µs | 27.75× |
+| Vector `getOrDefault(65536, ...)`, miss / 未命中 | 2,280.28 µs | 283.26 µs | 8.05× |
+| Map `filter(...)[2047]` | 1,860.02 µs | 112.14 µs | 16.59× |
+| Map `keyExists(2048)`, rejected / 被过滤 | 1,808.68 µs | 113.54 µs | 15.93× |
+
+Phase 16 built the transformed container before lookup. Phase 17 checks the input pointers first, then maps one position, scans to the requested match or tests the entry at the original Map key. The pointer check is linear in the input size even for a direct key lookup. A filtered miss may still evaluate the predicate for every element.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Setup and fallback construction are outside timing. Each batch checks the sum of five lookups. Each process discards one warm-up batch and reports the median per-query time across nine batches. The table gives medians of five runs per compiler, alternating execution order, and ratios of the medians.
+
+分别用第十六期和第十七期的 TPC 编译 `native-lookup-workload.php`，PHP-X 均使用 `a6d391d`。分别保留两个可执行文件，Windows 下加 `.exe` 后缀。
+
+Vector 包含 131,072 个不同的原生对象，`uint16` 类型的 ID 从 0 到 65,535 重复两轮。Map 取前 32,768 个对象，以 ID 作为 `uint32` 类型的键。第一组将 ID 乘以 3 后按 `uint16` 截断。其余各组只保留 ID 为奇数的对象。筛选后 Vector 下标 1,023 对应 ID 2,047，下标 65,536 刚好越界。Map 的键 2,048 在源容器中存在，但对应的对象没有通过筛选。
+
+第十六期先生成转换结果容器，再执行查找。第十七期先检查输入指针，再按需映射目标元素、扫描到指定的命中项，或按 Map 原键找到对应条目并判断筛选条件。即使可以直接按键定位，指针检查的耗时仍随输入规模线性增长。筛选后查找失败时，仍可能需要对全部元素执行筛选条件。
+
+测试环境同上。容器和默认对象的构造不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

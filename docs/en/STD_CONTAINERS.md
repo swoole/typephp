@@ -387,6 +387,8 @@ After one or more `filter()` or `map()` calls, these queries can skip the remain
 | `isEmpty()` | Any element passes all filters, returning `false` | Returns `true` |
 | `contains($value)` | A result equals the search value, returning `true` | Returns `false` |
 | `indexOf($value)` | A result equals the search value, returning its position in the result sequence | Returns `-1` |
+| `keyExists($key)` | The position or key exists in the result | Returns `false` |
+| `getOrDefault($key, $default)` | The position or key is found, returning its value | Returns the converted default |
 
 ```php
 $values = std::vector<uint8>([1, 100, 2, 200]);
@@ -399,6 +401,31 @@ echo $index; // 1
 The filter keeps `100` and `200`. Multiplication by 10 followed by conversion to `uint8` produces `232` and `208`. The zero-based position of `208` is `1`. Both `contains()` and `indexOf()` convert the search value to the final element storage type and use the usual container comparison rules.
 
 If a function supplies the search value, TPC finishes the preceding transforms before calling it. Callbacks with side effects still run in the original order, even when a match occurs early.
+
+#### Look up a position or a key
+
+```php
+$v = std::vector<int>([1, 2, 3, 4, 5, 6]);
+$value = $v->filter(fn(int $n): bool => $n % 2 === 0)
+           ->map(fn(int $n): int => $n * 10)
+           ->getOrDefault(1, -1);
+$found = $v->filter(fn(int $n): bool => $n % 2 === 0)->keyExists(3);
+var_dump($value, $found); // int(40), bool(false)
+
+$prices = std::map<string, int>();
+$prices['tea'] = 12;
+$price = $prices->filter(fn(int $n): bool => $n >= 10)
+                ->getOrDefault('tea', 0);
+echo $price; // 12
+```
+
+For a Vector or a one-dimensional Array, positions start at zero in the **result**. The first query skips `2`, maps `4` to `40` and stops there. The second asks for a fourth even number. There are only three. Negative indices are out of range.
+
+- With only `map()` and `slice()`, TPC can locate a position directly. `keyExists()` needs only the bounds. After filtering, only values that reach the query advance its position. A negative bound after filtering still uses the staged slice path.
+- On Map and OrderedMap, `filter()` and `map()` preserve keys. TPC can find `'tea'` first and test just its value. After `keys()` or `values()`, the argument is a position in iteration order. TPC preserves any hash table rebuild needed to keep that order.
+- `getOrDefault()` evaluates the key first and the default once, even on a hit. The default converts to the final storage type, including fixed-width integers and `float32`. Calls or mutations in either argument keep the query staged. A Native object source also keeps the query staged so later null checks still run.
+
+In `benchmark/container-fusion/lookup-workload.php`, the early-hit case inspected only 16,385 of 1,048,576 inputs. It was 197.96× faster for `getOrDefault()` and 149.01× faster for `keyExists()`. A miss requiring the entire scan was 2.85× and 2.39× faster, respectively. The gain depends on how soon the requested position is reached.
 
 #### Process Map and OrderedMap keys or values directly
 
@@ -425,7 +452,7 @@ The first pipeline visits prices in key order and writes matching keys directly 
 | --- | --- |
 | Map or OrderedMap starting with `keys()` or `values()` | Subsequent filters, maps, reductions, counts and queries can fuse. Calls such as `keys()->count()` and `values()->isEmpty()` read the source size directly. |
 | OrderedMap starting with `filter()` or `map()` | Process values in key order, preserving the original keys and their storage type. You can continue with a reduction, a query or a projection of keys or values. |
-| Map starting with `filter()` or `map()` | A final `count()`, `isEmpty()` or `contains()` can skip intermediate maps. Other pipelines retain rebuilds that may change iteration order. A subsequent projection can still fuse with later operations. |
+| Map starting with `filter()` or `map()` | A final `count()`, `isEmpty()`, `contains()`, `keyExists()` or `getOrDefault()` can skip intermediate maps. Other pipelines retain rebuilds that may change iteration order. A subsequent projection can still fuse with later operations. |
 
 Map has no fixed iteration order. `$map->values()->last()` returns the last value in the current iteration order and requires a full forward scan. Use OrderedMap when key order matters. Dynamic values and callbacks with side effects retain staged execution.
 
@@ -457,7 +484,7 @@ Both objects pass the filter. The `uint8` return type converts `1000` and `2000`
 
 - Callbacks may read public, non-nullable scalar instance properties directly on a parameter, including fixed-width integers and `float32`. The property must have no getter hook. Capture a Native object by value to compare identity with `===` or `!==`.
 - `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
-- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, `first()`, `last()`, `isEmpty()`, `contains()` and `indexOf()` run after those stages finish so a later uninitialized slot still triggers its parameter check.
+- `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, `first()`, `last()`, `isEmpty()`, `contains()`, `indexOf()`, `keyExists()` and `getOrDefault()` run after those stages finish so a later uninitialized slot still triggers its parameter check.
 - Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
 
 ### How do I clear a container?

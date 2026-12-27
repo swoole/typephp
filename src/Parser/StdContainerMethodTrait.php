@@ -147,6 +147,7 @@ trait StdContainerMethodTrait
         }
         if ($call->var instanceof Expr\MethodCall && in_array($method, [
             'filter', 'map', 'slice', 'keys', 'values', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
+            'getordefault', 'keyexists',
         ], true)) {
             $fused = $this->tryFuseStdTransforms($call, $method);
             if ($fused !== null) {

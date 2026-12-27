@@ -12,12 +12,17 @@ trait StdContainerFusionTrait
     /** Validate the full chain before evaluating the source or emitting any captures. */
     private function planStdFusion(Expr\MethodCall $call, string $method, bool $terminal): ?array
     {
-        $orderIndependent = in_array($method, ['count', 'isempty', 'contains'], true);
+        $lookup = $method === 'getordefault' || $method === 'keyexists';
+        $orderIndependent = $lookup || in_array($method, ['count', 'isempty', 'contains'], true);
         $chain = [];
         $cursor = $terminal ? $call->var : $call;
         while ($cursor instanceof Expr\MethodCall && $cursor->name instanceof Node\Identifier) {
             $op = $cursor->name->toLowerString();
             if ($op === 'keys' || $op === 'values') {
+                // After projection a lookup refers to an iteration position.
+                if ($lookup) {
+                    $orderIndependent = false;
+                }
                 if ($cursor->args) {
                     return null;
                 }
@@ -127,10 +132,17 @@ trait StdContainerFusionTrait
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
             $stages[] = [$op, $closure, $signature, $storage, $input['decl']];
         }
+        $lookupMode = '';
+        if ($lookup) {
+            // Projection preserves size, but reading a projected value by
+            // position requires walking map entries in iteration order.
+            $scan = $earlyFilter || ($method === 'getordefault' && isset($source['keyType']));
+            $lookupMode = isset($input['keyType']) ? 'Key' : ($scan ? 'Sequence' : 'Index');
+        }
         // Avoid full-length allocations for wider elements after filtering.
         $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
             || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
-        return [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic];
+        return [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic, $lookupMode];
     }
 
     private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
@@ -140,7 +152,20 @@ trait StdContainerFusionTrait
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic] = $plan;
+        [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic, $lookupMode] = $plan;
+        if ($lookupMode !== '') {
+            // Both operands are eager, even on a hit. A mutation in either
+            // operand must see the completed intermediate container.
+            $key = $call->args[0]->value;
+            $keyType = $input['keyType'] ?? Type::INT;
+            if (!$this->isPureStdArgument($key, $keyType)
+                && !($keyType === Type::INT && $this->isStdPageBound($key))) {
+                return null;
+            }
+            if ($method === 'getordefault' && !$this->isPureStdArgument($call->args[1]->value, $input['type'])) {
+                return null;
+            }
+        }
         $reduction = null;
         if ($method === 'reduce') {
             $reducer = $call->args[0]->value;
@@ -161,7 +186,8 @@ trait StdContainerFusionTrait
             return null;
         }
         $emit = function (string $name) use (
-            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction, $slices, $windows, $dynamic,
+            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
+            $slices, $windows, $dynamic, $lookupMode,
         ): string {
             if ($first->var instanceof Expr\ArrayDimFetch) {
                 // Resolve a row such as $rows[$i++] before capturing $i or
@@ -184,7 +210,8 @@ trait StdContainerFusionTrait
                 }
             }
             $element = $this->getStdContainerElementType($this->stdValueStorage($source), $source['class'] ?? null);
-            $entries = isset($source['keyType']);
+            // Keyed lookups feed the value returned by findValue() directly.
+            $entries = isset($source['keyType']) && $lookupMode !== 'Key';
             if ($entries && $call->var === $first && ($method === 'count' || $method === 'isempty')
                 && in_array($first->name->toLowerString(), ['keys', 'values'], true)) {
                 return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
@@ -254,6 +281,11 @@ trait StdContainerFusionTrait
             }
             if ($terminal) {
                 $body .= $this->getIndent(1) . "return $out($value);" . $end;
+                if ($lookupMode !== '') {
+                    return $this->emitFusedStdLookup(
+                        $call, $method, $input, $lookupMode, $ref, $body, $negative, $fallback,
+                    );
+                }
                 return $this->emitFusedStdQuery($call, $method, $input, $ref, $body, $negative, $fallback);
             }
             $append = isset($input['keyType']) ? "$out.offsetSet($item.first, $value);" : "$out.push_back($value);";
@@ -340,6 +372,31 @@ trait StdContainerFusionTrait
     private function stagedStdStep(string $expr): string
     {
         return "[&]() { return $expr; }()";
+    }
+
+    private function emitFusedStdLookup(
+        Expr\MethodCall $call,
+        string $method,
+        array $input,
+        string $mode,
+        string $ref,
+        string $body,
+        string $negative,
+        string $fallback,
+    ): string {
+        $key = $this->stdIndex($input, $call->args[0]->value);
+        if ($method === 'keyexists') {
+            $expr = "php::stdKeyExistsFused<php::StdLookup::$mode>($ref, $body, $key)";
+            return $negative !== '' ? "($negative ? php::stdKeyExists($fallback, $key) : $expr)" : $expr;
+        }
+        $key = $this->snapshotContainerKey($input, $key);
+        $default = $this->stdMethodValue($input, $call->args[1]->value);
+        $storage = $this->stdValueStorage($input);
+        $expr = "php::stdGetOrDefaultFused<php::StdLookup::$mode, $storage>($ref, $body, $key, $default)";
+        if ($negative !== '') {
+            $expr = "($negative ? php::stdGetOrDefault<$storage>($fallback, $key, $default) : $expr)";
+        }
+        return $this->promoteStdValue($input, $expr);
     }
 
     private function emitFusedStdQuery(

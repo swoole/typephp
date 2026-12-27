@@ -135,3 +135,29 @@ The early page stops at input 32,767. The last two rows select the same 8,192 ev
 同一条命令还会测量 `sumDynamicPage()`。该函数用两个 `int` 参数接收偏移量和长度。在同一个二进制程序中，分别测量显式保存筛选结果和切片的写法，以及直接串联 `filter → slice → reduce` 的写法。按上面的计时方法独立运行五次。负偏移一行走分阶段回退路径。
 
 靠前的一页在检查第 32,767 个输入元素时就能停止。后两行取到相同的 8,192 个偶数，校验总和均为 469,753,856。正偏移几乎需要遍历所有输入，负偏移需要先得到匹配总数，两者都没有明显加速。测量期间系统负载有波动，建议比较同一行的两种写法。
+
+## Indexed lookups / 按下标查询
+
+```sh
+php bin/tpc.php benchmark/container-fusion/lookup-workload.php --job 1 --optimize 2 --output ./lookup-fusion
+./lookup-fusion
+```
+
+On Windows use `.\lookup-fusion.exe`. Both paths filter 1,048,576 `uint16` inputs (0 through 65,535 repeated 16 times) for even values. The `getOrDefault()` case also multiplies each retained value by three and narrows it to `uint16`. Its baseline already fuses `filter → map`. Saving the result in a local Vector forces the baseline to finish the transform before querying it. The chained version can stop at the requested position.
+
+| Pipeline / 调用链 | Staged / 分阶段 | Fused / 融合 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `filter → map → getOrDefault(8192, 1)` | 2.4547 ms | 0.0124 ms | 197.96× |
+| `filter → keyExists(8192)` | 2.5630 ms | 0.0172 ms | 149.01× |
+| `filter → map → getOrDefault(524288, 1)` | 2.4668 ms | 0.8657 ms | 2.85× |
+| `filter → keyExists(524288)` | 2.5656 ms | 1.0737 ms | 2.39× |
+
+Position 8,192 requires reading 16,385 inputs and yields `49152` or `true`. Position 524,288 is just past the final match but below the source size. The query has to scan the entire input to return `1` or `false`. Early termination accounts for most of the gain on a hit. The full scan still avoids building the result Vector.
+
+Measurements used the Windows x64 setup above. Construction is outside the timed region. One warm-up pair precedes nine measured pairs of five calls per path, alternating which path runs first. Every batch checks its result. The table reports the median of five independent per-run medians and the ratio of the two time columns.
+
+Windows 下将输出和运行路径改为 `.\lookup-fusion.exe`。两种写法都从 1,048,576 个 `uint16` 中筛选偶数，输入从 0 到 65,535 循环 16 次。`getOrDefault()` 还把每个保留的值乘以三并转换为 `uint16`。它的对照组已经融合 `filter → map`，查询前会将结果保存到局部 Vector。直接串联查询时，找到目标下标即可停止。
+
+下标 8,192 只需检查前 16,385 个输入，结果为 `49152` 或 `true`。下标 524,288 刚好超出筛选结果的范围，但小于源容器长度，必须扫描全部输入才能返回 `1` 或 `false`。靠前命中时，大部分收益来自提前停止。完整扫描也省去了结果 Vector 的构造。
+
+沿用上述 Windows x64 环境，输入构造不计时。预热一轮，再交替先后顺序测量九轮，每种写法每批调用五次并校验结果。每次运行取单次耗时的中位数，独立运行五次再取中位数，加速比为两列耗时之比。

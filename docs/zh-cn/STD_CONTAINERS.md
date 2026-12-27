@@ -387,6 +387,8 @@ TPC 在遍历前对每个边界参数求值一次。取第 2 页时偏移量为 
 | `isEmpty()` | 有一个元素通过筛选就返回 `false` | 返回 `true` |
 | `contains($value)` | 找到相等的结果就返回 `true` | 返回 `false` |
 | `indexOf($value)` | 找到相等的结果就返回它在结果序列中的下标 | 返回 `-1` |
+| `keyExists($key)` | 确认结果中存在该下标或键就返回 `true` | 返回 `false` |
+| `getOrDefault($key, $default)` | 找到该下标或键就返回对应的值 | 返回类型转换后的默认值 |
 
 ```php
 $values = std::vector<uint8>([1, 100, 2, 200]);
@@ -399,6 +401,31 @@ echo $index; // 1
 筛选后只剩 `100` 和 `200`，乘以 10 再转为 `uint8` 得到 `232` 和 `208`。`indexOf()` 从 0 开始计数，所以返回 `1`。`contains()` 和 `indexOf()` 按最终元素的存储类型转换查找值，沿用普通容器的比较规则。
 
 如果查找值来自函数调用，TPC 会先完成前面的转换，再调用函数取得查找值。带副作用的回调仍会按原顺序执行，不会因提前命中而少调用。
+
+#### 按下标或键查询
+
+```php
+$v = std::vector<int>([1, 2, 3, 4, 5, 6]);
+$value = $v->filter(fn(int $n): bool => $n % 2 === 0)
+           ->map(fn(int $n): int => $n * 10)
+           ->getOrDefault(1, -1);
+$found = $v->filter(fn(int $n): bool => $n % 2 === 0)->keyExists(3);
+var_dump($value, $found); // int(40), bool(false)
+
+$prices = std::map<string, int>();
+$prices['tea'] = 12;
+$price = $prices->filter(fn(int $n): bool => $n >= 10)
+                ->getOrDefault('tea', 0);
+echo $price; // 12
+```
+
+对 Vector 和一维 Array，查询使用**结果序列的下标**，从 0 开始计数。第一次查询跳过偶数 `2`，把 `4` 映射为 `40` 后就能停止。第二次查询要找第 4 个偶数，实际只有 3 个，因此返回 `false`。负下标按越界处理。
+
+- 只有 `map()` 和 `slice()` 时，TPC 可以直接定位元素，`keyExists()` 只需检查边界。筛选后，只有到达查询步骤的元素才参与下标计数。筛选后的切片使用负偏移或负长度时，仍按分阶段方式执行。
+- Map 和 OrderedMap 的 `filter()`、`map()` 保留原键。上例可以先查找 `'tea'`，只对该键对应的值做判断。调用 `keys()` 或 `values()` 后，查询参数改为遍历顺序中的下标。TPC 会保留维持该顺序所需的哈希表重建步骤。
+- `getOrDefault()` 先求出键，再对默认值求值一次，即使命中也会计算默认值。默认值会转换成最终的存储类型，包括定宽整数和 `float32`。键或默认值中有函数调用、变量修改时，查询仍分阶段执行。原生对象源容器也会保留分阶段查询，以免跳过后续元素的空值检查。
+
+在 `benchmark/container-fusion/lookup-workload.php` 中，靠前命中时只需检查 1,048,576 个输入中的前 16,385 个，`getOrDefault()` 和 `keyExists()` 分别加速约 197.96 倍和 149.01 倍。需要遍历全部输入才能确认未命中时，分别加速约 2.85 倍和 2.39 倍。实际收益取决于多早能找到目标位置。
 
 #### 直接处理 Map 和 OrderedMap 的键或值
 
@@ -425,7 +452,7 @@ echo $total; // 46
 | --- | --- |
 | Map 或 OrderedMap 先调用 `keys()`、`values()` | 后续可融合 `filter()`、`map()`、累加、计数和查询。`keys()->count()` 和 `values()->isEmpty()` 等直接读取源容器大小。 |
 | OrderedMap 直接调用 `filter()`、`map()` | 按键顺序处理值，保留原键及其存储类型。可以继续累加、查询或提取键和值。 |
-| Map 直接调用 `filter()`、`map()` | 以 `count()`、`isEmpty()`、`contains()` 结束时可以跨过中间 Map。其他情况会保留可能改变遍历顺序的重建步骤，之后仍可融合提取键或值的操作。 |
+| Map 直接调用 `filter()`、`map()` | 以 `count()`、`isEmpty()`、`contains()`、`keyExists()`、`getOrDefault()` 结束时可以省去中间 Map。其他情况会保留可能改变遍历顺序的重建步骤，之后仍可融合提取键或值的操作。 |
 
 普通 Map 没有固定的遍历顺序。`$map->values()->last()` 返回当前遍历顺序中的最后一个值，需要正向扫描整张表。若业务依赖键顺序，请使用 OrderedMap。动态值和带副作用的回调仍走原有分阶段路径。
 
@@ -457,7 +484,7 @@ function main(): void {
 
 - 可以直接读取闭包参数的公开、非空、无读取钩子的标量实例属性，包括定宽整数和 `float32`。可以按值捕获原生对象，用 `===` 或 `!==` 比较对象身份。
 - `filter()` 和原样返回参数的 `map(fn(Sample $r): Sample => $r)` 保留同一个对象。结果容器独立，修改其中对象的属性会影响持有同一对象的其他变量。编译器保留非空检查和 GC 根保护。
-- `count()` 和使用标量累加器的 `reduce()` 可以与前面的步骤融合。对原生对象来源，`first()`、`last()`、`isEmpty()`、`contains()` 和 `indexOf()` 仍在前面的转换完成后执行，避免跳过后续空槽的检查。
+- `count()` 和使用标量累加器的 `reduce()` 可以与前面的步骤融合。对原生对象来源，`first()`、`last()`、`isEmpty()`、`contains()`、`indexOf()`、`keyExists()` 和 `getOrDefault()` 仍在前面的转换完成后执行，避免跳过后续空槽的检查。
 - 写属性、调用方法、创建或克隆对象、读取嵌套对象属性以及使用对象累加器时，保留相应的分阶段执行。
 
 ### 如何清空容器

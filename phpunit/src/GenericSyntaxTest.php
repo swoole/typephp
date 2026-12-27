@@ -547,6 +547,54 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testFusedLookupsDistinguishDirectPositionsSurvivorsAndMapKeys(): void
+    {
+        $this->withSource(<<<'PHP'
+function queries(std::vector<uint8> $v, std::map<uint16, int> $m, int $pos): void {
+    $a = $v->slice(-3)->map(fn(uint8 $x): uint16 => $x * 10)->getOrDefault($pos, 0);
+    $b = $v->filter(fn(uint8 $x): bool => $x > 1)->slice(1, 3)->keyExists($pos);
+    $c = $m->map(fn(int $x): int => $x + 1)->filter(fn(int $x): bool => $x > 1)->getOrDefault($pos, -1);
+    $d = $m->keys()->getOrDefault($pos, 0);
+    $e = $m->filter(fn(int $x): bool => $x > 1)->keyExists($pos);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Index, uint16_t>', $code);
+            self::assertStringContainsString('stdKeyExistsFused<php::StdLookup::Sequence>', $code);
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Key, php::Int>', $code);
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Sequence, uint16_t>', $code);
+            self::assertStringContainsString('stdKeyExistsFused<php::StdLookup::Key>', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::stdMapProjection', $code);
+            self::assertStringNotContainsString('copyStdContainer(', $code);
+        });
+    }
+
+    public function testLookupsRetainEagerArgumentsAndRequiredHashRebuilds(): void
+    {
+        $this->withSource(<<<'PHP'
+function effect(): int { echo 'effect'; return 0; }
+function queries(std::vector<int> $v, std::map<int, int> $m, int $i): void {
+    $a = $v->filter(fn(int $x): bool => $x > 0)->getOrDefault(0, effect());
+    $b = $v->map(fn(int $x): int => $x + 1)->keyExists(effect());
+    $c = $v->map(fn(int $x): int => effect())->getOrDefault(0, -1);
+    $d = $v->map(fn(int $x): int => $x + 1)->getOrDefault($i, ++$i);
+    $e = $m->filter(fn(int $x): bool => $x > 0)->values()->getOrDefault(0, -1);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(3, substr_count($code, 'php::stdGetOrDefault<'));
+            self::assertSame(1, substr_count($code, 'php::stdKeyExists('));
+            self::assertSame(1, substr_count($code, 'stdGetOrDefaultFused<php::StdLookup::Sequence, php::Int>'));
+        });
+    }
+
     public function testScalarQueriesSearchThePipelineWithoutBuildingAVector(): void
     {
         $this->withSource(<<<'PHP'
@@ -963,6 +1011,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'map fusion bad projection arity' => ['function f(std::orderedMap<int, int> $m) { $m->values(1)->count(); }', 'positional argument'];
         yield 'fusion slice wrong length' => [$bytes . '$v->slice(0, true)->count(); }', 'key must have type'];
         yield 'fusion slice missing offset' => [$bytes . '$v->slice()->first(); }', 'positional argument'];
+        yield 'fusion wrong lookup index' => [$bytes . '$v->filter(fn(uint8 $x): bool => true)->keyExists("1"); }', 'key must have type'];
+        yield 'fusion wrong lookup default' => [$bytes . '$v->map(fn(uint8 $x): bool => true)->getOrDefault(0, 1); }', 'value must have type'];
         yield 'fusion wrong index needle' => [$bytes . '$v->map(fn(uint8 $x): bool => $x > 0)->indexOf("yes"); }', 'value must have type'];
         yield 'fusion wrong query width' => [$bytes . '$v->filter(fn(uint16 $x): bool => true)->first(); }', 'must match container element storage'];
         yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];

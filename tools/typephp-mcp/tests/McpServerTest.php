@@ -362,9 +362,8 @@ final class McpServerTest extends TestCase
 
     public function testSearchCodeFindsStdContainerUsage(): void
     {
-        $text = $this->toolText('search_code', ['query' => 'orderedMap', 'limit' => 5]);
-        self::assertStringContainsString('src/Parser/StdContainerTrait.php:', $text);
-        self::assertStringContainsString('in ', $text);
+        $text = $this->toolText('search_code', ['query' => 'function isStdOrderedMap(', 'limit' => 5]);
+        self::assertMatchesRegularExpression('~src/Parser/StdContainerTrait\.php:\d+  in trait StdContainerTrait~', $text);
     }
 
     public function testGetSymbolFindsMain(): void

@@ -98,6 +98,7 @@ function main(): void {
     $after = $v->map(fn(int $x): int => $x * 10)[resetSource($v)];
     var_dump($after, $v->count());
 }
+?>
 --EXPECT--
 source
 int(6)

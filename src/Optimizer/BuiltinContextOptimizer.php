@@ -1275,8 +1275,8 @@ trait BuiltinContextOptimizer
     {
         if (($name === 'ltrim' || $name === 'rtrim') && !$expr->getAttribute('rowBuiltinFallback')
             && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 1, 1)) {
-            $mode = $name === 'ltrim' ? 1 : 2;
-            $body = 'return php::Str(php_trim(s, nullptr, 0, ' . $mode . '), php::Ctor::Move);';
+            $rowTrimMode = $name === 'ltrim' ? 1 : 2;
+            $body = 'return php::Str(php_trim(s, nullptr, 0, ' . $rowTrimMode . '), php::Ctor::Move);';
             if (($result = $this->rowStringResult($expr, $expr->args[0]->value, $body, Type::STR)) !== null) {
                 return $result;
             }

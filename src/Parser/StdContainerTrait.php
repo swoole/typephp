@@ -1730,6 +1730,14 @@ trait StdContainerTrait
 
         if ($expr instanceof Expr && ($access = $this->temporaryContainerAccess($expr)) !== null
             && count($access[2]) < count($access[1]['dimensions'] ?? [1])) {
+            // Only a confirmed Std container result can use the same terminal
+            // as ->count(). Keep the owning temporary for non-fusible calls.
+            if ($expr instanceof Expr\MethodCall) {
+                $fused = $this->tryFuseStdTransforms(new Expr\MethodCall($expr, 'count'), 'count');
+                if ($fused !== null) {
+                    return $fused;
+                }
+            }
             $indices = $access[2];
             return $this->withTemporaryContainer($access, function (string $ref) use ($indices): string {
                 $item = $indices ? $this->temporaryElement($ref, $indices) : $ref;

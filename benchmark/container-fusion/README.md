@@ -458,3 +458,29 @@ Vector 中有 131,072 个不同的原生对象，`uint16` 类型的 ID 从 0 到
 第十七期会在切片前保存全部筛选结果。第十八期先检查所有输入指针，再定位页面。返回对象页时只保存选中的对象，计数和求和时无需中间 Vector。最后一组仍需处理 64,512 个匹配项，收益小于只取一页的情况。
 
 测试环境同上。构造容器和独立计算校验值不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Phase 19 / 第十九期 · Built-in `count()` / 内置 `count()`
+
+Compile `builtin-count-workload.php` with phase 18 (TPC `5aae1613`) and phase 19, using the same PHP-X headers (`a6d391d`). Keep separate executables. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/builtin-count-workload.php --job 1 --optimize 2 --output ./builtin-count
+./builtin-count
+```
+
+Both versions run the same single-argument `count()` expressions. Phase 18 builds the final container and reads its size. Phase 19 counts matches directly. Each input contains 131,072 elements with `uint16` IDs from 0 to 65,535 repeated twice. The object input uses distinct Native objects. The filter keeps odd IDs. The map/filter case instead triples each ID, narrows to `uint8` and counts values below 64. Early and last pages use `slice(1024, 1024)` and `slice(-1024, 1024)`. Native page timings include all required pointer checks.
+
+| Query / 查询 | Count / 结果 | Phase 18 / 第十八期 | Phase 19 / 第十九期 | Median paired speedup / 配对加速比中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| `uint16` filter / 筛选 | 65,536 | 800.02 µs | 149.10 µs | 4.55× |
+| `uint8` map and filter / 映射后筛选 | 32,768 | 592.10 µs | 224.54 µs | 2.42× |
+| `uint16` early page / 靠前页 | 1,024 | 18.32 µs | 13.56 µs | 1.24× |
+| Native filter / 原生对象筛选 | 65,536 | 9,317.76 µs | 2,516.06 µs | 3.41× |
+| Native early page / 原生对象靠前页 | 1,024 | 607.74 µs | 313.42 µs | 1.40× |
+| Native last page / 原生对象末页 | 1,024 | 565.68 µs | 234.88 µs | 1.23× |
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Construction is outside the timed region. Each run warms up for one batch, then reports the median time per query across nine batches of five queries. Every batch checks its total. We ran 15 pairs of processes, alternating which version ran first. Timings varied between runs, so each time column shows its own median and speedup is the median of the 15 within-pair ratios. Dividing the displayed times can give a different number.
+
+两个版本运行相同的单参数 `count()` 表达式。第十八期先生成最终容器再取长度，第十九期直接统计命中项。每组输入有 131,072 个元素，`uint16` ID 从 0 到 65,535 重复两遍。对象组使用不同的原生对象。普通筛选保留奇数 ID，映射组将 ID 乘以 3 后按 `uint8` 截断，再统计小于 64 的值。靠前页和末页分别使用 `slice(1024, 1024)` 和 `slice(-1024, 1024)`。原生对象分页耗时包含完整的指针检查。
+
+测试环境同上。输入构造不计时。每批查询五次并检查总和，预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。由于轮次间耗时波动较大，表中两列耗时分别取各自的中位数，加速比则先在每轮内相除，再取 15 个比值的中位数，因此可能与表中两列耗时直接相除的结果不同。

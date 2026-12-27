@@ -1330,6 +1330,54 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testBuiltinCountConsumesStdPipelinesWithoutMaterializingTheirResults(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 1; }
+function sizes(std::vector<uint16> $v, std::array<int, 3> $a, std::map<string, int> $m,
+               std::orderedMap<uint16, int> $tree, std::vector<Row> $rows, int $offset): void {
+    $n = count($v->map(fn(uint16 $x): uint8 => $x * 3));
+    $k = count($v->map(fn(uint16 $x): uint8 => $x * 3)->filter(fn(uint8 $x): bool => $x < 64));
+    $s = count($a->filter(fn(int $x): bool => $x > 0)->slice($offset, 1));
+    $h = count($m->values()->filter(fn(int $x): bool => $x > 0));
+    $t = count($tree->keys()->filter(fn(uint16 $x): bool => $x < 8));
+    $r = count($rows->filter(fn(Row $r): bool => $r->id > 0)->slice(-1));
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'php::stdReduce<'));
+            self::assertSame(4, substr_count($code, 'php::stdReduceEntries<php::Int>'));
+            self::assertSame(2, substr_count($code, 'php::stdSliceRange<1>'));
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringContainsString('.size()', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::copyStdContainer', $code);
+            self::assertStringNotContainsString('php::fn::count(', $code);
+        });
+    }
+
+    public function testBuiltinCountKeepsEffectfulTransformsAndStoredResults(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 0; }
+function sizes(std::vector<Row> $rows, std::vector<int> $v): void {
+    $changed = count($rows->map(fn(Row $r): int => ++$r->id));
+    $stored = $v->filter(fn(int $n): bool => $n > 0);
+    $n = count($stored);
+    $first = $stored->first();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::stdReduce', $code);
+        });
+    }
+
     public function testNativeFilteredSlicesShareSlotChecksAcrossWindowsAndConsumers(): void
     {
         $this->withSource(<<<'PHP'

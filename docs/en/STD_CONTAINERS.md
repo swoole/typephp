@@ -330,6 +330,25 @@ The reducer must also be an inline callback without side effects. A literal or a
 
 In the same benchmark, the baseline already fused `filter → map` and stored the resulting Vector in a local variable. Chaining `reduce()` directly reduced the time from 2.821 ms to 0.860 ms (3.28×). Chaining `count()` reduced it from 2.325 ms to 0.533 ms (4.36×).
 
+#### Count a pipeline with the built-in `count()`
+
+Use `count($pipeline)` or `$pipeline->count()` directly on a Std container pipeline. TPC can fuse both forms under the same conditions.
+
+```php
+$ids = std::vector<uint16>([1, 2, 3, 4, 5, 6]);
+$n = count($ids->filter(fn(uint16 $id): bool => $id % 2 === 1)
+               ->slice(1, 2));
+echo $n; // 2
+```
+
+The filter keeps `1`, `3` and `5`. The slice skips the first match, so `count()` returns `2` without building either result Vector.
+
+- This applies to the single-argument built-in `count()` on a Vector, a one-dimensional Array, a Map or an OrderedMap. For example, `count($map->values()->filter(...))` counts matching values without a separate projection Vector.
+- TPC may skip a pure `map()` whose values are unused. If a later filter reads those values, fixed-width conversions and `float32` rounding still happen before the filter. Required Native object checks still run, even outside a requested page.
+- A callback that changes an object still runs. Saving a result for later use keeps the container. Ordinary PHP arrays, `Countable` objects and two-argument `count()` keep their existing behavior.
+
+In a Windows x64 benchmark with 131,072 elements, counting odd `uint16` values was 4.55× faster and counting Native objects with odd IDs was 3.41× faster than building a filtered Vector first. These are median speedups across 15 paired runs.
+
 #### When TPC can skip a map
 
 A pure `map()` changes values but preserves the number of elements and their keys. TPC checks the callback signature and fixed-width types first, then looks at which values the rest of the chain uses.

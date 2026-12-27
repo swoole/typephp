@@ -348,12 +348,15 @@ trait StdContainerFusionTrait
         // Native container returns write directly into the caller's slot.
         // Their captures use the normal void receiver cleanup below.
         $destination = $call->hasAttribute('nativeContainerDestination');
-        if (!$destination && ($checkSlots || $method === 'offsetget')) {
+        if (!$destination && ($checkSlots || $method === 'offsetget' || $method === 'count')) {
             // Keep receiver evaluation, bounds and any throwing slot checks
             // inside the original expression, including conditional branches.
             [$value, $before, $after] = $this->captureStmtLines(
                 fn() => $this->withStdMethodReceiver($first, $source, $emit),
             );
+            if ($method === 'count' && !$before && !$after) {
+                return $value;
+            }
             $code = '[&]() {' . PHP_EOL . $this->formatCapturedStmtLines($before);
             return $this->finishStdValueLambda($code, $value, $after);
         }

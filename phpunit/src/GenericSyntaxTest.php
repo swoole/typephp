@@ -1330,6 +1330,59 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testTernaryCallbacksFuseInTransformsFiltersAndReducers(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 1; }
+function query(std::vector<uint8> $v, std::array<int, 3> $a, std::vector<Row> $rows,
+               std::orderedMap<uint16, int> $tree, bool $positive, int $cap): void {
+    $total = $v->filter(fn(uint8 $n): bool => $positive ? $n > 0 : $n === 0)
+               ->map(fn(uint8 $n): uint8 => $n > $cap ? $cap : $n * 10)
+               ->reduce(fn(int $s, uint8 $n): int => $n > $s ? $n : $s, 0);
+    $n = count($a->map(fn(int $x): float32 => $x === 0 ? 0.0 : 16777216.0 + $x)
+                 ->filter(fn(float32 $x): bool => $x === 16777216.0));
+    $last = $tree->values()->map(fn(int $n): int => $n ?: 7)
+                 ->filter(fn(int $n): bool => $n < 0 ? false : ($positive ? $n > 0 : true))->last();
+    $first = $rows->map(fn(Row $r): int => $r->id > $cap ? $cap : $r->id)->first();
+    $rem = $a->map(fn(int $x): int => $x === 0 ? 0 : 20 % $x)
+             ->reduce(fn(int $s, int $n): int => $s + $n, 0);
+    $size = $a->map(fn(int $n): int => $n < 0 ? -$n : $n)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'php::stdReduce<'));
+            self::assertSame(2, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringContainsString('.size()', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::copyStdContainer', $code);
+        });
+    }
+
+    public function testTernaryFusionChecksTheConditionAndBothArmsBeforeSkippingWork(): void
+    {
+        $this->withSource(<<<'PHP'
+function traceNumber(int $n): int { echo $n; return $n; }
+function unsafe(std::vector<int> $v, int $divisor): void {
+    $a = $v->map(fn(int $n): int => traceNumber($n) > 0 ? 1 : 0)->count();
+    $b = $v->map(fn(int $n): int => $n === 0 ? traceNumber($n) : $n)->count();
+    $c = $v->map(fn(int $n): int => $n ?: traceNumber(7))->first();
+    $d = $v->map(fn(int $n): int => $n === 0 ? 0 : $n % $divisor)[0];
+    $e = $v->map(fn(int $n): float => $n > 0 ? 1.0 : 0)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::stdEndpointFused<', $code);
+            self::assertStringNotContainsString('php::stdOffsetGetFused<', $code);
+            self::assertStringNotContainsString('php::stdReduce', $code);
+        });
+    }
+
     public function testBuiltinCountConsumesStdPipelinesWithoutMaterializingTheirResults(): void
     {
         $this->withSource(<<<'PHP'

@@ -484,3 +484,32 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Construction is outside the 
 两个版本运行相同的单参数 `count()` 表达式。第十八期先生成最终容器再取长度，第十九期直接统计命中项。每组输入有 131,072 个元素，`uint16` ID 从 0 到 65,535 重复两遍。对象组使用不同的原生对象。普通筛选保留奇数 ID，映射组将 ID 乘以 3 后按 `uint8` 截断，再统计小于 64 的值。靠前页和末页分别使用 `slice(1024, 1024)` 和 `slice(-1024, 1024)`。原生对象分页耗时包含完整的指针检查。
 
 测试环境同上。输入构造不计时。每批查询五次并检查总和，预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。由于轮次间耗时波动较大，表中两列耗时分别取各自的中位数，加速比则先在每轮内相除，再取 15 个比值的中位数，因此可能与表中两列耗时直接相除的结果不同。
+
+## Phase 20 / 第二十期 · Ternary expressions in callbacks / 回调中的三元表达式
+
+Compile `ternary-workload.php` twice, with TPC `44da2cbd` (phase 19) and phase 20. Use the same PHP-X headers (`a6d391d`) and keep the executables separate. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/ternary-workload.php --job 1 --optimize 2 --output ./ternary
+./ternary
+```
+
+Each input contains 131,072 elements. The `uint16` IDs run from 0 to 65,535 twice. The Native input stores a distinct object for every position. Both builds run the same inline callbacks. In the generated C++ for these five queries, phase 19 builds nine intermediate containers. Phase 20 emits four reductions and one short-circuit search, with no intermediate containers.
+
+| Query / 查询 | Result / 结果 | Phase 19 / 第十九期 | Phase 20 / 第二十期 | Median paired speedup / 配对加速比中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| Filter, cap and sum / 筛选、限幅、求和 | 1,610,579,968 | 1,382.98 µs | 189.68 µs | 9.32× |
+| Map to `uint8` and count / 映射为 `uint8` 后筛选计数 | 32,768 | 797.52 µs | 317.78 µs | 2.76× |
+| Conditional filter and maximum / 条件筛选后求最大值 | 65,534 | 699.32 µs | 364.72 µs | 1.92× |
+| Native filter, cap and sum / 原生对象筛选、限幅、求和 | 1,610,579,968 | 14,414.30 µs | 3,226.48 µs | 4.73× |
+| Native first match / 原生对象首个匹配值 | 1,024 | 12,399.64 µs | 436.82 µs | 28.12× |
+
+The sum queries keep odd IDs and cap each at 32,767. The `uint8` query triples IDs above that limit and adds seven to the rest, then counts values below 64 after narrowing. The maximum query keeps even IDs above the limit and multiples of four below it. The search caps each ID and returns the first value at least 1,024. It still checks all Native input pointers before stopping the mapping and filtering early. The benefit depends on where the first match occurs.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Each process excludes input construction, warms up for one batch and reports the median time per query over nine batches of five queries. Every batch checks its total. The table shows median times over 15 process pairs with alternating execution order. To account for timing variation, speedup is the median of the 15 within-pair ratios, which can differ from dividing the two time columns.
+
+每组输入含 131,072 个元素，`uint16` ID 从 0 到 65,535 重复两遍。原生对象组的每个位置都存放不同的对象。两个版本执行相同的内联回调。对比生成的 C++，第十九期的五个查询合计创建九个中间容器，第二十期生成四次归约和一次短路查询，省去全部中间容器。
+
+两组求和都保留奇数 ID，每项上限为 32,767。`uint8` 组将超过上限的 ID 乘以 3，其余加 7，按 `uint8` 截断后统计小于 64 的值。求最大值时，上限以上保留偶数，其余保留 4 的倍数。首项查询先对 ID 限幅，返回首个不小于 1,024 的值。该查询仍检查全部原生对象指针，映射和筛选可以在命中后停止，收益取决于首次命中的位置。
+
+测试环境同上。构造输入不计时。每批执行五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时列分别取各自的中位数。为降低轮次间耗时波动的影响，加速比先在每轮内相除，再取 15 个比值的中位数，因此可能与两列耗时直接相除的结果不同。

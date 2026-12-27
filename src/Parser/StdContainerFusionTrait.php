@@ -809,6 +809,20 @@ trait StdContainerFusionTrait
         if ($this->isScalarBool($expr)) {
             return Type::BOOL;
         }
+        if ($expr instanceof Expr\Ternary && $types !== []) {
+            // Only inline callbacks supply a parameter environment. Check both
+            // arms for purity, but let normal lowering select one at runtime.
+            $condition = $this->stdTransformExprType($expr->cond, $types, $nativeParams);
+            if ($condition === null || !$this->isFusionScalar($condition)) {
+                return null;
+            }
+            $yes = $expr->if === null ? $condition : $this->stdTransformExprType($expr->if, $types, $nativeParams);
+            if ($yes === null || !$this->isFusionScalar($yes)) {
+                return null;
+            }
+            $no = $this->stdTransformExprType($expr->else, $types, $nativeParams);
+            return $yes === $no ? $yes : null;
+        }
         if ($expr instanceof Expr\BooleanNot || $expr instanceof Expr\UnaryMinus || $expr instanceof Expr\UnaryPlus
             || $expr instanceof Expr\Cast\Double || $expr instanceof Expr\Cast\Bool_) {
             $operand = $this->stdTransformExprType($expr->expr, $types, $nativeParams);

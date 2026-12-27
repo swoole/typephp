@@ -311,6 +311,27 @@ Each element passes through the stages in order. A failed predicate skips the re
 
 In a local benchmark with 1,048,576 `uint16` elements, `filter → map` took 2.533 ms instead of 4.114 ms (1.62× speedup). The five-stage `map → filter → map → filter → map` took 2.187 ms instead of 9.529 ms (4.36×). These results are from Windows x64 with MSVC `/O2`. Gains depend on the platform, filter selectivity and callback cost. See the [benchmark and reproduction steps](../../benchmark/container-fusion/README.md).
 
+#### Choose a value with a ternary expression
+
+To cap positive values at 100 before summing them, use a ternary in `map()`. The limit can be a typed local captured by value.
+
+```php
+$values = std::vector<int>([-2, 0, 3, 125]);
+$limit = 100;
+$total = $values->filter(fn(int $n): bool => $n > 0)
+                ->map(fn(int $n): int => $n > $limit ? $limit : $n)
+                ->reduce(fn(int $sum, int $n): int => $sum + $n, 0);
+echo $total; // 103
+```
+
+The filter keeps `3` and `125`. The map keeps `3` and replaces `125` with `100`. The reducer adds them during the same traversal, without allocating intermediate Vectors.
+
+- An inline `filter()`, `map()` or `reduce()` callback can use `condition ? a : b`, nested ternaries or the shorthand `$x ?: $fallback`. The shorthand keeps `$x` when it is truthy. The condition is evaluated once and only the selected branch runs.
+- TPC checks the condition and both branches for side effects. Both results must have the same known scalar type. For example, use `0.0` with a `float` branch. A function call or a property write in either branch keeps that stage separate, even when a later query needs only the first result.
+- A declared `uint8` result still narrows and `float32` still rounds before the next stage. Conditions may read eligible Native object fields. Required object checks still run. A conditional that selects different objects falls outside these fusion rules.
+
+In a Windows x64 benchmark with 131,072 `uint16` IDs, filtering odd IDs, capping each at 32,767 and summing them was 9.32× faster with fusion. Applying the same operations to Native object fields was 4.73× faster. Both figures are median speedups across 15 paired runs.
+
 #### Reduce or count without building a Vector
 
 Append `reduce()` or `count()` to one or more `filter()` or `map()` calls when you need only a scalar result. Under the fusion rules above, TPC traverses the source at most once and allocates no result Vector.

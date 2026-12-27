@@ -554,21 +554,10 @@ trait StdContainerTrait
         return ($op === self::OP_ISSET ? 'php::exists' : 'php::notEmpty') . "($value)";
     }
 
-    protected function getStdContainerKeyType(string $var): string
+    private function stdForeachValueType(array $info, string $valueVar): string
     {
-        if ($this->isStdVector($var) or $this->isStdArray($var)) {
-            return Type::INT;
-        }
-        return $this->getStdContainerVarInfo($var)['keyType'];
-    }
-
-    protected function getStdContainerValueType(string $var, string $valueVar): string
-    {
-        $info = $this->getStdContainerVarInfo($var);
-        if ($this->isStdArray($var)) {
-            if (count($info['sizes']) > 1) {
-                return Type::ARRAY;
-            }
+        if (count($info['sizes'] ?? []) > 1) {
+            return Type::ARRAY;
         }
         if ($info['type'] === Type::OBJECT && $this->isNativeObjectClass($info['class'] ?? '')) {
             $this->addNativeObject($valueVar, $info['class']);
@@ -981,15 +970,23 @@ trait StdContainerTrait
     private function parseStdContainerForeachLoop(Foreach_ $node, string $container, string $iterator, string $ref): array
     {
         $code = "for (auto $iterator = $ref.begin(); $iterator != $ref.end(); ++$iterator) {" . PHP_EOL;
-        [$assignments, $body, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator, $ref): array {
+        $info = $this->getStdContainerVarInfo($container);
+        $sequence = $this->isStdVector($container) || $this->isStdArray($container);
+        $key = $sequence ? "$iterator - $ref.begin()" : "{$iterator}->first";
+        $value = $sequence ? "*$iterator" : "{$iterator}->second";
+        return $this->renderStdForeachLoop($node, $info, $code, $key, $value);
+    }
+
+    /** Bind both materialized and streamed elements with the same checks and promotions. */
+    private function renderStdForeachLoop(Foreach_ $node, array $info, string $code, string $key, string $value): array
+    {
+        [$assignments, $body, $valueVar] = $this->withIndentedBlock(function () use ($node, $info, $key, $value): array {
             if ($node->byRef) {
                 $this->fatalError($node, 'Cannot use & with std container foreach');
             }
-            $info = $this->getStdContainerVarInfo($container);
-            $sequence = $this->isStdVector($container) || $this->isStdArray($container);
             $code = '';
             if ($node->keyVar) {
-                $type = $this->getStdContainerKeyType($container);
+                $type = $info['keyType'] ?? Type::INT;
                 $write = '';
                 if ($this->isTypedForeachTarget($node->keyVar)) {
                     [$keyVar, $write] = $this->typedForeachBinding($node->keyVar, $type);
@@ -997,7 +994,6 @@ trait StdContainerTrait
                     $keyVar = $this->parseIdentifier($node->keyVar);
                     $this->checkVar($node, $keyVar, $type);
                 }
-                $key = $sequence ? "$iterator - $ref.begin()" : "{$iterator}->first";
                 if (isset($info['keyStorage'])) {
                     $key = "static_cast<php::Int>($key)";
                 }
@@ -1012,11 +1008,10 @@ trait StdContainerTrait
                 [$valueVar, $write] = $this->typedForeachBinding($node->valueVar, $info['type'], $info['class'] ?? '');
             } elseif ($this->isVarExpr($node->valueVar)) {
                 $valueVar = $this->parseIdentifier($node->valueVar);
-                $this->checkVar($node, $valueVar, $this->getStdContainerValueType($container, $valueVar));
+                $this->checkVar($node, $valueVar, $this->stdForeachValueType($info, $valueVar));
             } else {
                 $this->fatalError($node, 'Cannot assign value to std container foreach');
             }
-            $value = $sequence ? "*$iterator" : "{$iterator}->second";
             if (count($info['dimensions'] ?? []) <= 1) {
                 $value = $this->promoteStdValue($info, $value);
             }

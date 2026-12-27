@@ -345,6 +345,9 @@ trait ForeachTrait
             return $this->parseStacklessArrayForeach($node, $this->context->stacklessGenerator->cursors[spl_object_id($node)]);
         }
         if (($access = $this->temporaryContainerAccess($node->expr)) !== null && !$access[2]) {
+            if (($loop = $this->tryFuseStdForeach($node)) !== null) {
+                return $loop;
+            }
             return $this->withTemporaryContainer($access, fn(string $ref) => $this->parseForeachStdContainer($node, $ref), true);
         }
         if (($container = $this->stdContainerOperand($node->expr)) !== null) {

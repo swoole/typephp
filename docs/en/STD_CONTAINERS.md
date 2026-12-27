@@ -506,6 +506,33 @@ OrderedMap visits `apple`, `milk`, `pear`, `tea` in key order. The page is an in
 
 In `benchmark/container-fusion/projection-slice-workload.php`, summing a page of 1,024 out of 65,536 entries was 41.13× faster for an early Map page and 1.23× faster for its last page. The corresponding OrderedMap results were 72.61× and 60.14×. These measurements depend on the table layout and page position.
 
+#### Iterate directly with `foreach`
+
+When the loop only needs a running total or the first few matches, put the chain directly in `foreach`. TPC can run the transforms and the loop body in one pass without building the result container.
+
+```php
+$v = std::vector<uint8>([1, 100, 2, 200, 3]);
+$sum = 0;
+foreach ($v->filter(fn(uint8 $n): bool => $n >= 100)
+           ->map(fn(uint8 $n): uint8 => $n * 10) as $i => $value) {
+    $sum += $value;
+    if ($i === 1) {
+        break;
+    }
+}
+echo $sum, "\n"; // 440
+```
+
+The first two matches are `100` and `200`. The `uint8` return type narrows their products to `232` and `208` before the loop adds them. Each `float32` stage likewise rounds its result. Captures are taken before iteration, even if the loop changes the captured variable later.
+
+- A Vector, a one-dimensional Array or a `keys()` / `values()` projection gets consecutive indices starting at zero. A rejected element takes no index. `continue` consumes the current index. A keyed OrderedMap keeps its original keys.
+- `break` and `return` stop the traversal immediately. An empty result leaves existing key and value variables unchanged.
+- TPC looks for a container variable, pure inline callbacks and a by-value loop over simple local scalars. A slice can use runtime bounds before filtering. After filtering, streaming requires nonnegative integer literals.
+
+If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Native object inputs also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
+
+On Windows x64 with MSVC `/O2`, summing all matches from 262,144 `uint16` inputs took 371.673 µs compared with 639.122 µs when the loop consumed a temporary Vector (1.72×). Stopping after 1,024 matches took 1.645 µs compared with 607.920 µs. In this workload the first 1,024 elements all match. Sparse matches require a longer scan.
+
 #### Read Native object properties
 
 Vector, one-dimensional Array, Map and OrderedMap can filter Native objects, read scalar properties and accumulate a result in one traversal. The Map ordering rules above still apply.

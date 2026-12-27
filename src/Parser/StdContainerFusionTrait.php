@@ -55,7 +55,7 @@ trait StdContainerFusionTrait
             }
             $cursor = $cursor->var;
         }
-        if (count($chain) < ($terminal ? 1 : 2)) {
+        if (count($chain) < ($terminal || $method === 'foreach' ? 1 : 2)) {
             return null;
         }
         $chain = array_reverse($chain);
@@ -168,7 +168,7 @@ trait StdContainerFusionTrait
                 $needsValue = false;
                 continue;
             }
-            if (!$needsValue && $stage[0] === 'map' && $this->canDiscardStdMap($stage[1], $stage[2])) {
+            if (!$needsValue && $stage[0] === 'map' && $this->canSkipStdCallback($stage[1], $stage[2])) {
                 unset($stages[$i]);
                 continue;
             }
@@ -177,7 +177,7 @@ trait StdContainerFusionTrait
         return $stages;
     }
 
-    private function canDiscardStdMap(Expr\Closure|Expr\ArrowFunction $closure, array $signature): bool
+    private function canSkipStdCallback(Expr\Closure|Expr\ArrowFunction $closure, array $signature, bool $stream = false): bool
     {
         // Native object parameters check for uninitialized slots. Native
         // division and remainder can trap even when their result is unused.
@@ -186,7 +186,8 @@ trait StdContainerFusionTrait
         }
         $expr = $closure instanceof Expr\Closure ? $closure->stmts[0]->expr : $closure->expr;
         return (new \PhpParser\NodeFinder())->findFirst($expr, static fn(Node $node): bool =>
-            $node instanceof Expr\BinaryOp\Div || $node instanceof Expr\BinaryOp\Mod
+            ($node instanceof Expr\BinaryOp\Div || $node instanceof Expr\BinaryOp\Mod)
+            && !($stream && $node->right instanceof Node\Scalar\Int_ && $node->right->value > 0)
         ) === null;
     }
 
@@ -269,53 +270,10 @@ trait StdContainerFusionTrait
             $params = $fold ? "const auto &$out, $param" : "$param, auto &$out";
             $skip = $fold ? "return $out;" : ($terminal ? 'return false;' : 'return;');
             $body = "[&]($params) {" . PHP_EOL;
-            // Negative dynamic bounds materialize the retained stages only.
-            // A removed map may have changed the declared element width.
-            $fallbackStorage = $element;
-            foreach ($stages as $stage) {
-                if ($stage[0] === 'slice') {
-                    $slot = $stage[1];
-                    if ($dynamic) {
-                        $bounds = $sliceBounds[$stage[2]];
-                        $fallback = $this->stagedStdStep("php::stdSlice<$fallbackStorage>($fallback, $bounds)");
-                    }
-                    if ($slot >= 0) {
-                        $body .= $this->getIndent(1) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
-                    }
-                    continue;
-                }
-                if ($stage[0] === 'keys' || $stage[0] === 'values') {
-                    $keys = $stage[0] === 'keys';
-                    if ($keys) {
-                        $value = "$item.first";
-                        $fallbackStorage = $stage[1];
-                    }
-                    if ($dynamic) {
-                        $vector = Type::STD_VECTOR . "<$fallbackStorage>";
-                        $projectKeys = $keys ? 'true' : 'false';
-                        $fallback = $this->stagedStdStep("php::stdMapProjection<$vector, $projectKeys>($fallback)");
-                    }
-                    continue;
-                }
-                [$op, $closure, $signature, $storage, $output] = $stage;
-                $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
-                if ($dynamic) {
-                    $filter = $op === 'filter' ? 'true' : 'false';
-                    $fallback = $this->stagedStdStep(
-                        "php::stdTransform<{$output['decl']}, $storage, $filter, false>($fallback, $callback)",
-                    );
-                    $fallbackStorage = $this->stdValueStorage($output);
-                }
-                $body .= $this->getIndent(1);
-                if ($op === 'filter') {
-                    $body .= "if (!$callback($value)) $skip" . PHP_EOL;
-                } else {
-                    // Each typed lambda narrows at its own return boundary, including float32.
-                    $mapped = $this->genTmpVarName();
-                    $body .= "const auto $mapped = $callback($value);" . PHP_EOL;
-                    $value = $mapped;
-                }
-            }
+            [$steps, $value, $fallback] = $this->emitStdFusionStages(
+                $stages, $item, $value, $ref, $skip, $element, $fallback, $sliceBounds,
+            );
+            $body .= $steps;
             $end = PHP_EOL . $this->getIndent() . '}';
             // Use the read-only entry traversal for maps and Native sources.
             // It protects the entire source during a scalar reduction.
@@ -359,6 +317,186 @@ trait StdContainerFusionTrait
             return $this->emitStdMethodContainerResult($call, $input, $expr);
         };
         return $this->withStdMethodReceiver($first, $source, $emit, $call->hasAttribute('nativeContainerDestination'));
+    }
+
+    /** Share stage conversions and slice positions across all consumers. */
+    private function emitStdFusionStages(
+        array $stages,
+        string $item,
+        string $value,
+        string $ref,
+        string $skip,
+        string $element = '',
+        string $fallback = '',
+        array $sliceBounds = [],
+    ): array {
+        $dynamic = $fallback !== '';
+        $body = '';
+        // Negative dynamic bounds materialize the retained stages only.
+        // A removed map may have changed the declared element width.
+        $fallbackStorage = $element;
+        foreach ($stages as $stage) {
+            if ($stage[0] === 'slice') {
+                $slot = $stage[1];
+                if ($dynamic) {
+                    $bounds = $sliceBounds[$stage[2]];
+                    $fallback = $this->stagedStdStep("php::stdSlice<$fallbackStorage>($fallback, $bounds)");
+                }
+                if ($slot >= 0) {
+                    $body .= $this->getIndent(2) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
+                }
+                continue;
+            }
+            if ($stage[0] === 'keys' || $stage[0] === 'values') {
+                $keys = $stage[0] === 'keys';
+                if ($keys) {
+                    $value = "$item.first";
+                    $fallbackStorage = $stage[1];
+                }
+                if ($dynamic) {
+                    $vector = Type::STD_VECTOR . "<$fallbackStorage>";
+                    $projectKeys = $keys ? 'true' : 'false';
+                    $fallback = $this->stagedStdStep("php::stdMapProjection<$vector, $projectKeys>($fallback)");
+                }
+                continue;
+            }
+            [$op, $closure, $signature, $storage, $output] = $stage;
+            $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
+            if ($dynamic) {
+                $filter = $op === 'filter' ? 'true' : 'false';
+                $fallback = $this->stagedStdStep(
+                    "php::stdTransform<{$output['decl']}, $storage, $filter, false>($fallback, $callback)",
+                );
+                $fallbackStorage = $this->stdValueStorage($output);
+            }
+            $body .= $this->getIndent(2);
+            if ($op === 'filter') {
+                $body .= "if (!$callback($value)) $skip" . PHP_EOL;
+            } else {
+                // Each typed lambda narrows at its own return boundary, including float32.
+                $mapped = $this->genTmpVarName();
+                $body .= "const auto $mapped = $callback($value);" . PHP_EOL;
+                $value = $mapped;
+            }
+        }
+        return [$body, $value, $fallback];
+    }
+
+    /**
+     * A temporary result normally isolates the loop from writes through any
+     * alias of its source. Only stream when the body operates on local scalars.
+     * Calls (including output handlers), references and indirect writes can
+     * re-enter PHP or change the source even without mentioning it by name.
+     */
+    private function canStreamStdForeach(Node\Stmt\Foreach_ $loop): bool
+    {
+        $targets = [];
+        foreach ([$loop->keyVar, $loop->valueVar] as $var) {
+            if ($var === null) {
+                continue;
+            }
+            if (!$var instanceof Expr\Variable || !is_string($var->name) || $this->isSuperGlobal($var->name)) {
+                return false;
+            }
+            $name = $this->escapeVarName($var->name);
+            if ($this->hasVar($name) && (!$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name)))) {
+                return false;
+            }
+            $targets[$var->name] = true;
+        }
+        return (new \PhpParser\NodeFinder())->findFirst($loop->stmts, function (Node $node) use ($targets): bool {
+            if ($node instanceof Expr\Variable) {
+                if (!is_string($node->name) || $this->isSuperGlobal($node->name)) {
+                    return true;
+                }
+                if (isset($targets[$node->name])) {
+                    return false;
+                }
+                $name = $this->escapeVarName($node->name);
+                return !$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name));
+            }
+            if ($node instanceof Node\Stmt) {
+                return !($node instanceof Node\Stmt\Expression || $node instanceof Node\Stmt\If_
+                    || $node instanceof Node\Stmt\ElseIf_ || $node instanceof Node\Stmt\Else_
+                    || $node instanceof Node\Stmt\Break_ || $node instanceof Node\Stmt\Continue_
+                    || $node instanceof Node\Stmt\Return_ || $node instanceof Node\Stmt\Nop);
+            }
+            return $node instanceof Expr && !($node instanceof Expr\Assign || $node instanceof Expr\AssignOp
+                || $node instanceof Expr\PreInc || $node instanceof Expr\PostInc
+                || $node instanceof Expr\PreDec || $node instanceof Expr\PostDec
+                || $node instanceof Expr\BinaryOp || $node instanceof Expr\BooleanNot
+                || $node instanceof Expr\UnaryMinus || $node instanceof Expr\UnaryPlus
+                || $node instanceof Node\Scalar\Int_ || $node instanceof Node\Scalar\Float_
+                || $node instanceof Node\Scalar\String_ || $this->isScalarBool($node));
+        }) === null;
+    }
+
+    private function tryFuseStdForeach(Node\Stmt\Foreach_ $node): ?string
+    {
+        if ($node->byRef || !$node->expr instanceof Expr\MethodCall || !$this->canStreamStdForeach($node)) {
+            return null;
+        }
+        $plan = $this->planStdFusion($node->expr, 'foreach', false);
+        if ($plan === null) {
+            return null;
+        }
+        [$first, $source, $stages, $input, , , , $dynamic] = $plan;
+        // A break must never suppress a Native slot check. A negative
+        // post-filter window needs the completed result to find its start.
+        if ($dynamic || $source['type'] === Type::OBJECT || !$first->var instanceof Expr\Variable
+            || ($name = $this->stdContainerOperand($first->var)) === null) {
+            return null;
+        }
+        foreach ($stages as $stage) {
+            if (($stage[0] === 'map' || $stage[0] === 'filter')
+                && !$this->canSkipStdCallback($stage[1], $stage[2], true)) {
+                return null;
+            }
+        }
+        // Keep the user body in its original C++ function. Only the pure
+        // inline transforms are lambdas, with captures taken before binding.
+        return $this->withIndentedBlock(function () use ($node, $name, $plan, $input): string {
+            [$parts, $before, $after] = $this->captureStmtLines(
+                fn() => $this->emitStdForeachHead($node, $name, $plan),
+            );
+            [$head, $key, $value] = $parts;
+            [$loop, $valueVar] = $this->context->withStdContainerIteration(
+                $name, fn() => $this->renderStdForeachLoop($node, $input, $head, $key, $value),
+            );
+            $this->context->forgetObjectDispatchClass($valueVar);
+            return '{' . PHP_EOL . $this->formatCapturedStmtLines($before) . $this->getIndent() . $loop . PHP_EOL
+                . $this->formatCapturedStmtLines($after) . $this->getIndent(0) . '}';
+        });
+    }
+
+    private function emitStdForeachHead(Node\Stmt\Foreach_ $node, string $name, array $plan): array
+    {
+        [, $source, $stages, $input, , $slices, $windows] = $plan;
+        $ref = $this->stdContainerRef($name);
+        if (!$this->isStdArray($name)) {
+            $guard = $this->genTmpVarName();
+            $this->addBeforeStmtLine("auto $guard = $ref.iterationGuard();");
+        }
+        $it = $this->genTmpVarName();
+        if ($slices) {
+            [$ref] = $this->emitStdSliceRange($ref, $slices, $windows, false);
+            $pos = $this->genTmpVarName();
+            $this->addBeforeStmtLine("auto $it = $ref.firstIterator();");
+            $head = "for (php::Int $pos = 0; $ref.hasPosition($pos); ++$pos, ++$it)";
+        } else {
+            $head = "for (auto $it = $ref.begin(); $it != $ref.end(); ++$it)";
+        }
+        $item = $this->genTmpVarName();
+        $value = isset($source['keyType']) ? "$item.second" : $item;
+        [$steps, $value] = $this->emitStdFusionStages($stages, $item, $value, $ref, 'continue;');
+        $key = "$item.first";
+        if ($node->keyVar && !isset($input['keyType'])) {
+            $index = $this->genTmpVarName();
+            $this->addBeforeStmtLine("php::Int $index = 0;");
+            $key = "$index++";
+        }
+        $head .= ' {' . PHP_EOL . $this->getIndent(2) . "const auto &$item = *$it;" . PHP_EOL;
+        return [$head . $steps, $key, $value];
     }
 
     // Recognize page arithmetic without moving calls, increments or boxed

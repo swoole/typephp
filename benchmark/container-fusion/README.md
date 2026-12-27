@@ -222,3 +222,27 @@ On the Windows x64 setup above, construction and reference sums are outside the 
 普通 Map 只能向前遍历。靠前的一页只需经过 1,536 项，最后一页仍要经过整张表。OrderedMap 可以从较近的一端定位，再按键升序处理选中的元素。
 
 沿用上述 Windows x64 环境，构造容器和计算校验和不计时。每批调用十次并校验结果，预热一批后测量九批，取每次调用耗时的中位数。两个版本交替先后顺序，各独立运行五次，再对结果取中位数。加速比为两列中位数之比。不同轮次的耗时波动较大，尤其是第九期 OrderedMap 靠前的一页（500–1,933 µs），表中数字仅代表本机测量结果。
+
+## Fusing foreach with a pipeline / foreach 与容器算法融合
+
+Compile `foreach-workload.php` twice, keeping the executables separate. The phase 10 baseline uses TPC `994662ae` and PHP-X `213a09b`. Use the same source file and the corresponding PHP-X headers for both builds. The Windows output name ends in `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/foreach-workload.php --job 1 --optimize 2 --output ./foreach-workload
+./foreach-workload
+```
+
+The input contains four ascending runs of 65,536 `uint16` values. Half pass `$n < 32768`. Each product `$n * 3` narrows to `uint16` before addition. Phase 10 already fuses the two transforms but writes all 131,072 matches to a Vector before iteration. Phase 11 feeds each match directly to the loop. With the early break, the first 1,024 inputs all match, so the loop only visits 1,024 elements.
+
+| `filter → map → foreach` | Phase 10 / 第十期 | Phase 11 / 第十一期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Full traversal / 完整遍历 | 639.122 µs | 371.673 µs | 1.72× |
+| Break after 1,024 matches / 命中 1,024 项后退出 | 607.920 µs | 1.645 µs | 369.56× |
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Each run excludes setup, warms up one batch and reports the median time per call over nine batches of 40 calls. Each batch checks the sum per call against 3,579,117,568 or 1,571,328. Each column shows the median of five runs, alternating which executable went first. Speedups divide the two medians. The early exit result depends heavily on where matches occur.
+
+用第十期的 TPC（`994662ae`）和 PHP-X（`213a09b`）以及第十一期配套的编译器和头文件分别编译同一份 `foreach-workload.php`，保留两个可执行文件。Windows 下输出文件名加 `.exe`。
+
+输入是四轮从 0 递增到 65,535 的 `uint16`，共 262,144 项。筛选条件 `$n < 32768` 保留一半元素，每项乘以 3 后按 `uint16` 截断再累加。第十期已融合两次算法调用，但进入循环前仍会把 131,072 个结果写入 Vector。第十一期直接把每个结果交给循环体。提前退出的用例中，前 1,024 项全部命中，因此只需访问 1,024 项。
+
+测试环境同上。每批调用 40 次，构造容器不计时。程序按每次完整遍历 3,579,117,568、提前退出 1,571,328 校验每批总和。预热一批后测量九批，取单次调用耗时的中位数。两个版本交替先后顺序，各独立运行五次，表中取五次结果的中位数，加速比为两列中位数之比。提前退出的实际收益取决于命中元素的位置。

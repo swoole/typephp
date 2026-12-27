@@ -442,23 +442,33 @@ trait MethodCallTrait
         }
         $func = strtolower($this->parseIdentifier($expr->name));
         if ($func === 'buffer') {
+            $this->fatalError($expr, 'std::buffer() was removed. Use std::readBuffer($str) or std::writeBuffer()');
+        }
+        if ($func === 'readbuffer' || $func === 'writebuffer') {
             if ($this->isWasiTarget() || $this->isNanoMode()) {
-                $this->fatalError($expr, 'std::buffer() requires the Zend runtime');
-            }
-            $args = $expr->args;
-            if (count($args) > 1 || ($args && (!$args[0] instanceof Node\Arg || $args[0]->unpack
-                || ($args[0]->name !== null && $args[0]->name->name !== 'str') || $args[0]->byRef))) {
-                $this->fatalError($expr, 'std::buffer() expects zero or one string argument named $str');
+                $this->fatalError($expr, 'std::' . $expr->name->toString() . '() requires the Zend runtime');
             }
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::OBJECT);
-            if (!$args) {
-                return 'php::buffer::create()';
+            $writer = $func === 'writebuffer';
+            if ($writer && !$expr->args) {
+                return 'php::buffer::createWriter()';
             }
-            $source = $args[0]->value;
-            if (!in_array($this->detectTypeOfExpr($source), [Type::STR, Type::VAR, Type::REF], true)) {
-                $this->fatalError($source, 'std::buffer() expects a string');
+            $arg = $expr->args[0] ?? null;
+            $parameter = $writer ? 'capacity' : 'str';
+            if (count($expr->args) !== 1 || !$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
+                || ($arg->name !== null && $arg->name->name !== $parameter)) {
+                $this->fatalError($expr, $writer
+                    ? 'std::writeBuffer() accepts one optional integer argument named $capacity'
+                    : 'std::readBuffer() expects one string argument named $str');
             }
-            return 'php::buffer::create(' . $this->parseExprAsValue($source) . ')';
+            $source = $arg->value;
+            if (!in_array($this->detectTypeOfExpr($source), [$writer ? Type::INT : Type::STR, Type::VAR, Type::REF], true)) {
+                $this->fatalError($source, $writer
+                    ? 'std::writeBuffer() expects an integer capacity'
+                    : 'std::readBuffer() expects a string');
+            }
+            $factory = $writer ? 'createWriter' : 'createReader';
+            return 'php::buffer::' . $factory . '(' . $this->parseExprAsValue($source) . ')';
         }
         if ($func === 'any') {
             return $this->parseAnyCompileTimeCall($expr);
@@ -681,44 +691,129 @@ trait MethodCallTrait
         return true;
     }
 
-    /**
-     * Keep effectful receivers and arguments on the ordinary call path so PHP
-     * evaluation order and named arguments are preserved. The native entry
-     * still validates the object before accessing its private storage.
-     *
-     * @return array{string, string}|null
-     */
+    /** @return array{string, string, list<Node\Arg>, ?string}|null Native name, result, arguments and capture type. */
     private function directBufferMethod(Expr\MethodCall $expr): ?array
     {
-        if (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name)
-            || !$expr->name instanceof Node\Identifier || $this->isWasiTarget() || $this->isNanoMode()) {
+        if (!$expr->name instanceof Node\Identifier || $this->isWasiTarget() || $this->isNanoMode()) {
             return null;
         }
         $method = strtolower($expr->name->name);
-        $signature = match ($method) {
-            'length', 'capacity' => [$method, Type::INT, []],
-            'tostring', '__tostring' => ['toString', Type::STR, []],
-            'clear' => [$method, Type::VOID, []],
-            'reserve', 'resize' => [$method, Type::VOID, [Type::INT]],
-            'append' => [$method, Type::VOID, [Type::STR]],
-            'write' => [$method, Type::VOID, count($expr->args) === 3
-                ? [Type::INT, Type::STR, Type::INT] : [Type::INT, Type::STR]],
-            'read' => [$method, Type::STR, [Type::INT, Type::INT]],
-            default => null,
-        };
-        if ($signature === null || count($expr->args) !== count($signature[2])
-            || strcasecmp($this->detectClassOfExpr($expr->var), 'buffer') !== 0) {
+        $number = in_array($method, ['readint', 'writeint', 'readfloat', 'writefloat'], true);
+        if (!$number && (!$expr->var instanceof Expr\Variable || !is_string($expr->var->name))) {
             return null;
         }
-        foreach ($expr->args as $i => $arg) {
-            if (!$arg instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
-                || (!$arg->value instanceof Expr\Variable && !$arg->value instanceof Node\Scalar\Int_
-                    && !$arg->value instanceof Node\Scalar\String_)
-                || !$this->isPureCompositionValue($arg->value, $signature[2][$i])) {
+        $count = count($expr->args);
+        $signature = match ($method) {
+            'length', 'tell' => [$method, Type::INT, [], ''],
+            'tostring', '__tostring' => ['toString', Type::STR, [], ''],
+            'rewind' => [$method, Type::VOID, [], ''],
+            'seek' => [$method, Type::VOID, $count === 1 ? [Type::INT] : [Type::INT, Type::INT], ''],
+            'remaining' => [$method, Type::INT, [], 'readbuffer'],
+            'eof' => [$method, Type::BOOL, [], 'readbuffer'],
+            'readbyte' => ['readByte', Type::INT, [], 'readbuffer'],
+            'readbytes' => ['readBytes', Type::STR, $count ? [Type::INT] : [], 'readbuffer'],
+            'readint' => ['readInt', Type::INT, [], 'readbuffer'],
+            'readfloat' => ['readFloat', Type::FLOAT, [], 'readbuffer'],
+            'capacity' => [$method, Type::INT, [], 'writebuffer'],
+            'clear' => [$method, Type::VOID, [], 'writebuffer'],
+            'reserve' => [$method, Type::VOID, [Type::INT], 'writebuffer'],
+            'fill' => [$method, Type::VOID, [Type::INT, Type::INT], 'writebuffer'],
+            'writebyte' => ['writeByte', Type::VOID, [Type::INT], 'writebuffer'],
+            'writebytes' => ['writeBytes', Type::VOID, [Type::STR], 'writebuffer'],
+            'writeint' => ['writeInt', Type::VOID, [Type::INT], 'writebuffer'],
+            'writefloat' => ['writeFloat', Type::VOID, [Type::FLOAT], 'writebuffer'],
+            default => null,
+        };
+        if ($signature === null) {
+            return null;
+        }
+        $class = strtolower($this->detectClassOfExpr($expr->var));
+        if ($class !== 'readbuffer' && $class !== 'writebuffer') {
+            return null;
+        }
+        [$name, $result, $types, $owner] = $signature;
+        if ($owner !== '' && $class !== $owner) {
+            $receiver = $class === 'readbuffer' ? 'ReadBuffer' : 'WriteBuffer';
+            $this->fatalError($expr, "Undefined method {$receiver}::{$name}()");
+        }
+        $arity = count($types);
+        $args = $expr->args;
+        if ($number) {
+            if ($count !== $arity + 1 || $expr->isFirstClassCallable()) {
+                $this->fatalError($expr, "{$name}() requires a literal Bin constant");
+            }
+            if ($arity === 1 && $args[0] instanceof Node\Arg && $args[1] instanceof Node\Arg
+                && $args[0]->name?->name === 'format' && $args[1]->name?->name === 'value') {
+                $args = [$args[1], $args[0]];
+            }
+            $arg = array_pop($args);
+            if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack
+                || ($arg->name && $arg->name->name !== 'format')
+                || !$arg->value instanceof Expr\ClassConstFetch
+                || !$arg->value->name instanceof Node\Identifier || !$this->isBinFormatName($arg->value->class)) {
+                $this->fatalError($expr, "{$name}() requires a literal Bin constant");
+            }
+            $codec = $this->bufferCodec($arg->value->name, str_ends_with($method, 'float'));
+            $name .= '<' . $codec . '>';
+        } elseif ($count !== $arity || $expr->isFirstClassCallable()) {
+            return null;
+        }
+        $capture = null;
+        foreach ($types as $i => $type) {
+            $arg = $args[$i];
+            if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
+                || ($arg->name && ($arg->name->name !== 'value' || !$number))) {
+                if ($number) {
+                    $this->fatalError($expr, 'Expected a single value before the Bin constant');
+                }
                 return null;
             }
+            $value = $arg->value;
+            if (($value instanceof Expr\UnaryMinus || $value instanceof Expr\UnaryPlus)
+                && ($value->expr instanceof Node\Scalar\Int_ || $value->expr instanceof Node\Scalar\Float_)) {
+                $value = $value->expr;
+            }
+            if (($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_
+                || $value instanceof Node\Scalar\Float_ || $value instanceof Node\Scalar\String_)
+                && ($this->isPureCompositionValue($value, $type)
+                    || ($type === Type::FLOAT && $this->isPureCompositionValue($value, Type::INT)))) {
+                continue;
+            }
+            if (!$number) {
+                return null;
+            }
+            // An expression may rebind the receiver. Capture it before evaluating the value.
+            $capture = $this->detectTypeOfExpr($arg->value);
+            if ($capture !== $type && !($type === Type::FLOAT && $capture === Type::INT)) {
+                $this->fatalError($arg->value, 'Expected a statically typed numeric value for ' . $method . '()');
+            }
         }
-        return [$signature[0], $signature[1]];
+        return [$name, $result, $args, $capture];
+    }
+
+    private function isBinFormatName(Node $class): bool
+    {
+        return $class instanceof Node\Name
+            && strcasecmp(($class->getAttribute('resolvedName') ?? $class)->toString(), 'Bin') === 0;
+    }
+
+    private function bufferCodec(Node\Identifier $format, bool $floating): string
+    {
+        $case = $format->name;
+        if (!preg_match('/^(U?Int|Float)(8|16|32|64)(BE|LE)?$/D', $case, $parts)
+            || ($parts[1] === 'Float' && (int) $parts[2] < 32) || ($parts[2] === '8' && isset($parts[3]))) {
+            $this->fatalError($format, "Unknown Bin::{$case}");
+        }
+        if (($parts[1] === 'Float') !== $floating) {
+            $this->fatalError($format, "Incompatible Bin::{$case} for " . ($floating ? 'float' : 'int'));
+        }
+        $cpp = $floating ? ($parts[2] === '32' ? 'float' : 'double') : strtolower($parts[1]) . $parts[2] . '_t';
+        $order = match ($parts[3] ?? '') {
+            'BE' => 'Big',
+            'LE' => 'Little',
+            default => 'Native',
+        };
+        return $cpp . ', php::binary::Order::' . $order;
     }
 
     protected function parseMethodCall(Expr\MethodCall $expr): string
@@ -747,12 +842,20 @@ trait MethodCallTrait
             return $this->parseNullsafeExpr($expr);
         }
         if (($bufferMethod = $this->directBufferMethod($expr)) !== null) {
-            $bufferArgs = [$this->parseIdentifier($expr->var)];
-            foreach ($expr->args as $arg) {
-                $bufferArgs[] = $this->parseExprAsValue($arg->value);
+            [$name, $result, $args, $capture] = $bufferMethod;
+            $receiver = $this->parseIdentifier($expr->var);
+            if ($capture !== null) {
+                $snapshot = $this->addTmpVar(Type::VAR);
+                $this->materializeStatementTemporary($snapshot, 'php::copyValue(' . $receiver . ')');
+                $bufferArgs = [$snapshot, $this->binaryArgument($args[0], $capture)];
+            } else {
+                $bufferArgs = [$receiver];
+                foreach ($args as $arg) {
+                    $bufferArgs[] = $this->parseExprAsValue($arg->value);
+                }
             }
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $bufferMethod[1]);
-            return 'php::buffer::' . $bufferMethod[0] . '(' . implode(', ', $bufferArgs) . ')';
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, $result);
+            return 'php::buffer::' . $name . '(' . implode(', ', $bufferArgs) . ')';
         }
         if ($this->nativeEnumDeclarations && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
             return $this->parseNativeEnumCall($expr, $enum);
@@ -1771,6 +1874,9 @@ trait MethodCallTrait
 
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
+        if ($this->isBinFormatName($expr->class)) {
+            $this->fatalError($expr, 'Bin is only available as compile-time format constants');
+        }
         if (\TypePhp\Transform\ThreadValidationVisitor::isFactory($expr)) {
             return $this->genThreadCall($expr);
         }

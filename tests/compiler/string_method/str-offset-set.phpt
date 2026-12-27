@@ -1,12 +1,17 @@
 --TEST--
-Buffer byte writes preserve chained assignment and negative indexing
+WriteBuffer overwrites individual string bytes with absolute and end-relative seeks
 --FILE--
 <?php
-$s1 = std::buffer("hello world");
-$s2 = std::buffer("php");
-$s1[1] = $s2[1] = '_';
-$last = -1;
-$s1[$last] = '!';
+$s1 = std::writeBuffer();
+$s2 = std::writeBuffer();
+$s1->writeBytes("hello world");
+$s2->writeBytes("php");
+$s1->seek(1);
+$s2->seek(1);
+$s1->writeByte(ord('_'));
+$s2->writeByte(ord('_'));
+$s1->seek(-1, SEEK_END);
+$s1->writeByte(ord('!'));
 var_dump($s1->toString(), $s2->toString());
 ?>
 --EXPECT--

@@ -96,6 +96,9 @@ trait ClassConstantFetchTrait
 
     protected function parseClassConstFetch(Expr\ClassConstFetch $expr): string
     {
+        if ($this->isBinFormatName($expr->class)) {
+            $this->fatalError($expr, 'Bin constants require a direct typed buffer call');
+        }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         if (!$this->isNameExpr($expr->class)) {
             $this->assertNotNativeObjectDynamicClassTarget($expr->class, $expr);

@@ -1,5 +1,5 @@
 --TEST--
-Symfony pattern: binary buffer writes with ord/chr carry
+Symfony pattern: binary buffer writes with byte carry
 --FILE--
 <?php
 
@@ -7,11 +7,13 @@ final class BinaryUtil
 {
     public static function add(string $a, string $b): string
     {
-        $result = std::buffer($a);
+        $result = std::writeBuffer();
+        $result->reserve(8);
         $carry = 0;
         for ($i = 7; 0 <= $i; --$i) {
             $carry += ord($a[$i]) + ord($b[$i]);
-            $result[$i] = chr($carry & 0xFF);
+            $result->seek($i);
+            $result->writeByte($carry & 0xFF);
             $carry >>= 8;
         }
 

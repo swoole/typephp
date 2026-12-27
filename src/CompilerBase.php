@@ -3075,8 +3075,13 @@ abstract class CompilerBase implements PropertyAccessContext
             }
         }
         if ($this->isStaticCall($expr) and $this->isNameExpr($expr->class) and $this->isNamedMethod($expr->name)) {
-            if ($this->isStdClassExpr($expr->class) && strcasecmp($expr->name->toString(), 'buffer') === 0) {
-                return 'buffer';
+            if ($this->isStdClassExpr($expr->class)) {
+                switch (strtolower($expr->name->toString())) {
+                    case 'readbuffer':
+                        return 'ReadBuffer';
+                    case 'writebuffer':
+                        return 'WriteBuffer';
+                }
             }
             if ($this->isStdClassExpr($expr->class)
                 && strtolower($this->parseIdentifier($expr->name)) === 'object'
@@ -4418,7 +4423,7 @@ abstract class CompilerBase implements PropertyAccessContext
                             'bigint' => Type::BIGINT,
                             'decimal' => Type::DECIMAL,
                             'bigfloat' => Type::BIGFLOAT,
-                            'object', 'buffer' => Type::OBJECT,
+                            'object', 'readbuffer', 'writebuffer' => Type::OBJECT,
                             'expected', 'unexpected' => Type::BOOL,
                             default => Type::VAR,
                         };
@@ -5165,6 +5170,9 @@ abstract class CompilerBase implements PropertyAccessContext
 
     protected function parseNew(Expr\New_ $expr): string
     {
+        if ($this->isBinFormatName($expr->class)) {
+            $this->fatalError($expr, 'Bin is only available as compile-time format constants');
+        }
         $this->validateImmutableCall($expr);
         if (!$expr->class instanceof Node\Stmt\Class_ && !$this->isNameExpr($expr->class)) {
             $this->assertNotNativeObjectDynamicClassTarget($expr->class, $expr);

@@ -2036,8 +2036,8 @@ abstract class Preprocessor extends CompilerBase
         } else {
             $flags = Modifiers::PUBLIC;
         }
-        if ($fullClassNameLower === 'buffer') {
-            $this->fatalError($class, 'buffer is a built-in class');
+        if (in_array($fullClassNameLower, ['readbuffer', 'writebuffer', 'bin'], true)) {
+            $this->fatalError($class, $fullClassName . ' is a built-in type');
         }
         $classDependencySymbol = $this->getClassDependencySymbol($fullClassNameLower);
         if ($this->getSymbolDeclarationFile($classDependencySymbol) !== null) {
@@ -3531,8 +3531,8 @@ abstract class Preprocessor extends CompilerBase
         $this->interfaceDef->sourceFile = $this->file;
         $interfaceName = $this->interfaceDef->getNamespacedName(false);
         $interfaceNameLower = strtolower($interfaceName);
-        if ($interfaceNameLower === 'buffer') {
-            $this->fatalError($v, 'buffer is a built-in class');
+        if (in_array($interfaceNameLower, ['readbuffer', 'writebuffer', 'bin'], true)) {
+            $this->fatalError($v, $interfaceName . ' is a built-in type');
         }
 
         $extendedInterfaces = [];

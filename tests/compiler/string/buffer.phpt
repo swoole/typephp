@@ -1,68 +1,54 @@
 --TEST--
-Global buffer shares immutable snapshots, detaches on write and zero fills newly visible bytes
+ReadBuffer and WriteBuffer encode a packet, backfill the header and share immutable snapshots
 --FILE--
 <?php
-function editBuffer(\buffer $b): void {
-    $b->write(1, "abc", 2);
-}
-function dynamicWrite(mixed $b, string $method, int $start, string $data, ?int $n): void {
-    $b->$method($start, $data, $n);
+final class WriterOwner {
+    public WriteBuffer $target;
+    public function rebind(): int {
+        $this->target = std::writeBuffer();
+        return 7;
+    }
 }
 function main(): void {
-    $source = strtolower('HELLO');
-    $b = std::buffer(str: $source);
-    $b->reserve(64);
-    $copy = clone $b;
-    $alias = $b;
-    $before = $b->toString();
-    $index = [$before => 1];
-    editBuffer($alias);
-    $b[-1] = '!';
-    echo $source, '/', $before, '/', $copy->toString(), '/', $b->toString(), '/', $index[$before], "\n";
-    echo get_class($b), '/', $b->length(), '/', $b->capacity(), '/', $b->read(1, 2), '/', $b[4], "\n";
-    $copy->write(0, 'X');
-    echo (string)$copy, '/', $before, "\n";
-    $b->resize(2);
-    $b->resize(4);
-    $b->write(6, "\0Xab", 2);
-    $snap = $b->toString();
-    $b->write(50, 'xyz', 0);
-    $b->append($snap);
-    echo bin2hex($snap), '/', bin2hex($b->toString()), "\n";
-    $b->clear();
-    $reserved = std::buffer();
-    $reserved->reserve(64);
-    $reserved->append('abc');
-    $reserved->clear();
-    echo $b->length(), '/', $reserved->capacity(), "\n";
-    $b->append('ab');
-    $b->append($b->toString());
-    $b->write(1, $b->toString(), 3);
-    echo $b->toString(), "\n";
-    $objects = [$b];
-    dynamicWrite($objects[0], 'write', 1, 'ABC', 2);
-    dynamicWrite($objects[0], 'write', 3, 'xy', null);
-    echo $b->toString(), "\n";
-    $empty = std::buffer();
-    var_dump($empty->length(), $empty->capacity(), $empty->toString());
-    $empty->write(2, 'z');
-    var_dump(bin2hex($empty->toString()), isset($empty[2]), isset($empty[3]));
-    $empty[0] = "\xff";
-    echo bin2hex($empty[0]), '/', bin2hex($empty[1]), "\n";
+    $w = std::writeBuffer(capacity: 64);
+    $w->fill(0, 4);
+    $w->writeInt(1001, Bin::UInt16BE);
+    $w->writeByte(255);
+    $w->writeFloat(1.5, Bin::Float32LE);
+    $w->writeBytes("A\0B");
+    $w->rewind();
+    $w->writeInt($w->length() - 4, Bin::UInt32BE);
+    echo get_class($w), '/', $w->tell(), '/', $w->length(), '/', $w->capacity(), "\n";
+    $packet = $w->toString();
+    $index = [$packet => 123];
+    $r = std::readBuffer(str: $packet);
+    $w->fill(1, 10);
+    echo bin2hex($packet), '/', $index[$packet], "\n";
+    echo get_class($r), '/', $r->readInt(Bin::UInt32BE), '/', $r->readInt(Bin::UInt16BE), "\n";
+    echo $r->readByte(), '/', $r->readFloat(Bin::Float32LE), '/', $r->remaining(), "\n";
+    $copy = clone $r;
+    echo bin2hex($r->readBytes()), '/', $r->tell(), '/', (int) $r->eof(), '/', $copy->tell(), "\n";
+    $copy->seek(-1, SEEK_END);
+    echo $copy->readBytes(1), '/', bin2hex($copy->toString()), "\n";
+    $r->rewind();
+    $r->seek(4);
+    $r->seek(2, SEEK_CUR);
+    echo $r->readByte(), '/', $r->remaining(), "\n";
+    $w->clear();
+    echo $w->length(), '/', $w->tell(), '/', $w->capacity(), "\n";
+    $owner = new WriterOwner();
+    $owner->target = $w;
+    $owner->target->writeInt($owner->rebind(), Bin::UInt16BE);
+    echo bin2hex($w->toString()), '/', $owner->target->length(), "\n";
 }
 ?>
 --EXPECT--
-hello/hello/hello/habl!/1
-buffer/5/64/ab/!
-Xello/hello
-6861000000000058/68610000000000586861000000000058
-0/64
-aaba
-aABxy
-int(0)
-int(0)
-string(0) ""
-string(6) "00007a"
-bool(true)
-bool(false)
-ff/00
+WriteBuffer/4/14/64
+0000000a03e9ff0000c03f410042/123
+ReadBuffer/10/1001
+255/1.5/3
+410042/14/1/11
+B/0000000a03e9ff0000c03f410042
+255/7
+0/0/64
+0007/0

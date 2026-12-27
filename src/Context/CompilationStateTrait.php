@@ -274,7 +274,7 @@ trait CompilationStateTrait
         // Interfaces have no concrete method body for native calls. Abstract classes may have concrete methods.
         if ($this->isInterface($class)) {
             $this->context->declareObjectClass($name, $class);
-        } elseif (strcasecmp($class, 'buffer') === 0 || $this->isNativeClass($class)
+        } elseif (in_array(strtolower($class), ['readbuffer', 'writebuffer'], true) || $this->isNativeClass($class)
             || $this->isInternalClass($class) || $this->isPythonFacadeClass($class)) {
             $this->context->bindObjectDispatchClass($name, $class);
         }

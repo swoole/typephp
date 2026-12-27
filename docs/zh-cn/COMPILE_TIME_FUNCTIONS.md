@@ -4,12 +4,20 @@
 
 ## 全局函数名
 
-TypePHP 不再为编译器指令保留任何全局函数名。编译期 API 最终只占用两个全局类符号：
-`Type::*` 仅用于编译期注解，例如 `#[MethodsFor(Type::Int)]`。`std::*` 承载 TypePHP 内置函数。
+TypePHP 不为编译器指令保留全局函数名。以下三个全局名称各有明确的使用位置。
+
+- `std::*` 承载内置函数。`std::readBuffer($str)` 返回 `ReadBuffer`，`std::writeBuffer(int $capacity = 0)` 返回预留指定字节数的 `WriteBuffer`。
+- `Type::*` 仅用于编译期注解，例如 `#[MethodsFor(Type::Int)]`。
+- `Bin::*` 描述字节宽度、符号和字节序，仅作为[缓冲区](BUFFER.md)数值读写方法的直接格式参数，
+  例如 `$r->readInt(Bin::UInt32BE)`。编译器校验格式并生成对应的 C++ 模板调用。
+  `Bin` 没有运行时类或枚举，不可用于类型声明、反射、变量传递或动态调用。
+
+全局 `ReadBuffer` 和 `WriteBuffer` 是 Zend 运行时类，格式化数值读写是编译器内建操作。
+项目中的同名类需放在命名空间中并显式导入。
+
 对象类型断言使用 `std::object()` 或等价的 `toObject()` 关键词方法。
 
-遵循 PHP 规则，`std` / `Type` 类名以及 `std` 方法名不区分大小写；`Type::*`
-成员是类常量，其常量名仍区分大小写。
+`std`、`Type`、`Bin` 和方法名不区分大小写。类型常量和格式常量的名称区分大小写。
 
 ## 关键词方法
 

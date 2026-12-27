@@ -22,7 +22,7 @@ final class ImmutableStringTest extends BaseTest
         yield 'list' => ['[$s[0]] = ["a"];'];
         yield 'property' => ['$o = new StringOwner(); $o->s[0] = "x";'];
         yield 'static property' => ['StringOwner::$t[0] = "x";'];
-        yield 'buffer snapshot' => ['$b = std::buffer("abc"); $a = $b->toString(); $a[0] = "x";'];
+        yield 'buffer snapshot' => ['$b = std::readBuffer("abc"); $a = $b->toString(); $a[0] = "x";'];
     }
 
     #[DataProvider('mutations')]

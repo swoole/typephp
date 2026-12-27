@@ -122,7 +122,7 @@ trait ImmutableSupportTrait
     {
         for ($dim = $target; $dim instanceof Node\Expr\ArrayDimFetch; $dim = $dim->var) {
             if ($this->detectTypeOfExpr($dim->var) === Type::STR) {
-                $this->fatalError($dim, 'Cannot modify string offsets: strings are immutable. Use std::buffer() instead');
+                $this->fatalError($dim, 'Cannot modify string offsets: strings are immutable. Use std::writeBuffer() instead');
             }
         }
     }

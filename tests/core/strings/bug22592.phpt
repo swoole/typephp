@@ -1,8 +1,9 @@
 --TEST--
-Cascading assignments to buffer offsets
+Cascading assignments preserve byte values across independent buffer writes
 --FILE--
 <?php
-$correct = std::buffer('abcdef');
+$correct = std::writeBuffer();
+$correct->writeBytes('abcdef');
 $wrong = clone $correct;
 
 $t = $x[] = 'x';
@@ -10,15 +11,21 @@ $t = $x[] = 'x';
 var_dump($correct->toString());
 var_dump($wrong->toString());
 
-$correct[1] = '*';
-$correct[3] = '*';
-$correct[5] = '*';
+$correct->seek(1);
+$correct->writeByte(42);
+$correct->seek(3);
+$correct->writeByte(42);
+$correct->seek(5);
+$correct->writeByte(42);
 
-$wrong[1] = $wrong[3] = $wrong[5] = '*';
+$bytes[1] = $bytes[3] = $bytes[5] = '*';
+foreach ($bytes as $offset => $value) {
+    $wrong->seek($offset);
+    $wrong->writeBytes($value);
+}
 
 var_dump($correct->toString());
 var_dump($wrong->toString());
-
 ?>
 --EXPECT--
 string(6) "abcdef"

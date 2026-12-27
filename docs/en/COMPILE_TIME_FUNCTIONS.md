@@ -4,15 +4,21 @@ This document records the compile-time functions, keyword methods, and related c
 
 ## Global function names
 
-TypePHP does not reserve global function names for compiler directives. The
-compile-time API uses `Type::*` only in compile-time attributes such as
-`#[MethodsFor(Type::Int)]`. The `std` class provides TypePHP built-in functions.
+TypePHP reserves no global function names for compiler directives. Three global names have separate roles.
+
+- `std::*` provides built-in functions. `std::readBuffer($str)` returns a `ReadBuffer` and `std::writeBuffer(int $capacity = 0)` returns a `WriteBuffer` with the requested capacity in bytes.
+- `Type::*` is used only in compile-time attributes such as `#[MethodsFor(Type::Int)]`.
+- `Bin::*` selects width, signedness and byte order in direct numeric buffer calls such as
+  `$r->readInt(Bin::UInt32BE)`. The compiler validates the format and emits a C++ template call.
+  There is no runtime class or enum for `Bin`. Type hints, reflection, variables and dynamic calls cannot carry a format.
+
+The global `ReadBuffer` and `WriteBuffer` classes require Zend. Their numeric codecs are compiler intrinsics.
+Use a namespace and explicit imports for conflicting application names.
+
 Object type assertions use `std::object()` or the equivalent
 `toObject()` keyword method.
 
-The `std` / `Type` class names and `std` method names are case-insensitive, as
-PHP class and method names are. `Type::*` members are class constants, whose
-names remain case-sensitive.
+`std`, `Type`, `Bin` and method names are case-insensitive. Type and format constant names are case-sensitive.
 
 ## Keyword methods
 

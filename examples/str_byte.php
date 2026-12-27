@@ -1,7 +1,9 @@
 <?php
 function main()
 {
-    $str = std::buffer("hello world");
-    $str[2] = "$";
+    $str = std::writeBuffer();
+    $str->writeBytes("hello world");
+    $str->seek(2);
+    $str->writeByte(ord('$'));
     var_dump($str->toString());
 }

@@ -1330,6 +1330,62 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeFilteredSlicesShareSlotChecksAcrossWindowsAndConsumers(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 1; public float32 $score = 1.0; }
+function pages(std::vector<Row> $v, std::array<Row, 3> $a, Row $other, int $offset, int $size): void {
+    $count = $v->filter(fn(Row $r): bool => $r !== $other)->slice(1, 2)->count();
+    $sum = $v->filter(fn(Row $r): bool => $r->id > 0)->slice($offset, $size)
+             ->map(fn(Row $r): uint8 => $r->id * 10)
+             ->reduce(fn(int $s, uint8 $x): int => $s + $x, 0);
+    $last = $a->slice(1)->filter(fn(Row $r): bool => $r->id > 0)->slice(-1)->last();
+    $ids = $v->filter(fn(Row $r): bool => $r->id > 0)->slice(-2)
+             ->reduce(fn(int $s, Row $r): int => $s + $r->id, 0);
+    $at = $v->map(fn(Row $r): float32 => $r->score + 1.0)->slice(1, 2)[0];
+    $hit = $v->filter(fn(Row $r): bool => true)->slice(1, 4)->slice(-2)->getOrDefault(1, $other);
+    $exists = $a->map(fn(Row $r): int => $r->id)->slice(0, 0)->keyExists(0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(7, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertSame(6, substr_count($code, 'php::stdSliceRange<1>'));
+            self::assertSame(1, substr_count($code, 'php::stdSliceRange<2>'));
+            self::assertSame(3, substr_count($code, 'php::stdReduceEntries<php::Int>'));
+            self::assertStringContainsString('stdEndpointFused<true, php_row *>', $code);
+            self::assertStringContainsString('stdOffsetGetFused<php::StdLookup::Sequence, float>', $code);
+            self::assertStringContainsString('stdGetOrDefaultFused<php::StdLookup::Sequence, php_row *>', $code);
+            self::assertStringContainsString('stdKeyExistsFused<php::StdLookup::Sequence>', $code);
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+        });
+    }
+
+    public function testNativeSlicesKeepEffectfulBoundsAndNonReplayableCallbacksStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function bound(std::vector<Row> $v): int { $v->clear(); return 0; }
+function pages(std::vector<Row> $v, int $i): void {
+    $a = $v->filter(fn(Row $r): bool => true)->slice(bound($v), 2)->count();
+    $b = $v->filter(fn(Row $r): bool => true)->slice(0, ++$i)->count();
+    $c = $v->filter(fn(Row $r): bool => $r->id % $i === 0)->slice(-1)->count();
+    $d = $v->map(fn(Row $r): int => ++$r->id)->slice(0, 1)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(4, substr_count($code, 'php::stdSlice<'));
+            self::assertStringNotContainsString('php::detail::visitFusedEntries(', $code);
+        });
+    }
+
     public function testNativeContainerAlgorithmsKeepTypedResults(): void
     {
         $this->withSource(<<<'PHP'
@@ -1343,8 +1399,10 @@ PHP, function (CompilerTest $compiler, string $file): void {
             $code = file_get_contents($compiler->convertFile($file));
             self::assertStringContainsString('php::stdTransformFused<php::StdVector<php_item *>, php_item *, true, true>', $code);
             self::assertStringNotContainsString('php::stdTransform<', $code);
-            self::assertStringContainsString('typephp_result = php::stdSlice<php_item *>', $code);
-            self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
+            self::assertStringContainsString('typephp_result = php::stdTransformFused<', $code);
+            self::assertStringContainsString('php::detail::visitFusedEntries(', $code);
+            self::assertStringContainsString('php::stdSliceRange<1>', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
             self::assertStringNotContainsString('copyStdContainer', $code);
             self::assertStringNotContainsString('typephp_call_cached(', $code);
             self::assertStringNotContainsString('StdContainerBox', $code);

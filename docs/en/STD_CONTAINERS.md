@@ -370,7 +370,7 @@ $page = $v->filter(fn(int $n): bool => $n % 2 === 0)
 - **Before the first filter**, the size is known. TPC can use integer locals, negative offsets and negative lengths. The sum reads only `5, 6, 7`. Consecutive slices narrow the same range. A direct `slice($offset, $length)->count()` or `slice($offset, $length)->isEmpty()` can use the bounds alone.
 - **After a filter**, the offset counts matching elements. With nonnegative bounds, the second chain skips `2`, maps `4` and `6`, then stops before reading `7`. Each slice counts only the elements that reach it. Omitting the length takes the rest.
 
-You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. Saving the slice in a variable produces an independent Vector. Native elements retain their object identity. TPC can slice a Native source before a read-only transform. It keeps earlier Native callbacks and effectful arguments in order so no required null checks or side effects are skipped.
+You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. Saving the slice in a variable produces an independent Vector. Native elements retain their object identity. TPC can slice a Native source before or after a pure filter. A slice before the filter counts input positions. A slice after it counts matches.
 
 In the `slice-workload.php` benchmark, summing the middle half was 2.36× faster. Filtering even numbers and summing an early page was 35.39× faster, compared with 1.11× for the last page. Both pages contain 8,192 elements. Only the early page avoids most of the scan.
 
@@ -412,7 +412,7 @@ The matches are `2, 4, 6, 8`. The first slice keeps the last two. The second sta
 
 - For the first slice after filtering a Vector, one-dimensional Array or OrderedMap projection, TPC can scan backwards to locate the boundary and then process the selected range forwards. With `slice(0, -2)`, finding the cutoff can be quick, but consuming the retained prefix may still take a full scan.
 - A hash Map projection only supports forward iteration. A later slice may also depend on earlier slice counters. In these cases TPC counts matches in a separate pass, then applies the bounds without storing every match. Each stage uses its own positions.
-- TPC may repeat a pure filter and the maps that feed it. Each step keeps its fixed-width conversions and `float32` rounding. Callbacks with side effects, required Native slot checks or potentially trapping arithmetic keep the staged evaluation order.
+- TPC may repeat a pure filter and the maps that feed it. Each step keeps its fixed-width conversions and `float32` rounding. TPC checks the input slots of a Native callback before locating the tail. Callbacks with side effects or potentially trapping arithmetic keep their evaluation order.
 
 A following `reduce()`, query, indexed read or eligible `foreach` can consume the slice directly. Saving the result creates an independent Vector containing only the selected values.
 
@@ -522,7 +522,7 @@ OrderedMap visits `apple`, `milk`, `pear`, `tea` in key order. The page is an in
 - **Map** uses the table's current iteration order. It skips entries from the beginning and can stop when the page is full. Taking the last page can still require a full scan. If a preceding operation rebuilds the hash table, TPC preserves that rebuild before choosing positions.
 - **OrderedMap** can seek from the nearer end when the bounds are known, keeping the same result order. A plain `keys()->slice(1, 2)->count()` can use the size alone on either map.
 - Before filtering, negative offsets and lengths are relative to the projection size. After filtering, positions count matches. The same [runtime pagination rules](#use-runtime-pagination-parameters) apply. An argument with side effects keeps the original evaluation order.
-- A slice of Native values keeps the same object references. TPC preserves callbacks that must check Native parameters before a slice.
+- A slice of Native values keeps the same object references. TPC preserves Native parameter checks even for entries outside the requested page.
 
 In `benchmark/container-fusion/projection-slice-workload.php`, summing a page of 1,024 out of 65,536 entries was 41.13× faster for an early Map page and 1.23× faster for its last page. The corresponding OrderedMap results were 72.61× and 60.14×. These measurements depend on the table layout and page position.
 
@@ -676,6 +676,34 @@ This prints `true`, `false`, `true`. Position `0` refers to the original second 
 - The default must match the result type. A local Native object or `null` can be passed directly. A call such as `getOrDefault($i, makeFallback())` evaluates the default once even on a hit. TPC keeps the intermediate result when an argument can have side effects.
 
 On Windows x64 with MSVC `/O2`, reading position `1023` after filtering 131,072 Native objects took 79.50 µs with fusion and 2,303.90 µs with a temporary Vector. A `getOrDefault()` miss just past the final match took 283.26 µs and 2,280.28 µs respectively, including the pointer checks.
+
+#### Slice the matching Native objects
+
+Start with the two `Sample` objects above (IDs `100` and `200`). To take the last two matches, place `slice(-2, 2)` after `filter()`.
+
+```php
+$rows->push(new Sample(50));
+$rows->push(new Sample(150));
+$offset = -2;
+$page = $rows->filter(fn(Sample $r): bool => $r->id >= 100)
+             ->slice($offset, 2);
+var_dump($page[0] === $rows[1]); // bool(true)
+
+$sum = $rows->filter(fn(Sample $r): bool => $r->id >= 100)
+            ->slice($offset, 2)
+            ->map(fn(Sample $r): uint8 => $r->id * 10)
+            ->reduce(fn(int $s, uint8 $n): int => $s + $n, 0);
+echo $sum; // 428
+```
+
+The filter keeps IDs `100`, `200` and `150`. The page contains `200` and `150` in that order. Its indices start at zero. The Vector owns its own slots and points to the original objects. The second query narrows `2000` and `1500` to `208` and `220` at the `uint8` return boundary, then adds them.
+
+- With pure inline callbacks, TPC can write just the requested page into a result Vector. Chaining `count()`, a scalar `reduce()`, a query or an indexed read can also avoid creating the page. Each chain runs independently.
+- Offsets and lengths can be typed local integers. A negative length drops matches from the end. A tail or a nested slice may require another pass to find the boundary. On a Map or OrderedMap, use `values()` to slice by iteration position. Hash Map order can change on rebuild.
+- `slice(0, 2)->filter(...)` passes at most two objects to the filter. `filter(...)->slice(0, 2)` first checks all pointers passed to the filter, even if the page is empty. A later uninitialized slot still raises `Error`. This pointer scan is linear in the input size.
+- If a callback writes a field or a function computes a bound, TPC preserves the original evaluation order. Fixed-width conversions and `float32` rounding still occur at each declared boundary.
+
+On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and returning the last 1,024 matches took 176.46 µs with fusion and 2,536.40 µs with a temporary filtered Vector. Mapping those matches to `uint16` and summing them took 183.92 µs and 2,567.28 µs respectively. These times include the pointer checks.
 
 #### Iterate over Native objects with `foreach`
 

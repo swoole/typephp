@@ -426,3 +426,35 @@ Vector 包含 131,072 个不同的原生对象，`uint16` 类型的 ID 从 0 到
 第十六期先生成转换结果容器，再执行查找。第十七期先检查输入指针，再按需映射目标元素、扫描到指定的命中项，或按 Map 原键找到对应条目并判断筛选条件。即使可以直接按键定位，指针检查的耗时仍随输入规模线性增长。筛选后查找失败时，仍可能需要对全部元素执行筛选条件。
 
 测试环境同上。容器和默认对象的构造不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Phase 18 / 第十八期 · Slicing filtered Native objects / 筛选原生对象后切片
+
+Compile `native-slice-workload.php` with phase 17 (TPC `3bc1c93b`) and phase 18 using the same PHP-X headers (`a6d391d`). Keep the executables separate. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/native-slice-workload.php --job 1 --optimize 2 --output ./native-slice
+./native-slice
+```
+
+Each query filters a Vector of 131,072 distinct Native objects. Their `uint16` IDs run from 0 to 65,535 twice. Keeping odd IDs gives 65,536 matches. The early page uses `slice(1024, 1024)` and the last page uses `slice(-1024, 1024)`. Both bounds are runtime arguments. Page queries return a Vector and check its size and endpoint IDs. Sum queries triple each ID, narrow it to `uint16` and reduce into an `int`.
+
+| Query / 查询 | Phase 17 / 第十七期 | Phase 18 / 第十八期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Return early page / 返回靠前页 | 2,650.20 µs | 180.62 µs | 14.67× |
+| Return last page / 返回末页 | 2,536.40 µs | 176.46 µs | 14.37× |
+| Count early page / 靠前页计数 | 2,613.28 µs | 163.32 µs | 16.00× |
+| Map and sum early page / 靠前页映射求和 | 2,587.22 µs | 168.40 µs | 15.36× |
+| Map and sum last page / 末页映射求和 | 2,567.28 µs | 183.92 µs | 13.96× |
+| Map and sum `slice(0, -1024)` / 排除末尾 1,024 项后映射求和 | 4,208.84 µs | 630.50 µs | 6.68× |
+
+Phase 17 stored the full filtered Vector before slicing. Phase 18 checks all input pointers before locating the page. It stores only the requested objects for a returned page and builds no intermediate Vector for a count or sum. The final case still processes 64,512 matches, so it saves less time than a short page.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Setup and independent reference calculations are outside timing. Each batch checks the sum of five query results. Each process discards a warm-up batch and reports the median time per query over nine batches. The table shows medians of five runs per compiler, alternating execution order, and ratios of the medians.
+
+用第十七期和第十八期的 TPC 分别编译同一份 `native-slice-workload.php`，PHP-X 均使用 `a6d391d`。分别保留两个可执行文件，Windows 下加 `.exe` 后缀。
+
+Vector 中有 131,072 个不同的原生对象，`uint16` 类型的 ID 从 0 到 65,535 重复两轮。每次查询保留 ID 为奇数的 65,536 个对象。靠前页使用 `slice(1024, 1024)`，末页使用 `slice(-1024, 1024)`。两个参数都在运行时传入。返回对象页时校验 Vector 的元素数和首尾 ID。映射求和时把 ID 乘以 3，按 `uint16` 截断，再用 `int` 累加。
+
+第十七期会在切片前保存全部筛选结果。第十八期先检查所有输入指针，再定位页面。返回对象页时只保存选中的对象，计数和求和时无需中间 Vector。最后一组仍需处理 64,512 个匹配项，收益小于只取一页的情况。
+
+测试环境同上。构造容器和独立计算校验值不计时。每批查询五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

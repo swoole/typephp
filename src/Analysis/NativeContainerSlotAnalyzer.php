@@ -14,17 +14,21 @@ final class NativeContainerSlotAnalyzer
     private array $written = [];
     private array $reads = [];
     private bool $unsafe = false;
+    private array $objectUses = [];
+    private array $invalidBindings = [];
 
     public function __construct(private array $factories)
     {
     }
 
-    public function analyze(array $stmts): array
+    public function analyze(array $stmts, array $defined = []): array
     {
         $proven = [];
         foreach ($stmts as $stmt) {
             // A read in the RHS of the last slot assignment still sees the
             // old contents. Only use facts valid on entry and on exit.
+            $this->objectUses = [];
+            $this->scanBindings($stmt, $defined);
             $before = $this->remaining;
             $this->reads = [];
             $root = $stmt instanceof Stmt\Expression ? $stmt->expr : null;
@@ -46,11 +50,82 @@ final class NativeContainerSlotAnalyzer
         return $proven;
     }
 
+    /**
+     * Record facts at the exact use, not just by variable name. Each child
+     * statement list inherits the incoming bindings but cannot publish its
+     * definitions to a sibling branch, handler or the following statement.
+     * An uncertain write invalidates the whole enclosing statement, including
+     * earlier reads that a loop could execute again on its next iteration.
+     *
+     * @param array<string, true> $defined
+     */
+    private function scanBindings(
+        Node $node,
+        array &$defined,
+        ?Node $parent = null,
+        ?Node $owner = null,
+    ): void
+    {
+        if ($node instanceof Stmt\Expression && $node->expr instanceof Expr\Assign
+            && $node->expr->var instanceof Expr\Variable && is_string($node->expr->var->name)) {
+            $value = $node->expr->expr;
+            if ($value instanceof Expr\New_ || $value instanceof Expr\Clone_) {
+                // Constructor arguments and clone operands see the previous binding.
+                $this->scanBindings($value, $defined);
+                $defined[$node->expr->var->name] = true;
+                return;
+            }
+            // A top-level copy saves the current pointer. A later assignment
+            // to its source doesn't rebind the copy, or an already stored slot.
+            if ($parent === null && $value instanceof Expr\Variable && is_string($value->name)
+                && isset($defined[$value->name]) && !isset($this->invalidBindings[$value->name])) {
+                $defined[$node->expr->var->name] = true;
+                return;
+            }
+        }
+        if ($node instanceof Expr\Variable && is_string($node->name)) {
+            $name = $node->name;
+            // A field write preserves its owner. Storage arguments copy the
+            // pointer and cannot rebind the local variable.
+            if (($parent instanceof Expr\PropertyFetch && $parent->var === $node)
+                || ($parent instanceof Expr\Assign && $parent->expr === $node)
+                || ($parent instanceof Node\ArrayItem && $owner instanceof Expr\Array_ && !$parent->byRef && !$parent->unpack)
+                || $parent instanceof Expr\Clone_
+                || ($parent instanceof Node\Arg && !$parent->byRef && !$parent->unpack && $this->isStorageCall($owner))) {
+                if (isset($defined[$name])) {
+                    $this->objectUses[spl_object_id($node)] = true;
+                }
+            } else {
+                // Includes assignments of unknown values, references, unset,
+                // captures and calls whose arguments might be passed by reference.
+                $this->invalidBindings[$name] = true;
+            }
+            return;
+        }
+        foreach ($node->getSubNodeNames() as $field) {
+            $child = $node->$field;
+            $local = $defined;
+            foreach (is_array($child) ? $child : [$child] as $part) {
+                if ($part instanceof Node) {
+                    $this->scanBindings($part, $local, $node, $parent);
+                }
+            }
+        }
+    }
+
+    private function isStorageCall(?Node $node): bool
+    {
+        return $node instanceof Expr\MethodCall && $node->var instanceof Expr\Variable
+            && is_string($node->var->name) && isset($this->remaining[$node->var->name])
+            && $node->name instanceof Node\Identifier
+            && in_array($node->name->toLowerString(), ['push', 'insert', 'fill'], true);
+    }
+
     private function nonNull(?Expr $value): bool
     {
-        // Function-entry facts about pointer variables may already be stale
-        // at this write. Only accept values constructed at the write itself.
-        return $value instanceof Expr\New_ || $value instanceof Expr\Clone_;
+        return $value instanceof Expr\New_ || $value instanceof Expr\Clone_
+            || ($value instanceof Expr\Variable && is_string($value->name)
+                && isset($this->objectUses[spl_object_id($value)]) && !isset($this->invalidBindings[$value->name]));
     }
 
     private function start(string $name, Expr\StaticCall $factory): void

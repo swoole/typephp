@@ -49,7 +49,16 @@ trait StdContainerFusionTrait
                 return;
             }
         }
-        $this->context->nonNullNativeSlots = (new NativeContainerSlotAnalyzer($factories))->analyze($stmts);
+        // Only parameter bindings guarded by genNativeObjectParameterChecks()
+        // hold at entry. Local receiver facts can depend on a later assignment.
+        $parameters = [];
+        foreach ($this->functionDef->argInfoList as $argument) {
+            if (!$argument->nullable && !$argument->variadic && !$argument->byRef
+                && $this->isNativePointerClass($argument->declaredClass ?: $argument->class)) {
+                $parameters[$argument->phpName ?: $argument->name] = true;
+            }
+        }
+        $this->context->nonNullNativeSlots = (new NativeContainerSlotAnalyzer($factories))->analyze($stmts, $parameters);
     }
 
     /** Find adjacent consumers only in a complete function body. */

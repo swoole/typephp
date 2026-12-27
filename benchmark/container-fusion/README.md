@@ -599,3 +599,32 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input setup is untimed. Each
 前两组从 ID 256 至 575 之间的某个位置开始命中，范围含预热。精确计数组从同样的位置开始，交替匹配连续的 10 项或 11 项。只有 10 项时需要读完整个输入，第 11 项出现时就可以提前判假。靠后命中组仅在末尾匹配 0 至 15 项，未命中组没有匹配项。这两组仍需遍历全部或几乎全部输入，较小的耗时差异会随编译器和机器变化。
 
 环境同上。输入构造不计时，每批查询 32 次并校验结果总和。每个进程预热一批，测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。两列耗时分别取中位数，加速比则取每轮耗时比的中位数。
+
+## Phase 25 / 第二十五期 · Native object variables / 原生对象变量
+
+Compile `native-variable-workload.php` with phase 23 (TPC `22791316`) and phase 25 using PHP-X `a6d391d`. Keep separate binaries and add `.exe` on Windows.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/native-variable-workload.php --job 1 --optimize 2 --output ./native-variable
+./native-variable
+```
+
+| Query / 查询 | Phase 23 (µs) | Phase 25 (µs) | Paired speedup / 配对加速比 |
+| --- | ---: | ---: | ---: |
+| `filter()->first()` | 165.825 | 0.219 | 804.38× |
+| `filter()->slice($limit, 1024)->count()` | 192.531 | 6.450 | 30.96× |
+| `filter()[32]` | 164.662 | 0.431 | 379.76× |
+| `filter()->count()` | 600.913 | 279.350 | 2.08× |
+| `fill($seed)` then / 再执行 `filter()->first()` | 94.375 | 0.581 | 157.94× |
+
+The first four queries use 131,072 distinct objects. Each iteration assigns `new Sample()` to a local, sets its `uint16` ID and appends that local. IDs 0–65,535 occur twice. The page skips `$limit` odd IDs and counts the next 1,024. The other queries select IDs at least `$limit` (256–415 including warm-up). For the last query a checked object parameter with ID 1,000 fills a second Vector of the same length. Its first 1,024 slots are overwritten with a shared object of ID zero, so the first match is at index 1,024.
+
+Both versions fuse the pipelines. Phase 25 removes four preliminary scans and the per-element argument check in the full count. Early hits save the most work. A miss still requires a full search.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Construction and filling are untimed. Each process checks the total for every batch of 16 queries, discards one warm-up batch and reports the median time per query over nine batches. The two binaries alternate order across 15 process pairs. Times are separate medians. Speedup is the median of the within-pair ratios.
+
+前四组使用 131,072 个不同的对象。每次循环都用 `new Sample()` 给局部变量赋值，设置 `uint16` ID，再追加该变量。ID 从 0 到 65,535 重复两遍。分页组跳过 `$limit` 个奇数 ID，再统计接下来的 1,024 个。其余查询筛选 ID 不小于 `$limit` 的对象，含预热时阈值范围为 256 至 415。最后一组用已在入口检查的对象参数填充另一个等长 Vector，参数的 ID 为 1,000。将前 1,024 个槽位替换为同一个 ID 为零的对象后，首个匹配项位于下标 1,024。
+
+两版均已融合。第二十五期省去四次预扫描和完整计数时逐个元素的回调参数检查。命中靠前时收益大，未命中时仍需完整搜索。
+
+环境同上，构造和填充不计时。每批查询 16 次并校验总和。每个进程预热一批后测量九批，取单次耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时分别取中位数，加速比取每轮耗时比的中位数。

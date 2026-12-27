@@ -1338,6 +1338,82 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeSlotProofTracksLocalsCopiesAndCheckedParameters(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint16 $id = 0; }
+#[Native]
+function collect(Row $seed, std::vector<int> $ids): void {
+    $v = std::vector<Row>();
+    foreach ($ids as $id) {
+        $row = new Row();
+        $row->id = $id;
+        $v->push($row);
+    }
+    $first = $v->filter(fn(Row $r): bool => $r->id > 0)->first();
+    $has = count($v->filter(fn(Row $r): bool => $r->id > 0)) >= 2;
+    $seed->id = 7;
+    $copy = $seed;
+    $a = std::array<Row, 2>();
+    $a->fill($seed);
+    $seed = null;
+    $last = $a->map(fn(Row $r): int => $r->id)->last();
+    $index = std::map<int, Row>();
+    $index[7] = $copy;
+    $found = $index->filter(fn(Row $r): bool => true)->keyExists(7);
+    $duplicate = clone $copy;
+    $tree = std::orderedMap<int, Row>();
+    $tree->insert(1, $duplicate);
+    $value = $tree->values()->map(fn(Row $r): int => $r->id)->first();
+    $initial = std::vector<Row>([$copy, $duplicate]);
+    $id2 = $initial->map(fn(Row $r): int => $r->id)[1];
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php::nativeGcRequireObject(seed,', $code);
+            self::assertSame(3, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertStringContainsString('php::stdOffsetGetFused<', $code);
+            self::assertStringContainsString(') break;', $code);
+            self::assertStringNotContainsString('php::detail::visitFusedEntries(', $code);
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+        });
+    }
+
+    public function testNativeSlotProofRejectsUncertainBindingsAndLoopBackEdges(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function check(?Row $maybe, Row $arg, bool $flag): void {
+    $v = std::vector<Row>();
+    $v->push($maybe);
+    $one = $v->map(fn(Row $r): int => $r->id)->first();
+    $other = std::vector<Row>();
+    if ($flag) { $arg = null; }
+    $other[] = $arg;
+    $two = $other->map(fn(Row $r): int => $r->id)->first();
+    $loop = std::vector<Row>();
+    $row = new Row();
+    while ($flag) {
+        $loop->push($row);
+        $row = null;
+    }
+    $three = $loop->map(fn(Row $r): int => $r->id)->first();
+    $partial = std::vector<Row>();
+    if ($flag) { $candidate = new Row(); }
+    $partial->push($candidate);
+    $four = $partial->map(fn(Row $r): int => $r->id)->first();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::stdEndpointFused<'));
+            self::assertSame(4, substr_count($code, 'php::detail::visitFusedEntries('));
+        });
+    }
+
     public function testNativeSlotProofRemovesOnlyRedundantChecks(): void
     {
         $this->withSource(<<<'PHP'

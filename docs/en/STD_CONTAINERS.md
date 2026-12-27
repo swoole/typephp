@@ -313,7 +313,7 @@ In a local benchmark with 1,048,576 `uint16` elements, `filter → map` took 2.5
 
 #### Reduce or count without building a Vector
 
-Append `reduce()` or `count()` to one or more `filter()` or `map()` calls when you need only a scalar result. Under the fusion rules above, TPC traverses the source once and allocates no result Vector.
+Append `reduce()` or `count()` to one or more `filter()` or `map()` calls when you need only a scalar result. Under the fusion rules above, TPC traverses the source at most once and allocates no result Vector.
 
 ```php
 $bytes = std::vector<uint8>([100, 200, 1]);
@@ -329,6 +329,28 @@ The mapped values are `232`, `208` and `10`. The first two pass the filter and a
 The reducer must also be an inline callback without side effects. A literal or a statically typed local scalar works as the initial value. If a function computes that value, TPC finishes the preceding transforms before calling the function to preserve evaluation order.
 
 In the same benchmark, the baseline already fused `filter → map` and stored the resulting Vector in a local variable. Chaining `reduce()` directly reduced the time from 2.821 ms to 0.860 ms (3.28×). Chaining `count()` reduced it from 2.325 ms to 0.533 ms (4.36×).
+
+#### When TPC can skip a map
+
+A pure `map()` changes values but preserves the number of elements and their keys. TPC checks the callback signature and fixed-width types first, then looks at which values the rest of the chain uses.
+
+```php
+$v = std::vector<uint8>([100, 200, 1]);
+$total = $v->map(fn(uint8 $n): uint8 => $n * 10)->count();
+$kept = $v->filter(fn(uint8 $n): bool => $n >= 100)
+          ->map(fn(uint8 $n): uint8 => $n * 10)->count();
+$large = $v->map(fn(uint8 $n): uint8 => $n * 10)
+           ->filter(fn(uint8 $n): bool => $n > 220)->count();
+echo $total, ' ', $kept, ' ', $large; // 3 2 1
+```
+
+- `$total` reads the source size directly in O(1). No loop or mapping callback is generated. The same applies to `map(...)->isEmpty()`. With `map(...)->slice(1, 2)->count()`, TPC computes the slice bounds without reading any elements.
+- `$kept` runs only the filter and counts its matches. The multiplication cannot affect that count.
+- `$large` needs the mapped values. Conversion to `uint8` gives `232`, `208` and `10`. Only `232` passes the filter. A `float32` result likewise rounds before a later predicate reads it.
+
+`keyExists()` also needs no mapped value when the mapping cannot affect the key or position being tested. For example, `$prices->map(...)->keyExists('tea')` can check the original key. An OrderedMap followed by `keys()` can skip a value-only mapping. TPC still preserves hash table rebuilds when their iteration order is observable.
+
+This optimization applies to eligible inline callbacks. Calls with side effects, forwarded `std::func` callbacks and Native object parameter checks stay in place. TPC conservatively retains maps containing division or remainder and adds no zero checks. A stored intermediate Vector still contains the mapped values. See `benchmark/container-fusion/map-elision-workload.php` for a comparison with the previous fused implementation.
 
 #### Slice before or after filtering
 

@@ -161,3 +161,34 @@ Windows 下将输出和运行路径改为 `.\lookup-fusion.exe`。两种写法�
 下标 8,192 只需检查前 16,385 个输入，结果为 `49152` 或 `true`。下标 524,288 刚好超出筛选结果的范围，但小于源容器长度，必须扫描全部输入才能返回 `1` 或 `false`。靠前命中时，大部分收益来自提前停止。完整扫描也省去了结果 Vector 的构造。
 
 沿用上述 Windows x64 环境，输入构造不计时。预热一轮，再交替先后顺序测量九轮，每种写法每批调用五次并校验结果。每次运行取单次耗时的中位数，独立运行五次再取中位数，加速比为两列耗时之比。
+
+## Eliminating unused maps / 消除未使用的映射
+
+Run this workload with the compiler from `47931ab4` (phase 8) and again with the updated compiler. Use the same source file, PHP-X SDK and optimization level. Keep the two executables separate. The workload is new in phase 9, so supply its path to the older compiler as well.
+
+```sh
+php bin/tpc.php benchmark/container-fusion/map-elision-workload.php --job 1 --optimize 2 --output ./map-elision
+./map-elision
+```
+
+Use `.\map-elision.exe` on Windows. The baseline already fuses the operations and does not allocate a result Vector. Inspect the generated C++ for `query()`. The older version emits three reductions. The new version reads the size for the first query, computes slice bounds for the second and retains only the filter and count for the third.
+
+| Pipeline / 调用链 | Phase 8 / 第八期 | Phase 9 / 第九期 |
+| --- | ---: | ---: |
+| `uint16 → map → count` | 86,150 ns | 80.19 ns |
+| `string → map → slice → count` | 16,237,600 ns | 72.87 ns |
+| `uint16 → filter → map → count` | 7,464,450 ns | 175,456.25 ns |
+
+Each Vector has 262,144 elements. The first query multiplies IDs by ten and narrows to `uint16`. The second compares alternating labels with `'ok'` and alternates the slice offset between 0 and 1. The third selects IDs below 32,768 and maps each match to the string `'kept'`. The checked counts are 262,144, either 262,144 or 262,143, and 131,072, respectively.
+
+The first two queries become O(1) in the input length. At this scale the measured times include call and timing-loop overhead. The third still scans the input but skips the string conversion for every match (42.54× here). Different compilers may already eliminate some redundant arithmetic. These results depend on input size and element type.
+
+Measurements used the Windows x64 machine above. Input creation is outside the timed region. For each case the program doubles the batch size from two calls until it takes at least 5 ms or reaches 1,048,576 calls. It checks every batch and reports the median time per call over nine measured batches. The table shows the median of five process runs per compiler, alternating which executable runs first.
+
+用第八期编译器（`47931ab4`）和新版编译器分别编译同一份基准代码，使用相同的 PHP-X SDK 和优化级别，分别保留两个可执行文件。这份基准在第九期新增，运行旧编译器时也要指定这份源文件的路径。Windows 下将输出和运行路径改为 `.\map-elision.exe`。第八期已经融合了这些操作，不创建结果 Vector。查看 `query()` 的 C++ 代码可以看到，原来的三次累加遍历分别变为直接读取大小、计算切片边界、只筛选并计数。
+
+每个 Vector 有 262,144 个元素。第一组把 ID 乘以十并转为 `uint16`。第二组把交替出现的标签与 `'ok'` 比较，切片偏移量交替取 0 和 1。第三组筛选小于 32,768 的 ID，把每个匹配项映射为字符串 `'kept'`。三组依次校验结果 262,144、262,144 或 262,143、131,072。
+
+前两组相对于输入长度的复杂度降为 O(1)，测得的耗时包含调用和计时循环开销。第三组仍需遍历输入，省去了每个匹配项的字符串转换，本次约加速 42.54 倍。部分 C++ 编译器本身也能消除冗余算术，实际收益与编译器、输入规模和元素类型有关。
+
+沿用上述 Windows x64 环境，输入构造不计时。每组从每批两次调用开始翻倍，直到耗时达到 5 ms 或每批达到 1,048,576 次。程序逐批校验结果，记录九批单次调用耗时的中位数。两个可执行文件交替先后顺序，各独立运行五次，表中报告五次结果的中位数。

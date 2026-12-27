@@ -661,6 +661,72 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testSizeQueriesAndKeyChecksDiscardUnusedMapsBeforeEmittingClosures(): void
+    {
+        $this->withSource(<<<'PHP'
+function sizes(std::vector<uint8> $v, std::array<float32, 3> $a, std::map<uint8, int> $m, int $factor): void {
+    $count = $v->map(fn(uint8 $x): uint16 => $x * $factor)->map(fn(uint16 $x): bool => $x > 0)->count();
+    $empty = $a->map(fn(float32 $x): float32 => $x + 1.0)->slice(-2, 1)->isEmpty();
+    $part = $v->slice(1)->map(function (uint8 $x): int { return $x + 5; })->slice(0, 2)->count();
+    $exists = $m->map(fn(int $x): int => $x + 1)->keyExists(1);
+    $keys = $m->map(fn(int $x): int => $x * 3)->keys()->count();
+    $values = $m->values()->map(fn(int $x): bool => $x > 5)->isEmpty();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdSliceRange<0>'));
+            self::assertStringContainsString('php::stdKeyExists(', $code);
+            self::assertStringContainsString('.size()', $code);
+            foreach (['mutable ->', 'php::stdTransform', 'php::stdReduce', 'php::stdEmptyFused',
+                'php::stdMapProjection', 'php::stdSlice<', 'copyStdContainer('] as $unneeded) {
+                self::assertStringNotContainsString($unneeded, $code);
+            }
+        });
+    }
+
+    public function testUnusedMapsKeepPredicateInputsAndSliceFallbackStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+function stats(std::vector<uint8> $v, int $offset): void {
+    $count = $v->map(fn(uint8 $x): uint16 => $x * 10)
+               ->filter(fn(uint16 $x): bool => $x > 255)
+               ->map(fn(uint16 $x): bool => $x > 500)
+               ->slice($offset, 3)->map(fn(bool $b): int => 1)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'mutable ->'));
+            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertStringContainsString('php::stdSlice<uint16_t>', $code);
+            self::assertStringContainsString('php::stdReduceEntries<php::Int>', $code);
+            self::assertStringContainsString('.take(0)', $code);
+        });
+    }
+
+    public function testUnusedMapsPreserveNativeChecksAndPotentiallyTrappingArithmetic(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function stats(std::vector<int> $v, std::array<Row, 2> $rows, int $divisor): void {
+    $a = $v->map(fn(int $n): int => $n + 7)->map(fn(int $n): int => 1 + $n / $divisor)->count();
+    $b = $v->map(fn(int $n): bool => ($n % $divisor) === 0)->isEmpty();
+    $c = $rows->map(fn(Row $r): int => $r->id)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'mutable ->'));
+            self::assertStringContainsString('php::stdReduce<php::Int, php::Int>', $code);
+            self::assertStringContainsString('php::stdEmptyFused(', $code);
+            self::assertStringContainsString('php::nativeRequireObject(', $code);
+        });
+    }
+
     public function testFusionKeepsNativeDivisionAndRemainder(): void
     {
         $this->withSource(<<<'PHP'
@@ -1013,6 +1079,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'fusion slice missing offset' => [$bytes . '$v->slice()->first(); }', 'positional argument'];
         yield 'fusion wrong lookup index' => [$bytes . '$v->filter(fn(uint8 $x): bool => true)->keyExists("1"); }', 'key must have type'];
         yield 'fusion wrong lookup default' => [$bytes . '$v->map(fn(uint8 $x): bool => true)->getOrDefault(0, 1); }', 'value must have type'];
+        yield 'unused map wrong width' => [$bytes . '$v->map(fn(uint16 $x): uint8 => $x + 1)->count(); }', 'must match container element storage'];
+        yield 'unused chain wrong type' => [$bytes . '$v->map(fn(uint8 $x): bool => true)->map(fn(int $n): int => 1)->isEmpty(); }', 'matching std::func'];
         yield 'fusion wrong index needle' => [$bytes . '$v->map(fn(uint8 $x): bool => $x > 0)->indexOf("yes"); }', 'value must have type'];
         yield 'fusion wrong query width' => [$bytes . '$v->filter(fn(uint16 $x): bool => true)->first(); }', 'must match container element storage'];
         yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];

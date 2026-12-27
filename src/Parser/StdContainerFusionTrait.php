@@ -97,7 +97,7 @@ trait StdContainerFusionTrait
                     }
                 }
                 if ($earlyFilter) {
-                    $stages[] = ['slice', $windows, $this->stdValueStorage($input)];
+                    $stages[] = ['slice', $windows];
                     $slices[] = [$stage, $windows++];
                 } else {
                     $slices[] = [$stage, -1];
@@ -130,8 +130,9 @@ trait StdContainerFusionTrait
                 $earlyFilter = true;
             }
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
-            $stages[] = [$op, $closure, $signature, $storage, $input['decl']];
+            $stages[] = [$op, $closure, $signature, $storage, $input];
         }
+        $stages = $this->pruneUnusedStdMaps($stages, $method);
         $lookupMode = '';
         if ($lookup) {
             // Projection preserves size, but reading a projected value by
@@ -143,6 +144,46 @@ trait StdContainerFusionTrait
         $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
             || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
         return [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic, $lookupMode];
+    }
+
+    // Run after signature and purity checks. Slices and size queries depend
+    // on positions, whereas a filter consumes the value at its own stage.
+    private function pruneUnusedStdMaps(array $stages, string $method): array
+    {
+        $needsValue = !in_array($method, ['count', 'isempty', 'keyexists'], true);
+        for ($i = count($stages) - 1; $i >= 0; --$i) {
+            $stage = $stages[$i];
+            if ($stage[0] === 'slice') {
+                continue;
+            }
+            if ($stage[0] === 'keys') {
+                if (!$needsValue) {
+                    unset($stages[$i]);
+                }
+                // A keys() projection discards the incoming values.
+                $needsValue = false;
+                continue;
+            }
+            if (!$needsValue && $stage[0] === 'map' && $this->canDiscardStdMap($stage[1], $stage[2])) {
+                unset($stages[$i]);
+                continue;
+            }
+            $needsValue = true;
+        }
+        return $stages;
+    }
+
+    private function canDiscardStdMap(Expr\Closure|Expr\ArrowFunction $closure, array $signature): bool
+    {
+        // Native object parameters check for uninitialized slots. Native
+        // division and remainder can trap even when their result is unused.
+        if ($signature['params'][0] === Type::OBJECT || $closure->params[0]->attrGroups) {
+            return false;
+        }
+        $expr = $closure instanceof Expr\Closure ? $closure->stmts[0]->expr : $closure->expr;
+        return (new \PhpParser\NodeFinder())->findFirst($expr, static fn(Node $node): bool =>
+            $node instanceof Expr\BinaryOp\Div || $node instanceof Expr\BinaryOp\Mod
+        ) === null;
     }
 
     private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
@@ -205,16 +246,16 @@ trait StdContainerFusionTrait
                 [$ref, $negative, $fallback, $windowBounds] = $this->emitStdSliceRange(
                     $ref, $source, $slices, $windows, $dynamic,
                 );
-                if (!$stages && ($method === 'count' || $method === 'isempty')) {
-                    return $method === 'count' ? "$ref.size()" : "($ref.size() == 0)";
-                }
+            }
+            if (!$stages && ($method === 'count' || $method === 'isempty')) {
+                return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
             }
             $element = $this->getStdContainerElementType($this->stdValueStorage($source), $source['class'] ?? null);
             // Keyed lookups feed the value returned by findValue() directly.
             $entries = isset($source['keyType']) && $lookupMode !== 'Key';
-            if ($entries && $call->var === $first && ($method === 'count' || $method === 'isempty')
-                && in_array($first->name->toLowerString(), ['keys', 'values'], true)) {
-                return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
+            if (!$stages && !$slices && !$entries && $method === 'keyexists') {
+                $key = $this->stdIndex($input, $call->args[0]->value);
+                return "php::stdKeyExists($ref, $key)";
             }
             $item = $this->genTmpVarName();
             $value = $entries ? "$item.second" : $item;
@@ -226,11 +267,15 @@ trait StdContainerFusionTrait
             $params = $fold ? "const auto &$out, $param" : "$param, auto &$out";
             $skip = $fold ? "return $out;" : ($terminal ? 'return false;' : 'return;');
             $body = "[&]($params) {" . PHP_EOL;
+            // Negative dynamic bounds materialize the retained stages only.
+            // A removed map may have changed the declared element width.
+            $fallbackStorage = $element;
             foreach ($stages as $stage) {
                 if ($stage[0] === 'slice') {
-                    [, $slot, $storage] = $stage;
+                    $slot = $stage[1];
                     if ($dynamic) {
-                        $fallback = $this->stagedStdStep("php::stdSlice<$storage>($fallback, {$windowBounds[$slot]})");
+                        $bounds = $windowBounds[$slot];
+                        $fallback = $this->stagedStdStep("php::stdSlice<$fallbackStorage>($fallback, $bounds)");
                     }
                     $body .= $this->getIndent(1) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
                     continue;
@@ -244,8 +289,9 @@ trait StdContainerFusionTrait
                 if ($dynamic) {
                     $filter = $op === 'filter' ? 'true' : 'false';
                     $fallback = $this->stagedStdStep(
-                        "php::stdTransform<$output, $storage, $filter, false>($fallback, $callback)",
+                        "php::stdTransform<{$output['decl']}, $storage, $filter, false>($fallback, $callback)",
                     );
+                    $fallbackStorage = $this->stdValueStorage($output);
                 }
                 $body .= $this->getIndent(1);
                 if ($op === 'filter') {

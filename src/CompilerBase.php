@@ -1151,6 +1151,10 @@ abstract class CompilerBase implements PropertyAccessContext
                     ? $this->parseBinaryOpIdentical($expr) : $this->parseBinaryOpNotIdentical($expr);
             }
             $this->assertNativeObjectBinaryOperatorSupported($expr);
+            if (($comparison = $this->tryFuseStdCountComparison($expr)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::BOOL);
+                return $comparison;
+            }
         }
         if ($expr instanceof Variable) {
             $varName = $this->parseIdentifier($expr);

@@ -391,6 +391,31 @@ The filter keeps `1`, `3` and `5`. The slice skips the first match, so `count()`
 
 In a Windows x64 benchmark with 131,072 elements, counting odd `uint16` values was 4.55× faster and counting Native objects with odd IDs was 3.41× faster than building a filtered Vector first. These are median speedups across 15 paired runs.
 
+#### Stop counting once the comparison is decided
+
+If you only need to know whether enough elements match, compare the count directly. TPC can stop when further matches cannot change the answer.
+
+```php
+$scores = std::vector<int>([60, 90, 85, 75, 95]);
+$enough = $scores->filter(fn(int $n): bool => $n >= 80)->count() >= 2;
+$exact = count($scores->filter(fn(int $n): bool => $n >= 80)) === 2;
+var_dump($enough, $exact); // true, false
+```
+
+The first query stops at `85`, the second passing score. The equality test must check for a third match. It stops at `95` and returns `false`. If exactly two scores pass, the equality test must finish the input.
+
+| Comparison | Earliest stopping point |
+| --- | --- |
+| `> 0`, `=== 0`, `!== 0` | First match |
+| `>= 10`, `< 10` | Tenth match |
+| `> 10`, `<= 10`, `== 10`, `!= 10`, `=== 10`, `!== 10` | Eleventh match |
+
+- Both `->count()` and the single-argument built-in `count()` work with a non-negative integer literal on either side, including `2 <= count($selected)`. A single-use result from the preceding statement can also fuse. Comparing a separately stored count or a variable threshold keeps ordinary counting.
+- The same rules apply to eligible Vector, one-dimensional Array, Map and OrderedMap pipelines. Only elements that survive the filters and slices count. Fixed-width conversions and `float32` rounding still occur before a filter uses the value.
+- TPC keeps calls with side effects and operations that could trap. Native inputs that may contain null slots still need validation before early exit. A negative slice may also require a separate pass. Plain PHP arrays, `Countable` and two-argument `count()` keep their usual behavior.
+
+On Windows x64 with MSVC `/O2`, testing `>= 10` near the start of 131,072 `uint32` values was 302.92× faster than counting all matches. When matches were confined to the last 15 positions, the speedup was 1.08×. These are medians of 15 paired runs.
+
 #### When TPC can skip a map
 
 A pure `map()` changes values but preserves the number of elements and their keys. TPC checks the callback signature and fixed-width types first, then looks at which values the rest of the chain uses.

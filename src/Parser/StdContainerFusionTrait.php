@@ -168,7 +168,15 @@ trait StdContainerFusionTrait
                 return null;
             }
         } else {
-            if ($use instanceof Expr\FuncCall && $this->isContextBuiltinCall($use, 'count', 1, 1)) {
+            $comparison = null;
+            if ($use instanceof Expr\BinaryOp) {
+                $parts = $this->stdCountComparison($use);
+                if ($parts === null) {
+                    return null;
+                }
+                $comparison = clone $use;
+                [$use, , , $side] = $parts;
+            } elseif ($use instanceof Expr\FuncCall && $this->isContextBuiltinCall($use, 'count', 1, 1)) {
                 $use = new Expr\MethodCall($use->args[0]->value, 'count');
             }
             if ($use instanceof Expr\ArrayDimFetch && $use->dim !== null) {
@@ -188,11 +196,15 @@ trait StdContainerFusionTrait
             }
             $call = clone $use;
             $call->var = $receiver;
-            $plan = $this->prepareStdTransforms($call, $method);
+            $plan = $this->prepareStdTransforms($call, $method, $comparison !== null);
             // A hash-map rebuild may split the chain. Only forward through
             // a plan that consumes the original producer.
             if ($plan === null || $plan[0] !== $first) {
                 return null;
+            }
+            if ($comparison !== null) {
+                $comparison->$side = $call;
+                $call = $comparison;
             }
         }
         $result = clone $next;
@@ -206,7 +218,12 @@ trait StdContainerFusionTrait
     }
 
     /** Validate the full chain before evaluating the source or emitting any captures. */
-    private function planStdFusion(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method, bool $terminal): ?array
+    private function planStdFusion(
+        Expr\MethodCall|Expr\ArrayDimFetch $call,
+        string $method,
+        bool $terminal,
+        bool $bounded = false,
+    ): ?array
     {
         $lookup = $method === 'getordefault' || $method === 'keyexists' || $method === 'offsetget';
         $orderIndependent = $lookup || in_array($method, ['count', 'isempty', 'contains'], true);
@@ -270,7 +287,7 @@ trait StdContainerFusionTrait
         // first Native callback's input even when keyExists discards its map.
         $nativeQuery = $source['type'] === Type::OBJECT
             && ($lookup || in_array($method, ['first', 'last', 'isempty', 'contains', 'indexof'], true));
-        $shortCircuit = $nativeQuery || $method === 'foreach' || $method === 'offsetget';
+        $shortCircuit = $bounded || $nativeQuery || $method === 'foreach' || $method === 'offsetget';
         // Rebuilding a hash map can reorder entries. A projection made before
         // any transform freezes the original iteration order as a sequence.
         $unordered = $source['kind'] === 'map';
@@ -424,6 +441,57 @@ trait StdContainerFusionTrait
         return true;
     }
 
+    /** Normalize a comparison to count(pipeline) OP literal, without evaluating either side. */
+    private function stdCountComparison(Expr\BinaryOp $expr): ?array
+    {
+        $reversed = $expr->left instanceof Node\Scalar\Int_;
+        $limit = $reversed ? $expr->left : $expr->right;
+        $call = $reversed ? $expr->right : $expr->left;
+        if (!$limit instanceof Node\Scalar\Int_ || $limit->value < 0
+            || (!$call instanceof Expr\MethodCall && !$call instanceof Expr\FuncCall)) {
+            return null;
+        }
+        $op = match ($expr->getOperatorSigil()) {
+            '==', '===' => '==',
+            '!=', '!==' => '!=',
+            '<' => $reversed ? '>' : '<',
+            '<=' => $reversed ? '>=' : '<=',
+            '>' => $reversed ? '<' : '>',
+            '>=' => $reversed ? '<=' : '>=',
+            default => null,
+        };
+        if ($op === null) {
+            return null;
+        }
+        if ($call instanceof Expr\FuncCall && $this->isContextBuiltinCall($call, 'count', 1, 1)) {
+            $call = new Expr\MethodCall($call->args[0]->value, 'count');
+        }
+        if (!$call instanceof Expr\MethodCall || !$call->name instanceof Node\Identifier
+            || $call->name->toLowerString() !== 'count' || $call->args) {
+            return null;
+        }
+        return [$call, $op, $limit->value, $reversed ? 'right' : 'left'];
+    }
+
+    protected function tryFuseStdCountComparison(Expr\BinaryOp $expr): ?string
+    {
+        $comparison = $this->stdCountComparison($expr);
+        if ($comparison === null) {
+            return null;
+        }
+        [$call, $op, $limit] = $comparison;
+        if (!$call->var instanceof Expr\MethodCall || !isset($this->stdMethodReceiver($call)['decl'])) {
+            return null;
+        }
+        // A saturated count has the same comparison result. Equality needs
+        // one more match to disprove it. Never compute limit + 1 (INT_MAX).
+        $literal = $limit . $this->getPlatform()->getIntegerLiteralSuffix();
+        $inclusive = $op === '>=' || $op === '<';
+        $stop = ($inclusive ? '>= ' : '> ') . $literal;
+        $count = $this->tryFuseStdTransforms($call, 'count', $stop);
+        return $count === null ? null : "($count $op $literal)";
+    }
+
     private function tryFuseStdOffsetGet(Expr\ArrayDimFetch $node): ?string
     {
         if ($node->dim === null || !$node->var instanceof Expr\MethodCall) {
@@ -433,10 +501,14 @@ trait StdContainerFusionTrait
     }
 
     /** Shared by speculative forwarding and emission. Never evaluate a receiver or capture here. */
-    private function prepareStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?array
+    private function prepareStdTransforms(
+        Expr\MethodCall|Expr\ArrayDimFetch $call,
+        string $method,
+        bool $bounded = false,
+    ): ?array
     {
         $terminal = !in_array($method, self::STD_FUSION_STAGES, true);
-        $plan = $this->planStdFusion($call, $method, $terminal);
+        $plan = $this->planStdFusion($call, $method, $terminal, $bounded);
         if ($plan === null) {
             return null;
         }
@@ -482,17 +554,31 @@ trait StdContainerFusionTrait
         return $plan;
     }
 
-    private function tryFuseStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?string
+    private function tryFuseStdTransforms(
+        Expr\MethodCall|Expr\ArrayDimFetch $call,
+        string $method,
+        ?string $stop = null,
+    ): ?string
     {
-        $plan = $this->prepareStdTransforms($call, $method);
+        $plan = $this->prepareStdTransforms($call, $method, $stop !== null);
         if ($plan === null) {
             return null;
         }
         [$first, $source, $stages, $input, $reserve, $slices, $windows, $lookupMode, $checkSlots, $terminal, $reduction] = $plan;
         $emit = function (string $name) use (
             $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
-            $slices, $windows, $lookupMode, $checkSlots,
+            $slices, $windows, $lookupMode, $checkSlots, $stop, $plan,
         ): string {
+            if ($stop !== null && $stages) {
+                // Use the same guarded traversal and slice counters as foreach.
+                // Only entries surviving every stage advance the count.
+                [$head, , $value] = $this->emitStdFusionLoopHead($name, $plan);
+                $seen = $this->genTmpVarName();
+                $this->addBeforeStmtLine("php::Int $seen = 0;");
+                $this->addBeforeStmtLine($head . $this->getIndent(2) . "(void)$value; if (++$seen $stop) break;"
+                    . PHP_EOL . $this->getIndent(1) . '}');
+                return $seen;
+            }
             $ref = $this->stdFusionReceiverRef($first, $name, $checkSlots);
             $bounds = [];
             if ($slices) {
@@ -756,7 +842,7 @@ trait StdContainerFusionTrait
     {
         return $this->withIndentedBlock(function () use ($node, $name, $plan): string {
             [$parts, $before, $after] = $this->captureStmtLines(
-                fn() => $this->emitStdForeachHead($node, $name, $plan),
+                fn() => $this->emitStdFusionLoopHead($name, $plan, $node->keyVar !== null),
             );
             [$head, $key, $value] = $parts;
             [$loop, $valueVar] = $this->context->withStdContainerIteration(
@@ -768,7 +854,7 @@ trait StdContainerFusionTrait
         });
     }
 
-    private function emitStdForeachHead(Node\Stmt\Foreach_ $node, string $name, array $plan): array
+    private function emitStdFusionLoopHead(string $name, array $plan, bool $withKey = false): array
     {
         [$first, $source, $stages, $input, , $slices, $windows, , $checkSlots] = $plan;
         $ref = $this->stdFusionReceiverRef($first, $name, true);
@@ -796,7 +882,7 @@ trait StdContainerFusionTrait
             $head = "for (auto $it = $ref.begin(); $it != $ref.end(); ++$it)";
         }
         $key = "$item.first";
-        if ($node->keyVar && !isset($input['keyType'])) {
+        if ($withKey && !isset($input['keyType'])) {
             $index = $this->genTmpVarName();
             $this->addBeforeStmtLine("php::Int $index = 0;");
             $key = "$index++";

@@ -570,3 +570,32 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input creation is untimed. E
 分页组跳过前 `$limit` 个奇数 ID，再取 1,024 个。其余查询筛选 ID 不小于 `$limit` 的对象。含预热在内，阈值从 256 递增到 415，首个和第 33 个匹配项都靠近开头，因此收益较大。未命中和完整计数仍需遍历全部输入。
 
 测试环境同上。构造输入不计时，每批查询 16 次并校验结果总和。每个进程预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时分别取中位数，加速比则取每轮耗时比的中位数。
+
+## Phase 23 / 第二十三期 · Short-circuit count comparisons / 数量比较短路
+
+Compile `count-comparison-workload.php` with phase 22 (TPC `e6c1d936`) and phase 23 using PHP-X `a6d391d`. Keep separate binaries. On Windows add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/count-comparison-workload.php --job 1 --optimize 2 --output ./count-comparison
+./count-comparison
+```
+
+| Query / 查询 | Phase 22 (µs) | Phase 23 (µs) | Paired speedup / 配对加速比 |
+| --- | ---: | ---: | ---: |
+| `first` · `> 0` | 101.997 | 0.478 | 216.01× |
+| `ten` · `>= 10` | 104.062 | 0.334 | 302.92× |
+| `exact` · `=== 10` | 126.450 | 78.656 | 1.64× |
+| `late` · `10 <= count` | 104.144 | 94.375 | 1.08× |
+| `miss` · `!== 0` | 103.472 | 90.925 | 1.11× |
+
+Both versions filter 131,072 consecutive `uint32` IDs starting at zero without creating a temporary Vector. Phase 22 performs five full reductions. Phase 23 emits five loops with a conditional `break` after each accepted match.
+
+The first two queries start matching at IDs 256–575, including warm-up. The exact-count case alternates between 10 and 11 consecutive matches there. Ten requires a full traversal, while eleven disproves equality early. The late case has 0–15 matches at the end. The miss case has none. The last two cases illustrate the cost of scanning all or nearly all entries. Minor differences there can vary by compiler and machine.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input setup is untimed. Each process checks the result total of every batch of 32 queries, discards one warm-up batch and reports the median time per query across nine batches. The binaries alternate order over 15 paired runs. Time columns are separate medians. Speedup is the median of the 15 paired ratios.
+
+分别用第二十二期和第二十三期编译上面的程序。两版都筛选从零开始的 131,072 个连续 `uint32` ID，均不创建中间 Vector。第二十二期生成五次完整计数，第二十三期生成五个循环，每次命中后判断是否可以提前退出。
+
+前两组从 ID 256 至 575 之间的某个位置开始命中，范围含预热。精确计数组从同样的位置开始，交替匹配连续的 10 项或 11 项。只有 10 项时需要读完整个输入，第 11 项出现时就可以提前判假。靠后命中组仅在末尾匹配 0 至 15 项，未命中组没有匹配项。这两组仍需遍历全部或几乎全部输入，较小的耗时差异会随编译器和机器变化。
+
+环境同上。输入构造不计时，每批查询 32 次并校验结果总和。每个进程预热一批，测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。两列耗时分别取中位数，加速比则取每轮耗时比的中位数。

@@ -1577,6 +1577,58 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testStdCountComparisonsStopWithoutMaterializingOrReducing(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function test(std::vector<uint8> $v, std::array<int, 4> $a, std::map<int, int> $m,
+              std::vector<Row> $rows): bool {
+    $any = $v->filter(fn(uint8 $n): bool => $n > 0)->count() > 0;
+    $none = count($a->filter(fn(int $n): bool => $n < 0)) === 0;
+    $many = 10 <= count($v->filter(fn(uint8 $n): bool => $n > 0));
+    $exact = $m->filter(fn(int $n): bool => $n > 0)->count() === 2;
+    $few = $rows->filter(fn(Row $r): bool => $r->id > 0)->count() < 4;
+    $size = count($v->map(fn(uint8 $n): uint8 => $n * 3)) > 1;
+    $kept = $v->filter(fn(uint8 $n): bool => $n > 8);
+    return 3 >= count($kept);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(6, substr_count($code, ') break;'));
+            self::assertMatchesRegularExpression('/if\s*\(\+\+\w+ > 0/', $code);
+            self::assertMatchesRegularExpression('/if\s*\(\+\+\w+ >= 10/', $code);
+            self::assertMatchesRegularExpression('/if\s*\(\+\+\w+ > 2/', $code);
+            self::assertMatchesRegularExpression('/if\s*\(\+\+\w+ > 3/', $code);
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringContainsString('.size()', $code);
+            self::assertStringNotContainsString('php::stdReduce', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+        });
+    }
+
+    public function testStdCountComparisonsPreserveUnsafeAndNonPipelineCalls(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function test(std::vector<int> $v, std::vector<Row> $rows, int $limit, int $d, array $a): void {
+    $dynamic = count($v->filter(fn(int $n): bool => $n > 0)) >= $limit;
+    $mod = $v->filter(fn(int $n): bool => $n % $d > 0)->count() > 0;
+    $fraction = count($v->filter(fn(int $n): bool => $n < 100)) < 1.5;
+    $changed = count($rows->map(fn(Row $r): int => ++$r->id)) > 0;
+    $other = count($a) === 0;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringNotContainsString(') break;', $code);
+            self::assertSame(3, substr_count($code, 'php::stdReduce<'));
+            self::assertStringContainsString('php::stdTransform<', $code);
+        });
+    }
+
     public function testBuiltinCountConsumesStdPipelinesWithoutMaterializingTheirResults(): void
     {
         $this->withSource(<<<'PHP'

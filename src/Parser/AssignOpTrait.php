@@ -1433,7 +1433,7 @@ trait AssignOpTrait
     private function floatFieldSlot(Expr $value, array &$fields): ?string
     {
         if ($this->context->getMaterializedExpression($value) !== null
-            || ($key = $this->rowFieldKey($value, $fields['input'])) === null) {
+            || ($key = $this->rowFieldPath($value, $fields['input'])) === null) {
             return null;
         }
         return $fields['slots'][$key] ??= 'field' . count($fields['slots']);

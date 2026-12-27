@@ -84,6 +84,8 @@ content hashes so changes to those inputs remain visible.
   read optional string fields before trimming, slicing, searching or splitting.
 - [integer-fields/](integer-fields/README.md) compares 48 loops that
   use arithmetic, shifts, masks and integer functions on array records.
+- [nested-fields/](nested-fields/README.md) compares 48 loops that
+  read nested records for calculations, array operations and string tests.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

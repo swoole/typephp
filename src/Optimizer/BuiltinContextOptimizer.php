@@ -224,9 +224,24 @@ trait BuiltinContextOptimizer
      */
     private function mixedStringOperand(Expr $value): ?string
     {
+        if ($value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\ArrayDimFetch
+            && $this->canOptimizeRowBuiltins() && $this->isNestedFieldRead($value)) {
+            return $this->copyNestedField($value);
+        }
         if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\String_
             && $this->canOptimizeRowBuiltins()
             && ($value->left instanceof Expr\ArrayDimFetch || $value->left instanceof Expr\Variable)) {
+            // Fetch the whole path in BP_VAR_IS mode. A non-array intermediate
+            // may invoke ArrayAccess, so pass the owned result on exactly once.
+            $input = null;
+            if ($value->left instanceof Expr\ArrayDimFetch && $value->left->var instanceof Expr\ArrayDimFetch
+                && $this->context->getMaterializedExpression($value) === null
+                && $this->context->getMaterializedExpression($value->right) === null
+                && $this->getCoalesceResultType($value) === Type::VAR
+                && ($path = $this->rowFieldPath($value->left, $input)) !== null) {
+                return '[](const php::Var &row) { php::Var result; if (!typephp_fetch_dim(result, row, '
+                    . $path . ')) result = ' . $this->parseIdentifier($value->right) . '; return result; }(' . $input . ')';
+            }
             return $this->tryLiteralCoalesce($value);
         }
         return $this->mixedReadValue($value);

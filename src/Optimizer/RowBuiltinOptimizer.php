@@ -133,7 +133,7 @@ trait RowBuiltinOptimizer
             return null;
         }
         if ($name === 'count') {
-            if ($arg instanceof Expr\ArrayDimFetch) {
+            if ($arg instanceof Expr\ArrayDimFetch && !$arg->var instanceof Expr\ArrayDimFetch) {
                 return null; // genCountContext already reads a single field directly.
             }
             return $this->rowCall($arg, 'explode', 2, 3)
@@ -144,6 +144,9 @@ trait RowBuiltinOptimizer
                 return $length;
             }
             $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
+            if ($token instanceof Expr\ArrayDimFetch && $token->var instanceof Expr\ArrayDimFetch) {
+                return $this->rowStringResult($call, $arg, 'return ZSTR_LEN(s);');
+            }
             if ($token instanceof Expr\ArrayDimFetch && $this->rowCall($token->var, 'explode', 2, 3)
                 && $this->context->getMaterializedExpression($token) === null
                 && $token->dim instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($token->dim)) {
@@ -172,7 +175,7 @@ trait RowBuiltinOptimizer
             $source = $source->left;
         }
         $input = null;
-        if (($key = $this->rowFieldKey($source, $input)) === null) {
+        if (($key = $this->rowFieldPath($source, $input)) === null) {
             return null;
         }
         // A null probe needs the ordinary read (including ArrayAccess).
@@ -278,7 +281,7 @@ trait RowBuiltinOptimizer
             $source = $source->left;
         }
         $input = null;
-        if (($key = $this->rowFieldKey($source, $input)) === null) {
+        if (($key = $this->rowFieldPath($source, $input)) === null) {
             return null;
         }
         return $this->guardedRowResult($call, $type, $input,
@@ -315,7 +318,7 @@ trait RowBuiltinOptimizer
             // Both reads must be plain buckets of the same row. On a miss
             // replay the original arguments in order, before any callbacks.
             $input = null;
-            if (($key = $this->rowFieldKey($needle, $input)) === null || $this->rowFieldKey($source, $input) === null) {
+            if (($key = $this->rowFieldPath($needle, $input)) === null || $this->rowFieldPath($source, $input) === null) {
                 return null;
             }
             $setup = 'const auto *needle = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); '
@@ -449,11 +452,34 @@ trait RowBuiltinOptimizer
             . ', ' . $input . ')';
     }
 
+    /** Only probeDim accepts a path. The byte-offset helper takes exactly one field key. */
+    private function rowFieldPath(Expr $field, ?string &$input): ?string
+    {
+        $keys = [];
+        while ($field instanceof Expr\ArrayDimFetch && $field->var instanceof Expr\ArrayDimFetch) {
+            if (count($keys) >= 3 || !$field->dim || !$this->isExactStringKey($field->dim)
+                || $this->context->getMaterializedExpression($field) !== null
+                || $this->getTypedArrayAccessDefinition($field) !== null
+                || ($key = $this->arrayProbeKey($field->dim)) === null) {
+                return null;
+            }
+            $keys[] = $key;
+            $field = $field->var;
+        }
+        $root = $this->rowFieldKey($field, $input);
+        if ($root === null || !$keys) {
+            return $root;
+        }
+        $keys[] = $root;
+        return implode(', ', array_reverse($keys));
+    }
+
     /** Resolve only literal offsets of the same mixed local, without invoking ArrayAccess. */
     private function rowFieldKey(Expr $field, ?string &$input): ?string
     {
         if (!$field instanceof Expr\ArrayDimFetch || !$field->dim || !$this->isExactStringKey($field->dim)
-            || $this->noLiteralStrings || $this->dimensionReadArguments($field) === null
+            || $this->noLiteralStrings || $this->context->getMaterializedExpression($field->dim) !== null
+            || $this->dimensionReadArguments($field) === null
             || ($local = $this->rowLocal($field->var)) === null || ($input !== null && $input !== $local)) {
             return null;
         }
@@ -489,7 +515,7 @@ trait RowBuiltinOptimizer
             }
         }
         if ($value instanceof Expr\ArrayDimFetch) {
-            if (($key = $this->rowFieldKey($value, $input)) === null) {
+            if (($key = $this->rowFieldPath($value, $input)) === null) {
                 return null;
             }
             $slot = 'field' . count($steps);
@@ -584,8 +610,8 @@ trait RowBuiltinOptimizer
             }
             if (count($call->args) !== 1 || !$diff instanceof Expr\BinaryOp\Minus
                 || $this->context->getMaterializedExpression($diff) !== null
-                || ($left = $this->rowFieldKey($diff->left, $input)) === null
-                || ($right = $this->rowFieldKey($diff->right, $input)) === null) {
+                || ($left = $this->rowFieldPath($diff->left, $input)) === null
+                || ($right = $this->rowFieldPath($diff->right, $input)) === null) {
                 return null;
             }
             return $this->guardedRowResult($call, Type::VAR, $input,
@@ -644,7 +670,7 @@ trait RowBuiltinOptimizer
         if ($boundType === Type::INT && $this->isArithmeticValue($node)) {
             return $this->integerFieldResult($call, $node, $bounds);
         }
-        if ($boundType !== Type::INT || ($key = $this->rowFieldKey($node, $input)) === null) {
+        if ($boundType !== Type::INT || ($key = $this->rowFieldPath($node, $input)) === null) {
             return null;
         }
         return $this->guardedRowResult($call, Type::VAR, $input,

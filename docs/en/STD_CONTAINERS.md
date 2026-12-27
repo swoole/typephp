@@ -569,7 +569,7 @@ The first two matches are `100` and `200`. The `uint8` return type narrows their
 
 - A Vector, a one-dimensional Array or a `keys()` / `values()` projection gets consecutive indices starting at zero. A rejected element takes no index. `continue` consumes the current index. A keyed OrderedMap keeps its original keys.
 - `break` and `return` stop the traversal immediately. An empty result leaves existing key and value variables unchanged.
-- TPC requires pure inline callbacks and a by-value loop over simple local scalars. A fused loop can use runtime or negative slice bounds before and after filtering.
+- TPC requires pure inline callbacks and a by-value loop. The body may work with local scalars and read scalar fields of the current Native object. A fused loop can use runtime or negative slice bounds before and after filtering.
 
 If the body calls a function, prints output or writes through an alias, TPC finishes the chain first. For example, clearing the source inside the loop does not remove pending results. Native object inputs also keep eager checks, so `break` cannot hide an uninitialized slot. Rebuilding a hash Map can reorder entries, so project its keys or values first to iterate directly in the current order.
 
@@ -635,6 +635,29 @@ Both objects pass the filter. The `uint8` return type converts `1000` and `2000`
 - `filter()` and an identity map such as `map(fn(Sample $r): Sample => $r)` preserve the original object. The result container is independent. Changes to an object's properties remain visible through other references to it. Null checks and GC roots remain in place.
 - `count()` and `reduce()` with a scalar accumulator can fuse with the preceding stages. For Native object sources, `first()`, `last()`, `isEmpty()`, `contains()`, `indexOf()`, `keyExists()` and `getOrDefault()` run after those stages finish so a later uninitialized slot still triggers its parameter check.
 - Property writes, method calls, constructing or cloning objects, nested property reads and object accumulators preserve the corresponding stage boundaries.
+
+#### Iterate over Native objects with `foreach`
+
+With the same `$rows` as above, you can read a matching object directly. The loop keeps the original object, so `===` compares its identity even when several rows have the same `id`.
+
+```php
+$sum = 0;
+foreach ($rows->filter(fn(Sample $r): bool => $r->id >= 100) as $i => $row) {
+    $sum += $row->id;
+    if ($i === 0) {
+        break;
+    }
+}
+echo $sum; // 100
+```
+
+TPC can feed each match directly to the loop without building a filtered Vector. An identity `map(fn(Sample $r): Sample => $r)` preserves the pointer. A scalar projection such as `map(fn(Sample $r): uint8 => $r->id * 10)` narrows each result before the loop sees it. For a hash Map, start with `values()` to use its current iteration order. An OrderedMap can keep its keys.
+
+- Before assigning the first key or value, TPC checks the slots passed to the first Native callback. This extra pass reads pointers only. A later uninitialized slot still raises `Error` even with `break`, `return` or a zero-length slice after the callback.
+- `slice(0, 1)->filter(...)` checks only the first slot. `filter(...)->slice(0, 1)` checks the whole input. A slice or projection alone adds no callback checks.
+- Direct field reads follow the same rules as in the callback. If the body writes a property or calls a method, TPC first builds the result. If two slots point to the same object, changing the first occurrence cannot affect whether the second one was selected.
+
+On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and summing the 65,536 matching IDs took 655.49 µs with fusion and 2,787.05 µs with a temporary Vector. Stopping after 1,024 matches took 86.02 µs and 2,315.46 µs respectively. Both fused cases include the full pointer check.
 
 ### How do I clear a container?
 

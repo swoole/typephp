@@ -518,6 +518,101 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeForeachChecksOnceBeforeStreamingObjectsAndProjections(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public uint8 $id = 0; public float32 $score = 1.0; }
+#[Native] function scan(std::vector<Row> $v, std::orderedMap<uint16, Row> $tree,
+                        std::map<string, Row> $m, Row $selected, int $offset): int {
+    $sum = 0;
+    foreach ($v->filter(fn(Row $r): bool => $r->id > 0)
+               ->map(fn(Row $r): Row => $r)->slice($offset, 2) as $i => $row) {
+        if ($row === $selected) {
+            break;
+        }
+        $sum += $row->id + $i;
+    }
+    foreach ($tree->filter(fn(Row $r): bool => $r !== $selected) as $key => $item) {
+        $sum += $key + $item->id;
+    }
+    foreach ($m->values()->map(fn(Row $r): uint8 => $r->id * 10)->slice(0, 1) as $id) {
+        $sum += $id;
+    }
+    foreach ($v->map(fn(Row $r): float32 => $r->score + 1.0) as $score) {
+        if ($score > 0.0) {
+            return $sum;
+        }
+    }
+    return 0;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringNotContainsString('php::nativeRequireObject(r,', $code);
+            self::assertMatchesRegularExpression('/visitFusedEntries\(.*nativeRequireObject\(.*\n.*\.filteredWindow\(/s', $code);
+            self::assertStringContainsString('php::NativeRootSlot', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdMapProjection', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('copyStdContainer', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testNativeForeachOnlyChecksSlotsPassedToCallbacks(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 0; }
+function scan(std::array<Row, 3> $slots, std::map<string, Row> $m): void {
+    foreach ($slots->slice(1, 1)->filter(fn(Row $r): bool => true) as $row) {
+        break;
+    }
+    foreach ($slots->slice(0) as $other) {
+        break;
+    }
+    foreach ($m->keys() as $key) {
+        break;
+    }
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertMatchesRegularExpression('/\.slice\(.*visitFusedEntries\(.*\.firstIterator\(\).*row = /s', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdMapProjection', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+        });
+    }
+
+    public function testNativeForeachRetainsSnapshotsForWritesAndCalls(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row {
+    public int $id = 0;
+    public function touch(): int { return ++$this->id; }
+}
+function scan(std::vector<Row> $v, int $divisor): void {
+    foreach ($v->filter(fn(Row $r): bool => $r->id > 0) as $a) { ++$a->id; }
+    foreach ($v->filter(fn(Row $r): bool => $r->id > 0) as $b) { $b->id = 1; }
+    foreach ($v->filter(fn(Row $r): bool => true) as $c) { $c->touch(); }
+    foreach ($v->map(fn(Row $r): int => $r->touch()) as $d) { break; }
+    foreach ($v->map(fn(Row $r): int => $r->id % $divisor) as $e) { break; }
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::detail::visitFusedEntries(', $code);
+            self::assertStringNotContainsString('typephp_write_property_cached(', $code);
+            self::assertStringContainsString('php::nativeRequireObject(r,', $code);
+        });
+    }
+
     public function testForeachFusesConditionalBoundsOnRowsFieldsAndTemporaryReceivers(): void
     {
         $this->withSource(<<<'PHP'

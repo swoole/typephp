@@ -349,7 +349,7 @@ trait ClosureGenerator
                     $this->addArgument($paramName, $this->getNativeStorageType($class));
                     $this->addNativeObject($paramName, $class);
                     $this->markNativeObjectNonNull($paramName);
-                    if ($inline !== null) {
+                    if ($inline !== null && !($signature['checkedNative'] ?? false)) {
                         $parameterChecks .= $this->getIndent() . $this->requireNativeValue($class, $paramName) . ';' . PHP_EOL;
                     }
                     continue;

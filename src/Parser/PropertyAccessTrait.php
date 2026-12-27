@@ -1546,6 +1546,11 @@ trait PropertyAccessTrait
             }
             return new InstancePropertyFetchTarget($propertyName, $this->getFullClassName());
         }
+        // A Native foreach target keeps its storage class even when
+        // foreach invalidates the previous dispatch class of the variable.
+        if ($this->isNativeObjectVar($objectName)) {
+            return new InstancePropertyFetchTarget($propertyName, $this->getNativeObjectVarClass($objectName));
+        }
         if ($this->isTypedObject($objectName)) {
             return new InstancePropertyFetchTarget($propertyName, $this->getObjectType($objectName));
         }

@@ -90,7 +90,7 @@ trait StdContainerFusionTrait
             if ($op === 'slice') {
                 // Map positions exist only after keys()/values(). A slice must
                 // never skip preceding Native parameter checks on empty slots.
-                if (isset($input['keyType']) || $nativeCallback) {
+                if (isset($input['keyType']) || ($nativeCallback && $method !== 'foreach')) {
                     return null;
                 }
                 $signed = false;
@@ -104,7 +104,8 @@ trait StdContainerFusionTrait
                     }
                 }
                 // Locating a tail may replay a prefix or skip it entirely.
-                if ($earlyFilter && $signed && ($source['type'] === Type::OBJECT || !$this->canShortCircuitStdStages($stages))) {
+                if ($earlyFilter && $signed && $method !== 'foreach'
+                    && ($source['type'] === Type::OBJECT || !$this->canShortCircuitStdStages($stages))) {
                     return null;
                 }
                 $slot = $earlyFilter ? $windows++ : -1;
@@ -133,7 +134,9 @@ trait StdContainerFusionTrait
             }
             $nativeCallback = $nativeCallback || $input['type'] === Type::OBJECT;
             $storage = $this->stdValueStorage($input);
-            if ($op === 'filter' && $stage !== $call) {
+            // A slice after the first Native callback must not narrow the
+            // range validated before foreach, even after a size-preserving map.
+            if (($op === 'filter' && $stage !== $call) || ($nativeCallback && $method === 'foreach')) {
                 $earlyFilter = true;
             }
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
@@ -150,7 +153,7 @@ trait StdContainerFusionTrait
         // Avoid full-length allocations for wider elements after filtering.
         $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
             || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
-        return [$first, $source, $stages, $input, $reserve, $slices, $windows, $lookupMode];
+        return [$first, $source, $stages, $input, $reserve, $slices, $windows, $lookupMode, $nativeCallback];
     }
 
     // Run after signature and purity checks. Slices and size queries depend
@@ -186,11 +189,15 @@ trait StdContainerFusionTrait
         return $stages;
     }
 
-    private function canSkipStdCallback(Expr\Closure|Expr\ArrowFunction $closure, array $signature, bool $stream = false): bool
-    {
+    private function canSkipStdCallback(
+        Expr\Closure|Expr\ArrowFunction $closure,
+        array $signature,
+        bool $stream = false,
+        bool $checkedNative = false,
+    ): bool {
         // Native object parameters check for uninitialized slots. Native
         // division and remainder can trap even when their result is unused.
-        if ($signature['params'][0] === Type::OBJECT || $closure->params[0]->attrGroups) {
+        if ((!$checkedNative && $signature['params'][0] === Type::OBJECT) || $closure->params[0]->attrGroups) {
             return false;
         }
         $expr = $closure instanceof Expr\Closure ? $closure->stmts[0]->expr : $closure->expr;
@@ -200,11 +207,11 @@ trait StdContainerFusionTrait
         ) === null;
     }
 
-    private function canShortCircuitStdStages(array $stages): bool
+    private function canShortCircuitStdStages(array $stages, bool $checkedNative = false): bool
     {
         foreach ($stages as $stage) {
             if (($stage[0] === 'map' || $stage[0] === 'filter')
-                && !$this->canSkipStdCallback($stage[1], $stage[2], true)) {
+                && !$this->canSkipStdCallback($stage[1], $stage[2], true, $checkedNative)) {
                 return false;
             }
         }
@@ -346,6 +353,7 @@ trait StdContainerFusionTrait
         string $ref,
         string $skip,
         array $bounds,
+        bool $checkedNative = false,
     ): array {
         $body = '';
         // A signed window tests membership in its prefix. Reuse each typed
@@ -376,6 +384,9 @@ trait StdContainerFusionTrait
                 continue;
             }
             [$op, $closure, $signature, $storage] = $stage;
+            if ($checkedNative && $signature['params'][0] === Type::OBJECT) {
+                $signature['checkedNative'] = true;
+            }
             $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
             $body .= $this->getIndent(2);
             if ($op === 'filter') {
@@ -397,12 +408,14 @@ trait StdContainerFusionTrait
 
     /**
      * A temporary result normally isolates the loop from writes through any
-     * alias of its source. Only stream when the body operates on local scalars.
+     * alias of its source. Allow local scalars and read-only Native values.
      * Calls (including output handlers), references and indirect writes can
      * re-enter PHP or change the source even without mentioning it by name.
      */
-    private function canStreamStdForeach(Node\Stmt\Foreach_ $loop): bool
+    private function canStreamStdForeach(Node\Stmt\Foreach_ $loop, array $input): bool
     {
+        $class = $input['type'] === Type::OBJECT ? $input['class'] : '';
+        $native = [];
         $targets = [];
         foreach ([$loop->keyVar, $loop->valueVar] as $var) {
             if ($var === null) {
@@ -412,12 +425,30 @@ trait StdContainerFusionTrait
                 return false;
             }
             $name = $this->escapeVarName($var->name);
-            if ($this->hasVar($name) && (!$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name)))) {
+            if ($class !== '' && $var === $loop->valueVar) {
+                if (isset($targets[$var->name]) || ($this->hasVar($name)
+                    && (!$this->hasLocalVar($name) || $this->getNativeObjectVarClass($name) !== $class))) {
+                    return false;
+                }
+                $native[$var->name] = $class;
+            } elseif ($this->hasVar($name) && (!$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name)))) {
                 return false;
             }
             $targets[$var->name] = true;
         }
-        return (new \PhpParser\NodeFinder())->findFirst($loop->stmts, function (Node $node) use ($targets): bool {
+        return (new \PhpParser\NodeFinder())->findFirst($loop->stmts, function (Node $node) use ($targets, $native, $class): bool {
+            if ($node instanceof Expr\PropertyFetch) {
+                return $this->stdTransformExprType($node, [], $native) === null;
+            }
+            if ($node instanceof Expr\Assign || $node instanceof Expr\AssignOp
+                || $node instanceof Expr\PreInc || $node instanceof Expr\PostInc
+                || $node instanceof Expr\PreDec || $node instanceof Expr\PostDec) {
+                // A later slot may contain the very same object. Never let a
+                // write in the body change what a pending filter will read.
+                $var = $node->var;
+                return !$var instanceof Expr\Variable || !is_string($var->name) || isset($native[$var->name])
+                    || ($class !== '' && $this->getNativeObjectVarClass($this->escapeVarName($var->name)) !== '');
+            }
             if ($node instanceof Expr\Variable) {
                 if (!is_string($node->name) || $this->isSuperGlobal($node->name)) {
                     return true;
@@ -426,7 +457,8 @@ trait StdContainerFusionTrait
                     return false;
                 }
                 $name = $this->escapeVarName($node->name);
-                return !$this->hasLocalVar($name) || !$this->isFusionScalar($this->getRawVarType($name));
+                return !$this->hasLocalVar($name) || (!$this->isFusionScalar($this->getRawVarType($name))
+                    && ($class === '' || $this->getNativeObjectVarClass($name) !== $class));
             }
             if ($node instanceof Node\Stmt) {
                 return !($node instanceof Node\Stmt\Expression || $node instanceof Node\Stmt\If_
@@ -434,10 +466,7 @@ trait StdContainerFusionTrait
                     || $node instanceof Node\Stmt\Break_ || $node instanceof Node\Stmt\Continue_
                     || $node instanceof Node\Stmt\Return_ || $node instanceof Node\Stmt\Nop);
             }
-            return $node instanceof Expr && !($node instanceof Expr\Assign || $node instanceof Expr\AssignOp
-                || $node instanceof Expr\PreInc || $node instanceof Expr\PostInc
-                || $node instanceof Expr\PreDec || $node instanceof Expr\PostDec
-                || $node instanceof Expr\BinaryOp || $node instanceof Expr\BooleanNot
+            return $node instanceof Expr && !($node instanceof Expr\BinaryOp || $node instanceof Expr\BooleanNot
                 || $node instanceof Expr\UnaryMinus || $node instanceof Expr\UnaryPlus
                 || $node instanceof Node\Scalar\Int_ || $node instanceof Node\Scalar\Float_
                 || $node instanceof Node\Scalar\String_ || $this->isScalarBool($node));
@@ -446,16 +475,15 @@ trait StdContainerFusionTrait
 
     private function tryFuseStdForeach(Node\Stmt\Foreach_ $node): ?string
     {
-        if ($node->byRef || !$node->expr instanceof Expr\MethodCall || !$this->canStreamStdForeach($node)) {
+        if ($node->byRef || !$node->expr instanceof Expr\MethodCall) {
             return null;
         }
         $plan = $this->planStdFusion($node->expr, 'foreach', false);
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages] = $plan;
-        // A break must never suppress a Native slot check.
-        if ($source['type'] === Type::OBJECT || !$this->canShortCircuitStdStages($stages)) {
+        [$first, $source, $stages, $input, , , , , $nativeCallback] = $plan;
+        if (!$this->canStreamStdForeach($node, $input) || !$this->canShortCircuitStdStages($stages, $nativeCallback)) {
             return null;
         }
         // Own temporary receivers for the entire loop without placing the
@@ -483,7 +511,7 @@ trait StdContainerFusionTrait
 
     private function emitStdForeachHead(Node\Stmt\Foreach_ $node, string $name, array $plan): array
     {
-        [$first, $source, $stages, $input, , $slices, $windows] = $plan;
+        [$first, $source, $stages, $input, , $slices, $windows, , $nativeCallback] = $plan;
         // Resolve a row such as $rows[$i++] before reading $i in a bound
         // or callback. Bind a field once for the guard and the iterators.
         $ref = $this->stdMethodReceiverRef($first, $name);
@@ -502,7 +530,16 @@ trait StdContainerFusionTrait
         }
         $item = $this->genTmpVarName();
         $value = isset($source['keyType']) ? "$item.second" : $item;
-        [$steps, $value] = $this->emitStdFusionStages($stages, $item, $value, $ref, 'continue;', $bounds);
+        if ($nativeCallback) {
+            // Before binding even the first loop variable, check every slot
+            // consumed by the first Native callback. Identity maps and filters
+            // can only forward those pointers. A projection alone needs no check.
+            $class = strtolower(ltrim($source['class'], '\\'));
+            $check = $this->requireNativeValue($class, $value);
+            $this->addBeforeStmtLine("php::detail::visitFusedEntries($ref, [](const auto &$item) {"
+                . " if (UNEXPECTED(!$value)) $check; });");
+        }
+        [$steps, $value] = $this->emitStdFusionStages($stages, $item, $value, $ref, 'continue;', $bounds, $nativeCallback);
         // A negative offset may move the first iterator during window setup.
         $it = $this->genTmpVarName();
         if ($slices) {

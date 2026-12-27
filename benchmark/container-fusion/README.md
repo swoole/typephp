@@ -331,3 +331,33 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Setup and
 两个版本都已融合变量偏移对照组，耗时范围有重叠。使用条件式偏移时，第十三期会先生成完整筛选结果、切片和映射结果三个 Vector。第十四期直接使用选定的偏移量，循环体遇到 `break` 就停止。负偏移需要先从末尾定位边界，实际收益取决于匹配项的位置。
 
 测试环境同上。构造容器和计算校验值不计时。每批调用 40 次，用独立计算的结果校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。
+
+## Phase 15 / 第十五期 · Native objects in `foreach` / 用 `foreach` 遍历原生对象
+
+Compile `native-foreach-workload.php` with phase 14 (TPC `55b06d79`) and phase 15, both using PHP-X `a6d391d`. Keep the two binaries separate. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/native-foreach-workload.php --job 1 --optimize 2 --output ./native-foreach
+./native-foreach
+```
+
+Each query filters 131,072 distinct Native objects whose `uint16` IDs run from 0 to 65,535 twice. Half match `id < 32768`. The object loop sums IDs directly. The projection loop triples each ID, narrows it to `uint16` and sums the results. A limit of zero visits all 65,536 matches. The early exit visits the first 1,024 matches.
+
+| Loop / 循环 | Phase 14 / 第十四期 | Phase 15 / 第十五期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Object, all / 对象，全量 | 2,787.05 µs | 655.49 µs | 4.25× |
+| Projection, all / 标量投影，全量 | 880.90 µs | 339.35 µs | 2.60× |
+| Object, first 1,024 / 对象，前 1,024 项 | 2,315.46 µs | 86.02 µs | 26.92× |
+| Projection, first 1,024 / 标量投影，前 1,024 项 | 807.93 µs | 86.72 µs | 9.32× |
+
+Phase 14 already combined `filter()->map()` but still stored the projected values before entering the loop. Phase 15 eliminates the result Vector in both cases. It still checks all 131,072 pointers before the first iteration. Early exit saves subsequent field reads and transforms. Its cost still grows with the number of input slots.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Object construction and independent reference sums are outside timing. Each batch checks the sum of ten queries. Each process discards one warm-up batch and reports the median time per query across nine measured batches. The table gives medians of five runs per compiler, alternating the order, and ratios of the medians.
+
+用第十四期和第十五期的编译器分别编译同一份 `native-foreach-workload.php`，PHP-X 均使用 `a6d391d`。分别保存可执行文件，Windows 下文件名加 `.exe`。
+
+输入为 131,072 个不同的原生对象，`uint16` 类型的 `id` 从 0 到 65,535 重复两轮。`id < 32768` 命中一半对象。对象组直接累加 `id`，标量投影组把 `id` 乘以 3 后按 `uint16` 截断再累加。限制为 0 时遍历全部 65,536 个匹配项，提前退出组只处理前 1,024 个匹配项。
+
+第十四期已能合并 `filter()->map()`，进入循环前仍需保存映射结果。第十五期两组都省去了结果 Vector。首次迭代前仍要检查全部 131,072 个指针。提前退出能省去后续属性读取和变换，耗时仍随输入槽位数量增长。
+
+测试环境同上。构造对象和独立计算校验值不计时。每批查询 10 次并校验总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次。表中数据取五次结果的中位数，加速比为两列中位数之比。

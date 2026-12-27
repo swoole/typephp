@@ -86,6 +86,8 @@ content hashes so changes to those inputs remain visible.
   use arithmetic, shifts, masks and integer functions on array records.
 - [nested-fields/](nested-fields/README.md) compares 48 loops that
   read nested records for calculations, array operations and string tests.
+- [column-fields/](column-fields/README.md) compares 48 loops that
+  read numeric columns, individual bytes and paths with both integer and string keys.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

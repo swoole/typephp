@@ -16,7 +16,8 @@ final class TextFieldTest extends BaseTest
         self::assertSame(1, preg_match('/php_fieldtext\([^\n]*\) \{(.*?)\n\}/s', $code, $fast));
         self::assertSame(1, preg_match('/php_othertext\([^\n]*\) \{(.*?)\n\}/s', $code, $slow));
         foreach (['php::String::normalizeOffset(', 'return i >= 0 ? 1 : 2;', 'php::fn::explodeCount(',
-                  'bytes.find(sep.data()', 'bytes.find_first_of(', 'find_first_of(mask.data()'] as $fragment) {
+                  'bytes.find(sep.data()', 'bytes.substr(0, bytes.find(', 'bytes.find_first_of(',
+                  'find_first_of(mask.data()'] as $fragment) {
             self::assertStringContainsString($fragment, $fast[1]);
             self::assertStringNotContainsString($fragment, $slow[1]);
         }

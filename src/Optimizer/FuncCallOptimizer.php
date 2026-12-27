@@ -1420,7 +1420,7 @@ trait FuncCallOptimizer
             && ($byte = $this->rowByteProbe($access,
                 'if (i >= 0) return static_cast<unsigned char>(Z_STRVAL_P(field)[i]);',
                 'php::call(' . $this->getFuncPtr($name)
-                . ', php::VarList{typephp_copy_nested_dim(offset, base, php::Str(key))}).toInt()', Type::INT)) !== null) {
+                . ', php::VarList{' . $this->rowByteRead($access->var) . '}).toInt()', Type::INT)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
             return $byte;
         }

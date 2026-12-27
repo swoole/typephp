@@ -224,6 +224,11 @@ trait BuiltinContextOptimizer
      */
     private function mixedStringOperand(Expr $value): ?string
     {
+        if ($value instanceof Expr\ArrayDimFetch && $value->dim instanceof Node\Scalar\Int_
+            && $this->canOptimizeRowBuiltins() && $this->isNativeIntegerValue($value->dim)
+            && ($args = $this->mixedDimensionReadArguments($value)) !== null) {
+            return 'php::copyValue(typephp_read_dim(' . $args . '))';
+        }
         if ($value instanceof Expr\ArrayDimFetch && $value->var instanceof Expr\ArrayDimFetch
             && $this->canOptimizeRowBuiltins() && $this->isNestedFieldRead($value)) {
             return $this->copyNestedField($value);

@@ -144,7 +144,10 @@ trait RowBuiltinOptimizer
                 return $length;
             }
             $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
-            if ($token instanceof Expr\ArrayDimFetch && $token->var instanceof Expr\ArrayDimFetch) {
+            // Keep the direct byte-offset probe for strlen($row['text'][0] ?? '').
+            if ($token instanceof Expr\ArrayDimFetch && $token->var instanceof Expr\ArrayDimFetch
+                && !($token !== $arg && $token->dim instanceof Node\Scalar\Int_
+                    && $token->var->var instanceof Expr\Variable)) {
                 return $this->rowStringResult($call, $arg, 'return ZSTR_LEN(s);');
             }
             if ($token instanceof Expr\ArrayDimFetch && $this->rowCall($token->var, 'explode', 2, 3)
@@ -232,7 +235,7 @@ trait RowBuiltinOptimizer
         return $this->rowStringResult($call, $call->args[0]->value, $body);
     }
 
-    /** Count tokens or consume the length of either half of a two-way split. */
+    /** Count tokens or scan only as far as the requested token. */
     private function rowSplitLength(
         Expr\FuncCall $call, Expr\FuncCall $split, ?int $index = null, int $missing = 0,
     ): ?string
@@ -254,6 +257,19 @@ trait RowBuiltinOptimizer
             $body = 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); const auto &sep = ' . $sep . '; '
                 . 'auto pos = bytes.find(sep.data(), 0, sep.length()); return pos == std::string_view::npos ? '
                 . ($index === 0 ? 'bytes.size() : pos' : $missing . ' : bytes.size() - pos - sep.length()') . ';';
+        } elseif ($index > 0 && ($limit === null || $index < $limit->value)) {
+            // A positive index is only optimized with an explicit ?? default.
+            // The last token of a limited split includes the entire remainder.
+            $body = 'std::string_view bytes(ZSTR_VAL(s), ZSTR_LEN(s)); const auto &sep = ' . $sep . '; '
+                . 'for (php::Int left = ' . $index . '; left > 0; --left) { '
+                . 'auto pos = bytes.find(sep.data(), 0, sep.length()); '
+                . 'if (pos == std::string_view::npos) return ' . $missing . '; '
+                . 'bytes.remove_prefix(pos + sep.length()); } ';
+            if ($limit === null || $index < $limit->value - 1) {
+                $body .= 'return bytes.substr(0, bytes.find(sep.data(), 0, sep.length())).size();';
+            } else {
+                $body .= 'return bytes.size();';
+            }
         } else {
             return null;
         }
@@ -452,12 +468,19 @@ trait RowBuiltinOptimizer
             . ', ' . $input . ')';
     }
 
+    /** Only literal keys can be replayed without evaluating an offset twice. */
+    private function isRowFieldKey(?Expr $key): bool
+    {
+        return $key instanceof Node\Scalar\Int_ ? $this->isNativeIntegerValue($key)
+            : $key !== null && $this->isExactStringKey($key);
+    }
+
     /** Only probeDim accepts a path. The byte-offset helper takes exactly one field key. */
     private function rowFieldPath(Expr $field, ?string &$input): ?string
     {
         $keys = [];
         while ($field instanceof Expr\ArrayDimFetch && $field->var instanceof Expr\ArrayDimFetch) {
-            if (count($keys) >= 3 || !$field->dim || !$this->isExactStringKey($field->dim)
+            if (count($keys) >= 3 || !$this->isRowFieldKey($field->dim)
                 || $this->context->getMaterializedExpression($field) !== null
                 || $this->getTypedArrayAccessDefinition($field) !== null
                 || ($key = $this->arrayProbeKey($field->dim)) === null) {
@@ -477,14 +500,14 @@ trait RowBuiltinOptimizer
     /** Resolve only literal offsets of the same mixed local, without invoking ArrayAccess. */
     private function rowFieldKey(Expr $field, ?string &$input): ?string
     {
-        if (!$field instanceof Expr\ArrayDimFetch || !$field->dim || !$this->isExactStringKey($field->dim)
-            || $this->noLiteralStrings || $this->context->getMaterializedExpression($field->dim) !== null
-            || $this->dimensionReadArguments($field) === null
+        if (!$field instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($field->dim)
+            || $this->noLiteralStrings || $this->mixedDimensionReadArguments($field) === null
+            || ($key = $this->arrayProbeKey($field->dim)) === null
             || ($local = $this->rowLocal($field->var)) === null || ($input !== null && $input !== $local)) {
             return null;
         }
         $input = $local;
-        return '(' . $this->parseIdentifier($field->dim) . ').str()';
+        return $key;
     }
 
     /**

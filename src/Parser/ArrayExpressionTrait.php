@@ -238,7 +238,7 @@ trait ArrayExpressionTrait
     }
 
     /**
-     * Probe $row['field'][$i] without invoking ArrayAccess. Only a real string
+     * Probe $row['field'][$i] or $row[0][$i] without invoking ArrayAccess. Only a real string
      * can skip the original nested read, including its missing-key semantics.
      */
     private function rowByteProbe(NodeAbstract $read, string $body, string $fallback, string $type = Type::BOOL): ?string
@@ -251,11 +251,19 @@ trait ArrayExpressionTrait
             || ($key = $this->rowFieldKey($read->var, $input)) === null) {
             return null;
         }
-        return '[&](php::Var &base, zend_string *key, php::Int offset) -> ' . $type . ' { '
+        $parameter = $read->var->dim instanceof Node\Scalar\Int_ ? 'const auto &key' : 'zend_string *key';
+        return '[&](php::Var &base, ' . $parameter . ', php::Int offset) -> ' . $type . ' { '
             . 'const auto *field = php::detail::probeDim(base.unwrap_ptr(), key); '
             . 'if (field && Z_TYPE_P(field) == IS_STRING) { '
             . 'const auto i = php::String::normalizeOffset(offset, Z_STRLEN_P(field)); ' . $body . ' } '
             . 'return ' . $fallback . '; }(' . $input . ', ' . $key . ', ' . $this->parseExpr($read->dim) . ')';
+    }
+
+    /** Restore the original PHP key type for an ordinary byte read on a probe miss. */
+    private function rowByteRead(Expr\ArrayDimFetch $field): string
+    {
+        $key = $field->dim instanceof Node\Scalar\Int_ ? 'key' : 'php::Str(key)';
+        return 'typephp_copy_nested_dim(offset, base, ' . $key . ')';
     }
 
     /** @return array{string, string}|null A stable local and a pure integer offset. */
@@ -283,7 +291,7 @@ trait ArrayExpressionTrait
             }
             return $this->rowByteProbe($read,
                 'if (i >= 0) return static_cast<unsigned char>(Z_STRVAL_P(field)[i]) == ' . ord($literal->value) . ';',
-                'php::sameString(typephp_copy_nested_dim(offset, base, php::Str(key)), '
+                'php::sameString(' . $this->rowByteRead($read->var) . ', '
                 . $this->parseIdentifier($literal) . ')');
         }
         if (($literal !== null && strlen($literal->value) !== 1)

@@ -2,6 +2,7 @@
 Buffer cursors support sparse writes, clones, aliases, zero-length transfers and signed bytes
 --FILE--
 <?php
+use Std\Bin;
 function main(): void {
     $w = std::writeBuffer(0);
     $w->seek(1024);

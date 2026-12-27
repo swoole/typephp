@@ -1,5 +1,5 @@
 --TEST--
-WriteBuffer overwrites individual string bytes with absolute and end-relative seeks
+Std\WriteBuffer overwrites individual string bytes with absolute and end-relative seeks
 --FILE--
 <?php
 $s1 = std::writeBuffer();

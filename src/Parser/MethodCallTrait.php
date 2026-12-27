@@ -709,41 +709,41 @@ trait MethodCallTrait
             'tostring', '__tostring' => ['toString', Type::STR, [], ''],
             'rewind' => [$method, Type::VOID, [], ''],
             'seek' => [$method, Type::VOID, $count === 1 ? [Type::INT] : [Type::INT, Type::INT], ''],
-            'remaining' => [$method, Type::INT, [], 'readbuffer'],
-            'eof' => [$method, Type::BOOL, [], 'readbuffer'],
-            'readbyte' => ['readByte', Type::INT, [], 'readbuffer'],
-            'readbytes' => ['readBytes', Type::STR, $count ? [Type::INT] : [], 'readbuffer'],
-            'slice' => ['slice', Type::OBJECT, [Type::INT], 'readbuffer'],
-            'readint' => ['readInt', Type::INT, [], 'readbuffer'],
-            'readfloat' => ['readFloat', Type::FLOAT, [], 'readbuffer'],
-            'capacity' => [$method, Type::INT, [], 'writebuffer'],
-            'clear' => [$method, Type::VOID, [], 'writebuffer'],
-            'truncate' => [$method, Type::VOID, [Type::INT], 'writebuffer'],
-            'reserve' => [$method, Type::VOID, [Type::INT], 'writebuffer'],
-            'fill' => [$method, Type::VOID, [Type::INT, Type::INT], 'writebuffer'],
-            'writebyte' => ['writeByte', Type::VOID, [Type::INT], 'writebuffer'],
-            'writebytes' => ['writeBytes', Type::VOID, [Type::STR], 'writebuffer'],
-            'writeint' => ['writeInt', Type::VOID, [Type::INT], 'writebuffer'],
-            'writefloat' => ['writeFloat', Type::VOID, [Type::FLOAT], 'writebuffer'],
+            'remaining' => [$method, Type::INT, [], 'std\\readbuffer'],
+            'eof' => [$method, Type::BOOL, [], 'std\\readbuffer'],
+            'readbyte' => ['readByte', Type::INT, [], 'std\\readbuffer'],
+            'readbytes' => ['readBytes', Type::STR, $count ? [Type::INT] : [], 'std\\readbuffer'],
+            'slice' => ['slice', Type::OBJECT, [Type::INT], 'std\\readbuffer'],
+            'readint' => ['readInt', Type::INT, [], 'std\\readbuffer'],
+            'readfloat' => ['readFloat', Type::FLOAT, [], 'std\\readbuffer'],
+            'capacity' => [$method, Type::INT, [], 'std\\writebuffer'],
+            'clear' => [$method, Type::VOID, [], 'std\\writebuffer'],
+            'truncate' => [$method, Type::VOID, [Type::INT], 'std\\writebuffer'],
+            'reserve' => [$method, Type::VOID, [Type::INT], 'std\\writebuffer'],
+            'fill' => [$method, Type::VOID, [Type::INT, Type::INT], 'std\\writebuffer'],
+            'writebyte' => ['writeByte', Type::VOID, [Type::INT], 'std\\writebuffer'],
+            'writebytes' => ['writeBytes', Type::VOID, [Type::STR], 'std\\writebuffer'],
+            'writeint' => ['writeInt', Type::VOID, [Type::INT], 'std\\writebuffer'],
+            'writefloat' => ['writeFloat', Type::VOID, [Type::FLOAT], 'std\\writebuffer'],
             default => null,
         };
         if ($signature === null) {
             return null;
         }
         $class = strtolower($this->detectClassOfExpr($expr->var));
-        if ($class !== 'readbuffer' && $class !== 'writebuffer') {
+        if ($class !== 'std\\readbuffer' && $class !== 'std\\writebuffer') {
             return null;
         }
         [$name, $result, $types, $owner] = $signature;
         if ($owner !== '' && $class !== $owner) {
-            $receiver = $class === 'readbuffer' ? 'ReadBuffer' : 'WriteBuffer';
+            $receiver = $class === 'std\\readbuffer' ? 'Std\\ReadBuffer' : 'Std\\WriteBuffer';
             $this->fatalError($expr, "Undefined method {$receiver}::{$name}()");
         }
         $arity = count($types);
         $args = $expr->args;
         if ($number) {
             if ($count !== $arity + 1 || $expr->isFirstClassCallable()) {
-                $this->fatalError($expr, "{$name}() requires a literal Bin constant");
+                $this->fatalError($expr, "{$name}() requires a literal Std\\Bin constant");
             }
             if ($arity === 1 && $args[0] instanceof Node\Arg && $args[1] instanceof Node\Arg
                 && $args[0]->name?->name === 'format' && $args[1]->name?->name === 'value') {
@@ -754,13 +754,13 @@ trait MethodCallTrait
                 || ($arg->name && $arg->name->name !== 'format')
                 || !$arg->value instanceof Expr\ClassConstFetch
                 || !$arg->value->name instanceof Node\Identifier || !$this->isBinFormatName($arg->value->class)) {
-                $this->fatalError($expr, "{$name}() requires a literal Bin constant");
+                $this->fatalError($expr, "{$name}() requires a literal Std\\Bin constant");
             }
             $format = $arg->value->name;
             $floating = str_ends_with($method, 'float');
             if (in_array($format->name, ['VarInt', 'UVarInt'], true)) {
                 if ($floating) {
-                    $this->fatalError($format, "Incompatible Bin::{$format->name} for float");
+                    $this->fatalError($format, "Incompatible Std\\Bin::{$format->name} for float");
                 }
                 $name = ($method === 'readint' ? 'read' : 'write') . $format->name;
             } else {
@@ -776,7 +776,7 @@ trait MethodCallTrait
             if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
                 || ($arg->name && $arg->name->name !== $parameter)) {
                 if ($number) {
-                    $this->fatalError($expr, 'Expected a single value before the Bin constant');
+                    $this->fatalError($expr, 'Expected a single value before the Std\\Bin constant');
                 }
                 return null;
             }
@@ -816,7 +816,7 @@ trait MethodCallTrait
     private function isBinFormatName(Node $class): bool
     {
         return $class instanceof Node\Name
-            && strcasecmp(($class->getAttribute('resolvedName') ?? $class)->toString(), 'Bin') === 0;
+            && strcasecmp(($class->getAttribute('resolvedName') ?? $class)->toString(), 'Std\\Bin') === 0;
     }
 
     private function bufferCodec(Node\Identifier $format, bool $floating): string
@@ -824,10 +824,10 @@ trait MethodCallTrait
         $case = $format->name;
         if (!preg_match('/^(U?Int|Float)(8|16|32|64)(BE|LE)?$/D', $case, $parts)
             || ($parts[1] === 'Float' && (int) $parts[2] < 32) || ($parts[2] === '8' && isset($parts[3]))) {
-            $this->fatalError($format, "Unknown Bin::{$case}");
+            $this->fatalError($format, "Unknown Std\\Bin::{$case}");
         }
         if (($parts[1] === 'Float') !== $floating) {
-            $this->fatalError($format, "Incompatible Bin::{$case} for " . ($floating ? 'float' : 'int'));
+            $this->fatalError($format, "Incompatible Std\\Bin::{$case} for " . ($floating ? 'float' : 'int'));
         }
         $cpp = $floating ? ($parts[2] === '32' ? 'float' : 'double') : strtolower($parts[1]) . $parts[2] . '_t';
         $order = match ($parts[3] ?? '') {
@@ -1897,7 +1897,7 @@ trait MethodCallTrait
     protected function parseStaticCall(Expr\StaticCall $expr): string
     {
         if ($this->isBinFormatName($expr->class)) {
-            $this->fatalError($expr, 'Bin is only available as compile-time format constants');
+            $this->fatalError($expr, 'Std\\Bin is only available as compile-time format constants');
         }
         if (\TypePhp\Transform\ThreadValidationVisitor::isFactory($expr)) {
             return $this->genThreadCall($expr);

@@ -1,12 +1,13 @@
 --TEST--
-ReadBuffer slices consume the parent, keep independent bounds and survive the source
+Std\ReadBuffer slices consume the parent, keep independent bounds and survive the source
 --FILE--
 <?php
+use Std\Bin;
 function dynamicSlice(mixed $r): void {
     $part = $r->slice(length: 2);
     echo $part->length(), '/', $part->remaining(), '/', $part->readBytes(), '/', (int) $part->eof(), '/', (string) $part, "\n";
 }
-function packet(): ReadBuffer {
+function packet(): Std\ReadBuffer {
     $r = std::readBuffer("X\0\x05abcdeZ");
     $r->seek(1);
     $view = $r->slice($r->readInt(Bin::UInt16BE));

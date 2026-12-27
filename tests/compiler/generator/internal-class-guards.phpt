@@ -1,5 +1,5 @@
 --TEST--
-FiberGenerator cannot be directly constructed cloned or serialized
+Std\FiberGenerator cannot be directly constructed cloned or serialized
 --FILE--
 <?php
 function guarded_generator(): iterable
@@ -19,7 +19,7 @@ function main(): void
             } elseif ($operation === 'serialize') {
                 serialize($generator);
             } else {
-                new FiberGenerator(null);
+                new Std\FiberGenerator(null);
             }
             echo $operation, ":allowed\n";
         } catch (Throwable $e) {

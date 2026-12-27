@@ -1159,7 +1159,7 @@ trait ClosureGenerator
         if (!$this->generatorReturnTypeAcceptsFiber($expr->returnType)) {
             $this->fatalError(
                 $expr,
-                'Generator closure return type must accept \\FiberGenerator; use Iterator, Traversable, iterable, object, mixed, or omit the return type'
+                'Generator closure return type must accept \\Std\\FiberGenerator; use Iterator, Traversable, iterable, object, mixed, or omit the return type'
             );
         }
     }

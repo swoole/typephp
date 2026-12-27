@@ -5,14 +5,14 @@ TypePHP 的 `string` 是不可变的字节序列。用 `std::readBuffer($str)` �
 
 | 工厂 | 返回类型 | 初始状态 |
 |---|---|---|
-| `std::readBuffer(string $str)` | `ReadBuffer` | 共享输入字符串，从第 0 字节开始读 |
-| `std::writeBuffer(int $capacity = 0)` | `WriteBuffer` | 预留 `$capacity` 字节，长度和写入位置均为 0 |
+| `std::readBuffer(string $str)` | `Std\ReadBuffer` | 共享输入字符串，从第 0 字节开始读 |
+| `std::writeBuffer(int $capacity = 0)` | `Std\WriteBuffer` | 预留 `$capacity` 字节，长度和写入位置均为 0 |
 
 已知数据包大小时，可以用 `std::writeBuffer(1024)` 一次预留 1024 字节，避免分段写入时多次扩容。
 预留空间不会写入数据。写入量超过初始容量时会自动扩容。容量为负数时抛出 `ValueError`。
 如果稍后才知道所需容量，可以调用 `reserve()`。
 
-`std::readBuffer('')` 创建空的读缓冲区。`ReadBuffer` 和 `WriteBuffer` 是全局内置类，
+`std::readBuffer('')` 创建空的读缓冲区。`Std\ReadBuffer` 和 `Std\WriteBuffer` 是 `Std` 命名空间中的内置类，
 可用于参数、返回值和属性。它们依赖 Zend 运行时，Nano 和 WASI 不提供这些接口。
 
 ## 组装和解析协议包
@@ -22,6 +22,8 @@ TypePHP 的 `string` 是不可变的字节序列。用 `std::readBuffer($str)` �
 
 ```php
 <?php
+use Std\Bin;
+
 function encode(int $command, float $value, string $body): string
 {
     $w = std::writeBuffer(11 + strlen($body));
@@ -63,7 +65,7 @@ function main(): void
 | `rewind(): void` | 回到开头，等价于 `seek(0)` |
 | `toString(): string` | 返回全部内容的不可变快照，不移动游标。也可使用 `(string) $buf` |
 
-两个类型都不能定位到负位置。`ReadBuffer` 最多定位到末尾。`WriteBuffer` 可以定位到末尾之后，
+两个类型都不能定位到负位置。`Std\ReadBuffer` 最多定位到末尾。`Std\WriteBuffer` 可以定位到末尾之后，
 仅移动游标不会分配空间。下一次非空写入会将空隙补零。
 
 ```php
@@ -77,7 +79,7 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 赋值和传参共享对象及游标。`clone` 复制当前游标，之后各自移动。克隆、从字符串创建读缓冲区和
 `toString()` 共享底层字符串。写缓冲区在修改共享数据前会分离存储，已有快照保持不变。
 
-## ReadBuffer
+## Std\ReadBuffer
 
 | 方法 | 行为 |
 |---|---|
@@ -85,7 +87,7 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 | `readInt($format): int` | 按整数格式读取 |
 | `readFloat($format): float` | 按浮点格式读取 |
 | `readBytes(?int $length = null): string` | 精确读取指定字节数，省略或传入 `null` 时读取全部剩余数据 |
-| `slice(int $length): ReadBuffer` | 从当前位置取出指定长度的只读视图，父游标前进相同字节数 |
+| `slice(int $length): Std\ReadBuffer` | 从当前位置取出指定长度的只读视图，父游标前进相同字节数 |
 | `remaining(): int` | 返回 `length() - tell()` |
 | `eof(): bool` | 游标到达末尾时返回 `true` |
 
@@ -98,13 +100,15 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 需要长期保存部分内容时，可用 `toString()` 复制视图内的字节。
 
 ```php
+use Std\Bin;
+
 $r = std::readBuffer("\x02\xac\x02Z");
 $body = $r->slice($r->readInt(Bin::UVarInt));
 $id = $body->readInt(Bin::UVarInt); // 300
 $tail = $r->readBytes();            // 'Z'
 ```
 
-## WriteBuffer
+## Std\WriteBuffer
 
 | 方法 | 行为 |
 |---|---|
@@ -126,7 +130,7 @@ $tail = $r->readBytes();            // 'Z'
 编译器可将 `$w->writeBytes($r->readBytes($n))` 合并为一次直接传输，避免创建中间字符串。
 若读取成功后写入失败，读游标仍已前进。带副作用的长度表达式保留原调用顺序。
 
-连续组装多个数据包时，可以在每次写完后调用 `clear()`，重复使用同一个 `WriteBuffer`。
+连续组装多个数据包时，可以在每次写完后调用 `clear()`，重复使用同一个 `Std\WriteBuffer`。
 独占底层存储时，`clear()` 直接复用原内存。如果快照、读缓冲区或克隆仍共享这块内存，
 `clear()` 会通过写时复制（COW）分配同容量的空存储，跳过旧数据的复制。已有快照和克隆保持不变。
 
@@ -140,9 +144,11 @@ $w->writeBytes('second'); // $packet 仍为 'first'
 
 定位参数无效、长度为负或整数超出格式范围时抛出 `ValueError`，游标和内容保持不变。
 
-## Bin
+## `Std\Bin`
 
-`Bin` 是编译期格式常量的限定名。它不会注册到 Zend，不能用作类型、赋给变量或调用 `cases()`。例如用 `$r->readInt(Bin::UInt32BE)` 读取 4 字节无符号大端整数。
+文件顶部添加 `use Std\Bin;` 后，可以写 `$r->readInt(Bin::UInt32BE)`。也可直接使用 `\Std\Bin::UInt32BE`。
+普通 PHP 加载 `src/polyfills.php` 后可通过 `Std\Bin` 获取 28 个同名字符串常量，便于 IDE 补全。
+AOT 只识别直接传给数值读写方法的格式常量，不向 Zend 注册 `Std\Bin`，不能把它用作类型或通过变量传递格式。
 
 定宽格式无后缀时使用本机字节序。`BE` 为大端，`LE` 为小端。跨机器传输时建议显式指定字节序。
 
@@ -169,6 +175,9 @@ PHP 的 `int` 是有符号 64 位整数。`UInt64` 系列保留全部 64 位，�
 格式变量、动态调用、未定义的格式和整数与浮点格式混用都会导致编译错误。
 
 ## 从旧版 buffer 迁移
+
+使用旧全局类名的代码可在文件顶部添加 `use Std\ReadBuffer;`、`use Std\WriteBuffer;` 和 `use Std\Bin;`。
+反射和类名字符串使用完整名称。`std::readBuffer()` 与 `std::writeBuffer()` 的调用方式不变。
 
 请同步更新 PHPX 并重新构建。原有的 `std::buffer()`、全局 `buffer` 类、下标读写、`read()`、`write()`、`append()` 和 `resize()` 已移除。
 

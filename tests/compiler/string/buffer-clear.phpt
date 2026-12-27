@@ -1,5 +1,5 @@
 --TEST--
-WriteBuffer clear retains capacity and isolates readers, snapshots and clones
+Std\WriteBuffer clear retains capacity and isolates readers, snapshots and clones
 --FILE--
 <?php
 function clearDynamic(mixed $writer): void {

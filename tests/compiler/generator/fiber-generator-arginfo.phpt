@@ -1,5 +1,5 @@
 --TEST--
-FiberGenerator methods expose Iterator-compatible return types
+Std\FiberGenerator methods expose Iterator-compatible return types
 --INI--
 error_reporting=E_ALL
 --FILE--

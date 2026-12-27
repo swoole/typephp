@@ -1,6 +1,6 @@
 # yield / Generator
 
-Calling a function, method or closure containing `yield` or `yield from` returns a global `\FiberGenerator` object. Execution begins on the first iteration or the first call to `rewind()`, `current()`, `key()`, `valid()`, `next()`, `send()` or `throw()`.
+Calling a function, method or closure containing `yield` or `yield from` returns a `\Std\FiberGenerator` object. Execution begins on the first iteration or the first call to `rewind()`, `current()`, `key()`, `valid()`, `next()`, `send()` or `throw()`.
 
 The compiler selects one implementation for the entire generator. Standalone `yield` statements, branches, loops and by-value iteration over read-only array parameters can use a stackless state machine. Generators with `yield from`, `$x = yield $v`, exception handlers, calls or uncertain variable lifetimes keep the Fiber implementation. Methods and closures also use Fibers. Both implementations expose the same iterator interface.
 
@@ -12,10 +12,10 @@ The following combinations already work:
 |---|---|
 | TypePHP Native `foreach` | TypePHP Native generator |
 | TypePHP Native `foreach` | Zend `Generator` returned by dynamic PHP |
-| ZendVM `foreach` | `\FiberGenerator` returned by a TypePHP Native generator |
-| TypePHP `yield from` | arrays, `Iterator`, `IteratorAggregate`, Zend `Generator`, `\FiberGenerator` |
+| ZendVM `foreach` | `\Std\FiberGenerator` returned by a TypePHP Native generator |
+| TypePHP `yield from` | arrays, `Iterator`, `IteratorAggregate`, Zend `Generator`, `\Std\FiberGenerator` |
 
-`\FiberGenerator` implements `Iterator` with an interface signature consistent with PHP:
+`\Std\FiberGenerator` implements `Iterator` with an interface signature consistent with PHP:
 
 ```php
 rewind(): void
@@ -34,7 +34,7 @@ The current state machine already covers first and repeated `rewind()`, `next()`
 
 ### Not a Zend Generator
 
-TypePHP generators return the global `\FiberGenerator`, not PHP's built-in `Generator`:
+TypePHP generators return `\Std\FiberGenerator`. The following differences apply when working with Zend generators.
 
 ```php
 $generator instanceof Iterator;  // true
@@ -43,12 +43,12 @@ $generator instanceof Generator; // false
 
 Therefore the following differences exist:
 
-- A generator function may declare a `Generator` return type. The runtime object remains a `\FiberGenerator`.
+- A generator function may declare a `Generator` return type. The runtime object remains a `\Std\FiberGenerator`.
 - `Iterator`, `Traversable`, `iterable`, `object`, `mixed`, or union types containing these compatible types can be used.
-- `ReflectionGenerator` only accepts Zend `Generator` and cannot be used with `\FiberGenerator`.
+- `ReflectionGenerator` only accepts Zend `Generator` and cannot be used with `\Std\FiberGenerator`.
 - `get_class()`, Reflection class info, and the class name in exception stacks differ from Zend `Generator`.
 - No guarantee that `var_dump()`, debug properties, or the internal object layout match Zend `Generator`.
-- `\FiberGenerator` is a final runtime-internal type; business code is forbidden from directly instantiating, inheriting, cloning, or serializing it.
+- `\Std\FiberGenerator` is a final runtime-internal type; business code is forbidden from directly instantiating, inheriting, cloning, or serializing it.
 
 ### By-reference Generators not supported
 
@@ -112,7 +112,7 @@ Key/value forwarding for arrays, ordinary Iterators, and generators, generator r
 
 - delegation is done through the `rewind()`, `valid()`, `key()`, `current()`, `next()`, `send()`, `throw()`, and `getReturn()` methods.
 - side effects, exception stacks, and call counts produced by custom Iterator methods should avoid depending on Zend Generator's internal implementation details.
-- `yield from` over a non-generator Iterator yields `null`; only Zend `Generator` and `\FiberGenerator` read `getReturn()`.
+- `yield from` over a non-generator Iterator yields `null`; only Zend `Generator` and `\Std\FiberGenerator` read `getReturn()`.
 
 ## Performance differences
 

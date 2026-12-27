@@ -1,6 +1,6 @@
 # yield / Generator
 
-调用含有 `yield` 或 `yield from` 的函数、方法或闭包时，TypePHP 返回全局 `\FiberGenerator` 对象。第一次迭代或调用 `rewind()`、`current()`、`key()`、`valid()`、`next()`、`send()`、`throw()` 时才开始执行函数体。
+调用含有 `yield` 或 `yield from` 的函数、方法或闭包时，TypePHP 返回 `\Std\FiberGenerator` 对象。第一次迭代或调用 `rewind()`、`current()`、`key()`、`valid()`、`next()`、`send()`、`throw()` 时才开始执行函数体。
 
 编译器为整个函数选择一种执行方式。独立的 `yield` 语句、条件分支、循环和对只读数组参数的按值遍历可以使用无栈状态机。遇到 `yield from`、`$x = yield $v`、异常处理、函数调用或无法证明安全的变量生命周期时，整个函数继续使用 Fiber。方法和闭包也保留 Fiber 实现。两种方式使用相同的迭代接口。
 
@@ -12,10 +12,10 @@
 |---|---|
 | TypePHP Native `foreach` | TypePHP Native generator |
 | TypePHP Native `foreach` | 动态 PHP 返回的 Zend `Generator` |
-| ZendVM `foreach` | TypePHP Native generator 返回的 `\FiberGenerator` |
-| TypePHP `yield from` | 数组、`Iterator`、`IteratorAggregate`、Zend `Generator`、`\FiberGenerator` |
+| ZendVM `foreach` | TypePHP Native generator 返回的 `\Std\FiberGenerator` |
+| TypePHP `yield from` | 数组、`Iterator`、`IteratorAggregate`、Zend `Generator`、`\Std\FiberGenerator` |
 
-`\FiberGenerator` 实现了 `Iterator`，其接口签名与 PHP 一致：
+`\Std\FiberGenerator` 实现了 `Iterator`，其接口签名与 PHP 一致：
 
 ```php
 rewind(): void
@@ -34,7 +34,7 @@ getReturn(): mixed
 
 ### 不是 Zend Generator
 
-TypePHP generator 返回的是全局 `\FiberGenerator`，不是 PHP 内置的 `Generator`：
+TypePHP 生成器返回 `\Std\FiberGenerator`。与 Zend 生成器互操作时需注意以下差异。
 
 ```php
 $generator instanceof Iterator;  // true
@@ -43,12 +43,12 @@ $generator instanceof Generator; // false
 
 因此存在以下差异：
 
-- 生成器函数可以声明返回类型 `Generator`，实际对象仍是 `\FiberGenerator`。
+- 生成器函数可以声明返回类型 `Generator`，实际对象仍是 `\Std\FiberGenerator`。
 - 可以使用 `Iterator`、`Traversable`、`iterable`、`object`、`mixed`，或包含这些兼容类型的联合类型。
-- `ReflectionGenerator` 只接受 Zend `Generator`，不能用于 `\FiberGenerator`。
+- `ReflectionGenerator` 只接受 Zend `Generator`，不能用于 `\Std\FiberGenerator`。
 - `get_class()`、Reflection class 信息和异常栈中的类名与 Zend `Generator` 不同。
 - 不保证 `var_dump()`、调试属性及内部对象布局与 Zend `Generator` 一致。
-- `\FiberGenerator` 是 final 运行时内部类型，禁止业务代码直接实例化、继承、clone 或序列化。
+- `\Std\FiberGenerator` 是 final 运行时内部类型，禁止业务代码直接实例化、继承、clone 或序列化。
 
 ### 不支持引用 Generator
 
@@ -112,7 +112,7 @@ TypePHP generator 暂不支持以下参数声明：
 
 - 委托通过 `rewind()`、`valid()`、`key()`、`current()`、`next()`、`send()`、`throw()` 和 `getReturn()` 方法完成。
 - 自定义 Iterator 方法产生的副作用、异常栈和调用次数应避免依赖 Zend Generator 的内部实现细节。
-- 非 generator Iterator 的 `yield from` 结果为 `null`；只有 Zend `Generator` 和 `\FiberGenerator` 会读取 `getReturn()`。
+- 非 generator Iterator 的 `yield from` 结果为 `null`；只有 Zend `Generator` 和 `\Std\FiberGenerator` 会读取 `getReturn()`。
 
 ## 性能差异
 

@@ -55,6 +55,10 @@ use TypePhp\Transform\KeywordMethodNameNormalizer;
 
 abstract class Preprocessor extends CompilerBase
 {
+    private const array BUILTIN_CLASS_NAMES = [
+        'std\\readbuffer', 'std\\writebuffer', 'std\\fibergenerator', 'std\\bin',
+    ];
+
     /**
      * Magic methods forbidden on PHP enums. Enum cases are runtime-managed
      * singletons, so construction, cloning, destruction, serialization and
@@ -2036,7 +2040,7 @@ abstract class Preprocessor extends CompilerBase
         } else {
             $flags = Modifiers::PUBLIC;
         }
-        if (in_array($fullClassNameLower, ['readbuffer', 'writebuffer', 'bin'], true)) {
+        if (in_array($fullClassNameLower, self::BUILTIN_CLASS_NAMES, true)) {
             $this->fatalError($class, $fullClassName . ' is a built-in type');
         }
         $classDependencySymbol = $this->getClassDependencySymbol($fullClassNameLower);
@@ -3531,7 +3535,7 @@ abstract class Preprocessor extends CompilerBase
         $this->interfaceDef->sourceFile = $this->file;
         $interfaceName = $this->interfaceDef->getNamespacedName(false);
         $interfaceNameLower = strtolower($interfaceName);
-        if (in_array($interfaceNameLower, ['readbuffer', 'writebuffer', 'bin'], true)) {
+        if (in_array($interfaceNameLower, self::BUILTIN_CLASS_NAMES, true)) {
             $this->fatalError($v, $interfaceName . ' is a built-in type');
         }
 

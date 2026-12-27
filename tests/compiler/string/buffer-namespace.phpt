@@ -1,5 +1,5 @@
 --TEST--
-Stream and Bin names resolve globally and respect explicit imports
+Std buffer imports, fully qualified names and Bin constants respect namespace boundaries
 --FILE--
 <?php
 namespace Vendor {
@@ -14,15 +14,18 @@ namespace Consumer {
     }
 }
 namespace Example {
+    use Std\Bin;
+    use Std\ReadBuffer;
+    use Std\WriteBuffer;
     final class Packet {
         public ReadBuffer $body;
-        public function __construct(\ReadBuffer $input) {
+        public function __construct(\Std\ReadBuffer $input) {
             $this->body = $input;
         }
     }
     function encode(WriteBuffer $w): ReadBuffer {
         $w->writeInt(1, Bin::UInt16LE);
-        $w->writeInt(2, \Bin::UInt16BE);
+        $w->writeInt(2, \Std\Bin::UInt16BE);
         return std::readBuffer($w->toString());
     }
     function check(): void {
@@ -33,6 +36,8 @@ namespace Example {
         echo $fn->getParameters()[0]->getType()->getName(), '/', $fn->getReturnType()->getName(), "\n";
         $prop = new \ReflectionProperty(Packet::class, 'body');
         echo $prop->getType()->getName(), "\n";
+        echo (new \ReflectionMethod(ReadBuffer::class, 'slice'))->getReturnType()->getName(), "\n";
+        var_dump(class_exists('ReadBuffer', false), class_exists('WriteBuffer', false), class_exists('Std\\Bin', false));
     }
 }
 namespace {
@@ -44,6 +49,10 @@ namespace {
 ?>
 --EXPECT--
 01000002/1
-WriteBuffer/ReadBuffer
-ReadBuffer
+Std\WriteBuffer/Std\ReadBuffer
+Std\ReadBuffer
+Std\ReadBuffer
+bool(false)
+bool(false)
+bool(false)
 Vendor\ReadBuffer/42

@@ -286,7 +286,7 @@ incompatible with or more restrictive than standard PHP.
 
 ## Generators
 
-TypePHP generators use `FiberGenerator` rather than Zend `Generator`. Code must
+TypePHP generators use `Std\FiberGenerator` rather than Zend `Generator`. Code must
 therefore not rely on `instanceof Generator`, `ReflectionGenerator`, Zend
 Generator's internal object layout, or identical exception traces. Generators
 do not support returning by reference, by-reference yield, by-reference

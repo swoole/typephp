@@ -105,7 +105,7 @@ class FunctionDef
     /**
      * Source-level return type declared on a generator method, preserved after
      * `prepareGeneratorFunction()` neutralizes the runtime return type. A
-     * generator actually returns a `\FiberGenerator` (which implements
+     * generator actually returns a `\Std\FiberGenerator` (which implements
      * `Iterator`), so the C++ return type and runtime type check are left
      * neutral; this copy is only used by interface/abstract return-type
      * covariance checks so a generator method can still satisfy a contract such

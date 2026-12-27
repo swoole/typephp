@@ -1,5 +1,9 @@
 <?php
 
+use Std\Bin;
+use Std\ReadBuffer;
+use Std\WriteBuffer;
+
 function editBytes(WriteBuffer $w, ReadBuffer $r, int $value, float $real): int
 {
     $w->writeByte($value);

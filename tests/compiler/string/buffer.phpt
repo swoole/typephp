@@ -1,9 +1,10 @@
 --TEST--
-ReadBuffer and WriteBuffer encode a packet, backfill the header and share immutable snapshots
+Std\ReadBuffer and Std\WriteBuffer encode a packet, backfill the header and share immutable snapshots
 --FILE--
 <?php
+use Std\Bin;
 final class WriterOwner {
-    public WriteBuffer $target;
+    public Std\WriteBuffer $target;
     public function rebind(): int {
         $this->target = std::writeBuffer();
         return 7;
@@ -43,9 +44,9 @@ function main(): void {
 }
 ?>
 --EXPECT--
-WriteBuffer/4/14/64
+Std\WriteBuffer/4/14/64
 0000000a03e9ff0000c03f410042/123
-ReadBuffer/10/1001
+Std\ReadBuffer/10/1001
 255/1.5/3
 410042/14/1/11
 B/0000000a03e9ff0000c03f410042

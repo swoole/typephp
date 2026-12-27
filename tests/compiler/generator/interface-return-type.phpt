@@ -21,7 +21,7 @@ function main()
 {
     $test = new TestClass;
     $g = $test->test([1, 2, 3]);
-    // TypePHP generators return a \FiberGenerator which implements Iterator
+    // TypePHP generators return a \Std\FiberGenerator which implements Iterator
     // but is NOT the Zend \Generator class.
     var_dump($g instanceof \Generator);
     var_dump($g instanceof \Iterator);

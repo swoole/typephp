@@ -298,7 +298,7 @@ These are the connection points between the binary/library embed runtime and the
 ### 5.4 The Shared Runtime in Multi-extension Processes
 
 TypePHP extensions must not separately compile or statically link a PHPX implementation containing process-level Zend state. The Reflection handler,
-`FiberGenerator` class entry, scope, and Property Hook runtime are all provided solely by the shared `libphpx`:
+`Std\FiberGenerator` class entry, scope, and Property Hook runtime are all provided solely by the shared `libphpx`:
 
 - Host-mode extensions/libraries must link `libphpx.so`, `libphpx.dylib`, or `phpx.dll`, and must not fall back to `libphpx.a`;
 - Unix PHP extensions do not link the Embed `libphp.so`; Zend/PHP symbols are provided by the SAPI that loads them;

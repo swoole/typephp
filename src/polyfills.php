@@ -6,6 +6,8 @@
  * @contact  service@swoole.com
  */
 
+namespace {
+
 #[Attribute(Attribute::TARGET_CLASS | Attribute::TARGET_FUNCTION)]
 final readonly class Native
 {
@@ -234,4 +236,47 @@ class std
     {
         return (bool) $condition;
     }
+}
+
+}
+
+namespace Std {
+
+/** IDE and PHP placeholders. AOT resolves each format by name at the call site. */
+final class Bin
+{
+    private function __construct()
+    {
+    }
+
+    public const string Int8 = 'Int8';
+    public const string UInt8 = 'UInt8';
+    public const string Int16 = 'Int16';
+    public const string Int16LE = 'Int16LE';
+    public const string Int16BE = 'Int16BE';
+    public const string UInt16 = 'UInt16';
+    public const string UInt16LE = 'UInt16LE';
+    public const string UInt16BE = 'UInt16BE';
+    public const string Int32 = 'Int32';
+    public const string Int32LE = 'Int32LE';
+    public const string Int32BE = 'Int32BE';
+    public const string UInt32 = 'UInt32';
+    public const string UInt32LE = 'UInt32LE';
+    public const string UInt32BE = 'UInt32BE';
+    public const string Int64 = 'Int64';
+    public const string Int64LE = 'Int64LE';
+    public const string Int64BE = 'Int64BE';
+    public const string UInt64 = 'UInt64';
+    public const string UInt64LE = 'UInt64LE';
+    public const string UInt64BE = 'UInt64BE';
+    public const string Float32 = 'Float32';
+    public const string Float32LE = 'Float32LE';
+    public const string Float32BE = 'Float32BE';
+    public const string Float64 = 'Float64';
+    public const string Float64LE = 'Float64LE';
+    public const string Float64BE = 'Float64BE';
+    public const string UVarInt = 'UVarInt';
+    public const string VarInt = 'VarInt';
+}
+
 }

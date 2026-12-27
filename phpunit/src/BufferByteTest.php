@@ -1,6 +1,7 @@
 <?php
 
 use PHPUnit\Framework\Attributes\DataProvider;
+use Std\Bin;
 use TypePhp\CompilerTest;
 use TypePhp\Exception\TestError;
 
@@ -32,6 +33,7 @@ final class BufferByteTest extends BaseTest
 
     public function testAllConstantFormatsAreErased(): void
     {
+        $formats = (new ReflectionClass(Bin::class))->getConstants();
         $body = '$w = std::writeBuffer(); $r = std::readBuffer(str: "");';
         foreach (['Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64', 'Float32', 'Float64'] as $base) {
             $float = str_starts_with($base, 'Float');
@@ -39,10 +41,13 @@ final class BufferByteTest extends BaseTest
             $value = $float ? '1.5' : '1';
             foreach (str_ends_with($base, '8') ? [''] : ['', 'LE', 'BE'] as $suffix) {
                 $case = $base . $suffix;
+                self::assertSame($case, $formats[$case]);
+                unset($formats[$case]);
                 $body .= '$w->write' . $type . "($value, Bin::$case);";
                 $body .= 'echo $r->read' . $type . "(Bin::$case);";
             }
         }
+        self::assertSame(['UVarInt' => 'UVarInt', 'VarInt' => 'VarInt'], $formats);
         $code = $this->generateBody($body);
         self::assertStringContainsString('php::buffer::createWriter()', $code);
         self::assertStringContainsString('php::buffer::createReader(', $code);
@@ -87,7 +92,7 @@ final class BufferByteTest extends BaseTest
     {
         $file = tempnam(sys_get_temp_dir(), 'buffer-');
         try {
-            file_put_contents($file, '<?php function example(): void {' . $body . '}');
+            file_put_contents($file, '<?php use Std\\Bin; function example(): void {' . $body . '}');
             return $this->generate($file);
         } finally {
             unlink($file);
@@ -96,11 +101,11 @@ final class BufferByteTest extends BaseTest
 
     public static function invalidCalls(): iterable
     {
-        yield ['$b = std::readBuffer(""); $b->truncate(0);', 'ReadBuffer::truncate'];
-        yield ['$b = std::writeBuffer(); $b->slice(0);', 'WriteBuffer::slice'];
-        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VarInt);', 'Incompatible Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeFloat(1.0, Bin::UVarInt);', 'Incompatible Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UVarIntLE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->truncate(0);', 'Std\\ReadBuffer::truncate'];
+        yield ['$b = std::writeBuffer(); $b->slice(0);', 'Std\\WriteBuffer::slice'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VarInt);', 'Incompatible Std\\Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeFloat(1.0, Bin::UVarInt);', 'Incompatible Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UVarIntLE);', 'Unknown Std\\Bin'];
         yield ['std::buffer();', 'std::buffer() was removed'];
         yield ['std::buffer("abc");', 'std::buffer() was removed'];
         yield ['std::writeBuffer("");', 'std::writeBuffer() expects an integer capacity'];
@@ -112,18 +117,19 @@ final class BufferByteTest extends BaseTest
         yield ['std::readBuffer("", "");', 'std::readBuffer() expects one string argument'];
         yield ['std::readBuffer(data: "");', 'argument named $str'];
         yield ['std::readBuffer(42);', 'std::readBuffer() expects a string'];
-        yield ['$b = std::readBuffer(""); $b->writeByte(1);', 'ReadBuffer::writeByte'];
-        yield ['$b = std::writeBuffer(); $b->readInt(Bin::Int8);', 'WriteBuffer::readInt'];
-        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::UInt8);', 'Incompatible Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float64);', 'Incompatible Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::Int8LE);', 'Unknown Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt("UInt8");', 'literal Bin'];
-        yield ['$b = std::readBuffer(""); $f = "UInt8"; $b->readInt($f);', 'literal Bin'];
+        yield ['$b = std::readBuffer(""); $b->writeByte(1);', 'Std\\ReadBuffer::writeByte'];
+        yield ['$b = std::writeBuffer(); $b->readInt(Bin::Int8);', 'Std\\WriteBuffer::readInt'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::UInt8);', 'Incompatible Std\\Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float64);', 'Incompatible Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::Int8LE);', 'Unknown Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt("UInt8");', 'literal Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $f = "UInt8"; $b->readInt($f);', 'literal Std\\Bin'];
         yield ['$f = Bin::UInt8;', 'direct typed buffer call'];
-        yield ['$b = std::readBuffer(""); $b->readInt(BinaryFormat::UInt8);', 'literal Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt8BE);', 'Unknown Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Unknown Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::uint16le);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(\\Bin::UInt8);', 'literal Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(BinaryFormat::UInt8);', 'literal Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt8BE);', 'Unknown Std\\Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Unknown Std\\Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::uint16le);', 'Unknown Std\\Bin'];
         yield ['$b = std::writeBuffer(); $b->writeInt(1.25, Bin::Int8);', 'statically typed numeric'];
         yield ['Bin::cases();', 'compile-time format'];
         yield ['new Bin();', 'compile-time format'];

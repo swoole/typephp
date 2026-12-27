@@ -2,6 +2,7 @@
 All 26 fixed-width buffer formats agree with pack, including unaligned signed values
 --FILE--
 <?php
+use Std\Bin;
 function main(): void {
     var_dump(class_exists('Bin', false), enum_exists('Bin', false));
     $w = std::writeBuffer();

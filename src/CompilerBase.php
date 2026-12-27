@@ -3026,9 +3026,9 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if ($this->isMethodCall($expr) and $this->isNamedMethod($expr->name)) {
             $method = $this->parseIdentifier($expr->name);
-            if (strcasecmp($method, 'slice') === 0 && strcasecmp($callReceiverClass ?? '', 'ReadBuffer') === 0
+            if (strcasecmp($method, 'slice') === 0 && strcasecmp($callReceiverClass ?? '', 'Std\\ReadBuffer') === 0
                 && !$expr->isFirstClassCallable()) {
-                return 'ReadBuffer';
+                return 'Std\\ReadBuffer';
             }
             if ($method === 'toObject' and !empty($expr->args)) {
                 return $this->resolveClassNameArg($expr->args[0]->value);
@@ -3082,9 +3082,9 @@ abstract class CompilerBase implements PropertyAccessContext
             if ($this->isStdClassExpr($expr->class)) {
                 switch (strtolower($expr->name->toString())) {
                     case 'readbuffer':
-                        return 'ReadBuffer';
+                        return 'Std\\ReadBuffer';
                     case 'writebuffer':
-                        return 'WriteBuffer';
+                        return 'Std\\WriteBuffer';
                 }
             }
             if ($this->isStdClassExpr($expr->class)
@@ -5179,7 +5179,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function parseNew(Expr\New_ $expr): string
     {
         if ($this->isBinFormatName($expr->class)) {
-            $this->fatalError($expr, 'Bin is only available as compile-time format constants');
+            $this->fatalError($expr, 'Std\\Bin is only available as compile-time format constants');
         }
         $this->validateImmutableCall($expr);
         if (!$expr->class instanceof Node\Stmt\Class_ && !$this->isNameExpr($expr->class)) {

@@ -10,7 +10,22 @@ function sumMiddle(std::vector<uint16> $v, bool $fused): int {
 }
 
 #[Native]
+function sumDynamicPage(std::vector<uint16> $v, int $offset, int $length, bool $fused): int {
+    if ($fused) {
+        return $v->filter(fn(uint16 $n): bool => $n % 2 === 0)->slice($offset, $length)
+                 ->reduce(fn(int $s, uint16 $n): int => $s + $n, 0);
+    }
+    $even = $v->filter(fn(uint16 $n): bool => $n % 2 === 0);
+    $page = $even->slice($offset, $length);
+    return $page->reduce(fn(int $s, uint16 $n): int => $s + $n, 0);
+}
+
+#[Native]
 function sumSlice(std::vector<uint16> $v, int $mode, bool $fused): int {
+    if ($mode >= 3) {
+        $offset = $mode === 3 ? 8192 : ($mode === 4 ? 516096 : -8192);
+        return sumDynamicPage($v, $offset, 8192, $fused);
+    }
     if ($mode === 0) {
         return sumMiddle($v, $fused);
     }
@@ -34,7 +49,7 @@ function measureSlice(std::vector<uint16> $v, int $mode, bool $fused): float {
         $check += sumSlice($v, $mode, $fused);
     }
     $elapsed = hrtime(true) - $start;
-    $expected = $mode === 0 ? 17179607040 : ($mode === 1 ? 201318400 : 469753856);
+    $expected = $mode === 0 ? 17179607040 : (($mode === 1 || $mode === 3) ? 201318400 : 469753856);
     if ($check !== $expected * 10) {
         throw new RuntimeException('Slice sum mismatch');
     }
@@ -59,8 +74,9 @@ function compareSlice(std::vector<uint16> $v, int $mode, string $label): void {
     }
     sort($fused);
     sort($staged);
-    printf("%s staged %.4f ms  fused %.4f ms  %.2fx\n",
-        $label, $staged[4], $fused[4], $staged[4] / $fused[4]);
+    $path = $mode === 5 ? 'fallback' : 'fused';
+    printf("%s staged %.4f ms  %s %.4f ms  %.2fx\n",
+        $label, $staged[4], $path, $fused[4], $staged[4] / $fused[4]);
 }
 
 function main(): void {
@@ -72,4 +88,7 @@ function main(): void {
     compareSlice($v, 0, 'Middle');
     compareSlice($v, 1, 'Early page');
     compareSlice($v, 2, 'Last page');
+    compareSlice($v, 3, 'Dynamic early');
+    compareSlice($v, 4, 'Dynamic last');
+    compareSlice($v, 5, 'Dynamic negative');
 }

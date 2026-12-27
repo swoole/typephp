@@ -500,13 +500,41 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
-    public function testSlicesKeepUnknownSurvivorBoundsAndSideEffectsStaged(): void
+    public function testDynamicSlicesShareOneSignCheckAndReuseBoundSnapshots(): void
+    {
+        $this->withSource(<<<'PHP'
+function page(std::vector<uint8> $v, int $start, int $limit, int $next): int {
+    return $v->filter(fn(uint8 $x): bool => $x > 0)->slice($start * $limit, $limit)
+             ->map(fn(uint8 $x): uint16 => $x * 3)->slice($next)
+             ->reduce(fn(int $s, uint16 $x): int => $s + $x, 0);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'php::stdSliceRange<2>'));
+            self::assertSame(1, substr_count($code, 'php::stdReduceEntries<php::Int>'));
+            self::assertSame(1, substr_count($code, 'php::stdReduce<uint16_t, php::Int>'));
+            self::assertSame(2, substr_count($code, '.take('));
+            self::assertSame(2, substr_count($code, 'php::stdSlice<'));
+            self::assertSame(2, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('copyStdContainer(', $code);
+            self::assertSame(1, preg_match(
+                '/const bool (\w+) = (\w+) < 0 \|\| (\w+) < 0 \|\| (\w+) < 0;/', $code, $bounds,
+            ));
+            self::assertStringContainsString(".window(0, {$bounds[2]}, {$bounds[3]})", $code);
+            self::assertStringContainsString(".window(1, {$bounds[4]})", $code);
+            self::assertStringContainsString("{$bounds[1]} ? php::stdReduce<", $code);
+        });
+    }
+
+    public function testSlicesKeepNegativeLiteralsAndSideEffectsStaged(): void
     {
         $this->withSource(<<<'PHP'
 function observe(int $n): int { echo $n; return $n; }
 function slices(std::vector<int> $v, int $offset): void {
     $tail = $v->filter(fn(int $x): bool => $x > 0)->slice(-2)->first();
-    $variable = $v->filter(fn(int $x): bool => $x > 0)->slice(0, $offset)->count();
+    $variable = $v->filter(fn(int $x): bool => $x > 0)->slice(0, observe($offset))->count();
     $ordered = $v->map(fn(int $x): int => observe($x))->slice(0, 1);
     $dynamic = $v->slice(observe(1))->map(fn(int $x): int => $x + 2);
 }

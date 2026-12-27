@@ -346,11 +346,35 @@ $page = $v->filter(fn(int $n): bool => $n % 2 === 0)
 ```
 
 - **Before the first filter**, the size is known. TPC can use integer locals, negative offsets and negative lengths. The sum reads only `5, 6, 7`. Consecutive slices narrow the same range. A direct `slice($offset, $length)->count()` or `slice($offset, $length)->isEmpty()` can use the bounds alone.
-- **After a filter**, the offset counts matching elements. With nonnegative integer literals, the second chain skips `2`, maps `4` and `6`, then stops before reading `7`. Each slice counts only the elements that reach it. Omitting the length takes the rest. A negative or variable bound here keeps the ordinary staged behavior because the final number of matches may be needed.
+- **After a filter**, the offset counts matching elements. With nonnegative bounds, the second chain skips `2`, maps `4` and `6`, then stops before reading `7`. Each slice counts only the elements that reach it. Omitting the length takes the rest.
 
 You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. Saving the slice in a variable produces an independent Vector. Native elements retain their object identity. TPC can slice a Native source before a read-only transform. It keeps earlier Native callbacks and effectful arguments in order so no required null checks or side effects are skipped.
 
 In the `slice-workload.php` benchmark, summing the middle half was 2.36× faster. Filtering even numbers and summing an early page was 35.39× faster, compared with 1.11× for the last page. Both pages contain 8,192 elements. Only the early page avoids most of the scan.
+
+#### Use runtime pagination parameters
+
+You can pass `int` parameters or local variables directly to `slice()` after filtering. In native integer mode TPC also recognizes simple addition, subtraction and multiplication. This example numbers pages from 1.
+
+```php
+function evenPage(std::vector<int> $v, int $page, int $size): std::vector<int> {
+    return $v->filter(fn(int $n): bool => $n % 2 === 0)
+             ->slice(($page - 1) * $size, $size)
+             ->map(fn(int $n): int => $n * 10);
+}
+
+function main(): void {
+    $v = std::vector<int>([1, 2, 3, 4, 5, 6, 7, 8]);
+    $result = evenPage($v, 2, 2);
+    echo $result->first(), ' ', $result->last(); // 60 80
+}
+```
+
+TPC evaluates each bound once before the traversal. For page 2 the offset is 2. The filter skips past the first two matches (`2` and `4`), then `map()` processes `6` and `8`. With nonnegative bounds, no intermediate Vector is needed. A zero length gives an empty page. Omitting the length keeps all remaining matches.
+
+If any offset or length after filtering is negative, TPC uses the staged path to resolve it against the number of matches at that step. For example, `slice($offset, $size)` with `$offset = -2` and `$size = 2` takes the last two matches. Arguments with side effects, such as `slice($i++, $size)`, keep their original evaluation order and prevent fusion across the slice.
+
+In the same workload, taking an early page with runtime parameters took 0.0827 ms versus 2.5947 ms with explicit intermediate Vectors (31.37×). The last page and the negative-offset fallback both took about as long as the staged version.
 
 #### Stop searching once the result is known
 

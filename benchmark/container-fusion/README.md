@@ -119,3 +119,19 @@ Windows 下将输出和运行路径改为 `.\slice-fusion.exe`。输入为 1,048
 第一组对中间一半元素求和，融合后省去了切片复制。后两组筛选偶数后分别对靠前的一页和最后一页求和。两页大小相同，前者只需检查 32,767 个输入元素，后者需要检查 1,048,575 个。这个例子中，提前停止遍历比省去中间容器带来的收益更大。实际加速比取决于分页位置、命中率和硬件。
 
 在上述 Windows x64 机器上，两种写法交替先后顺序，预热一轮，再测九轮，每批调用十次。每批结束后校验总和，三组单次结果依次为 17,179,607,040、201,318,400 和 469,753,856。每次运行取单次调用耗时的中位数，独立运行五次后再取中位数。加速比为两列耗时之比。
+
+### Runtime pagination / 动态分页参数
+
+The same command also measures `sumDynamicPage()`. It takes both `$offset` and `$length` as `int` parameters. Each row compares a saved filter result and slice with the chained `filter → slice → reduce` in the same binary. The table uses five independent runs and the timing protocol above. The negative row exercises the staged fallback.
+
+| `slice($offset, $length)` | Staged / 分阶段 | Chained / 链式调用 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `8192, 8192` | 2.5947 ms | 0.0827 ms | 31.37× |
+| `516096, 8192` | 2.4322 ms | 2.4581 ms | 0.99× |
+| `-8192, 8192` | 3.2960 ms | 3.2574 ms | 1.01× |
+
+The early page stops at input 32,767. The last two rows select the same 8,192 even values and check the same sum of 469,753,856. The positive offset scans almost the entire source. The negative offset needs the total number of matches. Neither showed a meaningful speedup. Compare the two paths within each row, as system load varied between measurements.
+
+同一条命令还会测量 `sumDynamicPage()`。该函数用两个 `int` 参数接收偏移量和长度。在同一个二进制程序中，分别测量显式保存筛选结果和切片的写法，以及直接串联 `filter → slice → reduce` 的写法。按上面的计时方法独立运行五次。负偏移一行走分阶段回退路径。
+
+靠前的一页在检查第 32,767 个输入元素时就能停止。后两行取到相同的 8,192 个偶数，校验总和均为 469,753,856。正偏移几乎需要遍历所有输入，负偏移需要先得到匹配总数，两者都没有明显加速。测量期间系统负载有波动，建议比较同一行的两种写法。

@@ -26,8 +26,7 @@ trait StdContainerFusionTrait
                     return null;
                 }
                 foreach ($cursor->args as $arg) {
-                    if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null
-                        || !$this->isPureStdArgument($arg->value, Type::INT)) {
+                    if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null) {
                         return null;
                     }
                 }
@@ -73,6 +72,7 @@ trait StdContainerFusionTrait
         $sequence = $source;
         $slices = [];
         $windows = 0;
+        $dynamic = false;
         foreach ($chain as $stage) {
             $op = $stage->name->toLowerString();
             if ($op === 'slice') {
@@ -81,14 +81,18 @@ trait StdContainerFusionTrait
                 if (isset($source['keyType']) || ($source['type'] === Type::OBJECT && $stages)) {
                     return null;
                 }
-                if ($earlyFilter) {
-                    // A negative bound needs the final survivor count.
-                    foreach ($stage->args as $arg) {
-                        if (!$arg->value instanceof Node\Scalar\Int_ || $arg->value->value < 0) {
+                foreach ($stage->args as $arg) {
+                    if (!$this->isStdPageBound($arg->value)) {
+                        // Before filtering the size is known, even for negative bounds.
+                        if ($earlyFilter || !$this->isPureStdArgument($arg->value, Type::INT)) {
                             return null;
                         }
+                    } elseif ($earlyFilter && !$arg->value instanceof Node\Scalar\Int_) {
+                        $dynamic = true;
                     }
-                    $stages[] = ['slice', $windows];
+                }
+                if ($earlyFilter) {
+                    $stages[] = ['slice', $windows, $this->stdValueStorage($input)];
                     $slices[] = [$stage, $windows++];
                 } else {
                     $slices[] = [$stage, -1];
@@ -116,16 +120,17 @@ trait StdContainerFusionTrait
             if (!$this->isPureStdTransform($closure, $signature)) {
                 return null;
             }
-            $stages[] = [$op, $closure, $signature, $this->stdValueStorage($input)];
+            $storage = $this->stdValueStorage($input);
             if ($op === 'filter' && $stage !== $call) {
                 $earlyFilter = true;
             }
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
+            $stages[] = [$op, $closure, $signature, $storage, $input['decl']];
         }
         // Avoid full-length allocations for wider elements after filtering.
         $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
             || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
-        return [$first, $source, $stages, $input, $reserve, $slices, $windows];
+        return [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic];
     }
 
     private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
@@ -135,7 +140,7 @@ trait StdContainerFusionTrait
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages, $input, $reserve, $slices, $windows] = $plan;
+        [$first, $source, $stages, $input, $reserve, $slices, $windows, $dynamic] = $plan;
         $reduction = null;
         if ($method === 'reduce') {
             $reducer = $call->args[0]->value;
@@ -156,7 +161,7 @@ trait StdContainerFusionTrait
             return null;
         }
         $emit = function (string $name) use (
-            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction, $slices, $windows,
+            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction, $slices, $windows, $dynamic,
         ): string {
             if ($first->var instanceof Expr\ArrayDimFetch) {
                 // Resolve a row such as $rows[$i++] before capturing $i or
@@ -167,18 +172,13 @@ trait StdContainerFusionTrait
             } else {
                 $ref = $this->stdContainerRef($name);
             }
+            $fallback = '';
+            $negative = '';
+            $windowBounds = [];
             if ($slices) {
-                $range = $this->genTmpVarName();
-                $this->addBeforeStmtLine("auto $range = php::stdSliceRange<$windows>($ref);");
-                foreach ($slices as [$slice, $slot]) {
-                    $bounds = $this->stdIndex($source, $slice->args[0]->value);
-                    if (isset($slice->args[1])) {
-                        $bounds .= ', ' . $this->stdIndex($source, $slice->args[1]->value);
-                    }
-                    $this->addBeforeStmtLine($slot < 0
-                        ? "$range.slice($bounds);" : "$range.window($slot, $bounds);");
-                }
-                $ref = $range;
+                [$ref, $negative, $fallback, $windowBounds] = $this->emitStdSliceRange(
+                    $ref, $source, $slices, $windows, $dynamic,
+                );
                 if (!$stages && ($method === 'count' || $method === 'isempty')) {
                     return $method === 'count' ? "$ref.size()" : "($ref.size() == 0)";
                 }
@@ -201,15 +201,25 @@ trait StdContainerFusionTrait
             $body = "[&]($params) {" . PHP_EOL;
             foreach ($stages as $stage) {
                 if ($stage[0] === 'slice') {
-                    $body .= $this->getIndent(1) . "if (!$ref.take({$stage[1]})) $skip" . PHP_EOL;
+                    [, $slot, $storage] = $stage;
+                    if ($dynamic) {
+                        $fallback = $this->stagedStdStep("php::stdSlice<$storage>($fallback, {$windowBounds[$slot]})");
+                    }
+                    $body .= $this->getIndent(1) . "if (!$ref.take($slot)) $skip" . PHP_EOL;
                     continue;
                 }
                 if ($stage[0] === 'keys') {
                     $value = "$item.first";
                     continue;
                 }
-                [$op, $closure, $signature, $storage] = $stage;
+                [$op, $closure, $signature, $storage, $output] = $stage;
                 $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
+                if ($dynamic) {
+                    $filter = $op === 'filter' ? 'true' : 'false';
+                    $fallback = $this->stagedStdStep(
+                        "php::stdTransform<$output, $storage, $filter, false>($fallback, $callback)",
+                    );
+                }
                 $body .= $this->getIndent(1);
                 if ($op === 'filter') {
                     $body .= "if (!$callback($value)) $skip" . PHP_EOL;
@@ -229,16 +239,22 @@ trait StdContainerFusionTrait
                     $call->args[0]->value, $reduction, $this->stdValueStorage($input), true, borrow: true,
                 );
                 $body .= $this->getIndent(1) . "return $reduce($out, $value);" . $end;
-                return $this->emitStdReduce($call, $reduction, $element, $ref, $body, $byEntry);
+                $expr = $this->emitStdReduce($call, $reduction, $element, $ref, $body, $byEntry);
+                if ($dynamic) {
+                    $slow = $this->emitStdReduce($call, $reduction, $this->stdValueStorage($input), $fallback, $reduce);
+                    return "($negative ? $slow : $expr)";
+                }
+                return $expr;
             }
             if ($method === 'count') {
                 $body .= $this->getIndent(1) . "(void)$value; return $out + 1;" . $end;
-                return $byEntry ? "php::stdReduceEntries<php::Int>($ref, $body, 0)"
+                $expr = $byEntry ? "php::stdReduceEntries<php::Int>($ref, $body, 0)"
                     : "php::stdReduce<$element, php::Int>($ref, $body, 0)";
+                return $dynamic ? "($negative ? static_cast<php::Int>($fallback.size()) : $expr)" : $expr;
             }
             if ($terminal) {
                 $body .= $this->getIndent(1) . "return $out($value);" . $end;
-                return $this->emitFusedStdQuery($call, $method, $input, $ref, $body);
+                return $this->emitFusedStdQuery($call, $method, $input, $ref, $body, $negative, $fallback);
             }
             $append = isset($input['keyType']) ? "$out.offsetSet($item.first, $value);" : "$out.push_back($value);";
             $body .= $this->getIndent(1) . $append . $end;
@@ -246,9 +262,84 @@ trait StdContainerFusionTrait
             $root = $this->isNativePointerClass($input['class'] ?? '') ? ', true' : '';
             $expr = $entries ? "php::stdTransformEntries<{$input['decl']}, $preallocate$root>($ref, $body)"
                 : "php::stdTransformFused<{$input['decl']}, $element, $preallocate$root>($ref, $body)";
+            if ($dynamic) {
+                $expr = "($negative ? $fallback : $expr)";
+            }
             return $this->emitStdMethodContainerResult($call, $input, $expr);
         };
         return $this->withStdMethodReceiver($first, $source, $emit, $call->hasAttribute('nativeContainerDestination'));
+    }
+
+    // Recognize page arithmetic without moving calls, increments or boxed
+    // conversions across a filter. More general expressions stay staged.
+    private function isStdPageBound(Expr $expr): bool
+    {
+        if ($expr instanceof Node\Scalar\Int_) {
+            return $expr->value >= 0;
+        }
+        if ($expr instanceof Expr\Variable) {
+            return $this->isPureStdArgument($expr, Type::INT);
+        }
+        if ($this->varIntTypes || $this->getNativeType(Type::INT) !== Type::INT) {
+            return false;
+        }
+        if ($expr instanceof Expr\BinaryOp\Plus || $expr instanceof Expr\BinaryOp\Minus
+            || $expr instanceof Expr\BinaryOp\Mul) {
+            return $this->isStdPageBound($expr->left) && $this->isStdPageBound($expr->right);
+        }
+        return false;
+    }
+
+    /** Bind the receiver and each slice argument once, before selecting a traversal. */
+    private function emitStdSliceRange(string $ref, array $source, array $slices, int $windows, bool $dynamic): array
+    {
+        $range = $this->genTmpVarName();
+        $this->addBeforeStmtLine("auto $range = php::stdSliceRange<$windows>($ref);");
+        $tests = [];
+        $windowBounds = [];
+        $fallback = $dynamic ? $ref : '';
+        foreach ($slices as [$slice, $slot]) {
+            $args = [];
+            foreach ($slice->args as $arg) {
+                $value = $this->stdIndex($source, $arg->value);
+                if ($dynamic && !$arg->value instanceof Node\Scalar\Int_) {
+                    $tmp = $this->genTmpVarName();
+                    $this->addBeforeStmtLine("const php::Int $tmp = $value;");
+                    $value = $tmp;
+                    if ($slot >= 0) {
+                        $tests[] = "$tmp < 0";
+                    }
+                }
+                $args[] = $value;
+            }
+            $bounds = implode(', ', $args);
+            if ($slot >= 0) {
+                $windowBounds[] = $bounds;
+                continue;
+            }
+            $this->addBeforeStmtLine("$range.slice($bounds);");
+            if ($dynamic) {
+                $storage = $this->stdValueStorage($source);
+                $fallback = $this->stagedStdStep("php::stdSlice<$storage>($fallback, $bounds)");
+            }
+        }
+        $negative = '';
+        if ($dynamic) {
+            $negative = $this->genTmpVarName();
+            $this->addBeforeStmtLine("const bool $negative = " . implode(' || ', $tests) . ';');
+        }
+        foreach ($windowBounds as $slot => $bounds) {
+            $guard = $dynamic ? "if (!$negative) " : '';
+            $this->addBeforeStmtLine("$guard$range.window($slot, $bounds);");
+        }
+        return [$range, $negative, $fallback, $windowBounds];
+    }
+
+    // Each staged operation has its own full expression. Release its input
+    // temporary before building the next Vector, even on long negative paths.
+    private function stagedStdStep(string $expr): string
+    {
+        return "[&]() { return $expr; }()";
     }
 
     private function emitFusedStdQuery(
@@ -257,17 +348,27 @@ trait StdContainerFusionTrait
         array $input,
         string $ref,
         string $body,
+        string $negative,
+        string $fallback,
     ): string {
         if ($method === 'isempty') {
-            return "php::stdEmptyFused($ref, $body)";
+            $expr = "php::stdEmptyFused($ref, $body)";
+            return $negative !== '' ? "($negative ? ($fallback.size() == 0) : $expr)" : $expr;
         }
         $storage = $this->stdValueStorage($input);
         if ($method === 'first' || $method === 'last') {
             $last = $method === 'last' ? 'true' : 'false';
-            return $this->promoteStdValue($input, "php::stdEndpointFused<$last, $storage>($ref, $body)");
+            $expr = "php::stdEndpointFused<$last, $storage>($ref, $body)";
+            if ($negative !== '') {
+                $expr = "($negative ? php::stdEndpoint<$last>($fallback) : $expr)";
+            }
+            return $this->promoteStdValue($input, $expr);
         }
         $needle = $this->stdMethodValue($input, $call->args[0]->value);
         $index = "php::stdIndexOfFused<$storage>($ref, $body, $needle)";
+        if ($negative !== '') {
+            $index = "($negative ? php::stdIndexOf<$storage>($fallback, $needle) : $index)";
+        }
         return $method === 'contains' ? "($index >= 0)" : $index;
     }
 

@@ -22,14 +22,23 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Each time
 | filter → map | 524,288 | 4.114 ms | 2.533 ms | 1.62× |
 | map → filter → map → filter → map | 262,144 | 9.529 ms | 2.187 ms | 4.36× |
 
-For the scalar results, the baseline already fuses `filter → map`. It stores one Vector before calling `reduce()` or `count()`. The chained version consumes each surviving element directly. Before timing, both variants must produce the exact results below. The two tables use separate sets of five runs on the same machine.
+For the scalar results, the baseline already fuses `filter → map`. It stores one Vector before calling `reduce()` or `count()`. The chained version consumes each surviving element directly. Before timing, both variants must produce the exact results below. Each table uses a separate set of five runs on the same machine.
 
 | Pipeline / 调用链 | Result / 结果 | Stored Vector / 保存结果 | Fused / 融合 | Speedup / 加速比 |
 | --- | ---: | ---: | ---: | ---: |
 | filter → map → reduce | 14,316,470,272 | 2.821 ms | 0.860 ms | 3.28× |
 | filter → map → count | 524,288 | 2.325 ms | 0.533 ms | 4.36× |
 
-Inspect the generated `workload.cc`. The two Vector pipelines each call `stdTransformFused` once. Their staged equivalents call `stdTransform` two and five times respectively. Both `fusedSum` and `fusedCount` call `stdReduce` once without a Vector transform. The C++ optimizer can discard unused mapping results when counting. Results vary with compiler, hardware and filter selectivity.
+The search benchmark compares `indexOf()` on a stored Vector with the same query fused into `filter → map`. The input repeats every 65,536 elements. Searching for `32762` matches at zero-based index 32,766 after reading 32,767 source elements (about 3.1%). Searching for `32768` requires scanning all 1,048,576 elements. Both paths verify the expected indices before timing.
+
+| Query / 查询 | Index / 下标 | Stored Vector / 保存结果 | Fused / 融合 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| `indexOf(32762)` | 32,766 | 2.454 ms | 0.029 ms | ≈85× |
+| `indexOf(32768)` | -1 | 2.660 ms | 0.842 ms | 3.16× |
+
+Ratios use the displayed medians rounded to 0.001 ms. The early hit benefits from skipping most of the input. The miss measures a full scan without allocating a result Vector.
+
+Inspect the generated `workload.cc`. The two Vector pipelines each call `stdTransformFused` once. Their staged equivalents call `stdTransform` two and five times respectively. Both `fusedSum` and `fusedCount` call `stdReduce` once without a Vector transform. `fusedIndex` calls `stdIndexOfFused` once. The C++ optimizer can discard unused mapping results when counting. Results vary with compiler, hardware and filter selectivity.
 
 ## 复现方法
 
@@ -39,6 +48,8 @@ Inspect the generated `workload.cc`. The two Vector pipelines each call `stdTran
 
 每次运行先预热一轮，再测九轮，每轮交替两种写法的先后顺序。每批调用 12 次，使用 `hrtime(true)` 计时，包含读取结果长度和末项的时间，不含输入构造和逐项校验。程序输出各批单次平均耗时的中位数。表中每列取五次独立运行的中位数，加速比为两列中位数之比。
 
-第二张表的对照组已经融合 `filter → map`，将生成的 Vector 存入局部变量后再调用 `reduce()` 或 `count()`。直接串联时无需保存这个 Vector。程序在计时前校验两种写法的精确结果。两张表分别在同一台机器上独立运行五次。
+第二张表的对照组已经融合 `filter → map`，将生成的 Vector 存入局部变量后再调用 `reduce()` 或 `count()`。直接串联时无需保存这个 Vector。程序在计时前校验两种写法的精确结果。每张表均在同一台机器上独立运行五次。
 
-可检查生成的 `workload.cc`。第一张表的两条融合链分别只调用一次 `stdTransformFused`，分阶段对照组分别调用两次和五次 `stdTransform`。第二张表的 `fusedSum` 和 `fusedCount` 各调用一次 `stdReduce`，均不创建结果 Vector。计数时，C++ 优化器还可以消除未使用的映射结果。实际收益随编译器、硬件和筛选比例而变。
+第三张表比较保存 `filter → map` 的结果后查找与直接串联 `indexOf()` 的耗时。输入每 65,536 个元素重复一次。查找 `32762` 时，读取 32,767 个输入元素（约 3.1%）就会命中，结果下标为 32,766。查找 `32768` 时，需要扫描全部 1,048,576 个元素，结果为 `-1`。计时前会校验两种写法返回的下标。加速比按表中保留三位小数的耗时中位数计算。提前命中的收益与命中位置密切相关，未命中的结果反映了完整扫描时省去结果 Vector 的收益。
+
+可检查生成的 `workload.cc`。第一张表的两条融合链分别只调用一次 `stdTransformFused`，分阶段对照组分别调用两次和五次 `stdTransform`。第二张表的 `fusedSum` 和 `fusedCount` 各调用一次 `stdReduce`，均不创建结果 Vector。第三张表的 `fusedIndex` 只调用一次 `stdIndexOfFused`。计数时，C++ 优化器还可以消除未使用的映射结果。实际收益随编译器、硬件和筛选比例而变。

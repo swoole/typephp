@@ -330,6 +330,30 @@ The reducer must also be an inline callback without side effects. A literal or a
 
 In the same benchmark, the baseline already fused `filter → map` and stored the resulting Vector in a local variable. Chaining `reduce()` directly reduced the time from 2.821 ms to 0.860 ms (3.28×). Chaining `count()` reduced it from 2.325 ms to 0.533 ms (4.36×).
 
+#### Stop searching once the result is known
+
+After one or more `filter()` or `map()` calls, these queries can skip the remaining elements when the pipeline meets the fusion rules. They allocate no result Vector.
+
+| Query | When the search stops | No match |
+| --- | --- | --- |
+| `first()` | The first element passes all filters, scanning from the front | Throws `UnderflowException` |
+| `last()` | The first element passes all filters, scanning from the back | Throws `UnderflowException` |
+| `isEmpty()` | Any element passes all filters, returning `false` | Returns `true` |
+| `contains($value)` | A result equals the search value, returning `true` | Returns `false` |
+| `indexOf($value)` | A result equals the search value, returning its position in the result sequence | Returns `-1` |
+
+```php
+$values = std::vector<uint8>([1, 100, 2, 200]);
+$index = $values->filter(fn(uint8 $n): bool => $n >= 100)
+                ->map(fn(uint8 $n): uint8 => $n * 10)
+                ->indexOf(208);
+echo $index; // 1
+```
+
+The filter keeps `100` and `200`. Multiplication by 10 followed by conversion to `uint8` produces `232` and `208`. The zero-based position of `208` is `1`. Both `contains()` and `indexOf()` convert the search value to the final element storage type and use the usual container comparison rules.
+
+If a function supplies the search value, TPC finishes the preceding transforms before calling it. Callbacks with side effects still run in the original order, even when a match occurs early.
+
 ### How do I clear a container?
 
 ```php

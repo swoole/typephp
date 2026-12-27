@@ -51,6 +51,18 @@ function fusedCount(std::vector<uint16> $v): int {
              ->count();
 }
 
+function stagedIndex(std::vector<uint16> $v, int $needle): int {
+    $values = $v->filter(fn(uint16 $x): bool => $x < 32768)
+                ->map(fn(uint16 $x): uint16 => $x * 3);
+    return $values->indexOf($needle);
+}
+
+function fusedIndex(std::vector<uint16> $v, int $needle): int {
+    return $v->filter(fn(uint16 $x): bool => $x < 32768)
+             ->map(fn(uint16 $x): uint16 => $x * 3)
+             ->indexOf($needle);
+}
+
 function checkResults(std::vector<uint16> $a, std::vector<uint16> $b, int $expected): void {
     if ($a->count() !== $expected || $b->count() !== $expected) {
         throw new RuntimeException('Mismatched count');
@@ -67,10 +79,14 @@ function observe(std::vector<uint16> $v): int {
 }
 
 function measure(std::vector<uint16> $v, string $case, bool $fused, int $iterations): float {
+    $needle = $case === 'index hit' ? 32762 : 32768;
     $check = 0;
     $start = hrtime(true);
     for ($i = 0; $i < $iterations; ++$i) {
-        if ($case === 'reduce') {
+        if ($case === 'index hit' || $case === 'index miss') {
+            $index = $fused ? fusedIndex($v, $needle) : stagedIndex($v, $needle);
+            $check += $index + 2;
+        } elseif ($case === 'reduce') {
             $check += $fused ? fusedSum($v) : stagedSum($v);
         } elseif ($case === 'count') {
             $check += $fused ? fusedCount($v) : stagedCount($v);
@@ -127,8 +143,14 @@ function main(): void {
         || stagedCount($v) !== 524288 || fusedCount($v) !== 524288) {
         throw new RuntimeException('Mismatched scalar result');
     }
+    if (stagedIndex($v, 32762) !== 32766 || fusedIndex($v, 32762) !== 32766
+        || stagedIndex($v, 32768) !== -1 || fusedIndex($v, 32768) !== -1) {
+        throw new RuntimeException('Mismatched search result');
+    }
     comparePipelines($v, 'two stages');
     comparePipelines($v, 'five stages');
     comparePipelines($v, 'reduce');
     comparePipelines($v, 'count');
+    comparePipelines($v, 'index hit');
+    comparePipelines($v, 'index miss');
 }

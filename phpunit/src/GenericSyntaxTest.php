@@ -423,6 +423,52 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testScalarQueriesSearchThePipelineWithoutBuildingAVector(): void
+    {
+        $this->withSource(<<<'PHP'
+function findValues(std::vector<uint8> $v, std::array<float32, 3> $a, int $needle): void {
+    $first = $v->map(fn(uint8 $x): uint16 => $x + 1)->first();
+    $last = $a->filter(fn(float32 $x): bool => $x > 0.0)->last();
+    $missing = $v->filter(fn(uint8 $x): bool => $x > 2)->isEmpty();
+    $contains = $v->map(fn(uint8 $x): uint8 => $x * 2)->contains($needle);
+    $index = $v->filter(fn(uint8 $x): bool => $x > 2)
+               ->map(fn(uint8 $x): uint16 => $x + 1)->indexOf(42);
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php::stdEndpointFused<false, uint16_t>', $code);
+            self::assertStringContainsString('php::stdEndpointFused<true, float>', $code);
+            self::assertStringContainsString('php::stdEmptyFused(', $code);
+            self::assertStringContainsString('php::stdIndexOfFused<uint8_t>', $code);
+            self::assertStringContainsString('php::stdIndexOfFused<uint16_t>', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('copyStdContainer(', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testQueriesKeepEffectfulArgumentsAndCallbacksStaged(): void
+    {
+        $this->withSource(<<<'PHP'
+function target(): int { return 3; }
+function queries(std::vector<int> $v, std::func<(int): bool> $predicate): void {
+    $a = $v->map(fn(int $n): int => $n + 1)->contains(target());
+    $b = $v->filter(fn(int $n): bool => $n > 0)->indexOf(target());
+    $c = $v->filter($predicate)->first();
+    $d = $v->map(fn(int $n): int => target())->last();
+    $e = $v->map(fn(int $n): int => target())->isEmpty();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(5, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('Fused', $code);
+        });
+    }
+
     public function testScalarTerminalsPreserveObservableStageBoundaries(): void
     {
         $this->withSource(<<<'PHP'
@@ -735,6 +781,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
         $bytes = 'function f(std::vector<uint8> $v) { ';
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
+        yield 'fusion wrong index needle' => [$bytes . '$v->map(fn(uint8 $x): bool => $x > 0)->indexOf("yes"); }', 'value must have type'];
+        yield 'fusion wrong query width' => [$bytes . '$v->filter(fn(uint16 $x): bool => true)->first(); }', 'must match container element storage'];
         yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];
         yield 'fusion reduce accumulator' => [$bytes . '$v->filter(fn(uint8 $x): bool => true)->reduce(fn(uint8 $s, uint8 $x): uint16 => $s + $x, 0); }', 'accumulator and return storage'];
         yield 'fusion storage boundary' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->filter(fn(uint8 $x): bool => true); }', 'must match container element storage'];

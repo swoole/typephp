@@ -398,6 +398,51 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testScalarTerminalsDoNotAllocateIntermediateVectors(): void
+    {
+        $this->withSource(<<<'PHP'
+function totals(std::vector<uint8> $v, std::array<float32, 3> $a, int $seed): void {
+    $sum = $v->map(fn(uint8 $n): uint16 => $n * 2)
+             ->filter(fn(uint16 $n): bool => $n > 0)
+             ->reduce(fn(uint8 $s, uint16 $n): uint8 => $s + $n, $seed);
+    $f = $a->map(fn(float32 $n): float32 => $n + 1.0)
+           ->reduce(fn(float32 $s, float32 $n): float32 => $s + $n, 0.0);
+    $count = $v->filter(fn(uint8 $n): bool => $n < 128)->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'php::stdReduce<'));
+            self::assertStringContainsString('php::stdReduce<uint8_t, uint8_t>', $code);
+            self::assertStringContainsString('php::stdReduce<float, float>', $code);
+            self::assertStringContainsString('php::stdReduce<uint8_t, php::Int>', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('copyStdContainer(', $code);
+            self::assertStringNotContainsString('typephp_call_cached(', $code);
+        });
+    }
+
+    public function testScalarTerminalsPreserveObservableStageBoundaries(): void
+    {
+        $this->withSource(<<<'PHP'
+function initial(): int { return 1; }
+function effect(int $n): int { return $n; }
+function totals(std::vector<int> $v, std::func<(int, int): int> $add): void {
+    $a = $v->map(fn(int $n): int => $n + 1)->reduce(fn(int $s, int $n): int => $s + $n, initial());
+    $b = $v->filter(fn(int $n): bool => $n > 0)->reduce(fn(int $s, int $n): int => effect($n), 0);
+    $c = $v->map(fn(int $n): int => $n + 1)->reduce($add, 0);
+    $d = $v->map(fn(int $n): int => effect($n))->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(4, substr_count($code, 'php::stdTransform<'));
+            self::assertSame(3, substr_count($code, 'php::stdReduce<'));
+        });
+    }
+
     public function testFusionKeepsNativeDivisionAndRemainder(): void
     {
         $this->withSource(<<<'PHP'
@@ -690,6 +735,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
         $bytes = 'function f(std::vector<uint8> $v) { ';
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
+        yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];
+        yield 'fusion reduce accumulator' => [$bytes . '$v->filter(fn(uint8 $x): bool => true)->reduce(fn(uint8 $s, uint8 $x): uint16 => $s + $x, 0); }', 'accumulator and return storage'];
         yield 'fusion storage boundary' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->filter(fn(uint8 $x): bool => true); }', 'must match container element storage'];
         yield 'fusion invalid inner predicate' => [$bytes . '$v->filter(fn(uint8 $x): int => $x)->map(fn(int $x): int => $x); }', 'return type'];
         yield 'fusion invalid inner arity' => [$bytes . '$v->filter(fn(uint8 $x): bool => true, 2)->map(fn(int $x): int => $x); }', 'positional argument'];

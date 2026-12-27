@@ -145,8 +145,8 @@ trait StdContainerMethodTrait
         if (!isset($info['decl'])) {
             return $this->parseTypedArrayMethod($call, $method, $info);
         }
-        if (($method === 'filter' || $method === 'map') && $call->var instanceof Expr\MethodCall) {
-            $fused = $this->tryFuseStdTransforms($call);
+        if ($call->var instanceof Expr\MethodCall && in_array($method, ['filter', 'map', 'reduce', 'count'], true)) {
+            $fused = $this->tryFuseStdTransforms($call, $method);
             if ($fused !== null) {
                 return $fused;
             }

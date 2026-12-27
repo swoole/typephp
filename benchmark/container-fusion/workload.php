@@ -26,6 +26,31 @@ function stagedChain(std::vector<uint16> $v): std::vector<uint16> {
     return $d->map(fn(uint8 $x): uint16 => $x * 7);
 }
 
+// Keep filter/map fused in both baselines to isolate the cost of materializing the result.
+function stagedSum(std::vector<uint16> $v): int {
+    $values = $v->filter(fn(uint16 $x): bool => $x < 32768)
+                ->map(fn(uint16 $x): uint16 => $x * 3);
+    return $values->reduce(fn(int $s, uint16 $x): int => $s + $x, 0);
+}
+
+function fusedSum(std::vector<uint16> $v): int {
+    return $v->filter(fn(uint16 $x): bool => $x < 32768)
+             ->map(fn(uint16 $x): uint16 => $x * 3)
+             ->reduce(fn(int $s, uint16 $x): int => $s + $x, 0);
+}
+
+function stagedCount(std::vector<uint16> $v): int {
+    $values = $v->filter(fn(uint16 $x): bool => $x < 32768)
+                ->map(fn(uint16 $x): uint16 => $x * 3);
+    return $values->count();
+}
+
+function fusedCount(std::vector<uint16> $v): int {
+    return $v->filter(fn(uint16 $x): bool => $x < 32768)
+             ->map(fn(uint16 $x): uint16 => $x * 3)
+             ->count();
+}
+
 function checkResults(std::vector<uint16> $a, std::vector<uint16> $b, int $expected): void {
     if ($a->count() !== $expected || $b->count() !== $expected) {
         throw new RuntimeException('Mismatched count');
@@ -41,11 +66,15 @@ function observe(std::vector<uint16> $v): int {
     return $v->count() + $v->last();
 }
 
-function measure(std::vector<uint16> $v, bool $long, bool $fused, int $iterations): float {
+function measure(std::vector<uint16> $v, string $case, bool $fused, int $iterations): float {
     $check = 0;
     $start = hrtime(true);
     for ($i = 0; $i < $iterations; ++$i) {
-        if ($long) {
+        if ($case === 'reduce') {
+            $check += $fused ? fusedSum($v) : stagedSum($v);
+        } elseif ($case === 'count') {
+            $check += $fused ? fusedCount($v) : stagedCount($v);
+        } elseif ($case === 'five stages') {
             if ($fused) {
                 $check += observe(fusedChain($v));
             } else {
@@ -64,16 +93,16 @@ function measure(std::vector<uint16> $v, bool $long, bool $fused, int $iteration
     return $elapsed / ($iterations * 1000000.0);
 }
 
-function comparePipelines(std::vector<uint16> $v, bool $long): void {
+function comparePipelines(std::vector<uint16> $v, string $case): void {
     $fused = [];
     $staged = [];
     for ($i = 0; $i < 10; ++$i) {
         if (($i & 1) === 0) {
-            $f = measure($v, $long, true, 12);
-            $s = measure($v, $long, false, 12);
+            $f = measure($v, $case, true, 12);
+            $s = measure($v, $case, false, 12);
         } else {
-            $s = measure($v, $long, false, 12);
-            $f = measure($v, $long, true, 12);
+            $s = measure($v, $case, false, 12);
+            $f = measure($v, $case, true, 12);
         }
         if ($i > 0) {
             $fused[] = $f;
@@ -83,7 +112,7 @@ function comparePipelines(std::vector<uint16> $v, bool $long): void {
     sort($fused);
     sort($staged);
     printf("%s  staged %.3f ms  fused %.3f ms  %.2fx\n",
-        $long ? 'five stages' : 'two stages', $staged[4], $fused[4], $staged[4] / $fused[4]);
+        $case, $staged[4], $fused[4], $staged[4] / $fused[4]);
 }
 
 function main(): void {
@@ -94,6 +123,12 @@ function main(): void {
     }
     checkResults(fusedPair($v), stagedPair($v), 524288);
     checkResults(fusedChain($v), stagedChain($v), 262144);
-    comparePipelines($v, false);
-    comparePipelines($v, true);
+    if (stagedSum($v) !== 14316470272 || fusedSum($v) !== 14316470272
+        || stagedCount($v) !== 524288 || fusedCount($v) !== 524288) {
+        throw new RuntimeException('Mismatched scalar result');
+    }
+    comparePipelines($v, 'two stages');
+    comparePipelines($v, 'five stages');
+    comparePipelines($v, 'reduce');
+    comparePipelines($v, 'count');
 }

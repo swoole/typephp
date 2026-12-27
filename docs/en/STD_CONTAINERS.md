@@ -305,11 +305,30 @@ echo $result->first(); // 464
 Each element passes through the stages in order. A failed predicate skips the remaining stages for that element. Only the final Vector is built. Each `map()` still converts its result before the next stage. Here `1000` and `2000` become `232` and `208` in `uint8` storage, so only `232` passes the filter. A `float32` return similarly rounds to single precision before the next stage uses PHP `float` arithmetic.
 
 - Fusion requires inline scalar callbacks with known signatures. Use arrow functions or anonymous functions containing a single `return`. They may capture statically typed local scalars by value. Examples include numeric addition, subtraction, multiplication, division, integer remainder, comparisons and boolean operations. Native integer `/` and `%` accept variable divisors. Fusion adds no runtime zero checks. Ensure divisors are nonzero to avoid a possible process termination.
-- Function calls, property access, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. Native objects, Map, OrderedMap and `reduce()` are outside the current scope. The usual signature checks still apply.
+- Function calls, property access, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. Native objects, Map and OrderedMap are outside the current scope. The usual signature checks still apply.
 - TPC fuses stages only when it can prove that reordering is safe. Otherwise the preceding stage finishes before the next one starts, preserving the order of effects, captures and exceptions. Assign a result to a local variable to keep that intermediate container.
 - The output Vector normally reserves space for the input length. It grows on demand if a filter precedes another stage and the final elements are wider than the input elements. Its `capacity()` may differ from a staged result. Use `count()` for the number of elements.
 
 In a local benchmark with 1,048,576 `uint16` elements, `filter → map` took 2.533 ms instead of 4.114 ms (1.62× speedup). The five-stage `map → filter → map → filter → map` took 2.187 ms instead of 9.529 ms (4.36×). These results are from Windows x64 with MSVC `/O2`. Gains depend on the platform, filter selectivity and callback cost. See the [benchmark and reproduction steps](../../benchmark/container-fusion/README.md).
+
+#### Reduce or count without building a Vector
+
+Append `reduce()` or `count()` to one or more `filter()` or `map()` calls when you need only a scalar result. Under the fusion rules above, TPC traverses the source once and allocates no result Vector.
+
+```php
+$bytes = std::vector<uint8>([100, 200, 1]);
+$sum = $bytes->map(fn(uint8 $n): uint8 => $n * 10)
+             ->filter(fn(uint8 $n): bool => $n > 200)
+             ->reduce(fn(uint16 $s, uint8 $n): uint16 => $s + $n, 0);
+$count = $bytes->filter(fn(uint8 $n): bool => $n >= 100)->count();
+echo $sum, ' ', $count; // 440 2
+```
+
+The mapped values are `232`, `208` and `10`. The first two pass the filter and are added in input order. The initial value and each subsequent result are converted to the accumulator's storage type, including fixed-width truncation and `float32` rounding. If the input is empty or no element passes the filter, `reduce()` returns the converted initial value and `count()` returns `0`.
+
+The reducer must also be an inline callback without side effects. A literal or a statically typed local scalar works as the initial value. If a function computes that value, TPC finishes the preceding transforms before calling the function to preserve evaluation order.
+
+In the same benchmark, the baseline already fused `filter → map` and stored the resulting Vector in a local variable. Chaining `reduce()` directly reduced the time from 2.821 ms to 0.860 ms (3.28×). Chaining `count()` reduced it from 2.325 ms to 0.533 ms (4.36×).
 
 ### How do I clear a container?
 

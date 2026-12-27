@@ -276,20 +276,30 @@ trait StdContainerAlgorithmTrait
             return "php::stdSort<$element>($ref, $callback)";
         }
         if ($method === 'reduce') {
-            $class = $signature['classes'][0] ?? null;
-            $accumulator = ['type' => $signature['result'], 'class' => $class,
-                'valueStorage' => $signature['widths'][0] ?? null];
-            $initial = $this->stdMethodValue($accumulator, $call->args[1]->value);
-            if ($this->isNativeObjectClass($class ?? '')) {
-                $initial = $this->requireNativeValue($class, $initial);
-            }
-            $type = $this->getStdContainerElementType($this->stdValueStorage($accumulator), $class);
-            return $this->promoteStdValue($accumulator, "php::stdReduce<$element, $type>($ref, $callback, $initial)");
+            return $this->emitStdReduce($call, $signature, $element, $ref, $callback);
         }
         $result = $this->stdMethodContainerResult($call, $info);
         $filter = $method === 'filter' ? 'true' : 'false';
         $native = isset($result['nativeResult']) && !$this->isNativeEnum($result['class']) ? 'true' : 'false';
         $source = "php::stdTransform<{$result['decl']}, $element, $filter, $native>($ref, $callback)";
         return $this->emitStdMethodContainerResult($call, $result, $source);
+    }
+
+    private function emitStdReduce(
+        Expr\MethodCall $call,
+        array $signature,
+        string $element,
+        string $ref,
+        string $callback,
+    ): string {
+        $class = $signature['classes'][0] ?? null;
+        $accumulator = ['type' => $signature['result'], 'class' => $class,
+            'valueStorage' => $signature['widths'][0] ?? null];
+        $initial = $this->stdMethodValue($accumulator, $call->args[1]->value);
+        if ($this->isNativeObjectClass($class ?? '')) {
+            $initial = $this->requireNativeValue($class, $initial);
+        }
+        $type = $this->getStdContainerElementType($this->stdValueStorage($accumulator), $class);
+        return $this->promoteStdValue($accumulator, "php::stdReduce<$element, $type>($ref, $callback, $initial)");
     }
 }

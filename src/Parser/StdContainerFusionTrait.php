@@ -9,10 +9,11 @@ use TypePhp\Type;
 /** Combine adjacent, non-escaping scalar filter/map stages before lowering their receivers. */
 trait StdContainerFusionTrait
 {
-    private function tryFuseStdTransforms(Expr\MethodCall $call): ?string
+    private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
     {
+        $terminal = $method === 'reduce' || $method === 'count';
         $chain = [];
-        $cursor = $call;
+        $cursor = $terminal ? $call->var : $call;
         while ($cursor instanceof Expr\MethodCall && $cursor->name instanceof Node\Identifier
             && in_array($cursor->name->toLowerString(), ['filter', 'map'], true)) {
             $arg = $cursor->args[0] ?? null;
@@ -23,7 +24,7 @@ trait StdContainerFusionTrait
             $chain[] = $cursor;
             $cursor = $cursor->var;
         }
-        if (count($chain) < 2) {
+        if (count($chain) < ($terminal ? 1 : 2)) {
             return null;
         }
         $chain = array_reverse($chain);
@@ -51,22 +52,37 @@ trait StdContainerFusionTrait
             }
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
         }
-        // Avoid repeated reallocations for dense results. After an early filter
-        // do not reserve the entire input length for wider output elements.
-        $reserve = !$earlyFilter || $input['type'] === Type::BOOL
-            || ($source['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($source));
-        $emit = function (string $name) use ($call, $first, $source, $stages, $input, $reserve): string {
+        $reduction = null;
+        if ($method === 'reduce') {
+            $reducer = $call->args[0]->value;
+            if (!$reducer instanceof Expr\ArrowFunction && !$reducer instanceof Expr\Closure) {
+                return null;
+            }
+            $reduction = $this->stdAlgorithmSignature($call, $input);
+            // A seed expression that mutates the source must run after the transforms.
+            if (!$this->isFusionScalar($reduction['result']) || !$this->isPureStdTransform($reducer, $reduction)
+                || !$this->isPureStdSeed($call->args[1]->value, $reduction['result'])) {
+                return null;
+            }
+        }
+        $emit = function (string $name) use (
+            $call, $first, $source, $stages, $input, $earlyFilter, $terminal, $reduction,
+        ): string {
             $ref = $first->var instanceof Expr\ArrayDimFetch
                 ? $this->parseStdArrayDimFetch($first->var) : $this->stdContainerRef($name);
             $element = $this->stdValueStorage($source);
             $value = $this->genTmpVarName();
             $out = $this->genTmpVarName();
-            $body = "[&](const $element &$value, auto &$out) {" . PHP_EOL;
+            // stdReduce gives the pipeline the previous accumulator. A rejected
+            // element leaves it unchanged, including after a narrowing conversion.
+            $params = $terminal ? "const auto &$out, const $element &$value" : "const $element &$value, auto &$out";
+            $skip = $terminal ? "return $out;" : 'return;';
+            $body = "[&]($params) {" . PHP_EOL;
             foreach ($stages as [$closure, $signature, $storage, $filter]) {
                 $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
                 $body .= $this->getIndent(1);
                 if ($filter) {
-                    $body .= "if (!$callback($value)) return;" . PHP_EOL;
+                    $body .= "if (!$callback($value)) $skip" . PHP_EOL;
                 } else {
                     // Each typed lambda narrows at its own return boundary, including float32.
                     $mapped = $this->genTmpVarName();
@@ -74,7 +90,23 @@ trait StdContainerFusionTrait
                     $value = $mapped;
                 }
             }
-            $body .= $this->getIndent(1) . "$out.push_back($value);" . PHP_EOL . $this->getIndent() . '}';
+            $end = PHP_EOL . $this->getIndent() . '}';
+            if ($reduction !== null) {
+                $reduce = $this->stdAlgorithmCallback(
+                    $call->args[0]->value, $reduction, $this->stdValueStorage($input), true, borrow: true,
+                );
+                $body .= $this->getIndent(1) . "return $reduce($out, $value);" . $end;
+                return $this->emitStdReduce($call, $reduction, $element, $ref, $body);
+            }
+            if ($terminal) {
+                $body .= $this->getIndent(1) . "(void)$value; return $out + 1;" . $end;
+                return "php::stdReduce<$element, php::Int>($ref, $body, 0)";
+            }
+            $body .= $this->getIndent(1) . "$out.push_back($value);" . $end;
+            // Avoid repeated reallocations for dense results. After an early filter
+            // do not reserve the entire input length for wider output elements.
+            $reserve = !$earlyFilter || $input['type'] === Type::BOOL
+                || ($source['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($source));
             $preallocate = $reserve ? 'true' : 'false';
             $expr = "php::stdTransformFused<{$input['decl']}, $element, $preallocate>($ref, $body)";
             return $this->emitStdMethodContainerResult($call, $input, $expr);
@@ -88,6 +120,15 @@ trait StdContainerFusionTrait
             && $this->getNativeType($type) === $type;
     }
 
+    private function isPureStdSeed(Expr $seed, string $type): bool
+    {
+        if ($seed instanceof Expr\Variable && is_string($seed->name)) {
+            $name = $this->parseIdentifier($seed);
+            return $this->hasLocalVar($name) && $this->getRawVarType($name) === $type;
+        }
+        return $this->stdTransformExprType($seed, []) === $type;
+    }
+
     private function isPureStdTransform(Expr\Closure|Expr\ArrowFunction $closure, array $signature): bool
     {
         if ($closure instanceof Expr\Closure) {
@@ -98,11 +139,17 @@ trait StdContainerFusionTrait
         } else {
             $expr = $closure->expr;
         }
-        $param = $closure->params[0]->var;
-        if (!$expr instanceof Expr || !$param instanceof Expr\Variable || !is_string($param->name)) {
+        if (!$expr instanceof Expr) {
             return false;
         }
-        $types = [$param->name => $signature['params'][0]];
+        $types = [];
+        foreach ($closure->params as $index => $param) {
+            $var = $param->var;
+            if (!$var instanceof Expr\Variable || !is_string($var->name)) {
+                return false;
+            }
+            $types[$var->name] = $signature['params'][$index];
+        }
         foreach ($this->collectClosureUses($closure) as $use) {
             if ($use->byRef || !is_string($use->var->name) || $use->var->name === 'this') {
                 return false;

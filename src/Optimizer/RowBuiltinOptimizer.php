@@ -549,6 +549,9 @@ trait RowBuiltinOptimizer
             && $this->isNativeIntegerValue($value->expr)) {
             return '(~static_cast<php::Int>(' . $this->parseIdentifier($value->expr) . '))';
         }
+        if ($depth < 3 && $value instanceof Expr\Ternary) {
+            return $this->integerFieldChoice($value, $input, $steps, $miss, $depth + 1);
+        }
         $missing = '';
         if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($value->right)) {
@@ -608,6 +611,91 @@ trait RowBuiltinOptimizer
         return 'static_cast<php::Int>(' . $left . ' ' . $op . ' ' . $right . ')';
     }
 
+    /**
+     * Keep reads and arithmetic checks inside the selected branch. In the
+     * short form the tested integer is also the value of the true branch.
+     * @param list<string> $steps
+     */
+    private function integerFieldChoice(
+        Expr\Ternary $choice, ?string &$input, array &$steps, string $miss, int $depth,
+    ): ?string {
+        if ($choice->if instanceof Node\Scalar\Int_ && $choice->else instanceof Node\Scalar\Int_) {
+            // The existing boolean field cast already selects literals directly.
+            return null;
+        }
+        $short = $choice->if === null;
+        $test = $short
+            ? $this->integerFieldTerm($choice->cond, $input, $steps, $miss, $depth)
+            : $this->integerFieldPredicate($choice->cond, $input, $steps, $miss, $depth);
+        if ($test === null) {
+            return null;
+        }
+        $slot = 'selected' . count($steps);
+        $steps[] = 'php::Int ' . $slot . '; if (' . $test . ') { ';
+        $yes = $short ? $test : $this->integerFieldTerm($choice->if, $input, $steps, $miss, $depth);
+        if ($yes === null) {
+            return null;
+        }
+        $steps[] = $slot . ' = ' . $yes . '; } else { ';
+        $no = $this->integerFieldTerm($choice->else, $input, $steps, $miss, $depth);
+        if ($no === null) {
+            return null;
+        }
+        $steps[] = $slot . ' = ' . $no . '; } ';
+        return $slot;
+    }
+
+    /** @param list<string> $steps */
+    private function integerFieldPredicate(
+        Expr $condition, ?string &$input, array &$steps, string $miss, int $depth = 0,
+    ): ?string {
+        if ($depth > 3 || $this->context->getMaterializedExpression($condition) !== null) {
+            return null;
+        }
+        $nullTest = ($condition instanceof Expr\BinaryOp\Identical || $condition instanceof Expr\BinaryOp\NotIdentical)
+            && $this->isNull($condition->right);
+        $field = $nullTest ? $condition->left : $condition;
+        if ($field instanceof Expr\ArrayDimFetch) {
+            if (($key = $this->rowFieldPath($field, $input)) === null) {
+                return null;
+            }
+            $slot = 'flag' . count($steps);
+            $steps[] = 'const auto *' . $slot . ' = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); '
+                . 'if (!' . $slot . ' || ' . $slot . ' == php::undef()) return ' . $miss . '; ';
+            if ($nullTest) {
+                return '(Z_TYPE_P(' . $slot . ') ' . ($condition instanceof Expr\BinaryOp\Identical ? '==' : '!=') . ' IS_NULL)';
+            }
+            // Only null, booleans and integers have this direct truth test.
+            $steps[] = 'if (Z_TYPE_P(' . $slot . ') > IS_LONG) return ' . $miss . '; ';
+            return '(Z_TYPE_P(' . $slot . ') == IS_TRUE || (Z_TYPE_P(' . $slot . ') == IS_LONG && Z_LVAL_P(' . $slot . ')))';
+        }
+        if ($condition instanceof Expr\BinaryOp) {
+            $op = $condition->getOperatorSigil();
+            if (in_array($op, ['===', '!==', '<', '<=', '>', '>='], true)) {
+                $left = $this->integerFieldTerm($condition->left, $input, $steps, $miss, $depth);
+                $right = $this->integerFieldTerm($condition->right, $input, $steps, $miss, $depth);
+                $compare = match ($op) { '===' => '==', '!==' => '!=', default => $op };
+                return $left !== null && $right !== null ? '(' . $left . ' ' . $compare . ' ' . $right . ')' : null;
+            }
+            if ($op === '&&' || $op === '||') {
+                $left = $this->integerFieldPredicate($condition->left, $input, $steps, $miss, $depth + 1);
+                if ($left === null) {
+                    return null;
+                }
+                $slot = 'test' . count($steps);
+                $steps[] = 'bool ' . $slot . ' = ' . $left . '; if (' . ($op === '||' ? '!' : '') . $slot . ') { ';
+                $right = $this->integerFieldPredicate($condition->right, $input, $steps, $miss, $depth + 1);
+                if ($right === null) {
+                    return null;
+                }
+                $steps[] = $slot . ' = ' . $right . '; } ';
+                return $slot;
+            }
+        }
+        $value = $this->integerFieldTerm($condition, $input, $steps, $miss, $depth);
+        return $value === null ? null : '(' . $value . ' != 0)';
+    }
+
     /** @return array{string, string, string}|null Receiver, checked reads and integer result. */
     private function integerFieldPlan(Expr $source, string $miss): ?array
     {
@@ -646,7 +734,7 @@ trait RowBuiltinOptimizer
         $input = null;
         if ($name === 'abs') {
             $diff = $call->args[0]->value;
-            if (count($call->args) === 1 && $this->isArithmeticValue($diff)
+            if (count($call->args) === 1 && ($this->isArithmeticValue($diff) || $diff instanceof Expr\Ternary)
                 && !($diff instanceof Expr\BinaryOp\Minus && $diff->left instanceof Expr\ArrayDimFetch
                     && $diff->right instanceof Expr\ArrayDimFetch)) {
                 return $this->integerFieldResult($call, $diff,
@@ -711,7 +799,7 @@ trait RowBuiltinOptimizer
         if ($boundType === Type::FLOAT && ($node instanceof Expr\ArrayDimFetch || $this->isArithmeticValue($node))) {
             return $this->floatFieldResult($call, Type::VAR, $node, $bounds);
         }
-        if ($boundType === Type::INT && $this->isArithmeticValue($node)) {
+        if ($boundType === Type::INT && ($this->isArithmeticValue($node) || $node instanceof Expr\Ternary)) {
             return $this->integerFieldResult($call, $node, $bounds);
         }
         if ($boundType !== Type::INT || ($key = $this->rowFieldPath($node, $input)) === null) {

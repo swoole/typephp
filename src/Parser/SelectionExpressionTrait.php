@@ -858,6 +858,25 @@ trait SelectionExpressionTrait
     }
 
 
+    /**
+     * A direct read must distinguish a missing bucket from a stored null.
+     * Never keep a borrowed slot across a call to the error handler.
+     */
+    private function selectionOffsetRead(Expr\ArrayDimFetch $field, string $args, bool $nullTest): ?string
+    {
+        if (!$field->var instanceof Expr\Variable || !$this->isRowFieldKey($field->dim)) {
+            return null;
+        }
+        $key = $this->parseIdentifier($field->dim);
+        $warning = $field->dim instanceof Node\Scalar\Int_
+            ? '"Undefined array key " ZEND_LONG_FMT, static_cast<php::Int>(' . $key . ')'
+            : '"Undefined array key \"%s\"", (' . $key . ').data()';
+        return 'typephp_detail::consumeValue([](const zval *slot) { '
+            . 'if (UNEXPECTED(slot == php::undef())) { zend_error(E_WARNING, ' . $warning . '); '
+            . 'php::throwErrorIfOccurred(); return ' . ($nullTest ? 'true' : 'php::Var(nullptr)') . '; } '
+            . 'return ' . ($nullTest ? 'Z_TYPE_P(slot) == IS_NULL' : 'php::copyValue(*slot)') . '; }, ' . $args . ')';
+    }
+
     protected function parseValueSelection(NodeAbstract $expr, Expr $left, Expr $right, string $op): string
     {
         $this->assertExprCanBeUsedAsValue($left, 'selection value');
@@ -892,6 +911,14 @@ trait SelectionExpressionTrait
             // through the generic operation-chain walker, which otherwise
             // copies the value into a Variant result before testing it.
             $condExpr = $this->convertConditionExpr($left, $leftExpr);
+        } elseif ($op === self::OP_NOT_EMPTY && $left instanceof Expr\ArrayDimFetch
+            && ($args = $this->mixedDimensionReadArguments($left)) !== null) {
+            // Shorthand ?: reads the offset once. A presence probe would call
+            // ArrayAccess::offsetExists() instead of offsetGet().
+            $leftExpr = $this->addTmpVar(Type::VAR);
+            $read = $this->selectionOffsetRead($left, $args, false) ?? $this->parseExprAsValue($left);
+            $this->materializeStatementTemporary($leftExpr, $read);
+            $condExpr = $this->convertBoolExpr($leftExpr, Type::VAR);
         } else {
             // The presence check already evaluates the receiver and keys.
             // Lower the value separately only for a direct slot without a result.

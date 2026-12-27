@@ -1967,6 +1967,10 @@ trait BinaryOpTrait
             }
         }
         if ($strict && ($boolean !== null || $null)) {
+            if ($null && $value instanceof Expr\ArrayDimFetch
+                && ($read = $this->selectionOffsetRead($value, $args, true)) !== null) {
+                return $read;
+            }
             $tag = $null ? 'IS_NULL' : ($boolean === 'true' ? 'IS_TRUE' : 'IS_FALSE');
             return 'typephp_field_is<(1U << ' . $tag . ')>(' . $args . ')';
         }
@@ -2129,32 +2133,26 @@ trait BinaryOpTrait
         return strcasecmp($expr->name->toString(), 'true') === 0 ? 'true' : 'false';
     }
 
-    /** Consume a mask or shift in a condition without boxing its result. */
+    /** Consume checked integer expressions without boxing comparison operands. */
     private function integerFieldCondition(BinaryOp $cond): ?string
     {
-        $source = $cond;
-        $test = ' != 0';
-        $op = $cond->getOperatorSigil();
-        if (in_array($op, ['===', '!==', '<', '<=', '>', '>='], true)) {
-            if (!$cond->left instanceof BinaryOp || !$cond->right instanceof Node\Scalar\Int_
-                || !$this->isNativeIntegerValue($cond->right)) {
-                return null;
-            }
-            $source = $cond->left;
-            $test = ' ' . match ($op) {
-                '===' => '==', '!==' => '!=', default => $op,
-            } . ' ' . $this->parseIdentifier($cond->right);
-        }
-        if (!in_array($source->getOperatorSigil(), ['&', '|', '^', '<<', '>>', '%'], true)
-            || ($plan = $this->integerFieldPlan($source, 'std::nullopt')) === null) {
+        // Simple field comparisons already have dedicated helpers.
+        if (!$cond->left instanceof BinaryOp && !$cond->right instanceof BinaryOp
+            && !$cond->left instanceof Expr\Ternary && !$cond->right instanceof Expr\Ternary
+            && !in_array($cond->getOperatorSigil(), ['&', '|', '^', '<<', '>>', '%'], true)) {
             return null;
         }
-        [$input, $reads, $term] = $plan;
+        $input = null;
+        $steps = [];
+        $test = $this->integerFieldPredicate($cond, $input, $steps, 'std::nullopt');
+        if ($test === null || $input === null) {
+            return null;
+        }
         // A false result is a successful probe. Only a miss falls through to
         // the original condition, including its ordered temporary statements.
         $result = $this->genTmpVarName();
         return 'if (auto ' . $result . ' = [](const php::Var &row) -> std::optional<bool> { '
-            . $reads . 'return ' . $term . $test . '; }(' . $input . ')) return *' . $result . ';';
+            . implode('', $steps) . 'return ' . $test . '; }(' . $input . ')) return *' . $result . ';';
     }
 
     /** Probe literal paths without invoking PHP. Leave callbacks and coercion to the ordered comparison. */

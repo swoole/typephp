@@ -20,7 +20,10 @@ final class MixedValueComparisonTest extends BaseTest
         self::assertStringContainsString('typephp_compare_value<true, false>(id, v, get_str(', $match[1]);
         self::assertStringContainsString('typephp_compare_value<false, true>(needle, v, get_str(', $match[1]);
         self::assertStringContainsString('typephp_compare_value<false, false>(id, v, get_str(', $match[1]);
-        foreach (['IS_NULL', 'IS_FALSE', 'IS_TRUE'] as $tag) {
+        self::assertStringContainsString('slot == php::undef()', $match[1]);
+        self::assertStringContainsString('zend_error(E_WARNING, "Undefined array key', $match[1]);
+        self::assertStringContainsString('return Z_TYPE_P(slot) == IS_NULL;', $match[1]);
+        foreach (['IS_FALSE', 'IS_TRUE'] as $tag) {
             self::assertStringContainsString('typephp_field_is<(1U << ' . $tag . ')>(', $match[1]);
         }
 

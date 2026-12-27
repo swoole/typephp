@@ -2756,7 +2756,8 @@ trait AssignOpTrait
                 return $this->guardedAccumulation($expr, '[](const php::Var &row, php::Float &total) { '
                     . $reads . 'total += ' . $term . '; return true; }(' . $input . ', ' . $target . ')');
             }
-            if ($type === Type::INT && ($expr->expr instanceof Expr\BinaryOp || $expr->expr instanceof Expr\UnaryMinus)
+            if ($type === Type::INT && ($expr->expr instanceof Expr\BinaryOp || $expr->expr instanceof Expr\UnaryMinus
+                    || $expr->expr instanceof Expr\Ternary)
                 && ($plan = $this->integerFieldPlan($expr->expr, 'false')) !== null) {
                 [$input, $reads, $term] = $plan;
                 // The fallback already has the original operands. Do not probe

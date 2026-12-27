@@ -327,13 +327,20 @@ PHP, function (CompilerTest $compiler, string $file): void {
     $saved = $items->values();
     return $saved->last();
 }
+#[Native] function reuse(std::map<uint16,Entry> $items): Entry {
+    $both = $items->values();
+    $first = $both->first();
+    return $both->last();
+}
 PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->addFiles([$file]);
             $compiler->prepareFile($file);
             $code = file_get_contents($compiler->convertFile($file));
             self::assertStringContainsString('typephp_result = php::stdMapProjection<php::StdVector<php_entry *>, false>', $code);
             self::assertStringContainsString('php::NativeContainerRootFrame<', $code);
-            self::assertStringContainsString('php::stdEndpoint<true>(saved_ref)', $code);
+            self::assertStringContainsString('php::stdEndpointFused<true, php_entry *>(items_ref', $code);
+            self::assertStringContainsString('php::stdEndpoint<true>(both_ref)', $code);
+            self::assertStringNotContainsString('saved_ref', $code);
             self::assertStringNotContainsString('copyStdContainer', $code);
             self::assertStringNotContainsString('toStdContainer', $code);
             self::assertStringNotContainsString('StdContainerBox', $code);
@@ -1161,6 +1168,7 @@ function pipelines(std::vector<int> $v, std::map<int,int> $m, std::func<(int): i
            ->map(fn(int $n): int => $n * 2);
     $f = $v->map(fn(int $n): int => $n + 1);
     $g = $f->map(fn(int $n): int => $n * 2);
+    $stillUsed = $f->count();
 }
 PHP, function (CompilerTest $compiler, string $file): void {
             $compiler->addFiles([$file]);
@@ -1327,6 +1335,84 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertStringNotContainsString('php::stdIndexOfFused<', $code);
             self::assertStringNotContainsString('php::stdEndpointFused<', $code);
             self::assertStringNotContainsString('php::stdEmptyFused(', $code);
+        });
+    }
+
+    public function testAdjacentStdTemporariesReuseTheChainPlanner(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function totals(std::vector<uint8> $v, std::array<int, 3> $a, std::vector<Row> $rows,
+                std::orderedMap<uint16, int> $tree, int $offset): int {
+    $scaled = $v->map(fn(uint8 $n): uint8 => $n * 10);
+    $selected = $scaled->filter(fn(uint8 $n): bool => $n > 200);
+    $page = $selected->slice($offset, 2);
+    $total = $page->reduce(fn(int $s, uint8 $n): int => $s + $n, 0);
+    $rounded = $a->map(fn(int $x): float32 => 16777216.0 + $x);
+    $n = count($rounded->filter(fn(float32 $x): bool => $x === 16777216.0));
+    $values = $tree->values();
+    $kept = $values->filter(fn(int $x): bool => $x > 0);
+    $first = $kept[0];
+    $matches = $rows->filter(fn(Row $r): bool => $r->id > 0);
+    $row = $matches->first();
+    $keys = $tree->keys();
+    foreach ($keys as $key) { $total += $key; }
+    $last = $v->filter(fn(uint8 $n): bool => $n > 0);
+    return $last->count();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdReduce<'));
+            self::assertSame(1, substr_count($code, 'php::stdReduceEntries<php::Int>'));
+            self::assertSame(1, substr_count($code, 'php::stdSliceRange<1>'));
+            self::assertStringContainsString('php::stdOffsetGetFused<php::StdLookup::Sequence', $code);
+            self::assertStringContainsString('php::stdEndpointFused<false, php_row *>', $code);
+            self::assertSame(1, substr_count($code, 'php::detail::visitFusedEntries('));
+            self::assertStringNotContainsString('php::stdTransform', $code);
+            self::assertStringNotContainsString('php::stdSlice<', $code);
+            self::assertStringNotContainsString('php::copyStdContainer', $code);
+        });
+    }
+
+    public function testAdjacentStdTemporariesStayMaterializedWhenObservable(): void
+    {
+        $this->withSource(<<<'PHP'
+function traceNumber(int $x): int { echo $x; return $x; }
+function seed(std::vector<int> $v): int { $v->clear(); return 1; }
+function observe(std::vector<int> $v): void {
+    $twice = $v->filter(fn(int $x): bool => $x > 0);
+    $n = $twice->count();
+    if ($n > 0) { echo $twice->first(); }
+    $separate = $v->filter(fn(int $x): bool => $x > 0);
+    $v->push(10);
+    $next = $separate->count();
+    $effects = $v->map(fn(int $x): int => traceNumber($x));
+    $first = $effects->first();
+    $original = $v->filter(fn(int $x): bool => $x > 0);
+    $sum = $original->reduce(fn(int $s, int $x): int => $s + $x, seed($v));
+    $escaped = $v->filter(fn(int $x): bool => $x > 0);
+    $copy = $escaped;
+    $size = $copy->count();
+    $unsafe = $v->filter(fn(int $x): bool => $x > 0);
+    foreach ($unsafe as $item) { $v->push($item); }
+    $calls = 0;
+    $captured = $v->filter(function(int $x) use (&$calls): bool { ++$calls; return $x > 0; });
+    $found = $captured->first();
+}
+function dynamicRead(std::vector<int> $v): array {
+    $tmp = $v->filter(fn(int $x): bool => $x > 0);
+    $size = $tmp->count();
+    return compact('size');
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(8, substr_count($code, 'php::stdTransform<'));
+            self::assertStringNotContainsString('php::stdEndpointFused<', $code);
+            self::assertStringNotContainsString('php::stdTransformFused<', $code);
         });
     }
 

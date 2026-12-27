@@ -122,20 +122,29 @@ trait StdContainerMethodTrait
         return $ref;
     }
 
-    private function parseStdMethod(Expr\MethodCall $call, array $info): string
+    private function stdMethodArgumentError(Expr\MethodCall $call, string $method): ?string
     {
-        $method = strtolower($call->name->name);
         $arity = self::STD_METHOD_ARITY[$method];
         $optional = $method === 'sort' || $method === 'slice';
         if ($call->isFirstClassCallable() || (count($call->args) !== $arity
             && (!$optional || count($call->args) !== $arity + 1))) {
             $expected = $optional ? $arity . ' or ' . ($arity + 1) : (string) $arity;
-            $this->fatalError($call, "{$call->name}() expects $expected positional argument(s)");
+            return "{$call->name}() expects $expected positional argument(s)";
         }
         foreach ($call->args as $arg) {
             if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null) {
-                $this->fatalError($call, 'Container methods require positional arguments');
+                return 'Container methods require positional arguments';
             }
+        }
+        return null;
+    }
+
+    private function parseStdMethod(Expr\MethodCall $call, array $info): string
+    {
+        $method = strtolower($call->name->name);
+        $error = $this->stdMethodArgumentError($call, $method);
+        if ($error !== null) {
+            $this->fatalError($call, $error);
         }
         $kind = $info['kind'];
         $allowed = match ($method) {
@@ -158,10 +167,7 @@ trait StdContainerMethodTrait
         if (!isset($info['decl'])) {
             return $this->parseTypedArrayMethod($call, $method, $info);
         }
-        if ($call->var instanceof Expr\MethodCall && in_array($method, [
-            'filter', 'map', 'slice', 'keys', 'values', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
-            'getordefault', 'keyexists',
-        ], true)) {
+        if ($call->var instanceof Expr\MethodCall && in_array($method, self::STD_FUSION_METHODS, true)) {
             $fused = $this->tryFuseStdTransforms($call, $method);
             if ($fused !== null) {
                 return $fused;

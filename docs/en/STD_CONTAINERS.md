@@ -306,10 +306,31 @@ Each element passes through the stages in order. A failed predicate skips the re
 
 - Fusion requires inline callbacks with known signatures. Use arrow functions or anonymous functions containing a single `return`. They may capture statically typed local scalars by value. Examples include numeric addition, subtraction, multiplication, division, integer remainder, comparisons and boolean operations. Native integer `/` and `%` accept variable divisors. Fusion adds no runtime zero checks. Ensure divisors are nonzero to avoid a possible process termination.
 - Function calls, property writes, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. See the rules for Native property reads below. The usual signature checks still apply.
-- TPC fuses stages only when it can prove that reordering is safe. Otherwise the preceding stage finishes before the next one starts, preserving the order of effects, captures and exceptions. Assign a result to a local variable to keep that intermediate container.
+- TPC fuses stages only when it can prove that reordering is safe. Otherwise the preceding stage finishes before the next one starts, preserving the order of effects, captures and exceptions. A local name alone does not force TPC to build an intermediate container.
 - The output Vector normally reserves space for the input length. It grows on demand if a filter precedes another stage and the final elements are wider than the input elements. Its `capacity()` may differ from a staged result. Use `count()` for the number of elements.
 
 In a local benchmark with 1,048,576 `uint16` elements, `filter → map` took 2.533 ms instead of 4.114 ms (1.62× speedup). The five-stage `map → filter → map → filter → map` took 2.187 ms instead of 9.529 ms (4.36×). These results are from Windows x64 with MSVC `/O2`. Gains depend on the platform, filter selectivity and callback cost. See the [benchmark and reproduction steps](../../benchmark/container-fusion/README.md).
+
+#### Name intermediate results across statements
+
+You can split a chain across adjacent statements to give each step a name. For example, select prices of at least 30, subtract 5 from each and add the discounted prices.
+
+```php
+$prices = std::vector<int>([10, 20, 30, 40]);
+$selected = $prices->filter(fn(int $n): bool => $n >= 30);
+$discounted = $selected->map(fn(int $n): int => $n - 5);
+$total = $discounted->reduce(fn(int $sum, int $n): int => $sum + $n, 0);
+echo $total; // 60
+```
+
+The result is `25 + 35 = 60`. Each intermediate variable is read exactly once, in the very next statement. TPC can perform the filter, map and sum in a single traversal without building `$selected` or `$discounted`.
+
+- Start with a named Std container, such as a local Vector or a typed Map parameter. In the outer body of a function or method, assign the results of `filter()`, `map()`, `slice()`, `keys()` or `values()` to fresh local variables. The usual fusion rules still apply.
+- The next statement can assign another result to a fresh local, return it or iterate with an eligible by-value `foreach`. Direct queries, indexed reads and the built-in `count()` also work. For example, `return count($selected);` immediately after the first filter counts matches without a Vector.
+- If you read `$selected` again, pass it to a function, capture it, reassign it or insert another statement before its use, TPC keeps that result. Stages with side effects retain their evaluation order. This optimization does not cross control-flow boundaries or run inside nested blocks, closures, generators or debug builds.
+- Each step still performs its declared fixed-width conversion or `float32` rounding. Native objects keep their identity and required checks. A hash Map rebuild is preserved when it can change the observed order.
+
+In a Windows x64 benchmark with 131,072 IDs, splitting a filter, capped map and sum across adjacent statements ran 6.38× faster than with the previous compiler. Filtering Native objects and reading the first match at ID 1,024 ran 30.15× faster, including pointer checks. Both figures are median speedups over 15 paired runs.
 
 #### Choose a value with a ternary expression
 
@@ -366,7 +387,7 @@ The filter keeps `1`, `3` and `5`. The slice skips the first match, so `count()`
 
 - This applies to the single-argument built-in `count()` on a Vector, a one-dimensional Array, a Map or an OrderedMap. For example, `count($map->values()->filter(...))` counts matching values without a separate projection Vector.
 - TPC may skip a pure `map()` whose values are unused. If a later filter reads those values, fixed-width conversions and `float32` rounding still happen before the filter. Required Native object checks still run, even outside a requested page.
-- A callback that changes an object still runs. Saving a result for later use keeps the container. Ordinary PHP arrays, `Countable` objects and two-argument `count()` keep their existing behavior.
+- A callback that changes an object still runs. Using a result more than once keeps the container. Ordinary PHP arrays, `Countable` objects and two-argument `count()` keep their existing behavior.
 
 In a Windows x64 benchmark with 131,072 elements, counting odd `uint16` values was 4.55× faster and counting Native objects with odd IDs was 3.41× faster than building a filtered Vector first. These are median speedups across 15 paired runs.
 
@@ -410,7 +431,7 @@ $page = $v->filter(fn(int $n): bool => $n % 2 === 0)
 - **Before the first filter**, the size is known. TPC can use integer locals, negative offsets and negative lengths. The sum reads only `5, 6, 7`. Consecutive slices narrow the same range. A direct `slice($offset, $length)->count()` or `slice($offset, $length)->isEmpty()` can use the bounds alone.
 - **After a filter**, the offset counts matching elements. With nonnegative bounds, the second chain skips `2`, maps `4` and `6`, then stops before reading `7`. Each slice counts only the elements that reach it. Omitting the length takes the rest.
 
-You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. Saving the slice in a variable produces an independent Vector. Native elements retain their object identity. TPC can slice a Native source before or after a pure filter. A slice before the filter counts input positions. A slice after it counts matches.
+You can chain further transformations, a reduction or a query. Each `map()` still narrows fixed-width results and rounds `float32` at the same point. A slice that you reuse is an independent Vector. Native elements retain their object identity. TPC can slice a Native source before or after a pure filter. A slice before the filter counts input positions. A slice after it counts matches.
 
 In the `slice-workload.php` benchmark, summing the middle half was 2.36× faster. Filtering even numbers and summing an early page was 35.39× faster, compared with 1.11× for the last page. Both pages contain 8,192 elements. Only the early page avoids most of the scan.
 
@@ -454,7 +475,7 @@ The matches are `2, 4, 6, 8`. The first slice keeps the last two. The second sta
 - A hash Map projection only supports forward iteration. A later slice may also depend on earlier slice counters. In these cases TPC counts matches in a separate pass, then applies the bounds without storing every match. Each stage uses its own positions.
 - TPC may repeat a pure filter and the maps that feed it. Each step keeps its fixed-width conversions and `float32` rounding. TPC checks the input slots of a Native callback before locating the tail. Callbacks with side effects or potentially trapping arithmetic keep their evaluation order.
 
-A following `reduce()`, query, indexed read or eligible `foreach` can consume the slice directly. Saving the result creates an independent Vector containing only the selected values.
+A following `reduce()`, query, indexed read or eligible `foreach` can consume the slice directly. Reusing the result keeps an independent Vector containing only the selected values.
 
 In a local MSVC `/O2` benchmark with 262,144 `uint16` inputs, summing the last 1,024 even numbers took 6.995 µs instead of 691.670 µs. Summing all but the last 1,024 took 568.090 µs instead of 1,330.175 µs. Gains depend on the number and distribution of matches.
 
@@ -511,7 +532,7 @@ In `benchmark/container-fusion/lookup-workload.php`, the early-hit case inspecte
 
 #### Process Map and OrderedMap keys or values directly
 
-Chain algorithms after `keys()` or `values()` when you only need to consume the keys or values. For scalar containers, TPC can read entries directly and skip the intermediate Vector. Saving the result of `keys()` or `values()` still produces an independent Vector.
+Chain algorithms after `keys()` or `values()` when you only need to consume the keys or values. For scalar containers, TPC can read entries directly and skip the intermediate Vector. If you reuse the result of `keys()` or `values()`, it remains an independent Vector.
 
 ```php
 $prices = std::orderedMap<string, uint16>();

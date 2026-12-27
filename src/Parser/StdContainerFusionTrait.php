@@ -9,6 +9,165 @@ use TypePhp\Type;
 /** Combine adjacent, non-escaping container stages before lowering their receivers. */
 trait StdContainerFusionTrait
 {
+    private const array STD_FUSION_STAGES = ['filter', 'map', 'slice', 'keys', 'values'];
+    private const array STD_FUSION_METHODS = [
+        'filter', 'map', 'slice', 'keys', 'values', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
+        'getordefault', 'keyexists',
+    ];
+
+    /** Find adjacent consumers only in a complete function body. */
+    private function stdPipelineConsumers(array $stmts): array
+    {
+        if ($this->debug || $this->inGeneratorBody || $this->context->inClosure
+            || $this->context->scopeLevel !== 1 || $this->functionDef === null || count($stmts) < 2) {
+            return [];
+        }
+        $next = [];
+        $uses = [];
+        $previous = null;
+        foreach ($stmts as $i => $stmt) {
+            if ($previous !== null && ($stmt instanceof Node\Stmt\Return_ || $stmt instanceof Node\Stmt\Foreach_
+                || ($stmt instanceof Node\Stmt\Expression && $stmt->expr instanceof Expr\Assign))) {
+                $next[$previous] = $stmt;
+            }
+            $previous = null;
+            if ($stmt instanceof Node\Stmt\Expression && $stmt->expr instanceof Expr\Assign
+                && $stmt->expr->var instanceof Expr\Variable && is_string($stmt->expr->var->name)
+                && $stmt->expr->expr instanceof Expr\MethodCall && $stmt->expr->expr->name instanceof Node\Identifier
+                && in_array($stmt->expr->expr->name->toLowerString(), self::STD_FUSION_STAGES, true)) {
+                $previous = $i;
+                $uses[$stmt->expr->var->name] = 0;
+            }
+        }
+        if (!$next) {
+            return [];
+        }
+        $dynamic = ['compact', 'get_defined_vars', 'extract'];
+        foreach ($this->useFunctions as $import) {
+            if (in_array(strtolower(ltrim($import, '\\')), $dynamic, true)) {
+                return [];
+            }
+        }
+        // Count writes as well as reads, including references, closure captures
+        // and nested blocks. A name-based lookup can observe an unmentioned local.
+        $unsafe = (new \PhpParser\NodeFinder())->findFirst($stmts, static function (Node $node) use (&$uses, $dynamic): bool {
+            if ($node instanceof Expr\Variable) {
+                if (!is_string($node->name)) {
+                    return true;
+                }
+                if (isset($uses[$node->name])) {
+                    ++$uses[$node->name];
+                }
+            }
+            return $node instanceof Node\Stmt\Goto_ || $node instanceof Node\Stmt\Label
+                || $node instanceof Expr\Eval_ || $node instanceof Expr\Include_
+                || ($node instanceof Expr\FuncCall && (!$node->name instanceof Node\Name
+                    || in_array(strtolower($node->name->getLast()), $dynamic, true)));
+        });
+        if ($unsafe !== null) {
+            return [];
+        }
+        foreach ($next as $i => $stmt) {
+            if ($uses[$stmts[$i]->expr->var->name] !== 2) {
+                unset($next[$i]);
+            }
+        }
+        return $next;
+    }
+
+    /** Clone just the receiver path. Other uses and the original AST stay intact. */
+    private function joinStdReceiver(Expr $expr, string $name, Expr\MethodCall $producer): ?Expr
+    {
+        if ($expr instanceof Expr\Variable && $expr->name === $name) {
+            return $producer;
+        }
+        if (!$expr instanceof Expr\MethodCall || !$expr->name instanceof Node\Identifier
+            || !in_array($expr->name->toLowerString(), self::STD_FUSION_STAGES, true)) {
+            return null;
+        }
+        $receiver = $this->joinStdReceiver($expr->var, $name, $producer);
+        if ($receiver === null) {
+            return null;
+        }
+        $copy = clone $expr;
+        $copy->var = $receiver;
+        return $copy;
+    }
+
+    private function forwardStdTemporary(Node\Stmt\Expression $stmt, Node\Stmt $next): ?Node\Stmt
+    {
+        $name = $stmt->expr->var->name;
+        $producer = $stmt->expr->expr;
+        if ($name === 'this' || $this->hasVar($this->escapeVarName($name))) {
+            return null;
+        }
+        $first = $producer;
+        while ($first->var instanceof Expr\MethodCall) {
+            $first = $first->var;
+        }
+        if (!$first->var instanceof Expr\Variable || !is_string($first->var->name)
+            || !$this->isStdContainer($this->escapeVarName($first->var->name))) {
+            return null;
+        }
+
+        $assign = $next instanceof Node\Stmt\Expression && $next->expr instanceof Expr\Assign;
+        $loop = $next instanceof Node\Stmt\Foreach_ && !$next->byRef;
+        if ($assign) {
+            $target = $next->expr->var;
+            if (!$target instanceof Expr\Variable || !is_string($target->name)
+                || $this->hasVar($this->escapeVarName($target->name))) {
+                return null;
+            }
+            $use = $next->expr->expr;
+        } elseif ($loop || ($next instanceof Node\Stmt\Return_ && !$this->functionDef->returnsByRef)) {
+            $use = $next->expr;
+        } else {
+            return null;
+        }
+        if ($loop) {
+            $call = $this->joinStdReceiver($use, $name, $producer);
+            if ($call === null || !($plan = $this->planStdFusion($call, 'foreach', false))
+                || $plan[0] !== $first || !$this->canStreamStdForeach($next, $plan[3])) {
+                return null;
+            }
+        } else {
+            if ($use instanceof Expr\FuncCall && $this->isContextBuiltinCall($use, 'count', 1, 1)) {
+                $use = new Expr\MethodCall($use->args[0]->value, 'count');
+            }
+            if ($use instanceof Expr\ArrayDimFetch && $use->dim !== null) {
+                $method = 'offsetget';
+            } elseif ($use instanceof Expr\MethodCall && $use->name instanceof Node\Identifier) {
+                $method = $use->name->toLowerString();
+                if (!in_array($method, self::STD_FUSION_METHODS, true)
+                    || $this->stdMethodArgumentError($use, $method) !== null) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+            $receiver = $this->joinStdReceiver($use->var, $name, $producer);
+            if ($receiver === null) {
+                return null;
+            }
+            $call = clone $use;
+            $call->var = $receiver;
+            $plan = $this->prepareStdTransforms($call, $method);
+            // A hash-map rebuild may split the chain. Only forward through
+            // a plan that consumes the original producer.
+            if ($plan === null || $plan[0] !== $first) {
+                return null;
+            }
+        }
+        $result = clone $next;
+        if ($assign) {
+            $result->expr = clone $next->expr;
+            $result->expr->expr = $call;
+        } else {
+            $result->expr = $call;
+        }
+        return $result;
+    }
+
     /** Validate the full chain before evaluating the source or emitting any captures. */
     private function planStdFusion(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method, bool $terminal): ?array
     {
@@ -233,14 +392,15 @@ trait StdContainerFusionTrait
         return $this->tryFuseStdTransforms($node, 'offsetget');
     }
 
-    private function tryFuseStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?string
+    /** Shared by speculative forwarding and emission. Never evaluate a receiver or capture here. */
+    private function prepareStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?array
     {
-        $terminal = !in_array($method, ['filter', 'map', 'slice', 'keys', 'values'], true);
+        $terminal = !in_array($method, self::STD_FUSION_STAGES, true);
         $plan = $this->planStdFusion($call, $method, $terminal);
         if ($plan === null) {
             return null;
         }
-        [$first, $source, $stages, $input, $reserve, $slices, $windows, $lookupMode, $checkSlots] = $plan;
+        [, , , $input, , , , $lookupMode, $checkSlots] = $plan;
         if ($lookupMode !== '') {
             // Both operands are eager, even on a hit. A mutation in either
             // operand must see the completed intermediate container.
@@ -277,6 +437,18 @@ trait StdContainerFusionTrait
             && !$this->isPureStdArgument($call->args[0]->value, $input['type'])) {
             return null;
         }
+        $plan[] = $terminal;
+        $plan[] = $reduction;
+        return $plan;
+    }
+
+    private function tryFuseStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?string
+    {
+        $plan = $this->prepareStdTransforms($call, $method);
+        if ($plan === null) {
+            return null;
+        }
+        [$first, $source, $stages, $input, $reserve, $slices, $windows, $lookupMode, $checkSlots, $terminal, $reduction] = $plan;
         $emit = function (string $name) use (
             $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
             $slices, $windows, $lookupMode, $checkSlots,

@@ -2557,7 +2557,18 @@ abstract class CompilerBase implements PropertyAccessContext
         $lines     = [];
         $last = array_key_last($stmts);
         $store = null;
+        $consumers = $this->stdPipelineConsumers($stmts);
+        $forwarded = null;
         foreach ($stmts as $i => $v) {
+            // Resolve the source after earlier declarations have been lowered.
+            $v = $forwarded ?? $v;
+            $forwarded = null;
+            if (isset($consumers[$i])) {
+                $forwarded = $this->forwardStdTemporary($v, $consumers[$i]);
+                if ($forwarded !== null) {
+                    continue;
+                }
+            }
             $previous = $store;
             $store = null;
             $class                 = $v->getType();

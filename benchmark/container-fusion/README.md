@@ -513,3 +513,32 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Each process excludes input 
 两组求和都保留奇数 ID，每项上限为 32,767。`uint8` 组将超过上限的 ID 乘以 3，其余加 7，按 `uint8` 截断后统计小于 64 的值。求最大值时，上限以上保留偶数，其余保留 4 的倍数。首项查询先对 ID 限幅，返回首个不小于 1,024 的值。该查询仍检查全部原生对象指针，映射和筛选可以在命中后停止，收益取决于首次命中的位置。
 
 测试环境同上。构造输入不计时。每批执行五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。耗时列分别取各自的中位数。为降低轮次间耗时波动的影响，加速比先在每轮内相除，再取 15 个比值的中位数，因此可能与两列耗时直接相除的结果不同。
+
+## Phase 21 / 第二十一期 · Single-use temporaries / 单次使用的临时变量
+
+Compile `temporary-workload.php` with phase 20 (TPC `cebfebb8`) and phase 21 using PHP-X `a6d391d`. Keep separate executables. On Windows, add `.exe`.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/temporary-workload.php --job 1 --optimize 2 --output ./temporary
+./temporary
+```
+
+Both compilers run the same code with intermediate results assigned to local variables in adjacent statements. Across five queries phase 20 builds eight transform results and one slice. Phase 21 emits four reductions and one short-circuit search without intermediate containers. Each input contains 131,072 elements with `uint16` IDs from 0 to 65,535 repeated twice. Each Native object is distinct.
+
+| Query / 查询 | Result / 结果 | Phase 20 / 第二十期 | Phase 21 / 第二十一期 | Median paired speedup / 配对加速比中位数 |
+| --- | ---: | ---: | ---: | ---: |
+| Filter, cap, sum / 筛选、限幅、求和 | 1,610,579,968 | 748.58 µs | 111.28 µs | 6.38× |
+| Narrow, filter, count / 定宽转换、筛选、计数 | 32,768 | 594.52 µs | 163.02 µs | 3.75× |
+| Filter, slice, count / 筛选、分页、计数 | 1,024 | 263.86 µs | 11.28 µs | 29.51× |
+| Native filter, cap, sum / 原生对象筛选、限幅、求和 | 1,610,579,968 | 3,824.78 µs | 1,307.38 µs | 4.42× |
+| Native first match / 原生对象首个匹配项 | 1,024 | 2,829.38 µs | 107.70 µs | 30.15× |
+
+Both sums keep odd IDs and cap each at 32,767. The narrowing query triples each ID, converts to `uint8` and counts values below 64. The page query counts `slice(1024, 1024)` after keeping odd IDs. The Native search returns the ID of the first object with ID at least 1,024. The speedup depends on the page position and how early the search succeeds. Required Native pointer checks are included.
+
+Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Input creation is untimed. Each process runs a warm-up batch and nine measured batches of five queries, verifies each batch total and reports the median time per query. We alternated execution order across 15 process pairs. The time columns show separate medians. Speedup is the median of the 15 within-pair ratios and can differ from the ratio of the time columns.
+
+两个版本执行同一份代码，中间结果都赋给相邻语句中的局部变量。五个查询中，第二十期创建八个变换结果和一个切片，第二十一期生成四次归约和一次短路查询，省去这些中间容器。每组输入有 131,072 个元素，`uint16` ID 从 0 到 65,535 重复两遍，原生对象组的每个位置存放不同的对象。
+
+两组求和都保留奇数 ID，每项最多计入 32,767。定宽转换组将 ID 乘以 3，按 `uint8` 截断后统计小于 64 的值。分页组保留奇数 ID，再统计 `slice(1024, 1024)` 的结果数量。原生对象查询返回第一个 ID 不小于 1,024 的对象的 ID。分页位置和首个命中项的位置会影响收益，计时已包含必要的原生对象指针检查。
+
+测试环境同上。输入构造不计时，每批执行五次并校验结果总和。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，配对运行 15 轮。表中两列耗时分别取各自的中位数，加速比先在每轮内相除，再取 15 个比值的中位数，因此可能与两列耗时直接相除的结果不同。

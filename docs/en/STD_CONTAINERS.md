@@ -506,6 +506,28 @@ OrderedMap visits `apple`, `milk`, `pear`, `tea` in key order. The page is an in
 
 In `benchmark/container-fusion/projection-slice-workload.php`, summing a page of 1,024 out of 65,536 entries was 41.13× faster for an early Map page and 1.23× faster for its last page. The corresponding OrderedMap results were 72.61× and 60.14×. These measurements depend on the table layout and page position.
 
+#### Read one result with `[]`
+
+Use a subscript when the position or key must exist. TPC can read the requested element directly without allocating the result container.
+
+```php
+$v = std::vector<uint8>([1, 100, 2, 200]);
+$first = $v->map(fn(uint8 $n): uint8 => $n * 10)[1];
+$second = $v->filter(fn(uint8 $n): bool => $n >= 100)
+            ->map(fn(uint8 $n): uint8 => $n * 10)[1];
+echo $first, ' ', $second, "\n"; // 232 208
+```
+
+The first read maps only the element at index `1`. The second counts matches from zero, so index `1` selects `200`. The `uint8` return type narrows both products before the read. Each `float32` stage keeps its usual rounding.
+
+- On a Vector or a one-dimensional Array, `map()` preserves positions. A slice before filtering adjusts the starting position. With a fixed number of stages, these reads take constant time. After `filter()`, TPC scans until it finds the requested match.
+- Map and OrderedMap transformations that preserve keys look up the original key and test that entry. After `keys()` or `values()`, `[1]` means the second entry in iteration order. A hash Map rebuild that can change this order still runs first.
+- An invalid sequence index raises `Error` with the index and the actual result size. Even a negative index may require counting all matches. A missing or filtered-out map key raises `Error` as well. Use `getOrDefault()` for an expected miss.
+
+Fusion requires pure inline callbacks and a side-effect-free subscript, such as a literal or a typed local. For `[$i++]` or `[nextIndex()]`, TPC finishes the chain before evaluating the index. Inputs containing Native objects retain eager slot checks. Writes and reference operations keep their existing rules.
+
+On Windows x64 with MSVC `/O2`, reading one `map()` result from 262,144 `uint16` elements took 29.7 ns instead of 848.9 µs. With a filter keeping even numbers, reading near index 1,024 took 1.83 µs instead of 791.46 µs. Near the end it took 253.98 µs instead of 752.04 µs. Each query ran the chain again.
+
 #### Iterate directly with `foreach`
 
 When the loop only needs a running total or the first few matches, put the chain directly in `foreach`. TPC can run the transforms and the loop body in one pass without building the result container.

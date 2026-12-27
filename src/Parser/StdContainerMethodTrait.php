@@ -109,6 +109,19 @@ trait StdContainerMethodTrait
         };
     }
 
+    private function stdMethodReceiverRef(Expr\MethodCall $call, string $name): string
+    {
+        if (!$call->var instanceof Expr\ArrayDimFetch) {
+            return $this->stdContainerRef($name);
+        }
+        // Select the row before capturing callback variables or evaluating
+        // bounds, whether the result is materialized or consumed directly.
+        $row = $this->parseStdArrayDimFetch($call->var);
+        $ref = $this->genTmpVarName();
+        $this->addBeforeStmtLine("auto &$ref = $row;");
+        return $ref;
+    }
+
     private function parseStdMethod(Expr\MethodCall $call, array $info): string
     {
         $method = strtolower($call->name->name);
@@ -158,8 +171,7 @@ trait StdContainerMethodTrait
             if ($structural) {
                 $this->assertStdContainerStructureMutable($call, $name);
             }
-            $ref = $call->var instanceof Expr\ArrayDimFetch
-                ? $this->parseStdArrayDimFetch($call->var) : $this->stdContainerRef($name);
+            $ref = $this->stdMethodReceiverRef($call, $name);
             if (in_array($method, ['reverse', 'sort', 'slice', 'filter', 'map', 'reduce'], true)) {
                 return $this->emitStdAlgorithm($call, $info, $ref, $method);
             }

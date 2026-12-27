@@ -474,6 +474,50 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testIndexedReadsFuseBySourcePositionSurvivorOrKey(): void
+    {
+        $this->withSource(<<<'PHP'
+function readAt(std::vector<uint8> $v, std::map<uint16, uint8> $m,
+                std::orderedMap<string, int> $t, int $i): void {
+    $a = $v->map(fn(uint8 $x): uint16 => $x * 2)[$i];
+    $b = $v->slice(-2)[$i + 1];
+    $c = $v->filter(fn(uint8 $x): bool => $x % 2 === 0)->slice(1, 3)[$i];
+    $d = $m->filter(fn(uint8 $x): bool => $x > 1)[-1];
+    $e = $t->map(fn(int $x): int => $x + 10)['user'];
+    $f = $t->keys()[$i];
+    $g = $m->values()->slice(1)[$i];
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdOffsetGetFused<php::StdLookup::Index,'));
+            self::assertSame(3, substr_count($code, 'php::stdOffsetGetFused<php::StdLookup::Sequence,'));
+            self::assertSame(2, substr_count($code, 'php::stdOffsetGetFused<php::StdLookup::Key,'));
+            self::assertStringNotContainsString('php::copyStdContainer(', $code);
+            self::assertStringNotContainsString('php::stdMapProjection<', $code);
+            self::assertStringNotContainsString('php::stdTransform', $code);
+        });
+    }
+
+    public function testIndexedReadsKeepEffectsAndDoNotRewriteWrites(): void
+    {
+        $this->withSource(<<<'PHP'
+function readAt(std::vector<int> $v, int $i): void {
+    $first = $v->map(fn(int $n): int => $n + 1)[$i++];
+    $second = $v->map(fn(int $n): int => 10 % $n)[0];
+    $v->map(fn(int $n): int => $n + 1)[0] = 42;
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringNotContainsString('php::stdOffsetGetFused<', $code);
+            self::assertSame(3, substr_count($code, 'php::copyStdContainer('));
+            self::assertStringContainsString('.offsetSet(', $code);
+        });
+    }
+
     public function testForeachStreamsScalarStagesAndBindsKeysAfterFiltering(): void
     {
         $this->withSource(<<<'PHP'
@@ -1190,6 +1234,9 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'projection slice wrong offset' => ['function f(std::orderedMap<string, int> $m) { $m->keys()->slice("a")->count(); }', 'key must have type'];
         yield 'projection slice wrong width' => ['function f(std::map<uint16, uint8> $m) { $m->keys()->slice(1)->map(fn(uint8 $n): int => $n); }', 'must match container element storage'];
         yield 'fusion slice wrong length' => [$bytes . '$v->slice(0, true)->count(); }', 'key must have type'];
+        yield 'indexed map wrong key' => [$bytes . '$x = $v->map(fn(uint8 $n): int => $n)["1"]; }', 'key must have type'];
+        yield 'indexed filter wrong width' => [$bytes . '$x = $v->filter(fn(uint16 $n): bool => true)[0]; }',
+            'must match container element storage'];
         yield 'foreach by reference' => [$bytes . 'foreach ($v->map(fn(uint8 $n): int => $n) as &$n) {} }', 'Cannot use &'];
         yield 'foreach wrong element width' => [$bytes . 'foreach ($v->filter(fn(uint16 $n): bool => true) as $n) {} }',
             'must match container element storage'];

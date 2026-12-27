@@ -1685,6 +1685,11 @@ trait StdContainerTrait
             return $code . $this->getIndent() . $result . ';' . PHP_EOL
                 . $this->formatCapturedStmtLines($post) . $this->getIndent() . '}()';
         }
+        return $this->finishStdValueLambda($code, $result, $post);
+    }
+
+    private function finishStdValueLambda(string $code, string $result, array $post): string
+    {
         // Lambda return type deduction copies elements before destroying the owner.
         if (!$post) {
             return $code . $this->getIndent() . "return $result; }()";

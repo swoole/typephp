@@ -1088,6 +1088,9 @@ trait ArrayExpressionTrait
             if ($this->isArrayDimFetchUpdate($node) || count($access[2]) !== count($access[1]['dimensions'] ?? [1])) {
                 $this->fatalError($node, 'Bind the returned container to a local before modifying it or taking a row');
             }
+            if (($value = $this->tryFuseStdOffsetGet($node)) !== null) {
+                return $value;
+            }
             return $this->withTemporaryContainer($access, fn(string $ref) => $this->temporaryElement($ref, $access[2]));
         }
         if ($this->getTypedArrayAccessDefinition($node) !== null) {

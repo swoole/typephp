@@ -246,3 +246,30 @@ Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Each run 
 输入是四轮从 0 递增到 65,535 的 `uint16`，共 262,144 项。筛选条件 `$n < 32768` 保留一半元素，每项乘以 3 后按 `uint16` 截断再累加。第十期已融合两次算法调用，但进入循环前仍会把 131,072 个结果写入 Vector。第十一期直接把每个结果交给循环体。提前退出的用例中，前 1,024 项全部命中，因此只需访问 1,024 项。
 
 测试环境同上。每批调用 40 次，构造容器不计时。程序按每次完整遍历 3,579,117,568、提前退出 1,571,328 校验每批总和。预热一批后测量九批，取单次调用耗时的中位数。两个版本交替先后顺序，各独立运行五次，表中取五次结果的中位数，加速比为两列中位数之比。提前退出的实际收益取决于命中元素的位置。
+
+## Indexed reads after a pipeline / 调用链下标读取
+
+Compile the same `index-workload.php` before and after this change. The baseline uses the phase 11 compiler and headers (TPC `5b56c46a`, PHP-X `d3b2644`). Keep each executable with its matching build. On Windows use the `.exe` suffix.
+
+```bash
+php bin/tpc.php benchmark/container-fusion/index-workload.php --job 1 --optimize 2 --output ./index-workload
+./index-workload
+```
+
+The Vector contains 262,144 `uint16` elements, four ascending runs of 0 through 65,535. Every query multiplies the selected value by three with `uint16` truncation. The filtered cases retain even numbers. Each batch reads 128 successive result positions, starting at the index shown below.
+
+| Pipeline / 调用链 | First index / 起始下标 | Phase 11 / 第十一期 | Phase 12 / 第十二期 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| `map → []` | 100,000 | 848.9086 µs | 0.0297 µs | 28,582.78× |
+| `filter → map → []` | 1,024 | 791.4594 µs | 1.8281 µs | 432.94× |
+| `filter → map → []` | 130,944 | 752.0406 µs | 253.9805 µs | 2.96× |
+
+Phase 11 already fused `filter → map` but filled an entire Vector for each read. Phase 12 can compute one mapped value in constant time when positions are preserved. With filtering, each query starts at the beginning and scans until its match. The last batch covers the final 128 matches. The large ratio for `map` reflects the cost of constructing a large temporary Vector for one read. It does not apply to reading multiple elements of a result that was computed once.
+
+Windows x64, Intel Core i7-7700HQ, MSVC 14.52 (`/O2`), PHP 8.5.13 ZTS. Each run excludes setup, checks every batch against an independent sum, discards one warm-up batch and reports the median per-query time over nine batches. Five runs per version alternate which executable runs first. The table gives the median of those runs and the ratio of the medians.
+
+使用第十一期和第十二期的 TPC 及对应 PHP-X 头文件分别编译同一份 `index-workload.php`，保留两个可执行文件。输入为 262,144 个 `uint16`，由四轮从 0 到 65,535 的递增序列组成。映射把每项乘以 3 后按 `uint16` 截断，过滤条件保留偶数。每批从表中给出的结果下标开始，连续读取 128 个位置。
+
+第十一期已经融合 `filter → map`，但每次读取仍会构造完整的结果 Vector。第十二期在位置不变时直接定位并计算一项。过滤后，每次查询都从头开始扫描，到目标项为止。最后一组读取的是最后 128 个匹配项。第一行的高加速比来自省去每次读取前构造大容器的开销。如果先算出结果并保存，再多次读取，就不适用这一加速比。
+
+测试环境同上。容器初始化不计时，每批都用独立计算的总和校验。预热一批后测量九批，取单次查询耗时的中位数。两个版本交替先后顺序，各独立运行五次，表中取五次结果的中位数，加速比为两列中位数之比。

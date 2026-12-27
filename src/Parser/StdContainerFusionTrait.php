@@ -10,9 +10,9 @@ use TypePhp\Type;
 trait StdContainerFusionTrait
 {
     /** Validate the full chain before evaluating the source or emitting any captures. */
-    private function planStdFusion(Expr\MethodCall $call, string $method, bool $terminal): ?array
+    private function planStdFusion(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method, bool $terminal): ?array
     {
-        $lookup = $method === 'getordefault' || $method === 'keyexists';
+        $lookup = $method === 'getordefault' || $method === 'keyexists' || $method === 'offsetget';
         $orderIndependent = $lookup || in_array($method, ['count', 'isempty', 'contains'], true);
         $chain = [];
         $cursor = $terminal ? $call->var : $call;
@@ -136,7 +136,7 @@ trait StdContainerFusionTrait
         if ($lookup) {
             // Projection preserves size, but reading a projected value by
             // position requires walking map entries in iteration order.
-            $scan = $earlyFilter || ($method === 'getordefault' && isset($source['keyType']));
+            $scan = $earlyFilter || ($method !== 'keyexists' && isset($source['keyType']));
             $lookupMode = isset($input['keyType']) ? 'Key' : ($scan ? 'Sequence' : 'Index');
         }
         // Avoid full-length allocations for wider elements after filtering.
@@ -191,7 +191,35 @@ trait StdContainerFusionTrait
         ) === null;
     }
 
-    private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
+    private function canShortCircuitStdStages(array $stages): bool
+    {
+        foreach ($stages as $stage) {
+            if (($stage[0] === 'map' || $stage[0] === 'filter')
+                && !$this->canSkipStdCallback($stage[1], $stage[2], true)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function tryFuseStdOffsetGet(Expr\ArrayDimFetch $node): ?string
+    {
+        if ($node->dim === null || !$node->var instanceof Expr\MethodCall) {
+            return null;
+        }
+        // Keep receiver evaluation, captures and bounds inside the original
+        // expression, including short-circuit operands and conditional branches.
+        [$value, $before, $after] = $this->captureStmtLines(
+            fn() => $this->tryFuseStdTransforms($node, 'offsetget'),
+        );
+        if ($value === null) {
+            return null;
+        }
+        $code = '[&]() {' . PHP_EOL . $this->formatCapturedStmtLines($before);
+        return $this->finishStdValueLambda($code, $value, $after);
+    }
+
+    private function tryFuseStdTransforms(Expr\MethodCall|Expr\ArrayDimFetch $call, string $method): ?string
     {
         $terminal = !in_array($method, ['filter', 'map', 'slice', 'keys', 'values'], true);
         $plan = $this->planStdFusion($call, $method, $terminal);
@@ -202,7 +230,10 @@ trait StdContainerFusionTrait
         if ($lookupMode !== '') {
             // Both operands are eager, even on a hit. A mutation in either
             // operand must see the completed intermediate container.
-            $key = $call->args[0]->value;
+            $key = $call instanceof Expr\ArrayDimFetch ? $call->dim : $call->args[0]->value;
+            if ($call instanceof Expr\ArrayDimFetch && !$this->canShortCircuitStdStages($stages)) {
+                return null;
+            }
             $keyType = $input['keyType'] ?? Type::INT;
             if (!$this->isPureStdArgument($key, $keyType)
                 && !($keyType === Type::INT && $this->isStdPageBound($key))) {
@@ -235,15 +266,7 @@ trait StdContainerFusionTrait
             $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
             $slices, $windows, $dynamic, $lookupMode,
         ): string {
-            if ($first->var instanceof Expr\ArrayDimFetch) {
-                // Resolve a row such as $rows[$i++] before capturing $i or
-                // evaluating a search argument. C++ call arguments are unordered.
-                $row = $this->parseStdArrayDimFetch($first->var);
-                $ref = $this->genTmpVarName();
-                $this->addBeforeStmtLine("const auto &$ref = $row;");
-            } else {
-                $ref = $this->stdContainerRef($name);
-            }
+            $ref = $this->stdMethodReceiverRef($first, $name);
             $fallback = $dynamic ? $ref : '';
             $negative = '';
             $sliceBounds = [];
@@ -447,11 +470,8 @@ trait StdContainerFusionTrait
             || ($name = $this->stdContainerOperand($first->var)) === null) {
             return null;
         }
-        foreach ($stages as $stage) {
-            if (($stage[0] === 'map' || $stage[0] === 'filter')
-                && !$this->canSkipStdCallback($stage[1], $stage[2], true)) {
-                return null;
-            }
+        if (!$this->canShortCircuitStdStages($stages)) {
+            return null;
         }
         // Keep the user body in its original C++ function. Only the pure
         // inline transforms are lambdas, with captures taken before binding.
@@ -570,7 +590,7 @@ trait StdContainerFusionTrait
     }
 
     private function emitFusedStdLookup(
-        Expr\MethodCall $call,
+        Expr\MethodCall|Expr\ArrayDimFetch $call,
         string $method,
         array $input,
         string $mode,
@@ -579,6 +599,17 @@ trait StdContainerFusionTrait
         string $negative,
         string $fallback,
     ): string {
+        if ($call instanceof Expr\ArrayDimFetch) {
+            $key = $this->stdIndex($input, $call->dim);
+            $storage = $this->stdValueStorage($input);
+            $expr = "php::stdOffsetGetFused<php::StdLookup::$mode, $storage>($ref, $body, $key)";
+            if ($negative !== '') {
+                // A staged vector<bool> yields a proxy. Copy to the declared
+                // storage before the temporary disappears.
+                $expr = "($negative ? static_cast<$storage>($fallback.offsetGet($key)) : $expr)";
+            }
+            return $this->promoteStdValue($input, $expr);
+        }
         $key = $this->stdIndex($input, $call->args[0]->value);
         if ($method === 'keyexists') {
             $expr = "php::stdKeyExistsFused<php::StdLookup::$mode>($ref, $body, $key)";

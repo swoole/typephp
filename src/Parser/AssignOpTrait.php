@@ -2757,7 +2757,8 @@ trait AssignOpTrait
                     . $reads . 'total += ' . $term . '; return true; }(' . $input . ', ' . $target . ')');
             }
             if ($type === Type::INT && ($expr->expr instanceof Expr\BinaryOp || $expr->expr instanceof Expr\UnaryMinus
-                    || $expr->expr instanceof Expr\Ternary)
+                    || $expr->expr instanceof Expr\Ternary
+                    || ($expr->expr instanceof Expr\Match_ && $this->detectTypeOfExpr($expr->expr) === Type::VAR))
                 && ($plan = $this->integerFieldPlan($expr->expr, 'false')) !== null) {
                 [$input, $reads, $term] = $plan;
                 // The fallback already has the original operands. Do not probe

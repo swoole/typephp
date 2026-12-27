@@ -552,6 +552,9 @@ trait RowBuiltinOptimizer
         if ($depth < 3 && $value instanceof Expr\Ternary) {
             return $this->integerFieldChoice($value, $input, $steps, $miss, $depth + 1);
         }
+        if ($depth < 3 && $value instanceof Expr\Match_) {
+            return $this->integerFieldMatch($value, $input, $steps, $miss, $depth + 1);
+        }
         $missing = '';
         if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($value->right)) {
@@ -609,6 +612,45 @@ trait RowBuiltinOptimizer
             $left = 'static_cast<zend_ulong>(' . $left . ')';
         }
         return 'static_cast<php::Int>(' . $left . ' ' . $op . ' ' . $right . ')';
+    }
+
+    /**
+     * Only the selected arm may read fields or check arithmetic. A miss
+     * replays the complete expression before the accumulator is touched.
+     * @param list<string> $steps
+     */
+    private function integerFieldMatch(
+        Expr\Match_ $match, ?string &$input, array &$steps, string $miss, int $depth,
+    ): ?string {
+        if (($path = $this->rowFieldPath($match->cond, $input)) === null
+            || ($tests = $this->literalMatchTests($match)) === null) {
+            return null;
+        }
+        $slot = 'selected' . count($steps);
+        $steps[] = 'php::Int ' . $slot . '; { const auto *subject = php::detail::probeDim(row.unwrap_ptr(), ' . $path
+            . '); if (!subject || subject == php::undef()) return ' . $miss . '; ';
+        foreach ($tests as $index => $test) {
+            $steps[] = 'if (' . $test . ') { ';
+            $term = $this->integerFieldTerm($match->arms[$index]->body, $input, $steps, $miss, $depth);
+            if ($term === null) {
+                return null;
+            }
+            $steps[] = $slot . ' = ' . $term . '; } else ';
+        }
+        $steps[] = '{ ';
+        foreach ($match->arms as $arm) {
+            if ($arm->conds === null) {
+                $term = $this->integerFieldTerm($arm->body, $input, $steps, $miss, $depth);
+                if ($term === null) {
+                    return null;
+                }
+                $steps[] = $slot . ' = ' . $term . '; } } ';
+                return $slot;
+            }
+        }
+        // Let the ordinary match throw UnhandledMatchError.
+        $steps[] = 'return ' . $miss . '; } } ';
+        return $slot;
     }
 
     /**

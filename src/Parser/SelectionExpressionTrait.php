@@ -7,6 +7,7 @@
 
 namespace TypePhp\Parser;
 
+use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Type;
 
 use PhpParser\Node;
@@ -595,11 +596,15 @@ trait SelectionExpressionTrait
         [$var, $subjectBefore, $subjectAfter] = $this->parseExprWithCapturedStmts($expr->cond);
         $this->appendCapturedStmtLinesToContext($subjectBefore);
         $conditionType = $this->getMatchScalarStorageType($expr->cond);
-        if ($this->isVarExpr($expr->cond)) {
-            if (!$this->hasVar($var)) {
-                $this->errorUndefinedVariable($expr->cond);
-            }
-        } else {
+        $local = $this->isVarExpr($expr->cond);
+        if ($local && !$this->hasVar($var)) {
+            $this->errorUndefinedVariable($expr->cond);
+        }
+        $caseValues = null;
+        if (!$nativeCondition && $conditionType === Type::VAR && !$subjectBefore && !$subjectAfter
+            && $this->canOptimizeRowBuiltins() && ($plan = $this->literalMatchDispatch($expr, $var)) !== null) {
+            [$var, $caseValues] = $plan;
+        } elseif (!$local) {
             if ($nativeCondition) {
                 $tmpVar = $this->genTmpVarName();
                 $this->addLocalVar($tmpVar, $this->getNativeStorageType($conditionNativeClass));
@@ -611,7 +616,9 @@ trait SelectionExpressionTrait
             $var = $tmpVar;
         }
         $this->appendCapturedStmtLinesToContext($subjectAfter);
-        $caseValues = $conditionType === Type::INT ? $this->getNativeMatchCaseValues($expr) : null;
+        if ($conditionType === Type::INT) {
+            $caseValues = $this->getNativeMatchCaseValues($expr);
+        }
 
         if ($this->isNativeEnum($conditionNativeClass)) {
             $caseValues = $this->nativeEnumMatchCases($expr, $conditionNativeClass);
@@ -732,6 +739,89 @@ trait SelectionExpressionTrait
         $code .= $this->getIndent() . '}()';
 
         return $code;
+    }
+
+    /**
+     * Only literal conditions may be tested on a borrowed slot. Keep source
+     * order for duplicate labels. The default is evaluated after every test.
+     * @return array<int, string>|null Tests by arm index, excluding default.
+     */
+    private function literalMatchTests(Expr\Match_ $expr): ?array
+    {
+        $conditions = [];
+        foreach ($expr->arms as $index => $arm) {
+            if ($arm->conds === null) {
+                continue;
+            }
+            $tests = [];
+            foreach ($arm->conds as $label) {
+                if ($this->context->getMaterializedExpression($label) !== null) {
+                    return null;
+                }
+                if ($label instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($label)) {
+                    $tests[] = '(Z_TYPE_P(subject) == IS_LONG && Z_LVAL_P(subject) == ' . $this->parseIdentifier($label) . ')';
+                } elseif ($label instanceof Node\Scalar\String_ && StringLiteralGenerator::fitsLiteral($label->value)) {
+                    $tests[] = '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals_literal(Z_STR_P(subject), '
+                        . $this->genCharPtr($label->value, true) . '))';
+                } elseif ($this->isNull($label)) {
+                    $tests[] = 'Z_TYPE_P(subject) == IS_NULL';
+                } elseif (($bool = $this->nativeBoolLiteral($label)) !== null) {
+                    $tests[] = 'Z_TYPE_P(subject) == ' . ($bool === 'true' ? 'IS_TRUE' : 'IS_FALSE');
+                } else {
+                    return null;
+                }
+            }
+            $conditions[$index] = implode(' || ', $tests);
+        }
+        return $conditions ?: null;
+    }
+
+    /** @return array{string, array<int, list<int>>}|null */
+    private function literalMatchDispatch(Expr\Match_ $expr, string $read): ?array
+    {
+        $source = $expr->cond;
+        $input = null;
+        $path = null;
+        if ($this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        if ($source instanceof Expr\ArrayDimFetch) {
+            if (($path = $this->rowFieldPath($source, $input)) === null) {
+                return null;
+            }
+        } elseif (!$this->isPlainMixedLocal($source, $read)) {
+            return null;
+        }
+        if (($tests = $this->literalMatchTests($expr)) === null) {
+            return null;
+        }
+        $cases = [];
+        $dispatch = '';
+        foreach ($tests as $index => $test) {
+            $dispatch .= 'if (' . $test . ') return ' . $index . '; ';
+            $cases[$index] = [$index];
+        }
+        // Save only the index before an arm can call PHP or change the row.
+        $indexVar = $this->addTmpVar(Type::INT);
+        $dispatch .= 'return -1;';
+        if ($path === null) {
+            $this->addBeforeStmtLine($indexVar . ' = [](const zval *subject) { ' . $dispatch
+                . ' }(' . $read . '.unwrap_ptr());');
+        } else {
+            // Non-array receivers need the ordinary read. Retain objects and
+            // arrays through the arm, including temporary ArrayAccess results.
+            if ($source->var instanceof Expr\Variable && ($args = $this->mixedDimensionReadArguments($source)) !== null) {
+                $read = $this->selectionOffsetRead($source, $args, false) ?? $read;
+            }
+            $owned = $this->addTmpVar(Type::VAR);
+            $this->addBeforeStmtLine($indexVar . ' = [](const zval *subject, auto fallback) { '
+                . 'if (UNEXPECTED(!subject || subject == php::undef() || Z_TYPE_P(subject) >= IS_ARRAY)) subject = fallback(); '
+                . $dispatch . ' }(php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . '), '
+                . '[&]() { ' . $owned . ' = ' . $read . '; return ' . $owned . '.unwrap_ptr(); });');
+            $this->addAfterStmtLine('if (UNEXPECTED(Z_REFCOUNTED_P(' . $owned . '.ptr()))) '
+                . $this->getTemporaryCleanup($owned));
+        }
+        return [$indexVar, $cases];
     }
 
     private function getMatchScalarStorageType(NodeAbstract $expr): string

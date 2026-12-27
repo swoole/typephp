@@ -92,6 +92,8 @@ content hashes so changes to those inputs remain visible.
   trim, slice or change case before measuring, matching or searching a field.
 - [row-choices/](row-choices/README.md) compares 48 loops that select
   values from array rows, combine them with arithmetic or test computed totals.
+- [row-matches/](row-matches/README.md) compares 40 loops that use PHP
+  `match` on array fields and mixed values, including arithmetic and filters.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.

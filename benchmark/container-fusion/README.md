@@ -53,3 +53,24 @@ Inspect the generated `workload.cc`. The two Vector pipelines each call `stdTran
 第三张表比较保存 `filter → map` 的结果后查找与直接串联 `indexOf()` 的耗时。输入每 65,536 个元素重复一次。查找 `32762` 时，读取 32,767 个输入元素（约 3.1%）就会命中，结果下标为 32,766。查找 `32768` 时，需要扫描全部 1,048,576 个元素，结果为 `-1`。计时前会校验两种写法返回的下标。加速比按表中保留三位小数的耗时中位数计算。提前命中的收益与命中位置密切相关，未命中的结果反映了完整扫描时省去结果 Vector 的收益。
 
 可检查生成的 `workload.cc`。第一张表的两条融合链分别只调用一次 `stdTransformFused`，分阶段对照组分别调用两次和五次 `stdTransform`。第二张表的 `fusedSum` 和 `fusedCount` 各调用一次 `stdReduce`，均不创建结果 Vector。第三张表的 `fusedIndex` 只调用一次 `stdIndexOfFused`。计数时，C++ 优化器还可以消除未使用的映射结果。实际收益随编译器、硬件和筛选比例而变。
+
+## Map and OrderedMap / 映射容器
+
+```sh
+php bin/tpc.php benchmark/container-fusion/map-workload.php --job 1 --optimize 2 --output ./map-fusion
+./map-fusion
+```
+
+On Windows use `.\map-fusion.exe`. The workload inserts 65,536 `uint16` key-value pairs with keys and values ranging from 0 to 65,535. Input construction is outside the timed region. Each case alternates the two paths over one warm-up pair and nine measured pairs of five calls per path. Each batch checks its total. The times below are medians of the per-run median times over five independent runs on the machine above.
+
+| Pipeline / 调用链 | Staged / 分阶段 | Fused / 融合 | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Map `values → reduce` | 0.247 ms | 0.142 ms | 1.74× |
+| Map `values → filter → map → reduce` | 0.513 ms | 0.444 ms | 1.16× |
+| OrderedMap `filter → map → reduce` | 18.156 ms | 0.750 ms | 24.21× |
+
+The first row sums all values (2,147,450,880). The other two keep the lower half, multiply each value by three, narrow to `uint16` and sum the results (894,779,392). Both Map baselines save a Vector from `values()`. The second baseline already fuses its subsequent Vector operations. The OrderedMap baseline constructs two intermediate trees, each with 32,768 entries. Removing those allocations accounts for a much larger gain. Hash layout, selectivity and hardware affect the measured speedup.
+
+Windows 下将输出和运行路径改为 `.\map-fusion.exe`。程序插入 65,536 个 `uint16` 键值对，键和值均为 0 到 65,535。计时不含输入构造。预热一轮后交替测量九轮，每批调用五次并校验总和。表中耗时为同一台机器上五次独立运行所得中位数的中位数。
+
+第一行对全部元素求和，结果为 2,147,450,880。其余两行保留较小的一半，逐项乘以三并转为 `uint16` 后求和，结果为 894,779,392。两组 Map 对照都保存了 `values()` 返回的 Vector，第二组后续的 Vector 操作已融合。OrderedMap 对照会创建两棵各有 32,768 个节点的中间树，省掉这些分配带来的收益更大。哈希表布局、筛选比例和硬件都会影响实测结果。

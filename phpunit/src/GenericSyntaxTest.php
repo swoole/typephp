@@ -423,6 +423,57 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testScalarMapPipelinesBorrowEntriesAndPreserveKeys(): void
+    {
+        $this->withSource(<<<'PHP'
+function project(std::map<uint16, uint8> $m, std::orderedMap<uint16, uint8> $t): void {
+    $a = $t->filter(fn(uint8 $v): bool => $v > 2)->map(fn(uint8 $v): uint16 => $v * 2);
+    $b = $t->filter(fn(uint8 $v): bool => $v > 0)->keys();
+    $c = $m->values()->map(fn(uint8 $v): uint8 => $v + 1)
+           ->reduce(fn(int $s, uint8 $n): int => $s + $n, 0);
+    $d = $m->keys()->filter(fn(uint16 $k): bool => $k > 0)->last();
+    $e = $t->map(fn(uint8 $v): uint8 => $v + 1)->reduce(fn(uint8 $s, uint8 $n): uint8 => $s + $n, 0);
+    $f = $m->filter(fn(uint8 $v): bool => $v > 0)->contains(4);
+    $g = $m->keys()->count();
+    $h = $m->values()->isEmpty();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdTransformEntries<'));
+            self::assertSame(2, substr_count($code, 'php::stdReduceEntries<'));
+            self::assertStringContainsString('php::stdEndpointFused<true, uint16_t>', $code);
+            self::assertStringContainsString('php::stdIndexOfFused<uint8_t>', $code);
+            self::assertMatchesRegularExpression('/\.offsetSet\(\w+\.first, /', $code);
+            self::assertSame(2, substr_count($code, 'php::copyStdContainer('));
+            self::assertStringNotContainsString('php::stdMapProjection<', $code);
+            self::assertStringNotContainsString('php::stdTransform<', $code);
+        });
+    }
+
+    public function testMapFusionRespectsRehashOrderAndSideEffects(): void
+    {
+        $this->withSource(<<<'PHP'
+function effect(int $n): int { return $n; }
+function project(std::map<int, int> $m, std::orderedMap<int, int> $t): void {
+    $a = $m->filter(fn(int $v): bool => $v > 0)->reduce(fn(int $s, int $n): int => $s * 10 + $n, 0);
+    $b = $m->filter(fn(int $v): bool => $v > 0)->keys();
+    $c = $t->values()->map(fn(int $v): int => effect($v));
+    $d = $m->filter(fn(int $v): bool => $v > 0)->keys()->last();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(2, substr_count($code, 'php::stdMapProjection<'));
+            self::assertSame(4, substr_count($code, 'php::stdTransform<'));
+            self::assertStringContainsString('php::stdEndpointFused<true, php::Int>', $code);
+            self::assertStringNotContainsString('php::stdTransformEntries<', $code);
+            self::assertStringNotContainsString('php::stdReduceEntries<', $code);
+        });
+    }
+
     public function testScalarQueriesSearchThePipelineWithoutBuildingAVector(): void
     {
         $this->withSource(<<<'PHP'
@@ -781,6 +832,8 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'typed filter result' => ['function take(std::vector<int> $v) {} function f(std::vector<uint16> $v) { take($v->filter(fn(int $x): bool => true)); }', 'matching std container'];
         $bytes = 'function f(std::vector<uint8> $v) { ';
         yield 'inline varint' => ['use varint_types; ' . $bytes . '$v->map(fn(uint8 $n): uint8 => $n); }', 'require native scalar arithmetic'];
+        yield 'map fusion key width' => ['function f(std::map<uint16, uint8> $m) { $m->keys()->map(fn(uint8 $k): int => $k); }', 'must match container element storage'];
+        yield 'map fusion bad projection arity' => ['function f(std::orderedMap<int, int> $m) { $m->values(1)->count(); }', 'positional argument'];
         yield 'fusion wrong index needle' => [$bytes . '$v->map(fn(uint8 $x): bool => $x > 0)->indexOf("yes"); }', 'value must have type'];
         yield 'fusion wrong query width' => [$bytes . '$v->filter(fn(uint16 $x): bool => true)->first(); }', 'must match container element storage'];
         yield 'fusion reduce element storage' => [$bytes . '$v->map(fn(uint8 $x): uint16 => $x)->reduce(fn(int $s, uint8 $x): int => $s + $x, 0); }', 'must match container element storage'];

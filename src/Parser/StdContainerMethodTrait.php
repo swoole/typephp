@@ -146,7 +146,7 @@ trait StdContainerMethodTrait
             return $this->parseTypedArrayMethod($call, $method, $info);
         }
         if ($call->var instanceof Expr\MethodCall && in_array($method, [
-            'filter', 'map', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
+            'filter', 'map', 'keys', 'values', 'reduce', 'count', 'first', 'last', 'isempty', 'contains', 'indexof',
         ], true)) {
             $fused = $this->tryFuseStdTransforms($call, $method);
             if ($fused !== null) {

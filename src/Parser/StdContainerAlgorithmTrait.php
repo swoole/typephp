@@ -291,6 +291,7 @@ trait StdContainerAlgorithmTrait
         string $element,
         string $ref,
         string $callback,
+        bool $entries = false,
     ): string {
         $class = $signature['classes'][0] ?? null;
         $accumulator = ['type' => $signature['result'], 'class' => $class,
@@ -300,6 +301,7 @@ trait StdContainerAlgorithmTrait
             $initial = $this->requireNativeValue($class, $initial);
         }
         $type = $this->getStdContainerElementType($this->stdValueStorage($accumulator), $class);
-        return $this->promoteStdValue($accumulator, "php::stdReduce<$element, $type>($ref, $callback, $initial)");
+        $reduce = $entries ? "php::stdReduceEntries<$type>" : "php::stdReduce<$element, $type>";
+        return $this->promoteStdValue($accumulator, "$reduce($ref, $callback, $initial)");
     }
 }

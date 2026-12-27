@@ -305,7 +305,7 @@ echo $result->first(); // 464
 Each element passes through the stages in order. A failed predicate skips the remaining stages for that element. Only the final Vector is built. Each `map()` still converts its result before the next stage. Here `1000` and `2000` become `232` and `208` in `uint8` storage, so only `232` passes the filter. A `float32` return similarly rounds to single precision before the next stage uses PHP `float` arithmetic.
 
 - Fusion requires inline scalar callbacks with known signatures. Use arrow functions or anonymous functions containing a single `return`. They may capture statically typed local scalars by value. Examples include numeric addition, subtraction, multiplication, division, integer remainder, comparisons and boolean operations. Native integer `/` and `%` accept variable divisors. Fusion adds no runtime zero checks. Ensure divisors are nonzero to avoid a possible process termination.
-- Function calls, property access, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. Native objects, Map and OrderedMap are outside the current scope. The usual signature checks still apply.
+- Function calls, property access, reference captures, dynamic types, potentially throwing operations and forwarded `std::func` callbacks prevent fusion across that step. Native objects are outside the current scope. The usual signature checks still apply.
 - TPC fuses stages only when it can prove that reordering is safe. Otherwise the preceding stage finishes before the next one starts, preserving the order of effects, captures and exceptions. Assign a result to a local variable to keep that intermediate container.
 - The output Vector normally reserves space for the input length. It grows on demand if a filter precedes another stage and the final elements are wider than the input elements. Its `capacity()` may differ from a staged result. Use `count()` for the number of elements.
 
@@ -353,6 +353,35 @@ echo $index; // 1
 The filter keeps `100` and `200`. Multiplication by 10 followed by conversion to `uint8` produces `232` and `208`. The zero-based position of `208` is `1`. Both `contains()` and `indexOf()` convert the search value to the final element storage type and use the usual container comparison rules.
 
 If a function supplies the search value, TPC finishes the preceding transforms before calling it. Callbacks with side effects still run in the original order, even when a match occurs early.
+
+#### Process Map and OrderedMap keys or values directly
+
+Chain algorithms after `keys()` or `values()` when you only need to consume the keys or values. For scalar containers, TPC can read entries directly and skip the intermediate Vector. Saving the result of `keys()` or `values()` still produces an independent Vector.
+
+```php
+$prices = std::orderedMap<string, uint16>();
+$prices['pear'] = 8;
+$prices['apple'] = 12;
+$prices['lime'] = 3;
+
+$names = $prices->filter(fn(uint16 $p): bool => $p >= 8)->keys();
+echo $names->first(); // apple
+
+$total = $prices->values()
+                ->map(fn(uint16 $p): uint16 => $p * 2)
+                ->reduce(fn(int $sum, uint16 $p): int => $sum + $p, 0);
+echo $total; // 46
+```
+
+The first pipeline visits prices in key order and writes matching keys directly to the result Vector. The second reads each price, doubles it and adds it to the total without a temporary container. Fixed-width callback parameters must match the current element storage. Use the key type after `keys()` and the value type after `values()`.
+
+| Pipeline | Fusion rules |
+| --- | --- |
+| Map or OrderedMap starting with `keys()` or `values()` | Subsequent filters, maps, reductions, counts and queries can fuse. Calls such as `keys()->count()` and `values()->isEmpty()` read the source size directly. |
+| OrderedMap starting with `filter()` or `map()` | Process values in key order, preserving the original keys and their storage type. You can continue with a reduction, a query or a projection of keys or values. |
+| Map starting with `filter()` or `map()` | A final `count()`, `isEmpty()` or `contains()` can skip intermediate maps. Other pipelines retain rebuilds that may change iteration order. A subsequent projection can still fuse with later operations. |
+
+Map has no fixed iteration order. `$map->values()->last()` returns the last value in the current iteration order and requires a full forward scan. Use OrderedMap when key order matters. Native objects, dynamic values and callbacks with side effects retain staged execution.
 
 ### How do I clear a container?
 

@@ -9,19 +9,34 @@ use TypePhp\Type;
 /** Combine adjacent, non-escaping scalar filter/map stages before lowering their receivers. */
 trait StdContainerFusionTrait
 {
-    private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
+    /** Validate the full chain before evaluating the source or emitting any captures. */
+    private function planStdFusion(Expr\MethodCall $call, string $method, bool $terminal): ?array
     {
-        $terminal = $method !== 'filter' && $method !== 'map';
+        $orderIndependent = in_array($method, ['count', 'isempty', 'contains'], true);
         $chain = [];
         $cursor = $terminal ? $call->var : $call;
-        while ($cursor instanceof Expr\MethodCall && $cursor->name instanceof Node\Identifier
-            && in_array($cursor->name->toLowerString(), ['filter', 'map'], true)) {
-            $arg = $cursor->args[0] ?? null;
-            if (count($cursor->args) !== 1 || !$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
-                || $arg->name !== null || (!$arg->value instanceof Expr\ArrowFunction && !$arg->value instanceof Expr\Closure)) {
-                return null;
+        while ($cursor instanceof Expr\MethodCall && $cursor->name instanceof Node\Identifier) {
+            $op = $cursor->name->toLowerString();
+            if ($op === 'keys' || $op === 'values') {
+                if ($cursor->args) {
+                    return null;
+                }
+            } elseif ($op === 'filter' || $op === 'map') {
+                $arg = $cursor->args[0] ?? null;
+                if (count($cursor->args) !== 1 || !$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
+                    || $arg->name !== null || (!$arg->value instanceof Expr\ArrowFunction && !$arg->value instanceof Expr\Closure)) {
+                    return null;
+                }
+            } else {
+                break;
             }
             $chain[] = $cursor;
+            // Materialize the required hash-map rebuild but still fuse the
+            // projection and later stages in its new iteration order.
+            if (!$orderIndependent && ($op === 'keys' || $op === 'values')
+                && $cursor->var instanceof Expr\MethodCall && ($this->stdMethodReceiver($cursor)['kind'] ?? '') === 'map') {
+                break;
+            }
             $cursor = $cursor->var;
         }
         if (count($chain) < ($terminal ? 1 : 2)) {
@@ -30,28 +45,59 @@ trait StdContainerFusionTrait
         $chain = array_reverse($chain);
         $first = $chain[0];
         $source = $this->stdMethodReceiver($first);
-        if (!isset($source['decl']) || !in_array($source['kind'], ['vector', 'array'], true)
+        if (!isset($source['decl']) || !in_array($source['kind'], ['vector', 'array', 'map', 'ordered_map'], true)
             || count($source['dimensions'] ?? []) > 1 || !$this->isFusionScalar($source['type'])) {
             return null;
         }
-
-        // Prove the entire chain before emitting any captures or evaluating the base.
+        // Rebuilding a hash map can reorder entries. A projection made before
+        // any transform freezes the original iteration order as a sequence.
+        $unordered = $source['kind'] === 'map';
         $input = $source;
         $stages = [];
         $earlyFilter = false;
+        $sequence = $source;
         foreach ($chain as $stage) {
+            $op = $stage->name->toLowerString();
+            if ($op === 'keys' || $op === 'values') {
+                $projection = $this->stdMethodContainerResult($stage, $input);
+                if ($projection === null || !$this->isFusionScalar($projection['type'])) {
+                    return null;
+                }
+                $input = $projection;
+                $sequence = $projection;
+                if ($op === 'keys') {
+                    $stages[] = ['keys'];
+                }
+                continue;
+            }
+            if ($unordered && isset($input['keyType']) && !$orderIndependent) {
+                return null;
+            }
             $closure = $stage->args[0]->value;
             $signature = $this->stdAlgorithmSignature($stage, $input);
             if (!$this->isFusionScalar($signature['result']) || !$this->isPureStdTransform($closure, $signature)) {
                 return null;
             }
-            $filter = $stage->name->toLowerString() === 'filter';
-            $stages[] = [$closure, $signature, $this->stdValueStorage($input), $filter];
-            if ($filter && $stage !== $call) {
+            $stages[] = [$op, $closure, $signature, $this->stdValueStorage($input)];
+            if ($op === 'filter' && $stage !== $call) {
                 $earlyFilter = true;
             }
             $input = $this->stdAlgorithmResult($stage, $input, $signature);
         }
+        // Avoid full-length allocations for wider elements after filtering.
+        $reserve = !$terminal && $input['kind'] === 'vector' && (!$earlyFilter || $input['type'] === Type::BOOL
+            || ($sequence['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($sequence)));
+        return [$first, $source, $stages, $input, $reserve];
+    }
+
+    private function tryFuseStdTransforms(Expr\MethodCall $call, string $method): ?string
+    {
+        $terminal = !in_array($method, ['filter', 'map', 'keys', 'values'], true);
+        $plan = $this->planStdFusion($call, $method, $terminal);
+        if ($plan === null) {
+            return null;
+        }
+        [$first, $source, $stages, $input, $reserve] = $plan;
         $reduction = null;
         if ($method === 'reduce') {
             $reducer = $call->args[0]->value;
@@ -72,7 +118,7 @@ trait StdContainerFusionTrait
             return null;
         }
         $emit = function (string $name) use (
-            $call, $method, $first, $source, $stages, $input, $earlyFilter, $terminal, $reduction,
+            $call, $method, $first, $source, $stages, $input, $reserve, $terminal, $reduction,
         ): string {
             if ($first->var instanceof Expr\ArrayDimFetch) {
                 // Resolve a row such as $rows[$i++] before capturing $i or
@@ -84,18 +130,30 @@ trait StdContainerFusionTrait
                 $ref = $this->stdContainerRef($name);
             }
             $element = $this->stdValueStorage($source);
-            $value = $this->genTmpVarName();
+            $entries = isset($source['keyType']);
+            if ($entries && $call->var === $first && ($method === 'count' || $method === 'isempty')
+                && in_array($first->name->toLowerString(), ['keys', 'values'], true)) {
+                return $method === 'count' ? "static_cast<php::Int>($ref.size())" : "($ref.size() == 0)";
+            }
+            $item = $this->genTmpVarName();
+            $value = $entries ? "$item.second" : $item;
             $out = $this->genTmpVarName();
             // A rejected element keeps the accumulator, continues a search
-            // or skips insertion into the output Vector.
+            // or skips insertion into the output container.
             $fold = $method === 'reduce' || $method === 'count';
-            $params = $fold ? "const auto &$out, const $element &$value" : "const $element &$value, auto &$out";
+            $param = $entries ? "const auto &$item" : "const $element &$item";
+            $params = $fold ? "const auto &$out, $param" : "$param, auto &$out";
             $skip = $fold ? "return $out;" : ($terminal ? 'return false;' : 'return;');
             $body = "[&]($params) {" . PHP_EOL;
-            foreach ($stages as [$closure, $signature, $storage, $filter]) {
+            foreach ($stages as $stage) {
+                if ($stage[0] === 'keys') {
+                    $value = "$item.first";
+                    continue;
+                }
+                [$op, $closure, $signature, $storage] = $stage;
                 $callback = $this->stdAlgorithmCallback($closure, $signature, $storage, false, borrow: true);
                 $body .= $this->getIndent(1);
-                if ($filter) {
+                if ($op === 'filter') {
                     $body .= "if (!$callback($value)) $skip" . PHP_EOL;
                 } else {
                     // Each typed lambda narrows at its own return boundary, including float32.
@@ -110,23 +168,22 @@ trait StdContainerFusionTrait
                     $call->args[0]->value, $reduction, $this->stdValueStorage($input), true, borrow: true,
                 );
                 $body .= $this->getIndent(1) . "return $reduce($out, $value);" . $end;
-                return $this->emitStdReduce($call, $reduction, $element, $ref, $body);
+                return $this->emitStdReduce($call, $reduction, $element, $ref, $body, $entries);
             }
             if ($method === 'count') {
                 $body .= $this->getIndent(1) . "(void)$value; return $out + 1;" . $end;
-                return "php::stdReduce<$element, php::Int>($ref, $body, 0)";
+                return $entries ? "php::stdReduceEntries<php::Int>($ref, $body, 0)"
+                    : "php::stdReduce<$element, php::Int>($ref, $body, 0)";
             }
             if ($terminal) {
                 $body .= $this->getIndent(1) . "return $out($value);" . $end;
                 return $this->emitFusedStdQuery($call, $method, $input, $ref, $body);
             }
-            $body .= $this->getIndent(1) . "$out.push_back($value);" . $end;
-            // Avoid repeated reallocations for dense results. After an early filter
-            // do not reserve the entire input length for wider output elements.
-            $reserve = !$earlyFilter || $input['type'] === Type::BOOL
-                || ($source['type'] !== Type::BOOL && $this->getStdValueTypeBytes($input) <= $this->getStdValueTypeBytes($source));
+            $append = isset($input['keyType']) ? "$out.offsetSet($item.first, $value);" : "$out.push_back($value);";
+            $body .= $this->getIndent(1) . $append . $end;
             $preallocate = $reserve ? 'true' : 'false';
-            $expr = "php::stdTransformFused<{$input['decl']}, $element, $preallocate>($ref, $body)";
+            $expr = $entries ? "php::stdTransformEntries<{$input['decl']}, $preallocate>($ref, $body)"
+                : "php::stdTransformFused<{$input['decl']}, $element, $preallocate>($ref, $body)";
             return $this->emitStdMethodContainerResult($call, $input, $expr);
         };
         return $this->withStdMethodReceiver($first, $source, $emit, false);

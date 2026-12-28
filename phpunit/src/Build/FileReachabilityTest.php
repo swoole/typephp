@@ -181,6 +181,147 @@ PHP);
         self::assertStringContainsString($reason, $result->summary());
     }
 
+    public function testTypedCallableValuesAndContainerSlotsDoNotFallBack(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class Runner {
+    private \Closure $fn;
+    public function __construct(\Closure $fn) { $this->fn = $fn; }
+    public function go(callable $hook): void {
+        ($this->fn)();
+        $hook();
+        $local = $this->fn;
+        $local();
+        $table = ['go' => static function (): void {}];
+        $table['go']();
+    }
+}
+function main(): void { new Runner(static function (): void {}); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertSame(['main.php'], array_map('basename', $result->files));
+        self::assertStringNotContainsString('fallback', $result->summary());
+    }
+
+    public function testScopeIsolationKeepsCrossClassTypesSeparate(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class B { public function run(string $fn): void { $fn(); } }
+class A { public function run(callable $fn): void { $fn(); } }
+function main(): void { (new A())->run(static function (): void {}); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertCount(2, $result->files);
+        self::assertStringContainsString('dynamic function', $result->summary());
+    }
+
+    public function testScopeIsolationKeepsPropertyTypesSeparate(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class B { private string $fn; public function go(): void { ($this->fn)(); } }
+class A { private \Closure $fn; public function go(): void { ($this->fn)(); } }
+function main(): void { (new A())->go(); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertCount(2, $result->files);
+        self::assertStringContainsString('dynamic function', $result->summary());
+    }
+
+    public function testTopLevelCallableParameterAndClassConstantOrder(): void
+    {
+        $this->source('main.php', <<<'PHP'
+function main(callable $hook): void {
+    $hook();
+    Decoder::available();
+}
+class Decoder {
+    public static function available(): bool { return function_exists(self::FN); }
+    private const string FN = 'decode_image';
+}
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertSame(['main.php'], array_map('basename', $result->files));
+    }
+
+    public function testArrayCallbackLiteralIsNotDynamic(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class Runner {
+    public function go(): void { $callback = [$this, 'stop']; $callback(); }
+    public function stop(): void {}
+}
+function main(): void { (new Runner())->go(); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertSame(['main.php'], array_map('basename', $result->files));
+    }
+
+    public function testUnionWithNonCallableTypeStillFallsBack(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class MixedRunner { public function go(callable|string $fn): void { $fn(); } }
+function main(): void { (new MixedRunner())->go('strlen'); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertCount(2, $result->files);
+        self::assertStringContainsString('dynamic function', $result->summary());
+    }
+
+    public function testTrustNativeIgnoresExternDefinitions(): void
+    {
+        $this->source('main.php', 'function main(): void {}');
+        $this->source('unused.php', 'class Unused {}');
+        file_put_contents($this->source . '/bridge.cc', "extern \"C\" void php_native_only() { }\n");
+        $result = $this->analyze(['trust-native' => true]);
+        self::assertNotContains('unused.php', array_map('basename', $result->files));
+    }
+
+    public function testStringClassConstantFunctionExistsDoesNotFallBack(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class Decoder {
+    private const string FN = 'decode_image';
+    public static function available(): bool { return function_exists(self::FN); }
+}
+function main(): void { Decoder::available(); }
+PHP);
+        $this->source('unused.php', 'class Unused {}');
+        $result = $this->analyze();
+        self::assertSame(['main.php'], array_map('basename', $result->files));
+    }
+
+    public function testTrustNativeScansNativeReverseEntries(): void
+    {
+        $this->source('main.php', 'function main(): void {}');
+        $this->source('pump.php', 'function pump_hook(): void {}');
+        $this->source('unused.php', 'class Unused {}');
+        file_put_contents($this->source . '/bridge.cc', "extern void php_pump_hook(int x);\n");
+        $result = $this->analyze(['trust-native' => true]);
+        self::assertContains('pump.php', array_map('basename', $result->files));
+        self::assertNotContains('unused.php', array_map('basename', $result->files));
+        self::assertStringNotContainsString('fallback', $result->summary());
+    }
+
+    public function testTrustNativeFallsBackForUnresolvedOrDynamicNativeCalls(): void
+    {
+        $this->source('main.php', 'function main(): void {}');
+        $this->source('unused.php', 'class Unused {}');
+        file_put_contents($this->source . '/bridge.cc', "extern void php_missing(int x);\n");
+        $missing = $this->analyze(['trust-native' => true]);
+        self::assertCount(3, $missing->files);
+        self::assertStringContainsString('native entry not found', $missing->summary());
+        file_put_contents($this->source . '/bridge.cc', "void f() { call_user_func(0); }\n");
+        $dynamic = $this->analyze(['trust-native' => true]);
+        self::assertCount(3, $dynamic->files);
+        self::assertStringContainsString('native dynamic call', $dynamic->summary());
+    }
+
     public function testCachedReferencesAreReboundWhenDeclarationsMove(): void
     {
         $this->source('main.php', 'function main() { new Button(); }');

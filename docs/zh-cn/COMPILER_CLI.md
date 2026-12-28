@@ -115,12 +115,15 @@ php-builder:
 tree-shaking:
   scope: [./framework]
   keep: [./framework/Events/Callbacks.php]
+  trust-native: true
   report: true
 ```
 
 `scope` 限定可裁剪范围，省略时覆盖所有普通 PHP 源文件。范围外的文件和 `keep`
 指定的文件或目录会连同依赖保留。路径相对项目文件解析，不能恢复已被 `ignore` 排除的文件。
 一个文件中的所有方法都参与依赖分析。遇到无法确定的动态调用或外部原生入口时会回退到全量构建。
+`trust-native` 默认关闭；开启后原生源按 `extern ... php_<name>(` 反向入口符号扫描，
+外部对象与链接库按声明信任，无法解析的入口或原生动态调用仍回退。
 
 裁剪构建使用 `<build-dir>/.typephp-tree-shaking/<target>/`。开启 `report` 后，
 可在该目录的 `reports/reachability.json` 中查看保留路径、裁剪清单和回退原因。

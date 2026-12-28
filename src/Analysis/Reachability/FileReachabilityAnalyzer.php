@@ -20,12 +20,29 @@ final class FileReachabilityAnalyzer
     {
         $started = microtime(true);
         $php = [];
-        $fallback = $externalCode ? 'external objects or libraries may call PHP' : '';
+        // trust-native replaces the blanket native-source fallback with explicit
+        // reverse-entry scanning: every `extern ... php_<name>(` declaration is
+        // mapped back to its PHP function and added as a root; native dynamic
+        // call APIs or unresolved entries still fall back.
+        $trustNative = $this->options->trustNative;
+        $fallback = $externalCode && !$trustNative ? 'external objects or libraries may call PHP' : '';
+        $nativeEntries = [];
+        $nativeUnsafe = '';
         foreach ($files as $file) {
             if (FileScanner::isPhpFile($file)) {
                 $php[realpath($file) ?: $file] = $file;
             } elseif (FileScanner::isNativeSourceFile($file)) {
-                $fallback = "native source may call PHP: {$file}";
+                if (!$trustNative) {
+                    $fallback = "native source may call PHP: {$file}";
+                } elseif ($nativeUnsafe === '') {
+                    $scan = $this->scanNativeSource($file);
+                    if ($scan['dynamic'] !== '') {
+                        $nativeUnsafe = $file . ': ' . $scan['dynamic'];
+                    }
+                    foreach ($scan['entries'] as $symbol) {
+                        $nativeEntries[$symbol] = $file;
+                    }
+                }
             }
         }
         $roots = $this->options->roots(array_keys($php));
@@ -64,6 +81,19 @@ final class FileReachabilityAnalyzer
             }
         }
 
+        if ($fallback === '' && $nativeUnsafe !== '') {
+            $fallback = $nativeUnsafe;
+        }
+        if ($fallback === '' && $trustNative) {
+            foreach ($nativeEntries as $symbol => $sourceFile) {
+                $provider = $providers['function:' . $symbol] ?? null;
+                if ($provider === null) {
+                    $fallback = "native entry not found: php_{$symbol} in {$sourceFile}";
+                    break;
+                }
+                $roots[$provider] = 'native entry';
+            }
+        }
         $entry = $providers['function:' . CompilerBase::ENTRY_FUNCTION] ?? null;
         if ($fallback === '') {
             if ($entry === null || str_ends_with($entry, '.stub.php')) {
@@ -105,5 +135,21 @@ final class FileReachabilityAnalyzer
             array_values(array_diff($files, $pruned)), $providers, $roots, $retained,
             array_keys($pruned), $fallback, $started,
         );
+    }
+
+    /** @return array{entries: list<string>, dynamic: string} */
+    private function scanNativeSource(string $file): array
+    {
+        $source = @file_get_contents($file);
+        if ($source === false || $source === '') {
+            return ['entries' => [], 'dynamic' => 'unreadable native source'];
+        }
+        $code = preg_replace('~/\*.*?\*/|//[^\n]*~s', ' ', $source) ?? $source;
+        if (preg_match('/\b(call_user_func|call_user_func_array|zend_call_function|zend_eval_string|zend_eval_stringl|zend_eval_string_ex|zend_fcall_info|zend_fcall_info_cache|zend_call_method|php::call)\b/', $code, $match)) {
+            return ['entries' => [], 'dynamic' => 'native dynamic call: ' . $match[1]];
+        }
+        preg_match_all('/\bextern\b[^;{}]*?\bphp_([a-zA-Z0-9_]+)\s*\([^;{}]*\)\s*;/', $code, $matches);
+        $entries = array_values(array_unique(array_map('strtolower', $matches[1])));
+        return ['entries' => $entries, 'dynamic' => ''];
     }
 }

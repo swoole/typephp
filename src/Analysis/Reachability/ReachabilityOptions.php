@@ -9,16 +9,21 @@ final class ReachabilityOptions
     /** @var list<string> */
     private array $keep = [];
     public bool $report = false;
+    public bool $trustNative = false;
 
     public function __construct(mixed $rules, string $base)
     {
-        if (!is_array($rules) || array_diff(array_keys($rules), ['scope', 'keep', 'report']) !== []) {
-            throw new \InvalidArgumentException('tree-shaking accepts only scope, keep and report');
+        if (!is_array($rules) || array_diff(array_keys($rules), ['scope', 'keep', 'report', 'trust-native']) !== []) {
+            throw new \InvalidArgumentException('tree-shaking accepts only scope, keep, report and trust-native');
         }
         if (array_key_exists('report', $rules) && !is_bool($rules['report'])) {
             throw new \InvalidArgumentException('tree-shaking.report must be a boolean');
         }
+        if (array_key_exists('trust-native', $rules) && !is_bool($rules['trust-native'])) {
+            throw new \InvalidArgumentException('tree-shaking.trust-native must be a boolean');
+        }
         $this->report = $rules['report'] ?? false;
+        $this->trustNative = $rules['trust-native'] ?? false;
         if (array_key_exists('scope', $rules)) {
             $this->scope = $this->paths($rules['scope'], $base, 'scope');
         }

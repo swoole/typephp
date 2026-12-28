@@ -170,6 +170,48 @@ PHP);
         self::assertSame($consumerCppContents, (string) file_get_contents($consumerCpp));
     }
 
+    public function testInheritedStaticCallsIncludeOnlyTheDeclaringAncestorInCpp(): void
+    {
+        file_put_contents($this->provider, <<<'PHP'
+<?php
+abstract class StaticBase
+{
+    public static function name(): string { return static::class; }
+}
+PHP);
+        $middle = $this->directory . '/middle.php';
+        file_put_contents($middle, '<?php class StaticMiddle extends StaticBase {}');
+        file_put_contents($this->independent, <<<'PHP'
+<?php
+final class StaticChild extends StaticMiddle
+{
+    public static function label(): string { return static::name(); }
+}
+PHP);
+        file_put_contents($this->consumer, <<<'PHP'
+<?php
+function main(): void { echo StaticChild::name(), StaticChild::label(); }
+PHP);
+
+        foreach ([1, 2] as $_) {
+            $compiler = $this->convertProject(extraFiles: [$middle]);
+            $baseInclude = '#include <' . basename($compiler->getDeclarationHeaderFile($this->provider)) . '>';
+            foreach ([$this->consumer, $this->independent] as $caller) {
+                $cpp = file_get_contents($compiler->getCppFile($caller));
+                self::assertStringContainsString('php_staticbase__name(', $cpp);
+                self::assertStringContainsString($baseInclude, $cpp);
+                self::assertStringNotContainsString(
+                    $baseInclude,
+                    file_get_contents($compiler->getDeclarationHeaderFile($caller)),
+                );
+            }
+            self::assertStringNotContainsString(
+                '#include <' . basename($compiler->getDeclarationHeaderFile($middle)) . '>',
+                file_get_contents($compiler->getCppFile($this->consumer)),
+            );
+        }
+    }
+
     public function testDeclarationHeaderIncludesNativeSignatureAndInheritanceDependencies(): void
     {
         file_put_contents($this->provider, <<<'PHP'
@@ -905,13 +947,14 @@ PHP);
         copy(TYPEPHP_ROOT_PATH . '/phpunit/code/incremental-declarations/' . $fixture, $destination);
     }
 
-    private function convertProject(string $target = 'incremental'): CompilerTest
+    /** @param list<string> $extraFiles */
+    private function convertProject(string $target = 'incremental', array $extraFiles = []): CompilerTest
     {
         global $translator;
 
         $compiler = $this->newCompiler($target);
         $translator = $compiler;
-        $files = [$this->provider, $this->consumer, $this->independent];
+        $files = [$this->provider, $this->consumer, $this->independent, ...$extraFiles];
         $compiler->addFiles([$this->directory]);
         foreach ($files as $file) {
             $compiler->prepareFile($file);

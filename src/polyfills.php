@@ -195,6 +195,34 @@ enum Bin
     case UInt64;
     case UInt64LE;
     case UInt64BE;
+    case BCD8;
+    case BCD16;
+    case BCD16LE;
+    case BCD16BE;
+    case BCD24;
+    case BCD24LE;
+    case BCD24BE;
+    case BCD32;
+    case BCD32LE;
+    case BCD32BE;
+    case BCD40;
+    case BCD40LE;
+    case BCD40BE;
+    case BCD48;
+    case BCD48LE;
+    case BCD48BE;
+    case BCD56;
+    case BCD56LE;
+    case BCD56BE;
+    case BCD64;
+    case BCD64LE;
+    case BCD64BE;
+    case Float16;
+    case Float16LE;
+    case Float16BE;
+    case BFloat16;
+    case BFloat16LE;
+    case BFloat16BE;
     case Float32;
     case Float32LE;
     case Float32BE;
@@ -203,6 +231,7 @@ enum Bin
     case Float64BE;
     case UVarInt;
     case VarInt;
+    case VLQ;
 }
 
 /** Compiler directive that opts inferred integer locals into Variant storage. */

@@ -145,7 +145,7 @@ $w->writeBytes('second'); // $packet 仍为 'first'
 
 `Bin` 是全局编译期枚举，与 `std`、`Type` 同级。全局代码直接写 `$r->readInt(Bin::UInt32BE)`。
 在命名空间内可导入 `use Bin;`，也可以直接写 `$r->readInt(\Bin::UInt32BE)`。
-`src/polyfills.php` 为普通 PHP 和 IDE 提供含 40 个成员的无关联值枚举。
+`src/polyfills.php` 为普通 PHP 和 IDE 提供含 69 个成员的无关联值枚举。
 AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格式参数，不向 Zend 注册 `Bin`。
 用户代码不能将 `Bin` 用作运行时类型，也不能通过变量传递格式。
 
@@ -154,7 +154,7 @@ AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格�
 | 字节数 | 有符号整数 | 无符号整数 | 浮点数 |
 |---|---|---|---|
 | 1 | `Int8` | `UInt8` | — |
-| 2 | `Int16`、`Int16BE`、`Int16LE` | `UInt16`、`UInt16BE`、`UInt16LE` | — |
+| 2 | `Int16`、`Int16BE`、`Int16LE` | `UInt16`、`UInt16BE`、`UInt16LE` | `Float16`、`Float16BE`、`Float16LE`、`BFloat16`、`BFloat16BE`、`BFloat16LE` |
 | 3 | `Int24`、`Int24BE`、`Int24LE` | `UInt24`、`UInt24BE`、`UInt24LE` | — |
 | 4 | `Int32`、`Int32BE`、`Int32LE` | `UInt32`、`UInt32BE`、`UInt32LE` | `Float32`、`Float32BE`、`Float32LE` |
 | 6 | `Int48`、`Int48BE`、`Int48LE` | `UInt48`、`UInt48BE`、`UInt48LE` | — |
@@ -169,12 +169,51 @@ AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格�
 PHP 的 `int` 是有符号 64 位整数。`UInt64` 系列保留全部 64 位，最高位为 1 时读回负数。
 例如写入 `-1` 表示 8 个 `0xff` 字节。`Float32` 写入时舍入为单精度，读回为 PHP 的双精度 `float`。
 
+### 16 位浮点数
+
+`Float16` 使用 IEEE 754 binary16（5 位指数、10 位小数字段）。`BFloat16` 使用 8 位指数、7 位小数字段，范围更大，精度更低。
+两者都用 `writeFloat()` 和 `readFloat()`。写入从 PHP 双精度直接舍入到最近的可表示值，恰好在中点时取偶数，溢出得到带符号的无穷。
+读取返回 PHP `float`。支持次正规数、正负零、无穷和 NaN，不保留 NaN 的载荷。
+
+### 无符号压缩 BCD
+
+使用 `readInt()`、`writeInt()`。每个字节保存两位十进制数字，高四位存十位，低四位存个位。名称中的数字是位宽，`BCD24` 占 3 字节，可保存 6 位数字。
+位数不足时左侧补零。无后缀使用本机字节序，`LE` 只反转字节顺序，字节内的数字顺序不变。
+例如 1234 的 `BCD16BE` 是 `12 34`，`BCD16LE` 是 `34 12`。读取为整数后不保留前导零。
+
+| 字节数 | 可存十进制位数 | 格式 |
+|---|---|---|
+| 1 | 2 | `BCD8` |
+| 2 | 4 | `BCD16`、`BCD16BE`、`BCD16LE` |
+| 3 | 6 | `BCD24`、`BCD24BE`、`BCD24LE` |
+| 4 | 8 | `BCD32`、`BCD32BE`、`BCD32LE` |
+| 5 | 10 | `BCD40`、`BCD40BE`、`BCD40LE` |
+| 6 | 12 | `BCD48`、`BCD48BE`、`BCD48LE` |
+| 7 | 14 | `BCD56`、`BCD56BE`、`BCD56LE` |
+| 8 | 16 | `BCD64`、`BCD64BE`、`BCD64LE` |
+
+负数、超出字段容量的整数或含 A～F 的半字节会触发 `ValueError`。数据不足触发 `UnderflowException`。两种错误都保留游标和内容。设备寄存器中混有标志位时，先用 `readByte()` 取出并拆分字段。
+
+```php
+$w = std::writeBuffer();
+$w->writeInt(20261228183549, Bin::BCD56BE);
+$w->writeFloat(1.5, Bin::Float16BE);
+$w->writeFloat(1.5, Bin::BFloat16BE);
+$w->writeInt(300, Bin::VLQ);
+echo bin2hex($w->toString()); // 202612281835493e003fc0822c
+```
+
+### 变长整数
+
 变长整数只用于 `readInt()` 和 `writeInt()`，占 1 到 10 字节，不接受字节序后缀。
 
 | 格式 | 编码 | 示例 |
 |---|---|---|
 | `Bin::UVarInt` | 无符号 LEB128，与 `UInt64` 一样保留全部 64 位 | 300 编码为 `ac 02` |
 | `Bin::VarInt` | 有符号整数先经 ZigZag 映射，再按无符号 LEB128 编码 | -123 编码为 `f5 01` |
+| `Bin::VLQ` | 无符号，每组 7 位，高位组优先，与 `UInt64` 一样保留全部 64 位 | 300 编码为 `82 2c` |
+
+VLQ 每字节的最高位表示是否继续。写出最短形式，读取最多接受 10 字节。具体协议若规定更短的上限，调用方应另外检查。
 
 数据不完整时抛出 `UnderflowException`，编码超过 64 位时抛出 `ValueError`，读游标均不变。
 四个数值读写方法只用于编译器可确定类型的缓冲区。直接传入枚举成员，写入值使用对应的整数或浮点数。

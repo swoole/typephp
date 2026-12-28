@@ -758,15 +758,7 @@ trait MethodCallTrait
                 $this->fatalError($expr, "{$name}() requires a literal Bin enum case");
             }
             $format = $arg->value->name;
-            $floating = str_ends_with($method, 'float');
-            if (in_array($format->name, ['VarInt', 'UVarInt'], true)) {
-                if ($floating) {
-                    $this->fatalError($format, "Incompatible Bin::{$format->name} for float");
-                }
-                $name = ($method === 'readint' ? 'read' : 'write') . $format->name;
-            } else {
-                $name .= '<' . $this->bufferCodec($format, $floating) . '>';
-            }
+            $name = $this->bufferCodec($format, $name);
         } elseif ($count !== count($types) || $expr->isFirstClassCallable()) {
             return null;
         }
@@ -820,30 +812,60 @@ trait MethodCallTrait
             && strcasecmp(($class->getAttribute('resolvedName') ?? $class)->toString(), 'Bin') === 0;
     }
 
-    private function bufferCodec(Node\Identifier $format, bool $floating): string
+    private function bufferCodec(Node\Identifier $format, string $method): string
     {
         $case = $format->name;
-        if (!preg_match('/^(U?Int|Float)(8|16|24|32|48|64)(BE|LE)?$/D', $case, $parts)
-            || ($parts[1] === 'Float' && !in_array($parts[2], ['32', '64'], true))
-            || ($parts[2] === '8' && isset($parts[3]))) {
-            $this->fatalError($format, "Unknown Bin::{$case}");
+        $floating = str_ends_with($method, 'Float');
+        $direction = str_starts_with($method, 'read') ? 'read' : 'write';
+        if (in_array($case, ['VarInt', 'UVarInt', 'VLQ'], true)) {
+            if ($floating) {
+                $this->fatalError($format, "Incompatible Bin::{$case} for float");
+            }
+            return $direction . $case;
         }
-        if (($parts[1] === 'Float') !== $floating) {
-            $this->fatalError($format, "Incompatible Bin::{$case} for " . ($floating ? 'float' : 'int'));
-        }
-        // Three- and six-byte fields use the next wider C++ integer with an explicit wire width.
-        [$bits, $width] = match ($parts[2]) {
-            '24' => ['32', ', 3'],
-            '48' => ['64', ', 6'],
-            default => [$parts[2], ''],
-        };
-        $cpp = $floating ? ($bits === '32' ? 'float' : 'double') : strtolower($parts[1]) . $bits . '_t';
-        $order = match ($parts[3] ?? '') {
+        $order = match (substr($case, -2)) {
             'BE' => 'Big',
             'LE' => 'Little',
             default => 'Native',
         };
-        return $cpp . ', php::binary::Order::' . $order . $width;
+        $base = $order === 'Native' ? $case : substr($case, 0, -2);
+        if (preg_match('/^BCD(8|16|24|32|40|48|56|64)$/D', $base, $parts)) {
+            if ($parts[1] === '8' && $order !== 'Native') {
+                $this->fatalError($format, "Unknown Bin::{$case}");
+            }
+            if ($floating) {
+                $this->fatalError($format, "Incompatible Bin::{$case} for float");
+            }
+            return $direction . 'BCD<' . intdiv((int) $parts[1], 8) . ', php::binary::Order::' . $order . '>';
+        }
+        $cpp = match ($base) {
+            'Float16', 'BFloat16' => 'php::binary::' . $base,
+            'Float32' => 'float',
+            'Float64' => 'double',
+            default => null,
+        };
+        $width = '';
+        if ($cpp !== null) {
+            if (!$floating) {
+                $this->fatalError($format, "Incompatible Bin::{$case} for int");
+            }
+        } else {
+            if (!preg_match('/^(U?Int)(8|16|24|32|48|64)$/D', $base, $parts)
+                || ($parts[2] === '8' && $order !== 'Native')) {
+                $this->fatalError($format, "Unknown Bin::{$case}");
+            }
+            if ($floating) {
+                $this->fatalError($format, "Incompatible Bin::{$case} for float");
+            }
+            // Narrow fields use the next wider C++ integer with an explicit wire width.
+            [$bits, $width] = match ($parts[2]) {
+                '24' => ['32', ', 3'],
+                '48' => ['64', ', 6'],
+                default => [$parts[2], ''],
+            };
+            $cpp = strtolower($parts[1]) . $bits . '_t';
+        }
+        return $method . '<' . $cpp . ', php::binary::Order::' . $order . $width . '>';
     }
 
     protected function parseMethodCall(Expr\MethodCall $expr): string

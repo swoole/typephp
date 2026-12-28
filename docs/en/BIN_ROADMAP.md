@@ -21,21 +21,27 @@ $payload = $r->slice($length);
 
 Each operation preserves the cursor and contents on underflow or range failure. If the last call fails, the preceding reads remain consumed.
 
+## Second release
+
+The 29 additional cases bring the total to 69. All use the existing numeric methods. See the [buffer reference](../zh-cn/BUFFER.md).
+
+- `Float16` and `BFloat16` each support native, big and little endian order with `readFloat()` and `writeFloat()`. Both preserve subnormals, infinities, NaN and signed zero and round to nearest, ties to even.
+- `VLQ` uses the most significant seven-bit group first, up to 64 bits. It encodes 300 as `82 2c`, compared with `ac 02` for `UVarInt`.
+- IoT devices can use `readInt()` and `writeInt()` for unsigned packed BCD. The 22 cases cover 1–8 bytes, with explicit endian variants for multibyte fields. `Bin::BCD56BE` stores 20261228183549 in seven bytes. Sign and flag nibbles are invalid.
+
 ## Priorities for future work
 
 These proposals are not available yet. The initial search covered 635 tracked PHP and PHPT files in `examples` (229), `benchmark` (238) and `tests/project` (168). Searches for candidate names and common call patterns did not yield enough evidence to measure adoption. The ranking estimates likely use in application code from protocol coverage and the cost of existing workarounds. It uses no production telemetry. Reassess by counting distinct projects, excluding generated code, tests and benchmarks.
 
 | Rank | Proposal | Demand and constraints |
 |---|---|---|
-| 1 | `readString()`, `writeString()` | High. [Protobuf LEN](https://protobuf.dev/programming-guides/encoding/#length-types), [TLS byte vectors](https://www.rfc-editor.org/rfc/rfc8446.html#section-3.4) and [Wasm byte lists](https://webassembly.github.io/spec/core/binary/conventions.html) use a length followed by bytes. Reuse unsigned cases. |
-| 2 | `Float16`, `Float16LE`, `Float16BE` | Medium. [CBOR half precision](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.3) and graphics. Define rounding, subnormals, infinities, NaN and negative zero. |
-| 3 | `SLEB128` | Medium. [WebAssembly signed integers](https://webassembly.github.io/spec/core/binary/values.html) encode −1 as `7f`. Existing ZigZag `VarInt` encodes it as `01`. Check truncation and overflow. |
-| 4 | `QuicInt` | Specialized. [QUIC](https://www.rfc-editor.org/rfc/rfc9000.html#section-16) and [HTTP/3 frames](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1) usually go through transport libraries. The top two bits select 1, 2, 4 or 8 bytes, up to 62 value bits. |
-| 5 | `VLQ`, `BCD` | Specialized. Specify unsigned, most-significant group first for MIDI-style VLQ. Specify digit count, padding, sign and invalid nibble handling for industrial BCD. |
-| 6 | 40- and 56-bit integers | Low. Reuse narrow integer support when protocols justify 12 more cases. |
-| 7 | `BFloat16`, fixed point, 128-bit integers | Wait for concrete users. BFloat16 differs from binary16. Fixed point needs scaling and rounding. Full-width 128-bit integers need a wider value type. |
+| 1 | `SLEB128` | Medium. [WebAssembly signed integers](https://webassembly.github.io/spec/core/binary/values.html) encode −1 as `7f`. Existing ZigZag `VarInt` encodes it as `01`. Check truncation and overflow. |
+| 2 | `QuicInt` | Specialized. [QUIC](https://www.rfc-editor.org/rfc/rfc9000.html#section-16) and [HTTP/3 frames](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1) usually go through transport libraries. The top two bits select 1, 2, 4 or 8 bytes, up to 62 value bits. |
+| 3 | 40- and 56-bit integers | Low. Reuse narrow integer support when protocols justify 12 more cases. |
 
-### Proposed length-prefixed strings
+Fixed point requires scale and rounding rules. Integers wider than 64 bits are deferred.
+
+### Deferred proposal for length-prefixed strings
 
 ```php
 // Proposed API only

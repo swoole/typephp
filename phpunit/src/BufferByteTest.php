@@ -36,12 +36,13 @@ final class BufferByteTest extends BaseTest
         $formats = array_column(Bin::cases(), null, 'name');
         $body = '$w = std::writeBuffer(); $r = std::readBuffer(str: "");';
         $bases = ['Int8', 'UInt8', 'Int16', 'UInt16', 'Int24', 'UInt24', 'Int32', 'UInt32',
-            'Int48', 'UInt48', 'Int64', 'UInt64', 'Float32', 'Float64'];
+            'Int48', 'UInt48', 'Int64', 'UInt64',
+            'BCD8', 'BCD16', 'BCD24', 'BCD32', 'BCD40', 'BCD48', 'BCD56', 'BCD64', 'Float16', 'BFloat16', 'Float32', 'Float64'];
         foreach ($bases as $base) {
-            $float = str_starts_with($base, 'Float');
+            $float = str_contains($base, 'Float');
             $type = $float ? 'Float' : 'Int';
             $value = $float ? '1.5' : '1';
-            foreach (in_array($base, ['Int8', 'UInt8'], true) ? [''] : ['', 'LE', 'BE'] as $suffix) {
+            foreach (in_array($base, ['Int8', 'UInt8', 'BCD8'], true) ? [''] : ['', 'LE', 'BE'] as $suffix) {
                 $case = $base . $suffix;
                 self::assertSame($case, $formats[$case]->name);
                 unset($formats[$case]);
@@ -49,7 +50,7 @@ final class BufferByteTest extends BaseTest
                 $body .= 'echo $r->read' . $type . "(Bin::$case);";
             }
         }
-        self::assertSame(['UVarInt' => Bin::UVarInt, 'VarInt' => Bin::VarInt], $formats);
+        self::assertSame(['UVarInt' => Bin::UVarInt, 'VarInt' => Bin::VarInt, 'VLQ' => Bin::VLQ], $formats);
         $code = $this->generateBody($body);
         self::assertStringContainsString('php::buffer::createWriter()', $code);
         self::assertStringContainsString('php::buffer::createReader(', $code);
@@ -57,8 +58,13 @@ final class BufferByteTest extends BaseTest
         self::assertSame(32, substr_count($code, 'php::buffer::readInt<'));
         self::assertStringContainsString('php::buffer::readInt<int32_t, php::binary::Order::Big, 3>', $code);
         self::assertStringContainsString('php::buffer::writeInt<uint64_t, php::binary::Order::Little, 6>', $code);
-        self::assertSame(6, substr_count($code, 'php::buffer::writeFloat<'));
-        self::assertSame(6, substr_count($code, 'php::buffer::readFloat<'));
+        self::assertSame(22, substr_count($code, 'php::buffer::readBCD<'));
+        self::assertSame(22, substr_count($code, 'php::buffer::writeBCD<'));
+        self::assertStringContainsString('php::buffer::writeBCD<2, php::binary::Order::Big>', $code);
+        self::assertSame(12, substr_count($code, 'php::buffer::writeFloat<'));
+        self::assertSame(12, substr_count($code, 'php::buffer::readFloat<'));
+        self::assertStringContainsString('php::buffer::readFloat<php::binary::Float16, php::binary::Order::Big>', $code);
+        self::assertStringContainsString('php::buffer::writeFloat<php::binary::BFloat16, php::binary::Order::Little>', $code);
         self::assertStringNotContainsString('Bin', $code);
     }
 
@@ -66,15 +72,17 @@ final class BufferByteTest extends BaseTest
     {
         $code = $this->generateBody(<<<'PHP'
             $w = std::writeBuffer();
+            $w->writeInt(300, Bin::VLQ);
             $w->writeByte(4);
             $w->writeInt(-123, Bin::VarInt);
             $w->writeInt(300, Bin::UVarInt);
             $w->truncate(length: $w->length());
             $r = std::readBuffer($w->toString());
+            echo $r->readInt(Bin::VLQ);
             $child = $r->slice(length: $r->readInt(Bin::UInt8));
             echo $child->readInt(Bin::VarInt), $child->readInt(Bin::UVarInt);
             PHP);
-        foreach (['slice', 'truncate', 'writeVarInt', 'writeUVarInt', 'readVarInt', 'readUVarInt'] as $name) {
+        foreach (['slice', 'truncate', 'writeVLQ', 'readVLQ', 'writeVarInt', 'writeUVarInt', 'readVarInt', 'readUVarInt'] as $name) {
             self::assertStringContainsString("php::buffer::{$name}(", $code);
         }
         self::assertStringNotContainsString('typephp_call_method_cached(', $code);
@@ -152,7 +160,14 @@ final class BufferByteTest extends BaseTest
         yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt8BE);', 'Unknown Bin'];
         yield ['$b = std::readBuffer(""); $b->readFloat(Bin::Float24LE);', 'Unknown Bin'];
         yield ['$b = std::readBuffer(""); $b->readFloat(Bin::Float48BE);', 'Unknown Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Unknown Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::BFloat16BE);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::BFloat32);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VLQ);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::VLQLE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::BCD8);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::BCD8BE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::BCD72);', 'Unknown Bin'];
         yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::uint16le);', 'Unknown Bin'];
         yield ['$b = std::writeBuffer(); $b->writeInt(1.25, Bin::Int8);', 'statically typed numeric'];
         yield ['$b = std::readBuffer(""); $b->readInt();', 'literal Bin enum case'];

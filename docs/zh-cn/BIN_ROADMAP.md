@@ -21,6 +21,14 @@ $payload = $r->slice($length);
 
 单个读写操作在输入不足或写入越界时保留游标和内容。上例的三次操作各自推进游标，最后一步失败不会自动回滚前两步。
 
+## 第二批已实现
+
+新增 29 个成员，共 69 个。所有格式仍使用现有的数值读写方法。具体规则见[缓冲区](BUFFER.md)。
+
+- `Float16`、`BFloat16` 各有本机序、`BE`、`LE` 三种格式。使用 `readFloat()` 和 `writeFloat()`，支持次正规数、无穷、NaN 和负零，写入时就近舍入、中点取偶。
+- `VLQ` 每组 7 位，高位组优先，最多表示 64 位。300 编码为 `82 2c`，原有的 `UVarInt` 编码为 `ac 02`。
+- 物联网设备的无符号压缩 BCD 字段使用 `readInt()`、`writeInt()`。从 `BCD8` 到 `BCD64` 每 8 位一种宽度，除 `BCD8` 外都提供本机序、`BE`、`LE`，共 22 种。日期时间 20261228183549 可用 `Bin::BCD56BE` 写为 7 字节。保留对非法半字节的检查，不支持符号位和标志位混排。
+
 ## 后续候选与使用频率评估
 
 以下均未实现。优先考虑 TypePHP 用户在 Socket、文件和序列化代码中直接处理的字段，其次考虑现有 API 的替代成本、编码规则是否统一。协议的流行程度不能直接代表应用代码手写编解码的频率。
@@ -29,15 +37,13 @@ $payload = $r->slice($length);
 
 | 顺序 | 候选 | 预估需求和依据 | 设计约束 |
 |---|---|---|---|
-| 1 | `readString()`、`writeString()` | 高。[Protobuf 的 LEN 字段](https://protobuf.dev/programming-guides/encoding/#length-types)、[TLS 字节向量](https://www.rfc-editor.org/rfc/rfc8446.html#section-3.4) 和 [Wasm 字节列表](https://webassembly.github.io/spec/core/binary/conventions.html) 都有长度紧邻正文的形式 | 复用现有无符号整数格式，新增 0 个成员。长度按字节计，协议上限另行校验 |
-| 2 | `Float16`、`Float16LE`、`Float16BE` | 中。[CBOR 半精度浮点数](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.3) 和图形数据可复用 | 复用浮点 API，明确舍入、次正规数、无穷、NaN 和负零 |
-| 3 | `SLEB128` | 中。[WebAssembly 有符号整数](https://webassembly.github.io/spec/core/binary/values.html) | 与现有 ZigZag 加 ULEB128 的 `VarInt` 分开。`-1` 分别编码为 `7f` 和 `01`，需检查溢出及截断 |
-| 4 | `QuicInt` | 专项。[QUIC](https://www.rfc-editor.org/rfc/rfc9000.html#section-16) 和 [HTTP/3 帧](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1) 使用，通常由传输库处理 | 首两位选 1、2、4、8 字节，最多 62 位。写出最短形式，读取按字段规则检查 |
-| 5 | `VLQ`、`BCD` | 专项。分别面向 MIDI 类文件和工业设备 | VLQ 先限定高位组优先、无符号的变体。BCD 先明确位数、符号、填充与非法半字节处理 |
-| 6 | 40、56 位整数 | 低。待实际协议样本出现 | 可复用 3、6 字节字段的实现。补齐两种宽度会增加 12 个成员 |
-| 7 | `BFloat16`、定点数、128 位整数 | 按项目需求评估 | BFloat16 与 IEEE binary16 精度不同。定点数需要比例和舍入规则。128 位整数需要超出 PHP `int` 的表示 |
+| 1 | `SLEB128` | 中。[WebAssembly 有符号整数](https://webassembly.github.io/spec/core/binary/values.html) | 与现有 ZigZag 加 ULEB128 的 `VarInt` 分开。`-1` 分别编码为 `7f` 和 `01`，需检查溢出及截断 |
+| 2 | `QuicInt` | 专项。[QUIC](https://www.rfc-editor.org/rfc/rfc9000.html#section-16) 和 [HTTP/3 帧](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1) 使用，通常由传输库处理 | 首两位选 1、2、4、8 字节，最多 62 位。写出最短形式，读取按字段规则检查 |
+| 3 | 40、56 位整数 | 低。待实际协议样本出现 | 可复用 3、6 字节字段的实现。补齐两种宽度会增加 12 个成员 |
 
-### 长度前缀提案
+定点数需要确定比例和舍入规则，超过 64 位的整数留待后续讨论。
+
+### 暂缓的长度前缀提案
 
 ```php
 // 仅为候选 API

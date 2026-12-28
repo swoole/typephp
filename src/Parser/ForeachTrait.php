@@ -375,8 +375,12 @@ trait ForeachTrait
             $params = ', const zval *values';
             $args = ', ' . $values . '.const_ptr()';
             $count = 'const int found = ' . $scan . '(subject, values); if (found < 0) return false; hits += found; ';
-        } elseif (($count = $this->packedFieldCount($condition, $node->valueVar->name)) === null) {
-            return '';
+        } else {
+            $fieldCount = $this->packedFieldCount($condition, $node->valueVar->name);
+            if ($fieldCount === null) {
+                return '';
+            }
+            $count = $fieldCount;
         }
 
         // Object casts and NaN diagnostics can invoke PHP during a truth test.

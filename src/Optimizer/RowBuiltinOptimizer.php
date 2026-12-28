@@ -496,10 +496,10 @@ trait RowBuiltinOptimizer
             if (count($call->args) !== 2 || (!$integer && !$needle instanceof Node\Scalar\String_)) {
                 return null;
             }
-            $key = $this->parseIdentifier($needle);
+            $literal = $this->parseIdentifier($needle);
             return $this->rowArrayResult($call, Type::BOOL, $source, $integer
-                ? 'return zend_hash_index_exists(table, ' . $key . ');'
-                : 'return zend_symtable_exists(table, (' . $key . ').str());');
+                ? 'return zend_hash_index_exists(table, ' . $literal . ');'
+                : 'return zend_symtable_exists(table, (' . $literal . ').str());');
         }
         if (count($call->args) !== 3 || $this->nativeBoolLiteral($call->args[2]->value) !== 'true') {
             return null;
@@ -596,11 +596,10 @@ trait RowBuiltinOptimizer
             if ($keep === null || ($flag && $this->context->getMaterializedExpression($flag) !== null)) {
                 return null;
             }
-            $plan = ['array_slice', null, $keep === 'true'];
-        } elseif (($plan = $this->callbackArrayTransform($call)) === null) {
-            return null;
+            return $this->rowArrayArguments($call, ['array_slice', null, $keep === 'true'], 1);
         }
-        return $this->rowArrayArguments($call, $plan, 1);
+        $plan = $this->callbackArrayTransform($call);
+        return $plan === null ? null : $this->rowArrayArguments($call, $plan, 1);
     }
 
     private function rowArrayArguments(Expr\FuncCall $call, array $plan, int $sources, bool $arrayResult = true): ?array

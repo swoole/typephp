@@ -214,17 +214,14 @@ trait ArrayExpressionTrait
         }
         if ($base instanceof Expr\Variable && is_string($base->name) && !$this->isSuperGlobal($base->name)
             && $this->getTypedArrayDefinition($base) === null
-            && $this->getDirectArrayOperandType($base, $table = $this->parseIdentifier($base)) === Type::ARRAY) {
-            $table .= '.const_ptr()';
-        } elseif ($allowLiteral && $base instanceof Expr\Array_) {
-            $table = $this->parseCachedArray($base, borrow: true);
-            if ($table === null) {
-                return null;
-            }
-        } else {
+            && $this->getDirectArrayOperandType($base, $localTable = $this->parseIdentifier($base)) === Type::ARRAY) {
+            return $this->borrowedLookupProbe($localTable . '.const_ptr()', $offset);
+        }
+        if (!$allowLiteral || !$base instanceof Expr\Array_) {
             return null;
         }
-        return $this->borrowedLookupProbe($table, $offset);
+        $table = $this->parseCachedArray($base, borrow: true);
+        return $table === null ? null : $this->borrowedLookupProbe($table, $offset);
     }
 
     /** Both zval pointers must remain valid until the caller consumes the bucket. */

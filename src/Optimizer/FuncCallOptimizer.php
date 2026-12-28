@@ -659,8 +659,12 @@ trait FuncCallOptimizer
                 return null;
             }
             $args = $parent . ', ' . $this->parseIdentifier($field->dim);
-        } elseif (($args = $this->mixedDimensionReadArguments($field, allowArray: true)) === null) {
-            return null;
+        } else {
+            $direct = $this->mixedDimensionReadArguments($field, allowArray: true);
+            if ($direct === null) {
+                return null;
+            }
+            $args = $direct;
         }
         // The parent and result must remain owned across offsetGet and error handlers.
         $mode = $silent ? 'BP_VAR_IS' : 'BP_VAR_R';

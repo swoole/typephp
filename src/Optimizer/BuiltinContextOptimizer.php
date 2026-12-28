@@ -3769,12 +3769,12 @@ trait BuiltinContextOptimizer
             && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($args = $this->propertyProbeArguments($value)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            $read = 'typephp_property_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
+            $propertyRead = 'typephp_property_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
             if ($value->name->name === 'value') {
                 return 'typephp_enum_value_strlen_or(' . $this->parseIdentifier($value->var)
-                    . ', [&] { return ' . $read . '; })';
+                    . ', [&] { return ' . $propertyRead . '; })';
             }
-            return $read;
+            return $propertyRead;
         }
         if ($value instanceof Expr\BinaryOp\Coalesce
             && $value->right instanceof Node\Scalar\String_

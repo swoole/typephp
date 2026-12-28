@@ -287,9 +287,9 @@ trait NativeTypeCompatibilityTrait
                 if ($this->isVarExpr($inner)) {
                     $arg->value = $inner;
                 } else {
-                    $expr = $this->expandReferenceWrapperExpr($inner, $arg);
-                    if ($expr !== null) {
-                        return $expr;
+                    $wrappedReference = $this->expandReferenceWrapperExpr($inner, $arg);
+                    if ($wrappedReference !== null) {
+                        return $wrappedReference;
                     }
                     $this->fatalError($arg, 'The std::ref function only accepts a variable, array element, or object property');
                 }

@@ -1546,10 +1546,11 @@ trait AssignOpTrait
             && $this->isLoopNumberLiteral($value->left)) {
             $left = $this->parseIdentifier($value->left);
         } else {
-            $left = $this->floatLoopTerm($value->left, $guards, $depth + 1, $fields);
-        }
-        if ($left === null) {
-            return null;
+            $leftTerm = $this->floatLoopTerm($value->left, $guards, $depth + 1, $fields);
+            if ($leftTerm === null) {
+                return null;
+            }
+            $left = $leftTerm;
         }
         if ($value instanceof Expr\BinaryOp\Pow) {
             return $rhs instanceof Node\Scalar\Int_ && $rhs->value > 0 && $this->isNativeIntegerValue($rhs)
@@ -1569,9 +1570,12 @@ trait AssignOpTrait
                 // Let the ordinary expression raise DivisionByZeroError.
                 $guards[] = $right . ' != 0.0';
             }
-        } elseif ($value instanceof Expr\BinaryOp\Div || ($fields === null && !$rhs instanceof Variable)
-            || ($right = $this->floatLoopTerm($rhs, $guards, $depth + 1, $fields)) === null) {
-            return null;
+        } else {
+            if ($value instanceof Expr\BinaryOp\Div || ($fields === null && !$rhs instanceof Variable)
+                || ($rightTerm = $this->floatLoopTerm($rhs, $guards, $depth + 1, $fields)) === null) {
+                return null;
+            }
+            $right = $rightTerm;
         }
         return $this->floatArithmeticTerm($value, $left, $right);
     }

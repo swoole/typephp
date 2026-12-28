@@ -502,6 +502,44 @@ trait ForeachTrait
         return $literal === null ? '' : 'if (!typephp_try_project_keys(' . $args . ', ' . $literal . $lookup . ')) ';
     }
 
+    private function rowProjectionGuard(Expr\Assign $op, string $args, string $source, string $row): string
+    {
+        $slot = $op->var;
+        if (!$slot instanceof Expr\ArrayDimFetch || $this->getTypedArrayAccessDefinition($slot) !== null) {
+            return '';
+        }
+        // Both $out[$row['id']] = ... and $out[$row['id']][] = ... read
+        // the key before copying the whole row or a field from that same row.
+        $group = $slot->dim === null;
+        if ($group) {
+            $slot = $slot->var;
+            if (!$slot instanceof Expr\ArrayDimFetch || $this->getTypedArrayAccessDefinition($slot) !== null) {
+                return '';
+            }
+        }
+        if (!$slot->dim || !$slot->var instanceof Expr\Variable || !$this->isPureCompositionValue($slot->var, Type::ARRAY)
+            || ($dest = $this->parseIdentifier($slot->var)) === $source || $dest === $row) {
+            return '';
+        }
+        if (!$group && $this->rowLocal($slot->dim) === $row) {
+            return $this->keyedProjectionGuard($op->expr, $args . $dest, $row, $dest);
+        }
+        $index = $this->rowFieldKey($slot->dim, $row);
+        if ($index === null || $this->context->getMaterializedExpression($op->expr) !== null) {
+            return '';
+        }
+        $args .= $dest . ', ' . $index;
+        if ($this->rowLocal($op->expr) !== $row) {
+            $field = $this->rowFieldKey($op->expr, $row);
+            if ($field === null) {
+                return '';
+            }
+            $args .= ', ' . $field;
+        }
+        $helper = $group ? 'typephp_try_group_rows' : 'typephp_try_index_rows';
+        return 'if (!' . $helper . '(' . $args . ')) ';
+    }
+
     /** Only pure reads of literal offsets may be replayed after a failed row probe. */
     private function rowLoopGuard(Foreach_ $node, string $source): string
     {
@@ -520,19 +558,7 @@ trait ForeachTrait
                 && ($key = $this->rowFieldKey($op->expr, $row)) !== null) {
                 return 'if (!typephp_try_sum_rows(' . $args . $sum . ', ' . $key . ')) ';
             }
-            if ($op instanceof Expr\Assign && $op->var instanceof Expr\ArrayDimFetch && $op->var->dim
-                && $op->var->var instanceof Expr\Variable && $this->isPureCompositionValue($op->var->var, Type::ARRAY)
-                && $this->getTypedArrayAccessDefinition($op->var) === null
-                && ($dest = $this->parseIdentifier($op->var->var)) !== $source && $dest !== $row) {
-                if (($index = $this->rowFieldKey($op->var->dim, $row)) !== null
-                    && ($field = $this->rowFieldKey($op->expr, $row)) !== null) {
-                    return 'if (!typephp_try_index_rows(' . $args . $dest . ', ' . $index . ', ' . $field . ')) ';
-                }
-                if ($this->rowLocal($op->var->dim) === $row) {
-                    return $this->keyedProjectionGuard($op->expr, $args . $dest, $row, $dest);
-                }
-            }
-            return '';
+            return $op instanceof Expr\Assign ? $this->rowProjectionGuard($op, $args, $source, $row) : '';
         }
 
         if (!$stmt instanceof If_ || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 2

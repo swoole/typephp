@@ -37,3 +37,31 @@ function observableRows(array $items, int $needle): void
     }
     echo $sum, $last, $key;
 }
+
+function projectRows(array $rows, string $key, mixed $other): array
+{
+    $index = [];
+    foreach ($rows as $row) {
+        $index[$row['id']] = $row;
+    }
+    $groups = [];
+    foreach ($rows as $row) {
+        $groups[$row[0]][] = $row[1];
+    }
+    $byType = [];
+    foreach ($rows as $row) {
+        $byType[$row['type']][] = $row;
+    }
+    // A different row, a computed field name and an aliased destination
+    // must use the original loop.
+    foreach ($rows as $row) {
+        $index[$row['id']] = $other;
+    }
+    foreach ($rows as $row) {
+        $groups[$row[$key]][] = $row;
+    }
+    foreach ($rows as $row) {
+        $rows[$row['id']][] = $row;
+    }
+    return [$index, $groups, $byType];
+}

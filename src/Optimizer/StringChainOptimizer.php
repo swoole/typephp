@@ -229,17 +229,8 @@ trait StringChainOptimizer
             || $this->context->getMaterializedExpression($expr) !== null) {
             return null;
         }
-        $miss = 'php::Var(nullptr)';
-        if ($silent) {
-            $default = $expr->right;
-            if ($this->context->getMaterializedExpression($default) !== null) {
-                return null;
-            }
-            if ($default instanceof Node\Scalar\String_ && !$default->hasAttribute('noLiteralString')) {
-                $miss = $this->parseIdentifier($default);
-            } elseif (!$this->isNull($default)) {
-                return null;
-            }
+        if (($miss = $this->splitTokenDefault($silent ? $expr->right : null, 'mixed')) === null) {
+            return null;
         }
         $guard = $this->splitTokenGuard($read, null, $miss, $silent);
         if ($guard === null) {
@@ -274,6 +265,20 @@ trait StringChainOptimizer
     private function splitTokenGuard(
         Expr\ArrayDimFetch $read, ?string $test, string $miss, bool $silent, bool $negate = false,
     ): ?string {
+        $code = '';
+        if (($plan = $this->splitTokenPlan($read, $silent)) === null
+            || ($input = $this->rowValueSlot($read->var->args[1]->value, $code)) === null) {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        return $code . 'if (const auto *' . $slot . ' = ' . $input . '; ' . $slot . ' && Z_TYPE_P(' . $slot
+            . ') == IS_STRING) return ' . ($negate ? '!' : '')
+            . $this->splitTokenExpression($plan, $slot, $test, $miss) . ';';
+    }
+
+    /** @return array{Node\Scalar\String_, ?int, int}|null Separator, limit and requested index. */
+    private function splitTokenPlan(Expr\ArrayDimFetch $read, bool $silent): ?array
+    {
         $split = $read->var;
         if (!$read->dim instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($read->dim)
             || $read->dim->value < 0 || $this->context->getMaterializedExpression($read) !== null
@@ -285,15 +290,15 @@ trait StringChainOptimizer
         if (!$silent && ($index !== 0 || ($limit !== null && $limit < 0))) {
             return null; // A direct read of a missing token must warn.
         }
-        $code = '';
-        if (($input = $this->rowValueSlot($split->args[1]->value, $code)) === null) {
-            return null;
-        }
-        $slot = $this->genTmpVarName();
-        $code .= 'if (const auto *' . $slot . ' = ' . $input . '; ' . $slot . ' && Z_TYPE_P(' . $slot
-            . ') == IS_STRING) return ' . ($negate ? '!' : '');
+        return [$sep, $limit, $index];
+    }
+
+    /** @param array{Node\Scalar\String_, ?int, int} $plan */
+    private function splitTokenExpression(array $plan, string $slot, ?string $test, string $miss): string
+    {
+        [$sep, $limit, $index] = $plan;
         if ($limit !== null && $limit > 0 && $index >= $limit) {
-            return $code . $miss . ';';
+            return $miss;
         }
         $body = $this->skipSplitTokens('bytes', $index, $miss);
         if ($limit !== null && $limit < 0) {
@@ -302,11 +307,77 @@ trait StringChainOptimizer
         if (($limit === null || $index !== $limit - 1) && $test !== 'true' && $test !== 'false') {
             $body .= 'bytes = bytes.substr(0, bytes.find(sep.data(), 0, sep.length())); ';
         }
-        $type = $test === null ? Type::VAR : 'bool';
-        $result = $test ?? 'php::Str(bytes.data(), bytes.size())';
-        return $code . '[](std::string_view bytes, const php::Str &sep) -> ' . $type . ' { '
+        [$type, $result] = match ($test) {
+            null => [Type::VAR, 'php::Str(bytes.data(), bytes.size())'],
+            'strlen' => [Type::INT, 'bytes.size()'],
+            default => ['bool', $test],
+        };
+        return '[](std::string_view bytes, const php::Str &sep) -> ' . $type . ' { '
             . $body . 'return ' . $result . '; }(std::string_view{Z_STRVAL_P(' . $slot . '), Z_STRLEN_P(' . $slot
-            . ')}, ' . $this->parseIdentifier($sep) . ');';
+            . ')}, ' . $this->parseIdentifier($sep) . ')';
+    }
+
+    /** Check the argument even when a literal limit makes the result constant. */
+    private function callbackSplitSource(
+        Expr\FuncCall $split, array $inputs, ?string $keyParam, string $fallback, string &$reads,
+    ): ?string {
+        if (($slot = $this->callbackSubject($split->args[1]->value, $inputs, $keyParam, $reads)) === null) {
+            return null;
+        }
+        $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING)) return ' . $fallback . '; ';
+        return $slot;
+    }
+
+    private function callbackSplitToken(
+        Expr\ArrayDimFetch $read, array $inputs, ?string $keyParam, bool $silent, ?string $test,
+        string $missing, string $fallback, string &$reads,
+    ): ?string {
+        if (($plan = $this->splitTokenPlan($read, $silent)) === null
+            || ($slot = $this->callbackSplitSource($read->var, $inputs, $keyParam, $fallback, $reads)) === null) {
+            return null;
+        }
+        return $this->splitTokenExpression($plan, $slot, $test, $missing);
+    }
+
+    private function callbackSplitLength(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $fallback, string &$reads,
+    ): ?string {
+        $value = $call->args[0]->value;
+        $silent = $value instanceof Expr\BinaryOp\Coalesce;
+        if ($this->context->getMaterializedExpression($value) !== null
+            || ($silent && (!$value->right instanceof Node\Scalar\String_
+                || $this->context->getMaterializedExpression($value->right) !== null))) {
+            return null;
+        }
+        $missing = $silent ? strlen($value->right->value) : 0;
+        return $this->callbackSplitToken($silent ? $value->left : $value, $inputs, $keyParam, $silent, 'strlen',
+            'php::Int(' . $missing . ')', $fallback, $reads);
+    }
+
+    private function splitTokenDefault(?Expr $default, string $type): ?string
+    {
+        if ($default === null) {
+            return 'php::Var(nullptr)';
+        }
+        if ($this->context->getMaterializedExpression($default) !== null) {
+            return null;
+        }
+        if ($default instanceof Node\Scalar\String_ && !$default->hasAttribute('noLiteralString')) {
+            return $this->parseIdentifier($default);
+        }
+        return $type === 'mixed' && $this->isNull($default) ? 'php::Var(nullptr)' : null;
+    }
+
+    private function mapSplitToken(Expr\ArrayDimFetch $read, ?Expr $default, array $inputs, string $type): ?string
+    {
+        if (($type !== 'mixed' && $type !== 'string')
+            || ($missing = $this->splitTokenDefault($default, $type)) === null) {
+            return null;
+        }
+        $reads = '';
+        $token = $this->callbackSplitToken($read, $inputs, null, $default !== null, null, $missing, 'false', $reads);
+        // An out-of-range index can produce a shared literal directly. Own the result before moving it.
+        return $token === null ? null : $reads . 'php::Var(' . $token . ').returnValueTo(result); ';
     }
 
     /**
@@ -399,6 +470,22 @@ trait StringChainOptimizer
         };
     }
 
+    /** An absence test ignores direction. Only a forward search at zero tests a prefix. */
+    private function stringSearchTest(Expr\FuncCall $call, bool $zero): ?string
+    {
+        if (!$call->name instanceof Node\Name || count($call->args) !== 2) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($call->name)['lower'];
+        $test = match ($name) {
+            'strpos' => $zero ? 'str_starts_with' : 'absent',
+            'stripos' => $zero ? 'istarts' : 'iabsent',
+            'strrpos', 'strstr' => $zero ? null : 'absent',
+            default => null,
+        };
+        return $test !== null && $this->rowCall($call, $name, 2, 2) ? $test : null;
+    }
+
     private function stringChainComparison(Expr\BinaryOp $expr, Expr\FuncCall $call, Expr $literal): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || $expr->getAttribute('rowBuiltinFallback')
@@ -416,20 +503,9 @@ trait StringChainOptimizer
         if (!$zero && $this->nativeBoolLiteral($literal) !== 'false') {
             return null;
         }
-        // For === false the direction and position of a match do not matter.
-        // Only a forward search can turn === 0 into a prefix test.
-        if ($call->name instanceof Node\Name && count($call->args) === 2) {
-            $name = $this->resolveStaticFunctionCallTarget($call->name)['lower'];
-            $test = match ($name) {
-                'strpos' => $zero ? 'str_starts_with' : 'absent',
-                'stripos' => $zero ? 'istarts' : 'iabsent',
-                'strrpos', 'strstr' => $zero ? null : 'absent',
-                default => null,
-            };
-            if ($test !== null && $this->rowCall($call, $name, 2, 2)
-                && ($pair = $this->rowStringPair($positive, $call, $test)) !== null) {
-                return $pair;
-            }
+        if (($test = $this->stringSearchTest($call, $zero)) !== null
+            && ($pair = $this->rowStringPair($positive, $call, $test)) !== null) {
+            return $pair;
         }
         if ($this->rowCall($call, 'strpos', 2, 2)) {
             $test = $zero ? 'str_starts_with' : 'absent';
@@ -502,32 +578,45 @@ trait StringChainOptimizer
         if (!$needle instanceof Node\Scalar\String_) {
             return null;
         }
+        if ($test !== 'substr_count' && $test !== 'explode') {
+            $predicate = $this->stringSpanPredicate($test, $case, $needle);
+            return $predicate === null ? null
+                : $this->rowStringResult($operation, $source, $body . $predicate, Type::BOOL);
+        }
+        // Empty separators and count needles must still throw.
+        if ($case !== null || $needle->value === '') {
+            return null;
+        }
+        $body .= 'const auto &needle = ' . $this->parseIdentifier($needle) . '; '
+            . 'std::string_view rest(span.data, span.length); php::Int count = ' . ($test === 'explode' ? 1 : 0)
+            . '; for (;;) { auto pos = rest.find(needle.data(), 0, needle.length()); '
+            . 'if (pos == std::string_view::npos) return count; ++count; rest.remove_prefix(pos + needle.length()); }';
+        return $this->rowStringResult($operation, $source, $body);
+    }
+
+    /** Return a boolean from a borrowed span, shared by row expressions and callbacks. */
+    private function stringSpanPredicate(string $test, ?string $case, Node\Scalar\String_ $needle): ?string
+    {
+        $insensitive = $test === 'iabsent' || $test === 'istarts';
+        if ($insensitive) {
+            $test = $test === 'iabsent' ? 'absent' : 'str_starts_with';
+        }
         if ($needle->value === '') {
             $result = match ($test) {
                 'equals', 'iequals' => 'span.length == 0',
                 'absent' => 'false',
                 'str_contains', 'str_starts_with', 'str_ends_with' => 'true',
-                default => null, // Empty separators and count needles must still throw.
+                default => null,
             };
-            return $result === null ? null
-                : $this->rowStringResult($operation, $source, $body . 'return ' . $result . ';', Type::BOOL);
-        }
-        $body .= 'const auto &needle = ' . $this->parseIdentifier($needle) . '; ';
-        if ($test === 'substr_count' || $test === 'explode') {
-            if ($case !== null) {
-                return null;
-            }
-            $body .= 'std::string_view rest(span.data, span.length); php::Int count = ' . ($test === 'explode' ? 1 : 0)
-                . '; for (;;) { auto pos = rest.find(needle.data(), 0, needle.length()); '
-                . 'if (pos == std::string_view::npos) return count; ++count; rest.remove_prefix(pos + needle.length()); }';
-            return $this->rowStringResult($operation, $source, $body);
+            return $result === null ? null : 'return ' . $result . ';';
         }
         // A case-insensitive test is equivalent only for an already normalized needle.
-        if ($test !== 'iequals' && (($case === 'strtolower' && strtolower($needle->value) !== $needle->value)
+        if (!$insensitive && $test !== 'iequals' && (($case === 'strtolower' && strtolower($needle->value) !== $needle->value)
             || ($case === 'strtoupper' && strtoupper($needle->value) !== $needle->value))) {
             return null;
         }
-        $fold = $case !== null || $test === 'iequals';
+        $body = 'const auto &needle = ' . $this->parseIdentifier($needle) . '; ';
+        $fold = $insensitive || $case !== null || $test === 'iequals';
         if ($test === 'str_contains' || $test === 'absent') {
             $find = $fold ? 'php_memnistr' : 'php_memnstr';
             $found = $find . '(span.data, needle.data(), needle.length(), '
@@ -540,7 +629,7 @@ trait StringChainOptimizer
             $body .= 'return span.length ' . $op . ' needle.length() && ' . $compare . '(' . $start
                 . ', needle.length(), needle.data(), needle.length()) == 0;';
         }
-        return $this->rowStringResult($operation, $source, $body, Type::BOOL);
+        return $body;
     }
 
     /** Clip a previously trimmed span without constructing a zend_string. */

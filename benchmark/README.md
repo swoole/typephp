@@ -176,6 +176,67 @@ content hashes so changes to those inputs remain visible.
   with captured integers and strings in arrow functions and closures.
 - [length-callbacks/](length-callbacks/README.md) measures 40 filters,
   maps, queries and reductions that compare string lengths.
+- [count-callbacks/](count-callbacks/README.md) measures 40 uses of
+  `count` and `sizeof` in filters, maps, queries and reductions against
+  the newer baseline `fad5ae50`.
+- [key-callbacks/](key-callbacks/README.md) measures 40 key existence
+  checks in callbacks on rows, nested arrays and captured tables.
+- [membership-callbacks/](membership-callbacks/README.md) measures 40
+  strict and loose `in_array` checks on captured and nested lists.
+- [chain-callbacks/](chain-callbacks/README.md) measures 40 callbacks
+  that compare, search or measure trimmed, sliced and case-converted strings.
+- [lookup-callbacks/](lookup-callbacks/README.md) measures 40 callbacks
+  that use fields and iteration keys to look up values in captured arrays.
+- [split-callbacks/](split-callbacks/README.md) measures 40 callbacks
+  that test or extract individual fields from `explode` results.
+- [split-size-callbacks/](split-size-callbacks/README.md) measures 40 callbacks
+  that count split fields or compute the byte length of one field.
+- [search-callbacks/](search-callbacks/README.md) measures 40 callbacks
+  that test string search results and read literal, captured or row-specific needles.
+- [string-metrics/](string-metrics/README.md) measures 40 callbacks
+  that count substrings or compare strings and use the signed results.
+- [replace-callbacks/](replace-callbacks/README.md) measures 40 callbacks
+  that replace strings or compute the byte length after replacement.
+- [join-callbacks/](join-callbacks/README.md) measures 40 callbacks
+  that join lists of strings or integers and use the result or its byte length.
+- [aggregate-callbacks/](aggregate-callbacks/README.md) measures 40 callbacks
+  that compute sums, products, extrema and ranges of integer lists.
+- [boundary-callbacks/](boundary-callbacks/README.md) measures 40 callbacks
+  that read first and last keys or use them to fetch array elements.
+- [slice-callbacks/](slice-callbacks/README.md) measures 40 callbacks
+  that return slices, count their entries, read elements or reduce integers.
+- [transform-callbacks/](transform-callbacks/README.md) measures 40 callbacks
+  that extract keys or values, reverse arrays or consume these results.
+- [merge-callbacks/](merge-callbacks/README.md) measures 40 callbacks
+  that merge, replace or unpack two arrays, count entries or read a key.
+- [key-set-callbacks/](key-set-callbacks/README.md) measures 40 callbacks
+  that select or exclude keys, count the results or read one field.
+- [row-array-pairs/](row-array-pairs/README.md) measures 40 foreach loops
+  that combine two arrays, count the results or read one key.
+- [row-array-views/](row-array-views/README.md) measures 40 foreach loops
+  that copy, count or look up entries in slices, reversed arrays, keys and values.
+- [row-boundaries/](row-boundaries/README.md) measures 40 foreach loops
+  that read the first or last entry of an array or projection on PHP 8.5+.
+- [endpoint-callbacks/](endpoint-callbacks/README.md) measures 40 PHP 8.5+
+  callbacks that map, filter, query or sum first and last array values.
+- [row-columns/](row-columns/README.md) measures 40 loops that project,
+  count, sum and look up columns of nested records.
+- [value-sets/](value-sets/README.md) measures 40 loops that build, count
+  and query tables keyed by array values.
+- [unique-rows/](unique-rows/README.md) measures 40 loops that remove
+  duplicates, reindex the result, count entries and read individual keys.
+- [value-filters/](value-filters/README.md) measures 40 loops that filter
+  arrays by value with two-input array_diff and array_intersect calls.
+- [assoc-filters/](assoc-filters/README.md) measures 40 loops that compare
+  records by key and value with array_diff_assoc and array_intersect_assoc.
+- [row-regex/](row-regex/README.md) measures 40 loops that test regular
+  expressions and read captures from direct, nested and optional fields.
+- [regex-callbacks/](regex-callbacks/README.md) measures 40 filters, maps
+  and short-circuit array queries that call preg_match.
+- [array-shapes/](array-shapes/README.md) measures 40 callbacks that
+  chunk arrays, pad rows and combine keys with values.
+- [row-shapes/](row-shapes/README.md) measures the same operations in
+  40 foreach loops that retain arrays, count them or probe a single key.
 
 `opcode-workers/` records end-to-end opcode worker measurements and a reproducible
 comparison with the previous per-file process model.
@@ -200,6 +261,41 @@ Against the earlier TypePHP binary, 101 medians increased. The largest
 increase was [the exact length check](path-tests/README.md), from 12.39
 to 16.56 ms, compared with 17.63 ms for Zend. These are per-case
 measurements from successive runs on one host.
+
+With `fad5ae50` as the baseline, the next 1,200 cases in
+[count-callbacks](count-callbacks/README.md),
+[key-callbacks](key-callbacks/README.md),
+[membership-callbacks](membership-callbacks/README.md),
+[chain-callbacks](chain-callbacks/README.md),
+[lookup-callbacks](lookup-callbacks/README.md),
+[split-callbacks](split-callbacks/README.md),
+[split-size-callbacks](split-size-callbacks/README.md),
+[search-callbacks](search-callbacks/README.md),
+[string-metrics](string-metrics/README.md),
+[replace-callbacks](replace-callbacks/README.md),
+[join-callbacks](join-callbacks/README.md),
+[aggregate-callbacks](aggregate-callbacks/README.md),
+[boundary-callbacks](boundary-callbacks/README.md),
+[slice-callbacks](slice-callbacks/README.md),
+[transform-callbacks](transform-callbacks/README.md),
+[merge-callbacks](merge-callbacks/README.md),
+[key-set-callbacks](key-set-callbacks/README.md),
+[row-array-pairs](row-array-pairs/README.md),
+[row-array-views](row-array-views/README.md),
+[row-boundaries](row-boundaries/README.md),
+[endpoint-callbacks](endpoint-callbacks/README.md),
+[row-columns](row-columns/README.md),
+[value-sets](value-sets/README.md),
+[unique-rows](unique-rows/README.md),
+[value-filters](value-filters/README.md),
+[assoc-filters](assoc-filters/README.md),
+[row-regex](row-regex/README.md),
+[regex-callbacks](regex-callbacks/README.md),
+[array-shapes](array-shapes/README.md) and
+[row-shapes](row-shapes/README.md) used 15 rounds of 15,625
+batches. Of these, 796 baseline medians exceeded 1.30 times Zend's median.
+The largest optimized ratio was 1.226. These groups use a different
+baseline and are reported separately from the 1,536 cases above.
 
 Run the property benchmark from the repository root:
 

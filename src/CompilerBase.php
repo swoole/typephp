@@ -5909,6 +5909,9 @@ abstract class CompilerBase implements PropertyAccessContext
             return $directPresence;
         }
         if ($op === self::OP_EMPTY && !$getValue) {
+            if (($read = $this->callbackLookupRead($node, true)) !== null) {
+                return '!php::toBool(' . $read . ')';
+            }
             if ($node instanceof Expr\ArrayDimFetch && $this->canOptimizeRowBuiltins()
                 && ($byte = $this->mixedStringOffsetTest($node, empty: true)) !== null) {
                 return $byte;

@@ -103,6 +103,7 @@ trait ArrayExpressionTrait
         bool $exactStringKey = false,
         bool $allowMixedKey = false,
         bool $allowArray = false,
+        bool $allowReference = false,
     ): ?string {
         $dim = $expr->dim;
         if ($dim instanceof Expr\Variable) {
@@ -135,7 +136,12 @@ trait ArrayExpressionTrait
         // Only consumers with an item() fallback can accept the original mixed offset.
         $mixedKey = $allowMixedKey && $this->isPlainMixedLocal($dim, $key);
         $mixedBase = $this->isPlainMixedLocal($expr->var, $base) && $this->detectTypeOfExpr($expr->var) === Type::VAR;
-        if (!$mixedBase && !(($mixedKey || $allowArray) && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
+        // A read-only consumer may unwrap a local reference (e.g. preg_match
+        // output) if it snapshots the value before any PHP conversion.
+        $reference = $allowReference && $this->isRowFieldKey($dim) && $this->hasLocalVar($base)
+            && $this->getRawVarType($base) === Type::REF && !$this->hasScopeGlobalVar($base) && !$this->hasStaticVar($base);
+        if (!$mixedBase && !$reference
+            && !(($mixedKey || $allowArray) && $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY)) {
             return null;
         }
         if (!$mixedKey && !in_array($this->getDirectArrayOperandType($dim, $key), [Type::INT, Type::STR], true)) {
@@ -218,6 +224,12 @@ trait ArrayExpressionTrait
         } else {
             return null;
         }
+        return $this->borrowedLookupProbe($table, $offset);
+    }
+
+    /** Both zval pointers must remain valid until the caller consumes the bucket. */
+    private function borrowedLookupProbe(string $table, string $offset): string
+    {
         // A dynamic string can be a canonical integer key. The raw
         // zend_string* overload of findDim is for known non-numeric keys.
         return '[](const zval *base, const zval *key) -> const zval * { '
@@ -298,7 +310,7 @@ trait ArrayExpressionTrait
      * A non-array at any depth must be able to replay the entire operation
      * chain without evaluating a key twice.
      */
-    protected function getArrayProbeArguments(NodeAbstract $expr): ?string
+    protected function getArrayProbeArguments(NodeAbstract $expr, bool $allowColumn = false): ?string
     {
         if ($this->isWasiTarget() || !$expr instanceof Expr\ArrayDimFetch) {
             return null;
@@ -335,8 +347,14 @@ trait ArrayExpressionTrait
                 || ($key = $this->arrayProbeKey($expr->dim)) === null) {
                 return null;
             }
+            // A fallback getter in array_column can mutate a variable offset.
+            // Only literals are independent of the call's evaluation order.
+            $allowColumn = $allowColumn && !$this->isArrayDimFetchUpdate($expr) && $this->isRowFieldKey($expr->dim);
             $keys[] = $key;
             $expr = $expr->var;
+        }
+        if ($allowColumn && $expr instanceof Expr\FuncCall && ($column = $this->rowColumnResult($expr)) !== null) {
+            return $column . ', ' . implode(', ', array_reverse($keys));
         }
         if ($this->isPlainArrayProperty($expr)) {
             return $this->parsePropertyPresenceValue($expr) . ', ' . implode(', ', array_reverse($keys));
@@ -438,15 +456,92 @@ trait ArrayExpressionTrait
         return $body . ' }(' . $input . ', ' . $offset . ')';
     }
 
+    /** Evaluate the key first and let Zend handle null offsets, including the PHP 8.5 diagnostic. */
+    private function boundaryLookupRead(string $key, string $table, string $mode, bool $issetOnly): string
+    {
+        $object = $issetOnly
+            ? 'if (table.isObject()) return php::exists(table, {{php::ArrayDimFetch, key}}) '
+                . '? php::Var(true) : php::Var(nullptr); ' : '';
+        return '[](php::Var key, auto receiver) { php::Var table = receiver(); ' . $object . 'php::Var result; '
+            . 'zend_fetch_dimension_const(result.ptr(), table.unwrap_ptr(), key.unwrap_ptr(), ' . $mode . '); '
+            . 'php::throwErrorIfOccurred(); return result; }(' . $key . ', [&]() { return ' . $table . '; })';
+    }
+
+    /**
+     * In $table[$row['id']], only the outer lookup can be silent. Keep the
+     * key and result owned across offsetGet, warnings and exception handlers.
+     */
+    private function callbackLookupRead(NodeAbstract $expr, bool $silent, bool $issetOnly = false): ?string
+    {
+        if (!$this->context->inClosure || !$expr instanceof Expr\ArrayDimFetch || !$expr->dim
+            || $this->isArrayDimFetchUpdate($expr) || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null) {
+            return null;
+        }
+        $mode = $silent ? 'BP_VAR_IS' : 'BP_VAR_R';
+        if ($this->callbackBoundaryKey($expr->dim) !== null && !$this->isWasiTarget() && !$this->isNanoMode()) {
+            if ($expr->var instanceof Expr\ArrayDimFetch) {
+                $table = $this->callbackTypeOperand($expr->var, $silent);
+            } elseif ($expr->var instanceof Expr\Variable && is_string($expr->var->name)
+                && !$this->isSuperGlobal($expr->var->name) && $this->getTypedArrayDefinition($expr->var) === null
+                && $this->isPureCompositionValue($expr->var, Type::ARRAY)) {
+                $table = $this->parseIdentifier($expr->var);
+            } else {
+                return null;
+            }
+            if ($table === null) {
+                return null;
+            }
+            return $this->boundaryLookupRead($this->parseExprAsValue($expr->dim), $table, $mode, $issetOnly);
+        }
+        if (!$silent && !$this->isWasiTarget() && !$this->isNanoMode() && $this->isRowFieldKey($expr->dim)
+            && ($this->callbackMergePlan($expr->var) !== null
+                || ($expr->dim instanceof Node\Scalar\Int_ && ($this->rowCall($expr->var, 'array_slice', 2, 4)
+                    || $this->callbackArrayTransform($expr->var) !== null)))) {
+            // Own the array through the read, including a possible missing-key handler.
+            $table = $this->parseExprAsValue($expr->var);
+            $key = $this->parseIdentifier($expr->dim);
+        } elseif ($expr->getAttribute('callbackTableLookup') && $this->getTypedArrayDefinition($expr->var) === null
+            && $this->isPureCompositionValue($expr->var, Type::ARRAY)) {
+            $table = $this->parseIdentifier($expr->var);
+            $key = $expr->dim instanceof Expr\ArrayDimFetch
+                ? $this->callbackTypeOperand($expr->dim) : $this->parseExprAsValue($expr->dim);
+        } else {
+            return null;
+        }
+        if ($key === null) {
+            return null;
+        }
+        return '[](php::Array table, php::Var key) { php::Var result; '
+            . 'zend_fetch_dimension_const(result.ptr(), table.unwrap_ptr(), key.unwrap_ptr(), ' . $mode . '); '
+            . 'php::throwErrorIfOccurred(); return result; }(' . $table . ', ' . $key . ')';
+    }
+
     protected function parseDirectArrayPresence(NodeAbstract $expr, bool $getValue, ?string $result = null): ?string
     {
+        if ($expr instanceof Expr\ArrayDimFetch && $expr->dim instanceof Expr\FuncCall
+            && ($presence = $this->rowBoundaryPresence($expr, $getValue, $result)) !== null) {
+            return $presence;
+        }
+        if ($expr instanceof Expr\ArrayDimFetch && $expr->var instanceof Expr\FuncCall
+            && ($presence = $this->rowArrayPresence($expr, $getValue, $result)) !== null) {
+            return $presence;
+        }
+        if (($read = $this->callbackLookupRead($expr, true, !$getValue)) !== null) {
+            if ($getValue) {
+                $result ??= $this->addTmpVar(Type::VAR);
+                $expr->setAttribute('chainOpResult', $result);
+                $read = '(' . $result . ' = ' . $read . ')';
+            }
+            return '(Z_TYPE_P(' . $read . '.unwrap_ptr()) > IS_NULL)';
+        }
         $operands = $this->getDirectArrayDimOperands($expr);
         if ($operands === null) {
             if (!$getValue && $expr instanceof Expr\ArrayDimFetch
                 && ($test = $this->mixedStringOffsetTest($expr)) !== null) {
                 return $test;
             }
-            $args = $this->getArrayProbeArguments($expr);
+            $args = $this->getArrayProbeArguments($expr, allowColumn: true);
             if ($args === null) {
                 return null;
             }
@@ -1178,6 +1273,9 @@ trait ArrayExpressionTrait
 
     private function parseArrayDimFetchValue(Expr\ArrayDimFetch $node): string
     {
+        if (($read = $this->callbackLookupRead($node, false)) !== null) {
+            return $read;
+        }
         if (($access = $this->temporaryContainerAccess($node)) !== null) {
             if ($this->isArrayDimFetchUpdate($node) || count($access[2]) !== count($access[1]['dimensions'] ?? [1])) {
                 $this->fatalError($node, 'Bind the returned container to a local before modifying it or taking a row');
@@ -1324,6 +1422,23 @@ trait ArrayExpressionTrait
         }
     }
 
+    /** Replay a failed callback array guard without casting an invalid operand to an array. */
+    private function unpackCallbackOperand(string $array, string $operand): string
+    {
+        return '[](php::Array &out, const php::Var &input) { '
+            . 'if (input.isArray()) { out.merge(php::Array(input.unwrap_ptr())); return; } '
+            . 'const auto *source = input.unwrap_ptr(); '
+            . 'if (!input.isObject() || !Z_OBJCE_P(source)->get_iterator) { '
+            . 'php::throwExceptionEx(input.isObject() ? zend_ce_type_error : zend_ce_error, 0, '
+            . '"Only arrays and Traversables can be unpacked, %s given", zend_zval_value_name(source)); return; } '
+            . 'php::ForeachIterator it(input); while (it.next()) { auto key = it.key(); zend_ulong index; '
+            . 'if (key.isString() && !ZEND_HANDLE_NUMERIC(Z_STR_P(key.unwrap_ptr()), index)) '
+            . 'out.setValue(key, it.value()); '
+            . 'else if (key.isInt() || key.isString()) out.appendValue(it.value()); '
+            . 'else php::throwError("Keys must be of type int|string during array unpacking"); '
+            . '} }(' . $array . ', ' . $operand . ');';
+    }
+
     private function parseArrayMixed(Expr\Array_ $node): string
     {
         $tmpVar = $this->genTmpVarName();
@@ -1332,6 +1447,8 @@ trait ArrayExpressionTrait
         $this->addBeforeStmtLine($this->getIndent() . $tmpVar . '.clean();');
 
         $items = $node->items;
+        $spreadPair = $this->context->inClosure && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $this->callbackMergePlan($node) !== null;
         foreach ($items as $item) {
             // PHP evaluates a key before its value. A side-effecting key must
             // be materialized first: the value may hoist a nested call into
@@ -1358,7 +1475,8 @@ trait ArrayExpressionTrait
                 );
             }
             if ($item->unpack) {
-                $this->addBeforeStmtLine($this->getIndent() . $tmpVar . '.merge(' . $value . ');');
+                $unpack = $spreadPair ? $this->unpackCallbackOperand($tmpVar, $value) : $tmpVar . '.merge(' . $value . ');';
+                $this->addBeforeStmtLine($this->getIndent() . $unpack);
             } elseif ($item->key) {
                 if ($orderedKey === null) {
                     $this->assertExprCanBeUsedAsValue($item->key, 'array key');

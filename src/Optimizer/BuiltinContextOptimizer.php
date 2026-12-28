@@ -21,6 +21,12 @@ use TypePhp\Type;
 trait BuiltinContextOptimizer
 {
     use RowBuiltinOptimizer;
+    use RowBoundaryOptimizer;
+    use ValueSetOptimizer;
+    use ValueFilterOptimizer;
+    use ArrayMergeCallbackOptimizer;
+    use ArrayTransformCallbackOptimizer;
+    use SliceCallbackOptimizer;
     use StringChainOptimizer;
 
     /** Consume a strict predicate without materializing the intermediate result. */
@@ -276,6 +282,36 @@ trait BuiltinContextOptimizer
         return $single || $value instanceof Expr\Variable ? $this->mixedStringOperand($value) : null;
     }
 
+    /** Take a value snapshot before PCRE can replace the matches array.
+     * A failed probe has no side effects, so an overloaded or missing
+     * offset still gets exactly one ordinary read in the original mode. */
+    private function rowRegexSubject(Expr $source): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->getMaterializedExpression($source) !== null) {
+            return null;
+        }
+        $optional = $source instanceof Expr\BinaryOp\Coalesce;
+        if ($optional && (!$source->right instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($source->right) !== null)) {
+            return null;
+        }
+        $field = $optional ? $source->left : $source;
+        $input = null;
+        if (!$field instanceof Expr\ArrayDimFetch
+            || ($path = $this->rowFieldPath($field, $input, allowArray: true)) === null
+            || ($ordinary = $this->callbackTypeOperand($field, $optional)) === null) {
+            return null;
+        }
+        $default = $optional ? $this->parseIdentifier($source->right) : null;
+        return '[](const php::Var &row, auto read) -> php::Var { '
+            . 'const auto *slot = php::detail::probeDim(row.unwrap_ptr(), ' . $path . '); '
+            . 'if (EXPECTED(slot && Z_TYPE_P(slot) == IS_STRING)) return php::copyValue(*slot); '
+            . ($optional ? 'if (slot && Z_TYPE_P(slot) <= IS_NULL) return ' . $default . '; ' : '')
+            . 'auto value = read(); '
+            . ($optional ? 'if (Z_TYPE_P(value.unwrap_ptr()) <= IS_NULL) return ' . $default . '; ' : '')
+            . 'return php::copyValue(value); }(' . $input . ', [&] { return ' . $ordinary . '; })';
+    }
+
     protected function genPregMatch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 3)
@@ -288,11 +324,11 @@ trait BuiltinContextOptimizer
             && ($this->isStableStringOperand($source->left) || $this->isPureNativeIntegerExpression($source->left))
             && ($this->isStableStringOperand($source->right) || $this->isPureNativeIntegerExpression($source->right));
         $local = null;
+        $subject = null;
         if (isset($expr->args[2])) {
             $matches = $expr->args[2]->value;
             if (!$matches instanceof Expr\Variable || !is_string($matches->name)
                 || $this->isSuperGlobal($matches->name) || $matches->name === 'this'
-                || (!$concat && !$this->isPureCompositionValue($source, Type::STR))
                 || $this->context->getMaterializedExpression($matches) !== null) {
                 return false;
             }
@@ -301,8 +337,14 @@ trait BuiltinContextOptimizer
                 || $this->hasScopeGlobalVar($local) || $this->hasStaticVar($local))) {
                 return false;
             }
+            if (!$concat && !$this->isPureCompositionValue($source, Type::STR)) {
+                $subject = $this->rowRegexSubject($source);
+                if ($subject === null) {
+                    return false;
+                }
+            }
         }
-        $subject = $concat ? $this->parseExprAsValue($source) : $this->stringBuiltinOperand($source, true);
+        $subject ??= $concat ? $this->parseExprAsValue($source) : $this->stringBuiltinOperand($source, true);
         if ($subject === null) {
             return false;
         }
@@ -639,6 +681,16 @@ trait BuiltinContextOptimizer
         return $this->dispatchFuncCall($name, $expr, $config);
     }
 
+    /** A replayed callback must report missing argument fields before the builtin checks their types. */
+    private function mixedCallbackArgument(Expr $source): ?string
+    {
+        if ($this->context->inClosure && $source instanceof Expr\ArrayDimFetch
+            && ($value = $this->callbackTypeOperand($source)) !== null) {
+            return $value;
+        }
+        return $this->mixedReadValue($source);
+    }
+
     private function mixedExplode(Expr\FuncCall $call, ?Expr\ArrayDimFetch $fetch = null): ?string
     {
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
@@ -650,8 +702,12 @@ trait BuiltinContextOptimizer
         $limit = $call->args[2]->value ?? null;
         $index = $fetch?->dim;
         if (($limit !== null && !$this->isStableStringOffset($limit, $source))
-            || ($fetch !== null && ($index === null || !$this->isStableStringOffset($index, $source)))
-            || ($value = $this->mixedReadValue($source)) === null) {
+            || ($fetch !== null && ($index === null || !$this->isStableStringOffset($index, $source)))) {
+            return null;
+        }
+        // A silent token read still evaluates explode's input normally on replay.
+        $value = $this->mixedCallbackArgument($source);
+        if ($value === null) {
             return null;
         }
         $result = $fetch ?? $call;
@@ -757,7 +813,7 @@ trait BuiltinContextOptimizer
             }
             return null;
         }
-        return $this->mixedReadValue($value);
+        return $this->mixedCallbackArgument($value);
     }
 
     private function isStablePushValue(Expr $value): bool
@@ -889,7 +945,8 @@ trait BuiltinContextOptimizer
                 return false;
             }
         }
-        $input = $this->arrayBuiltinOperand($source);
+        $input = $this->context->inClosure && $source instanceof Expr\ArrayDimFetch
+            ? $this->mixedCallbackArgument($source) : $this->arrayBuiltinOperand($source);
         if ($input === null) {
             return false;
         }
@@ -945,6 +1002,12 @@ trait BuiltinContextOptimizer
             $other = $this->parseExpr($expr->args[1]->value);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
+        }
+        if (($projection = $this->rowArrayPairResult($expr)) !== null) {
+            return $projection;
+        }
+        if ($name === 'array_diff_key') {
+            return false;
         }
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)) {
             return $merge ? $this->dispatchFuncCall($name, $expr, $config) : false;
@@ -1397,7 +1460,7 @@ trait BuiltinContextOptimizer
         $glue = $expr->args[0]->value ?? null;
         if (!$this->isWasiTarget() && $glue instanceof Node\Scalar\String_
             && $this->isContextBuiltinCall($expr, $name, 2, 2)
-            && ($pieces = $this->mixedReadValue($keys)) !== null) {
+            && ($pieces = $this->mixedCallbackArgument($keys)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
             return 'typephp_mixed_implode(' . $this->builtinResolver($name) . ', '
                 . $this->parseExpr($glue) . ', ' . $pieces . ')';
@@ -1926,8 +1989,23 @@ trait BuiltinContextOptimizer
         } elseif (($min = $this->rowCall($expr, 'min', 2, 2)) || $this->rowCall($expr, 'max', 2, 2)) {
             $op = $min ? 'min' : 'max';
             [$left, $right] = [$expr->args[0]->value, $expr->args[1]->value];
+        } elseif (($name = $this->callbackIntegerBuiltin($expr)) !== null) {
+            $reads = '';
+            $number = $this->callbackIntegerCall($expr, $name, $inputs, null, $miss, $reads, $captures);
+            if ($number !== null) {
+                $steps[] = $reads;
+            }
+            return $number;
         } else {
             $length = $this->rowCall($expr, 'strlen', 1, 1);
+            if ($length && $expr->args[0]->value instanceof Expr\FuncCall) {
+                $plan = $this->callbackStringChain($expr->args[0]->value, $inputs, null, $miss, 'strlen');
+                if ($plan === null) {
+                    return null;
+                }
+                $steps[] = $plan[0];
+                return $plan[1];
+            }
             $default = null;
             if ($expr instanceof Expr\BinaryOp\Coalesce) {
                 $default = $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
@@ -1938,7 +2016,8 @@ trait BuiltinContextOptimizer
                 }
             }
             $field = $length ? $expr->args[0]->value : ($default !== null ? $expr->left : $expr);
-            if (($probe = $this->callbackFieldProbe($field, $inputs, $carry === null)) === null) {
+            $reads = '';
+            if (($probe = $this->callbackReadProbe($field, $inputs, $carry === null, $captures, $reads, $miss)) === null) {
                 return null;
             }
             $slot = 'field' . count($steps);
@@ -1947,7 +2026,7 @@ trait BuiltinContextOptimizer
             if ($default !== null) {
                 $guard = '(Z_TYPE_P(' . $slot . ') > IS_NULL && ' . $guard . ')';
             }
-            $steps[] = 'const auto *' . $slot . ' = ' . $probe . '; if (!' . $slot . ' || ' . $guard
+            $steps[] = $reads . 'const auto *' . $slot . ' = ' . $probe . '; if (!' . $slot . ' || ' . $guard
                 . ') return ' . $miss . '; ';
             if ($length) {
                 return 'static_cast<php::Int>(Z_STRLEN_P(' . $slot . '))';
@@ -2003,8 +2082,240 @@ trait BuiltinContextOptimizer
         return $this->filterOperand($input, $reads, callbackInputs: $inputs);
     }
 
+    /** Ordinary strlen expressions use the existing field and string-chain writers. */
+    private function callbackIntegerBuiltin(Expr $expr): ?string
+    {
+        if (!$expr instanceof Expr\FuncCall || !$expr->name instanceof Node\Name) {
+            return null;
+        }
+        $name = $this->resolveStaticFunctionCallTarget($expr->name)['lower'];
+        $arity = match ($name) {
+            'count', 'sizeof', 'strlen', 'array_sum', 'array_product', 'min', 'max' => 1,
+            'strcmp', 'strcasecmp', 'substr_count' => 2,
+            default => null,
+        };
+        if ($arity === null || !$this->rowCall($expr, $name, $arity, $arity)) {
+            return null;
+        }
+        if ($name !== 'strlen') {
+            return $name;
+        }
+        $value = $expr->args[0]->value;
+        if ($this->rowCall($value, 'str_replace', 3, 3) || $this->isCallbackJoin($value)) {
+            return $name;
+        }
+        $read = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
+        return $read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\FuncCall
+            && $this->rowCall($read->var, 'explode', 2, 3) ? $name : null;
+    }
+
+    /** @return array{string, bool}|null Borrowed slot and whether null denotes an empty array. */
+    private function callbackArrayOperand(Expr $value, array $inputs, string $miss, string &$reads): ?array
+    {
+        $optional = $value instanceof Expr\BinaryOp\Coalesce;
+        if ($optional) {
+            if (!$value->right instanceof Expr\Array_ || $value->right->items
+                || $this->context->getMaterializedExpression($value) !== null
+                || $this->context->getMaterializedExpression($value->right) !== null) {
+                return null;
+            }
+            $value = $value->left;
+        }
+        if (($probe = $this->callbackFieldProbe($value, $inputs, true)) === null) {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $guard = 'Z_TYPE_P(' . $slot . ') != IS_ARRAY';
+        if ($optional) {
+            $guard = '(Z_TYPE_P(' . $slot . ') > IS_NULL && ' . $guard . ')';
+        }
+        $reads .= 'const auto *' . $slot . ' = ' . $probe . '; '
+            . 'if (UNEXPECTED(!' . $slot . ' || ' . $guard . ')) return ' . $miss . '; ';
+        return [$slot, $optional];
+    }
+
+    private function callbackArrayReduction(
+        string $name, Expr $arg, array $inputs, string $miss, string &$reads,
+    ): ?string {
+        [$source, $loop, $emptyResult] = $this->integerReductionPlan($name, $arg, $miss);
+        $guard = '';
+        if (($operand = $this->callbackArrayOperand($source, $inputs, $miss, $guard)) === null) {
+            return null;
+        }
+        [$slot, $optional] = $operand;
+        $result = $this->genTmpVarName();
+        // A missing optional list is empty. Let PHP raise ValueError for min/max.
+        if ($optional) {
+            $empty = $emptyResult === null ? 'return ' . $miss : $result . ' = ' . $emptyResult;
+            $guard .= 'if (Z_TYPE_P(' . $slot . ') <= IS_NULL) { ' . $empty . '; } else { ';
+        }
+        $reads .= 'php::Int ' . $result . '; { ' . $guard . 'auto *table = Z_ARRVAL_P(' . $slot . '); '
+            . $loop . $result . ' = total; ' . ($optional ? '} ' : '') . '} ';
+        return $result;
+    }
+
     /** @param array<string, string>|null $captures */
-    private function callbackLengthComparison(
+    private function callbackIntegerCall(
+        Expr\FuncCall $call, string $name, array $inputs, ?string $keyParam, string $miss, string &$reads,
+        ?array &$captures,
+    ): ?string {
+        $input = $call->args[0]->value;
+        if (($name === 'count' || $name === 'sizeof') && ($plan = $this->callbackMergePlan($input)) !== null) {
+            return $this->callbackMergeCount($plan, $inputs, $keyParam, $miss, $reads, $captures);
+        }
+        if (($name === 'count' || $name === 'sizeof') && ($plan = $this->callbackArrayTransform($input)) !== null) {
+            return $this->callbackTransformCount($input, $plan[1], $inputs, $miss, $reads);
+        }
+        if (($name === 'count' || $name === 'sizeof') && $input instanceof Expr\FuncCall) {
+            if ($this->rowCall($input, 'array_combine', 2, 2)) {
+                return $this->callbackCombine($input, $inputs, $keyParam, $miss, $reads, $captures, true);
+            }
+            if (($plan = $this->callbackSizedArray($input, $inputs, $miss, $reads, true)) !== null) {
+                return $this->callbackSizedCount($plan);
+            }
+        }
+        if (in_array($name, ['count', 'sizeof', 'array_sum', 'array_product'], true)
+            && $this->rowCall($input, 'array_slice', 2, 4)) {
+            return $this->callbackSliceNumber($input, $name, $inputs, $keyParam, $miss, $reads, $captures);
+        }
+        if (in_array($name, ['array_sum', 'array_product', 'min', 'max'], true)) {
+            return $this->callbackArrayReduction($name, $input, $inputs, $miss, $reads);
+        }
+        if ($name === 'strlen') {
+            if ($this->isCallbackJoin($input)) {
+                return $this->callbackJoinLength($input, $inputs, $keyParam, $miss, $reads, $captures);
+            }
+            if ($input instanceof Expr\FuncCall) {
+                $args = $this->callbackReplacementArguments($input, $inputs, $keyParam, $miss, $reads, $captures);
+                return $args === null ? null : 'typephp_replace_length(' . $args . ')';
+            }
+            return $this->callbackSplitLength($call, $inputs, $keyParam, $miss, $reads);
+        }
+        if ($name === 'strcmp' || $name === 'strcasecmp' || $name === 'substr_count') {
+            $needle = $call->args[1]->value;
+            if (($name === 'substr_count' && $needle instanceof Node\Scalar\String_ && $needle->value === '')
+                || ($pair = $this->callbackStringReads($call, $inputs, $keyParam, $miss, $captures)) === null) {
+                return null;
+            }
+            // Scope the two string pointers so both sides of a comparison can use the same names.
+            $number = $this->genTmpVarName();
+            $reads .= 'php::Int ' . $number . '; { ' . $pair;
+            if ($name === 'substr_count') {
+                // PHPX requires a nonempty needle. Replay to raise PHP's ValueError.
+                $reads .= 'if (UNEXPECTED(ZSTR_LEN(t) == 0)) return ' . $miss . '; ';
+                $result = 'php::detail::countSubstring(s, php::Str(t))';
+            } else {
+                $result = $this->rowStringPairResult($name);
+            }
+            $reads .= $number . ' = ' . $result . '; } ';
+            return $number;
+        }
+        if ($input instanceof Expr\FuncCall && ($spec = $this->literalSplitSpec($input)) !== null) {
+            if (($slot = $this->callbackSplitSource($input, $inputs, $keyParam, $miss, $reads)) === null) {
+                return null;
+            }
+            [$sep, $limit] = $spec;
+            return 'php::fn::explodeCount(' . $this->parseIdentifier($sep) . ', php::Str(Z_STR_P(' . $slot . '))'
+                . ($limit === null ? '' : ', ' . $limit) . ')';
+        }
+        // Calling Countable here could make a later replay observable.
+        if (($operand = $this->callbackArrayOperand($input, $inputs, $miss, $reads)) === null) {
+            return null;
+        }
+        return $this->callbackArraySize(...$operand);
+    }
+
+    private function callbackArraySize(string $slot, bool $optional): string
+    {
+        $count = 'static_cast<php::Int>(zend_array_count(Z_ARRVAL_P(' . $slot . ')))';
+        return $optional ? '(Z_TYPE_P(' . $slot . ') <= IS_NULL ? 0 : ' . $count . ')' : $count;
+    }
+
+    /**
+     * Check bucket presence, including null values. Zend symtables normalize
+     * numeric string keys and preserve strings with leading zeroes.
+     * @param array<string, string>|null $captures
+     * @return array{string, string}|null
+     */
+    private function callbackKeyExists(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?array {
+        [$key, $array] = [$call->args[0]->value, $call->args[1]->value];
+        if ($this->context->getMaterializedExpression($key) !== null) {
+            return null;
+        }
+        $reads = '';
+        $index = $text = $slot = null;
+        if ($key instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($key)) {
+            $index = $this->parseIdentifier($key);
+        } elseif ($key instanceof Node\Scalar\String_) {
+            $text = '(' . $this->getLiteralString($key->value) . ').str()';
+        } elseif (($slot = $this->callbackSubject($key, $inputs, $keyParam, $reads)) !== null) {
+            // Conversions and their diagnostics belong to the original call.
+            $reads .= 'if (UNEXPECTED(!' . $slot . ' || (Z_TYPE_P(' . $slot . ') != IS_LONG && Z_TYPE_P('
+                . $slot . ') != IS_STRING))) return ' . $miss . '; ';
+            $index = 'Z_LVAL_P(' . $slot . ')';
+            $text = 'Z_STR_P(' . $slot . ')';
+        } elseif (($index = $this->callbackCapture($key, Type::INT, $inputs, $keyParam, $captures)) === null) {
+            if (($str = $this->callbackCapture($key, Type::STR, $inputs, $keyParam, $captures)) === null) {
+                return null;
+            }
+            $reads .= 'if (UNEXPECTED(!' . $str . '.isString())) return ' . $miss . '; ';
+            $text = $str . '.str()';
+        }
+
+        $guard = '';
+        if (($operand = $this->callbackArrayOperand($array, $inputs, $miss, $reads)) !== null) {
+            [$base, $optional] = $operand;
+            $table = 'Z_ARRVAL_P(' . $base . ')';
+            if ($optional) {
+                $guard = 'Z_TYPE_P(' . $base . ') == IS_ARRAY && ';
+            }
+        } elseif ($array instanceof Expr\Variable && $this->getTypedArrayDefinition($array) === null
+            && ($captured = $this->callbackCapture($array, Type::ARRAY, $inputs, $keyParam, $captures)) !== null) {
+            $reads .= 'if (UNEXPECTED(!' . $captured . '.isArray())) return ' . $miss . '; ';
+            $table = $captured . '.array()';
+        } else {
+            return null;
+        }
+        $numeric = 'zend_hash_index_exists(' . $table . ', static_cast<zend_ulong>(' . $index . '))';
+        $string = 'zend_symtable_exists(' . $table . ', ' . $text . ')';
+        $test = $slot === null ? ($index === null ? $string : $numeric)
+            : '(Z_TYPE_P(' . $slot . ') == IS_LONG ? ' . $numeric . ' : ' . $string . ')';
+        return [$reads, $guard . $test];
+    }
+
+    /**
+     * Keep the input alive through the last byte comparison. A failed read or
+     * a non-string argument needs the ordinary callback, even for an empty needle.
+     * @return array{string, string}|null Guarded reads and a scalar result.
+     */
+    private function callbackStringChain(
+        Expr\FuncCall $source, array $inputs, ?string $keyParam, string $miss, string $test, ?Expr $needle = null,
+    ): ?array {
+        $length = $test === 'strlen';
+        if ((!$length && (!$needle instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($needle) !== null))
+            || ($plan = $this->stringChainPlan($source, $length)) === null) {
+            return null;
+        }
+        [$input, $steps, $case] = $plan;
+        $reads = '';
+        if (($slot = $this->callbackSubject($input, $inputs, $keyParam, $reads)) === null) {
+            return null;
+        }
+        $result = $length ? 'return static_cast<php::Int>(span.length);' : $this->stringSpanPredicate($test, $case, $needle);
+        if ($result === null) {
+            return null;
+        }
+        $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING)) return ' . $miss . '; ';
+        // Scope the span locally so both sides of a comparison can use it.
+        return [$reads, '[&](php::detail::StringSpan span) { ' . $steps . $result
+            . ' }({Z_STRVAL_P(' . $slot . '), Z_STRLEN_P(' . $slot . ')})'];
+    }
+
+    /** @param array<string, string>|null $captures */
+    private function callbackIntegerComparison(
         Expr\BinaryOp $expr, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
     ): ?string {
         $op = match ($expr->getOperatorSigil()) {
@@ -2019,7 +2330,22 @@ trait BuiltinContextOptimizer
         $reads = '';
         $terms = [];
         foreach ([$expr->left, $expr->right] as $side) {
-            if ($this->rowCall($side, 'strlen', 1, 1)) {
+            if (($name = $this->callbackIntegerBuiltin($side)) !== null) {
+                $number = $this->callbackIntegerCall($side, $name, $inputs, $keyParam, $miss, $reads, $captures);
+                if ($number === null) {
+                    return null;
+                }
+                $terms[] = $number;
+            } elseif ($this->rowCall($side, 'strlen', 1, 1)) {
+                if ($side->args[0]->value instanceof Expr\FuncCall) {
+                    $plan = $this->callbackStringChain($side->args[0]->value, $inputs, $keyParam, $miss, 'strlen');
+                    if ($plan === null) {
+                        return null;
+                    }
+                    $reads .= $plan[0];
+                    $terms[] = $plan[1];
+                    continue;
+                }
                 $slot = $this->callbackSubject($side->args[0]->value, $inputs, $keyParam, $reads);
                 if ($slot === null) {
                     return null;
@@ -2042,39 +2368,209 @@ trait BuiltinContextOptimizer
      * @param array<string, string>|null $captures
      * @return array{string, string}|null Guarded reads and a boolean expression.
      */
+    private function callbackMembership(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?array {
+        [$needle, $source] = [$call->args[0]->value, $call->args[1]->value];
+        // Literal lists have a separate comparison path with no array allocation.
+        if ($source instanceof Expr\Array_ || ($scan = $this->packedMembershipPredicate($call)) === null) {
+            return null;
+        }
+        $reads = '';
+        $slot = $this->callbackSubject($needle, $inputs, $keyParam, $reads);
+        if ($slot === null && ($needle instanceof Node\Scalar\Int_ || $needle instanceof Node\Scalar\String_)) {
+            $slot = $this->filterLiteral($needle, $reads);
+        }
+        if ($slot === null) {
+            return null;
+        }
+        $empty = '';
+        if (($operand = $this->callbackArrayOperand($source, $inputs, $miss, $reads)) !== null) {
+            [$values, $optional] = $operand;
+            if ($optional) {
+                // Even an empty list must evaluate the needle and report missing fields.
+                $reads .= 'if (UNEXPECTED(!' . $slot . ' || ' . $slot . ' == php::undef())) return ' . $miss . '; ';
+                $empty = 'Z_TYPE_P(' . $values . ') <= IS_NULL ? 0 : ';
+            }
+        } elseif ($source instanceof Expr\Variable && $this->getTypedArrayDefinition($source) === null
+            && ($captured = $this->callbackCapture($source, Type::ARRAY, $inputs, $keyParam, $captures)) !== null) {
+            $values = $captured . '.const_ptr()';
+        } else {
+            return null;
+        }
+        $hit = $this->genTmpVarName();
+        $reads .= 'const int ' . $hit . ' = ' . $empty . $scan . '(' . $slot . ', ' . $values . '); '
+            . 'if (UNEXPECTED(' . $hit . ' < 0)) return ' . $miss . '; ';
+        return [$reads, $hit . ' != 0'];
+    }
+
+    /**
+     * @param array<string, string>|null $captures
+     * @return array{string, string}|null Guarded reads and a boolean expression.
+     */
     private function callbackPredicate(
         Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
     ): ?array {
+        if ($this->rowCall($call, 'array_key_exists', 2, 2) || $this->rowCall($call, 'key_exists', 2, 2)) {
+            return $this->callbackKeyExists($call, $inputs, $keyParam, $miss, $captures);
+        }
+        if ($this->rowCall($call, 'in_array', 2, 3)) {
+            return $this->callbackMembership($call, $inputs, $keyParam, $miss, $captures);
+        }
         $check = $this->rowTypeCheck($call);
         if ($check === null && (!$call->name instanceof Node\Name
             || !in_array($name = $call->name->toLowerString(), ['str_starts_with', 'str_ends_with', 'str_contains'], true)
             || !$this->rowCall($call, $name, 2, 2))) {
             return null;
         }
+        if ($check === null) {
+            return $this->callbackStringTest($call, $name, $inputs, $keyParam, $miss, $captures);
+        }
         $reads = '';
         if (($slot = $this->callbackSubject($call->args[0]->value, $inputs, $keyParam, $reads)) === null) {
             return null;
         }
-        if ($check !== null) {
-            // Only ?? can replace a missing field. Even is_null needs its diagnostic.
-            if ($reads !== '') {
-                $reads .= 'if (UNEXPECTED(!' . $slot . ' || ' . $slot . ' == php::undef())) return ' . $miss . '; ';
-            }
-            return [$reads, $this->slotTypeTest($check[1], $slot)];
+        // Only ?? can replace a missing field. Even is_null needs its diagnostic.
+        if ($reads !== '') {
+            $reads .= 'if (UNEXPECTED(!' . $slot . ' || ' . $slot . ' == php::undef())) return ' . $miss . '; ';
         }
+        return [$reads, $this->slotTypeTest($check[1], $slot)];
+    }
+
+    /** @return array{string, string}|null Guarded string reads and a boolean expression. */
+    private function callbackStringTest(
+        Expr\FuncCall $call, string $test, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?array {
+        $source = $call->args[0]->value;
         $search = $call->args[1]->value;
+        if ($source instanceof Expr\FuncCall) {
+            return $this->callbackStringChain($source, $inputs, $keyParam, $miss, $test, $search);
+        }
+        $reads = $this->callbackStringReads($call, $inputs, $keyParam, $miss, $captures);
+        return $reads === null ? null : [$reads, $this->rowStringPairResult($test)];
+    }
+
+    /** @param array<string, string>|null $captures */
+    private function callbackStringArgument(
+        Expr $value, array $inputs, ?string $keyParam, string $miss, string &$reads, ?array &$captures,
+    ): ?string {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Node\Scalar\String_) {
+            return $this->getLiteralString($value->value);
+        }
+        if (($capture = $this->callbackCapture($value, Type::STR, $inputs, $keyParam, $captures)) !== null) {
+            $reads .= 'if (UNEXPECTED(!' . $capture . '.isString())) return ' . $miss . '; ';
+            return $capture;
+        }
+        if (($slot = $this->callbackSubject($value, $inputs, $keyParam, $reads)) === null) {
+            return null;
+        }
+        $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING)) return ' . $miss . '; ';
+        return 'php::Str(Z_STR_P(' . $slot . '))';
+    }
+
+    private function isCallbackJoin(Expr $value): bool
+    {
+        return $this->rowCall($value, 'implode', 1, 2) || $this->rowCall($value, 'join', 1, 2);
+    }
+
+    /** @return array{string, string, bool}|null Guarded reads, array slot and optional empty array. */
+    private function callbackJoinArguments(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?array {
+        $reads = '';
+        $args = $call->args;
+        $glue = isset($args[1])
+            ? $this->callbackStringArgument($args[0]->value, $inputs, $keyParam, $miss, $reads, $captures)
+            : 'php::empty_string';
+        if ($glue === null
+            || ($pieces = $this->callbackArrayOperand(($args[1] ?? $args[0])->value, $inputs, $miss, $reads)) === null) {
+            return null;
+        }
+        return [$reads . 'const auto &glue = ' . $glue . '; ', $pieces[0], $pieces[1]];
+    }
+
+    /** Only strings and integers can be measured here without invoking conversion hooks. */
+    private function callbackJoinLength(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, string &$reads, ?array &$captures,
+    ): ?string {
+        if (($plan = $this->callbackJoinArguments($call, $inputs, $keyParam, $miss, $captures)) === null) {
+            return null;
+        }
+        [$guard, $slot, $optional] = $plan;
+        $number = $this->genTmpVarName();
+        $reads .= 'php::Int ' . $number . ' = 0; { ' . $guard
+            . ($optional ? 'if (Z_TYPE_P(' . $slot . ') == IS_ARRAY) { ' : '')
+            . 'size_t length = 0, separator = 0; zval *piece; ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(' . $slot . '), piece) { '
+            . 'size_t bytes; if (Z_TYPE_P(piece) == IS_STRING) { bytes = Z_STRLEN_P(piece); } '
+            . 'else if (Z_TYPE_P(piece) == IS_LONG) { bytes = php::detail::ConcatPart(Z_LVAL_P(piece)).length; } '
+            . 'else return ' . $miss . '; '
+            . 'if (UNEXPECTED(separator > ZSTR_MAX_LEN - length || bytes > ZSTR_MAX_LEN - length - separator)) '
+            . 'return ' . $miss . '; length += separator + bytes; separator = glue.length(); } ZEND_HASH_FOREACH_END(); '
+            . $number . ' = static_cast<php::Int>(length); ' . ($optional ? '} ' : '') . '} ';
+        return $number;
+    }
+
+    /** Validate every element before php_implode so a later guard miss cannot repeat a conversion. */
+    private function mapJoin(Expr\FuncCall $call, array $inputs, array &$captures): ?string
+    {
+        if (($plan = $this->callbackJoinArguments($call, $inputs, null, 'false', $captures)) === null) {
+            return null;
+        }
+        [$guard, $slot, $optional] = $plan;
+        return '{ ' . $guard
+            . ($optional ? 'if (Z_TYPE_P(' . $slot . ') <= IS_NULL) { ZVAL_EMPTY_STRING(result); } else { ' : '')
+            . 'auto *pieces = Z_ARRVAL_P(' . $slot . '); zval *piece; ZEND_HASH_FOREACH_VAL(pieces, piece) { '
+            . 'if (UNEXPECTED(Z_TYPE_P(piece) != IS_STRING && Z_TYPE_P(piece) != IS_LONG)) return false; '
+            . '} ZEND_HASH_FOREACH_END(); php_implode(glue.str(), pieces, result); ' . ($optional ? '} ' : '') . '} ';
+    }
+
+    /**
+     * Check the three str_replace arguments in order before using either scalar helper.
+     * Array subjects, array replacements and coercions require the ordinary callback.
+     * @param array<string, string>|null $captures
+     */
+    private function callbackReplacementArguments(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, string &$reads, ?array &$captures,
+    ): ?string {
+        $args = [];
+        foreach ($call->args as $arg) {
+            $value = $this->callbackStringArgument($arg->value, $inputs, $keyParam, $miss, $reads, $captures);
+            if ($value === null) {
+                return null;
+            }
+            $args[] = $value;
+        }
+        return implode(', ', $args);
+    }
+
+    /** Borrow checked string arguments as s and t without invoking user code. */
+    private function callbackStringReads(
+        Expr\FuncCall $call, array $inputs, ?string $keyParam, string $miss, ?array &$captures,
+    ): ?string {
+        $source = $call->args[0]->value;
+        $search = $call->args[1]->value;
+        $reads = '';
+        if (($slot = $this->callbackSubject($source, $inputs, $keyParam, $reads)) === null) {
+            return null;
+        }
         if ($search instanceof Node\Scalar\String_ && $this->context->getMaterializedExpression($search) === null) {
-            $needle = $this->getLiteralString($search->value);
+            $needle = $this->getLiteralString($search->value) . '.str()';
             $guard = '';
-        } elseif (($needle = $this->callbackCapture($search, Type::STR, $inputs, $keyParam, $captures)) !== null) {
-            $guard = ' || !' . $needle . '.isString()';
+        } elseif (($capture = $this->callbackCapture($search, Type::STR, $inputs, $keyParam, $captures)) !== null) {
+            $needle = $capture . '.str()';
+            $guard = ' || !' . $capture . '.isString()';
+        } elseif (($other = $this->callbackSubject($search, $inputs, $keyParam, $reads)) !== null) {
+            $needle = 'Z_STR_P(' . $other . ')';
+            $guard = ' || !' . $other . ' || Z_TYPE_P(' . $other . ') != IS_STRING';
         } else {
             return null;
         }
-        // Even an empty needle must validate the haystack before returning true.
-        $reads .= 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING' . $guard
-            . ')) return ' . $miss . '; auto *s = Z_STR_P(' . $slot . '); auto *t = ' . $needle . '.str(); ';
-        return [$reads, $this->rowStringPairResult($name)];
+        // Validate both operands even when an empty needle determines the result.
+        return $reads . 'if (UNEXPECTED(!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING' . $guard
+            . ')) return ' . $miss . '; auto *s = Z_STR_P(' . $slot . '); auto *t = ' . $needle . '; ';
     }
 
     /**
@@ -2100,9 +2596,18 @@ trait BuiltinContextOptimizer
             $inner = $this->filterRowCondition($expr->expr, $inputs, false, $keyParam, $captures, $map);
             return $inner === null ? null : '{ ' . $inner . 'match = !match; } ';
         }
+        if (($split = $this->splitTokenCondition($expr)) !== null && $this->rowCall($split[0]->var, 'explode', 2, 3)) {
+            [$read, $test, $missing, $silent] = $split;
+            $reads = '';
+            $match = $this->callbackSplitToken($read, $inputs, $keyParam, $silent, $test,
+                $this->escapeBool($missing), $map ? 'false' : '-1', $reads);
+            return $match === null ? null : '{ ' . $reads . 'match = ' . $match . '; } ';
+        }
         if ($expr instanceof Expr\BinaryOp
-            && ($this->rowCall($expr->left, 'strlen', 1, 1) || $this->rowCall($expr->right, 'strlen', 1, 1))) {
-            return $this->callbackLengthComparison($expr, $inputs, $keyParam, $map ? 'false' : '-1', $captures);
+            && ($this->rowCall($expr->left, 'strlen', 1, 1) || $this->rowCall($expr->right, 'strlen', 1, 1)
+                || $this->callbackIntegerBuiltin($expr->left) !== null
+                || $this->callbackIntegerBuiltin($expr->right) !== null)) {
+            return $this->callbackIntegerComparison($expr, $inputs, $keyParam, $map ? 'false' : '-1', $captures);
         }
         if ($expr instanceof Expr\FuncCall
             && ($check = $this->callbackPredicate($expr, $inputs, $keyParam, $map ? 'false' : '-1', $captures)) !== null) {
@@ -2112,16 +2617,34 @@ trait BuiltinContextOptimizer
         $field = $expr;
         $guard = ' || subject == php::undef()';
         if ($expr instanceof Expr\BinaryOp\Identical || $expr instanceof Expr\BinaryOp\NotIdentical) {
-            $field = $expr->left;
-            if (($int = $this->callbackCapture($expr->right, Type::INT, $inputs, $keyParam, $captures)) !== null) {
+            [$field, $literal] = $expr->right instanceof Expr\FuncCall && !$expr->left instanceof Expr\FuncCall
+                ? [$expr->right, $expr->left] : [$expr->left, $expr->right];
+            if ($field instanceof Expr\FuncCall && !$this->isCallbackBoundary($field)) {
+                $source = $field;
+                $zero = $literal instanceof Node\Scalar\Int_ && $literal->value === 0;
+                if (($zero || $this->nativeBoolLiteral($literal) === 'false')
+                    && $this->context->getMaterializedExpression($literal) === null
+                    && ($test = $this->stringSearchTest($source, $zero)) !== null) {
+                    $plan = $this->callbackStringTest($source, $test, $inputs, $keyParam, $map ? 'false' : '-1', $captures);
+                    $not = $expr instanceof Expr\BinaryOp\NotIdentical ? '!' : '';
+                    return $plan === null ? null : '{ ' . $plan[0] . 'match = ' . $not . '(' . $plan[1] . '); } ';
+                }
+                $plan = $this->callbackStringChain($source, $inputs, $keyParam, $map ? 'false' : '-1', 'equals', $literal);
+                if ($plan === null) {
+                    return null;
+                }
+                $not = $expr instanceof Expr\BinaryOp\NotIdentical ? '!' : '';
+                return '{ ' . $plan[0] . 'match = ' . $not . $plan[1] . '; } ';
+            }
+            if (($int = $this->callbackCapture($literal, Type::INT, $inputs, $keyParam, $captures)) !== null) {
                 $test = '(Z_TYPE_P(subject) == IS_LONG && Z_LVAL_P(subject) == ' . $int . ')';
-            } elseif (($str = $this->callbackCapture($expr->right, Type::STR, $inputs, $keyParam, $captures)) !== null) {
+            } elseif (($str = $this->callbackCapture($literal, Type::STR, $inputs, $keyParam, $captures)) !== null) {
                 $guard .= ' || !' . $str . '.isString()';
                 $test = '(Z_TYPE_P(subject) == IS_STRING && zend_string_equals(Z_STR_P(subject), ' . $str . '.str()))';
             } else {
                 // In the bootstrap compiler $test holds a string. Check the nullable
                 // probe before assignment so an unsupported operand stays null.
-                $identity = $this->literalIdentityTest($expr->right);
+                $identity = $this->literalIdentityTest($literal);
                 if ($identity === null) {
                     return null;
                 }
@@ -2150,7 +2673,8 @@ trait BuiltinContextOptimizer
             $field = $expr->vars[0];
             $guard = '';
             $test = 'Z_TYPE_P(subject) > IS_NULL';
-        } elseif ($returnsBool && ($expr instanceof Expr\ArrayDimFetch || $expr instanceof Expr\Variable)) {
+        } elseif ($returnsBool && ($expr instanceof Expr\ArrayDimFetch || $expr instanceof Expr\Variable
+            || $this->isCallbackBoundary($expr))) {
             // Raw returns must satisfy the declared bool type without coercion.
             $guard = ' || (Z_TYPE_P(subject) != IS_TRUE && Z_TYPE_P(subject) != IS_FALSE)';
             $test = 'Z_TYPE_P(subject) == IS_TRUE';
@@ -2162,12 +2686,97 @@ trait BuiltinContextOptimizer
             $guard .= ' || Z_TYPE_P(subject) == IS_OBJECT || (Z_TYPE_P(subject) == IS_DOUBLE && zend_isnan(Z_DVAL_P(subject)))';
             $test = ($expr instanceof Expr\Empty_ ? '!' : '') . 'i_zend_is_true(subject)';
         }
+        $reads = '';
+        $miss = $map ? 'false' : '-1';
         $probe = $keyParam !== null && $field instanceof Expr\Variable && $field->name === $keyParam
             && $this->context->getMaterializedExpression($field) === null
-            ? 'offset' : $this->callbackFieldProbe($field, $inputs, $map || $keyParam !== null);
-        return $probe === null ? null : '{ const auto *subject = ' . $probe
-            . '; if (UNEXPECTED(!subject' . $guard . ')) return ' . ($map ? 'false' : '-1') . '; '
+            ? 'offset' : $this->callbackReadProbe($field, $inputs, $map || $keyParam !== null, $captures, $reads, $miss, $keyParam);
+        return $probe === null ? null : '{ ' . $reads . 'const auto *subject = ' . $probe
+            . '; if (UNEXPECTED(!subject' . $guard . ')) return ' . $miss . '; '
             . 'match = ' . $test . '; } ';
+    }
+
+    private function callbackBoundaryKey(Expr $call): ?string
+    {
+        if (!$call instanceof Expr\FuncCall) {
+            return null;
+        }
+        foreach (['array_key_first', 'array_key_last'] as $name) {
+            if ($this->rowCall($call, $name, 1, 1)) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    /** Borrow the key until the final copy, comparison or lookup. No PHP calls intervene. */
+    private function callbackBoundaryProbe(Expr $field, array $inputs, string &$reads, string $miss): ?string
+    {
+        $lookup = $field instanceof Expr\ArrayDimFetch;
+        $call = $lookup ? $field->dim : $field;
+        if (!$call instanceof Expr\FuncCall || ($name = $this->callbackBoundaryKey($call)) === null
+            || $this->context->getMaterializedExpression($field) !== null
+            || ($operand = $this->callbackArrayOperand($call->args[0]->value, $inputs, $miss, $reads)) === null) {
+            return null;
+        }
+        [$slot, $optional] = $operand;
+        $key = $this->genTmpVarName();
+        $loop = $name === 'array_key_first' ? 'ZEND_HASH_FOREACH_KEY' : 'ZEND_HASH_REVERSE_FOREACH_KEY';
+        $offset = '(&' . $key . ')';
+        // ZVAL_COPY reads the payload even for a null key. Leave it zeroed on empty arrays.
+        $reads .= 'zval ' . $key . '{}; ZVAL_NULL(' . $offset . '); '
+            . ($optional ? 'if (Z_TYPE_P(' . $slot . ') == IS_ARRAY) ' : '')
+            . '{ zend_ulong index; zend_string *text; ' . $loop . '(Z_ARRVAL_P(' . $slot . '), index, text) { '
+            . 'if (text) { ZVAL_STR(' . $offset . ', text); } else { ZVAL_LONG(' . $offset
+            . ', static_cast<php::Int>(index)); } break; } ZEND_HASH_FOREACH_END(); } ';
+        if (!$lookup) {
+            return $offset;
+        }
+        // A null key needs ordinary evaluation, even in isset or ??.
+        $base = $this->callbackFieldProbe($field->var, $inputs, true);
+        return $base === null ? null : $this->borrowedLookupProbe($base, $offset);
+    }
+
+    /**
+     * A lookup in a captured array can borrow a key from the callback input.
+     * A missing key expression needs replay even inside isset or ??. Only a
+     * missing bucket in the table itself is a successful read of undef().
+     * @param array<string, string>|null $captures
+     */
+    private function callbackReadProbe(
+        Expr $field, array $inputs, bool $allowValue, ?array &$captures, string &$reads, string $miss,
+        ?string $keyParam = null,
+    ): ?string {
+        if (($probe = $this->callbackFieldProbe($field, $inputs, $allowValue)) !== null) {
+            return $probe;
+        }
+        if ($field instanceof Expr\ArrayDimFetch && $this->rowCall($field->var, 'array_slice', 2, 4)) {
+            return $this->callbackSliceItem($field, $inputs, $keyParam, $miss, $reads, $captures);
+        }
+        if ($field instanceof Expr\ArrayDimFetch && ($plan = $this->callbackMergePlan($field->var)) !== null) {
+            return $this->callbackMergeItem($field, $plan, $inputs, $keyParam, $miss, $reads, $captures);
+        }
+        if ($field instanceof Expr\ArrayDimFetch && ($plan = $this->callbackArrayTransform($field->var)) !== null) {
+            return $this->callbackTransformItem($field, $plan, $inputs, $miss, $reads);
+        }
+        if ($field instanceof Expr\FuncCall && ($name = $this->callbackBoundaryValue($field)) !== null) {
+            return $this->callbackEndpointProbe($field, $name === 'array_last', $inputs, $keyParam, $miss,
+                $reads, $captures);
+        }
+        if ($field instanceof Expr\FuncCall
+            || ($field instanceof Expr\ArrayDimFetch && $field->dim instanceof Expr\FuncCall)) {
+            return $this->callbackBoundaryProbe($field, $inputs, $reads, $miss);
+        }
+        if (!$field instanceof Expr\ArrayDimFetch || !$field->dim || !$field->var instanceof Expr\Variable
+            || $this->context->getMaterializedExpression($field) !== null
+            || $this->getTypedArrayDefinition($field->var) !== null
+            || ($offset = $this->callbackSubject($field->dim, $inputs, $keyParam, $reads)) === null
+            || ($table = $this->callbackCapture($field->var, Type::ARRAY, $inputs, $keyParam, $captures)) === null) {
+            return null;
+        }
+        // The fallback must evaluate the key normally even in a silent lookup.
+        $field->setAttribute('callbackTableLookup', true);
+        return $this->borrowedLookupProbe($table . '.const_ptr()', $offset);
     }
 
     /**
@@ -2279,6 +2888,27 @@ trait BuiltinContextOptimizer
         if ($depth > 5 || $this->context->getMaterializedExpression($value) !== null) {
             return null;
         }
+        if (($type === 'array' || $type === 'mixed') && $this->rowCall($value, 'array_slice', 2, 4)) {
+            return $this->mapSlice($value, $inputs, $captures);
+        }
+        if (($type === 'array' || $type === 'mixed') && ($plan = $this->callbackMergePlan($value)) !== null) {
+            return $this->mapMergedArray($plan, $inputs, $captures);
+        }
+        if (($type === 'array' || $type === 'mixed') && ($plan = $this->callbackArrayTransform($value)) !== null) {
+            return $this->mapArrayTransform($value, $plan, $inputs);
+        }
+        if (($type === 'array' || $type === 'mixed') && $value instanceof Expr\FuncCall) {
+            $reads = '';
+            if ($this->rowCall($value, 'array_combine', 2, 2)) {
+                return $this->callbackCombine($value, $inputs, null, 'false', $reads, $captures, false);
+            }
+            if (($plan = $this->callbackSizedArray($value, $inputs, 'false', $reads)) !== null) {
+                return $reads . $this->mapSizedArray($value, $plan);
+            }
+        }
+        if ($type === 'array') {
+            return null;
+        }
         if ($value instanceof Expr\Ternary) {
             if ($value->if === null
                 || ($test = $this->filterRowCondition($value->cond, $inputs, false, captures: $captures, map: true)) === null
@@ -2324,7 +2954,8 @@ trait BuiltinContextOptimizer
                 ? $this->rowConcat($value, mapInputs: $inputs, captures: $captures) : null;
         }
         if (($value instanceof Expr\BinaryOp && in_array($value->getOperatorSigil(), ['+', '-', '*'], true))
-            || $this->rowCall($value, 'min', 2, 2) || $this->rowCall($value, 'max', 2, 2)) {
+            || $this->rowCall($value, 'min', 2, 2) || $this->rowCall($value, 'max', 2, 2)
+            || $this->callbackIntegerBuiltin($value) !== null) {
             if ($type !== 'mixed' && $type !== 'int') {
                 return null;
             }
@@ -2336,7 +2967,16 @@ trait BuiltinContextOptimizer
         }
 
         $writer = null;
-        if ($value instanceof Expr\FuncCall) {
+        if ($value instanceof Expr\FuncCall && !$this->isCallbackBoundary($value)) {
+            if (($type === 'mixed' || $type === 'string') && $this->isCallbackJoin($value)) {
+                return $this->mapJoin($value, $inputs, $captures);
+            }
+            if (($type === 'mixed' || $type === 'string') && $this->rowCall($value, 'str_replace', 3, 3)) {
+                $reads = '';
+                $args = $this->callbackReplacementArguments($value, $inputs, null, 'false', $reads, $captures);
+                return $args === null ? null : $reads . 'typephp_mixed_replace(' . $this->builtinResolver('str_replace')
+                    . ', ' . $args . ').returnValueTo(result); ';
+            }
             if (($type === 'mixed' || $type === 'bool')
                 && ($check = $this->callbackPredicate($value, $inputs, null, 'false', $captures)) !== null) {
                 return $check[0] . 'ZVAL_BOOL(result, ' . $check[1] . '); ';
@@ -2347,11 +2987,16 @@ trait BuiltinContextOptimizer
             [$value, $writer] = $mapping;
         }
         $coalesce = $value instanceof Expr\BinaryOp\Coalesce;
+        $field = $coalesce ? $value->left : $value;
+        if ($writer === null && $field instanceof Expr\ArrayDimFetch && $this->rowCall($field->var, 'explode', 2, 3)) {
+            return $this->mapSplitToken($field, $coalesce ? $value->right : null, $inputs, $type);
+        }
+        $code = '';
         if ($this->context->getMaterializedExpression($value) !== null
-            || ($probe = $this->callbackFieldProbe($coalesce ? $value->left : $value, $inputs, true)) === null) {
+            || ($probe = $this->callbackReadProbe($field, $inputs, true, $captures, $code, 'false')) === null) {
             return null;
         }
-        $code = 'const zval *field = ' . $probe . '; if (!field) return false; ';
+        $code .= 'const zval *field = ' . $probe . '; if (!field) return false; ';
         if ($coalesce) {
             if (($default = $this->filterLiteral($value->right, $code)) === null) {
                 return null;
@@ -2393,6 +3038,61 @@ trait BuiltinContextOptimizer
             . '} ZEND_HASH_FOREACH_END(); if (valid) return mapped; } return fallback(); }('
             . $this->parseExprAsValue($first) . ', ' . $this->parseExprAsValue($second) . ', '
             . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
+    }
+
+    /**
+     * Only handle a complete predicate or projection. Every successful row
+     * runs exactly one cached match and cannot enter PHP. On a later miss,
+     * replay therefore restores preg_last_error() before any observable read.
+     * Do not fold this into arbitrary boolean chains or record projections.
+     */
+    private function callbackRegex(Expr $expr, array $inputs, string $type, bool $map): ?string
+    {
+        if ($this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        $negate = $expr instanceof Expr\BooleanNot || $expr instanceof Expr\BinaryOp\NotIdentical;
+        if ($expr instanceof Expr\BooleanNot || $expr instanceof Expr\Cast\Bool_) {
+            $call = $expr->expr;
+        } elseif ($expr instanceof Expr\BinaryOp\Identical || $expr instanceof Expr\BinaryOp\NotIdentical) {
+            if (!$expr->right instanceof Node\Scalar\Int_ || $expr->right->value !== 1
+                || $this->context->getMaterializedExpression($expr->right) !== null) {
+                return null;
+            }
+            $call = $expr->left;
+        } else {
+            $call = $expr;
+        }
+        if (($type !== 'mixed' && ($type !== 'bool' || $call === $expr))
+            || !$this->rowCall($call, 'preg_match', 2, 2)
+            || !($pattern = $call->args[0]->value) instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($pattern) !== null) {
+            return null;
+        }
+        $subject = $call->args[1]->value;
+        $optional = $subject instanceof Expr\BinaryOp\Coalesce;
+        if ($optional && (!$subject->right instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($subject) !== null
+            || $this->context->getMaterializedExpression($subject->right) !== null)) {
+            return null;
+        }
+        $probe = $this->callbackFieldProbe($optional ? $subject->left : $subject, $inputs, true);
+        if ($probe === null) {
+            return null;
+        }
+        $miss = $map ? 'false' : '-1';
+        $read = 'const auto *slot = ' . $probe . '; if (!slot) return ' . $miss . '; '
+            . 'zend_string *text; if (Z_TYPE_P(slot) == IS_STRING) text = Z_STR_P(slot); '
+            . ($optional ? 'else if (Z_TYPE_P(slot) <= IS_NULL) text = '
+                . $this->getLiteralString($subject->right->value) . '.str(); ' : '')
+            . 'else return ' . $miss . '; ';
+        $invoke = $this->getFuncPtr('preg_match') . ', ' . $this->getLiteralString($pattern->value) . ', text, ';
+        if ($map && $call === $expr) {
+            return $read . 'if (!typephp_try_preg_match(' . $invoke . 'result)) return false; ';
+        }
+        $test = ($negate ? '!' : '') . '(Z_TYPE(hit) == IS_LONG && Z_LVAL(hit) == 1)';
+        return $read . 'zval hit; if (!typephp_try_preg_match(' . $invoke . '&hit)) return ' . $miss . '; '
+            . ($map ? 'ZVAL_BOOL(result, ' . $test . '); ' : 'match = ' . $test . '; ');
     }
 
     private function genRowCallback(string $name, Expr\FuncCall $call): string|false
@@ -2446,15 +3146,16 @@ trait BuiltinContextOptimizer
         }
         $type = $callback->returnType?->toLowerString() ?? 'mixed';
         $captures = [];
+        $regex = $pair || $keyed ? null : $this->callbackRegex($result, $inputs, $type, $map);
         if ($map) {
-            $record = $result instanceof Expr\Array_;
+            $record = $result instanceof Expr\Array_ && $this->callbackMergePlan($result) === null;
             if ($record) {
                 if (!in_array($type, ['mixed', 'array'], true)
                     || ($value = $this->mapRecord($result, $inputs, $captures)) === null) {
                     return false;
                 }
-            } elseif (!in_array($type, ['mixed', 'int', 'string', 'bool'], true)
-                || ($value = $this->mapRowValue($result, $inputs, $type, $captures)) === null) {
+            } elseif (!in_array($type, ['mixed', 'int', 'string', 'bool', 'array'], true)
+                || ($value = $regex ?? $this->mapRowValue($result, $inputs, $type, $captures)) === null) {
                 return false;
             }
             if (!$this->callbackUsesMatch($callback, $captures)) {
@@ -2491,7 +3192,7 @@ trait BuiltinContextOptimizer
                 return false;
             }
             if (($callback->returnType && $type !== 'bool')
-                || ($test = $this->filterRowCondition(
+                || ($test = $regex ?? $this->filterRowCondition(
                     $result, $inputs, $type === 'bool', $key?->var->name, $captures,
                 )) === null || !$this->callbackUsesMatch($callback, $captures)) {
                 return false;
@@ -3116,7 +3817,9 @@ trait BuiltinContextOptimizer
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $call;
             }
-            if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments($value, allowArray: true)) !== null) {
+            if ($value instanceof Expr\ArrayDimFetch && ($args = $this->mixedDimensionReadArguments(
+                $value, allowArray: true, allowReference: $this->canOptimizeRowBuiltins(),
+            )) !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_dim_strlen(' . $this->builtinResolver($name) . ', ' . $args . ')';
             }

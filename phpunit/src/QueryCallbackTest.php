@@ -18,8 +18,9 @@ final class QueryCallbackTest extends BaseTest
 
         self::assertSame(1, preg_match('/php_querymatches\([^\n]*\) \{(.*?)\n\}/s', $code, $safe));
         self::assertSame(1, preg_match('/php_dynamicqueries\([^\n]*\) \{(.*?)\n\}/s', $code, $other));
-        self::assertSame(4, substr_count($safe[1], 'accepted = accept(item, &offset)'));
-        self::assertSame(4, substr_count($safe[1], 'php::newCompiledClosure('));
+        self::assertSame(5, substr_count($safe[1], 'accepted = accept(item, &offset)'));
+        self::assertSame(5, substr_count($safe[1], 'php::newCompiledClosure('));
+        self::assertStringContainsString('php::detail::trimSpan(', $safe[1]);
         self::assertStringContainsString('if (accepted) return php::copyValue(*item)', $safe[1]);
         self::assertStringContainsString('if (accepted) return key ?', $safe[1]);
         self::assertStringContainsString('if (accepted) return true', $safe[1]);

@@ -1889,6 +1889,12 @@ trait AssignOpTrait
                         : $var . ' ' . $op . ' php::Var(' . $expr . ')';
                 }
                 if ($addType === Type::INT) {
+                    // The regex helper returns an owned Variant, including on
+                    // failure. Its lifetime already spans the integer addition.
+                    if ($node->expr instanceof Expr\FuncCall && $node->expr->getAttribute(self::ATTR_OWNED_RESULT)
+                        && $this->canOptimizeRowBuiltins() && $this->rowCall($node->expr, 'preg_match', 2, 3)) {
+                        return $var . ' = typephp_int_add(' . $var . ', ' . $expr . ')';
+                    }
                     if (!$this->isWasiTarget() && $node->expr instanceof Variable
                         && ($this->isPlainMixedLocal($node->expr, $expr)
                             || ($this->hasLocalVar($expr) && $this->getRawVarType($expr) === Type::REF))) {
@@ -2787,7 +2793,7 @@ trait AssignOpTrait
                 $args[] = $chain;
                 continue;
             }
-            if (($lookup = $this->integerLookupTerm($term)) !== null) {
+            if (($lookup = $this->integerLookupTerm($term) ?? $this->rowBoundaryIntegerTerm($term)) !== null) {
                 $args[] = $lookup;
                 continue;
             }

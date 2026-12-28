@@ -1,0 +1,143 @@
+# Filtering arrays by a second set of values
+
+These 40 loops use `array_diff` and `array_intersect` with exactly two
+arrays. They cover full results, counts, membership tests, reindexing
+with `array_values` and reads with a default. The 64 rows per batch
+include duplicate integers, strings, mixed keys, a shared allow list,
+nested fields and optional lists. Each case warms up for 128 batches.
+Projections accumulate row counts and checksum the last serialized
+output. Other cases accumulate counts, flags or selected values.
+
+The compiler reads both inputs in order. For integers and strings it
+uses the [value set](../value-sets/README.md) table to test membership.
+The integer `2` matches `"2"` but differs from `"02"`. Unequal keys
+sharing a slot in the right input trigger the original calls. A left
+key mapping to that slot must match the whole key. Other element types
+go through PHP so conversions, diagnostics and exceptions run once.
+
+The left scan retains order, keys, references and repeated values.
+The intersection deletes nonmatches from a private duplicate to keep
+the internal cursor and next append index. The difference rebuilds
+the table when the exclusion list is nonempty. For an empty left input
+the difference resets the next index, even after earlier deletions.
+Reindexing can write just the selected values. Counts and literal
+lookups skip allocating a result array. They still examine later
+elements for possible side effects.
+
+The [runtime test](../../tests/compiler/operator/value-filters.phpt)
+compares results with dynamic PHP calls. It includes key collisions,
+cursor and append behavior, reference snapshots, binary strings,
+ArrayAccess and late conversions. The
+[compiler test](../../phpunit/src/ValueFilterTest.php) checks generated
+loops and exclusions for additional arguments and computed sources.
+
+## Reproduce
+
+Set `BASELINE` to a checkout of `fad5ae50`. Use the same optimized PHPX for
+both compilers and follow the serial build and memory controls in AGENTS.md.
+
+```sh
+php "$BASELINE/bin/tpc.php" benchmark/value-filters/workload.php -O2 --job 1 --build-dir build/vfilter-before -o vfilter-before
+php bin/tpc.php benchmark/value-filters/workload.php -O2 --job 1 --build-dir build/vfilter-after -o vfilter-after
+taskset -c 2 python3 benchmark/array-hotpaths/compare.py ./vfilter-before ./vfilter-after --workload value-filters --rounds 15 --iterations 15625
+```
+
+Choose an available CPU or omit `taskset`. Each round processes 15,625
+batches (1,000,000 input rows per case). The runner rotates all three
+engines, compares checksums and fails if any optimized median exceeds
+1.30 times the corresponding Zend median.
+
+## Build checks
+
+For the local run, the CLI reported `PHP_DEBUG=0` and `Debug Build => no`.
+The matching PHP 8.5 package's `php-config8.5` records `-g -O2` for C and
+C++. The `-g` option requests symbols. The installed SDK defines
+`ZEND_DEBUG` as 0. Both benchmark executables resolved the same
+`libphp.so` and `libphpx.so` with `ldd`.
+
+The PHPX CMake build used Release. All 61 compile commands in the verbose
+log used `-O2 -DNDEBUG`. The two TypePHP builds each emitted six `g++ -c`
+commands with `-O2`, no debug flag and no overriding optimization level.
+The PHP compiler driver only builds the executables. Timing takes place
+inside each workload.
+
+```sh
+php -n -r 'var_dump(PHP_DEBUG, PHP_VERSION);'
+php -n -i | grep 'Debug Build'
+php-config --configure-options
+ldd ./vfilter-before ./vfilter-after
+```
+
+## Local results
+
+WSL2 x86-64, i7-7700HQ, PHP 8.5.13 NTS with CLI OPcache enabled and JIT
+disabled, GCC 13.3, TypePHP and PHPX at `-O2` without LTO. Times are
+medians in milliseconds. Ratios use unrounded times. Results depend on
+input data, loop body and host load.
+
+At baseline `fad5ae50`, 12 of 40 cases exceeded 1.30 times the Zend median.
+All checksums matched. The highest optimized ratio was 0.766 for
+`read_diff_extra`. The geometric mean of the time ratios changed from 1.271 to 0.345.
+
+Seven of the 600 individual same-round ratios exceeded 1.30. All seven
+were in round 15. The largest was 2.859 for `read_intersect_extra`.
+Across all 40 cases, the optimized executable spent 8.82 seconds in the
+timed loops that round, compared with 2.79 to 3.33 seconds in rounds
+1 through 14. All 15 rounds are included in the table.
+
+Five additional rounds alternated the same optimized executable and Zend
+on CPU 2 with 15,625 batches per case. All checksums matched. The maximum
+of 200 same-round ratios was 0.830, and the maximum among the seven
+previously affected cases was 0.455. The cause of the spike is unknown.
+The additional rounds are excluded from the original 15-round medians.
+
+The five-round screen with 1,536 batches using the compiler immediately
+before this change found 11 cases above 1.30, with a maximum of 1.674.
+The table uses the 15-round comparison against `fad5ae50`.
+
+Of 83 previous workloads, 81 generated byte-identical main C++ files.
+The only difference for `sort-callbacks` and `closure-callbacks` was the
+switch from `zend_array_sort` to `zend_hash_sort` in `be4b0ca3`.
+
+| Case | Loop expression | Before ms | After ms | Zend ms | Before / Zend | After / Zend |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| copy_diff_ids | `array_diff($r['ids'], $r['mask'])` | 178.70 | 79.70 | 143.35 | 1.247 | 0.556 |
+| count_diff_ids | `count(array_diff($r['ids'], $r['mask']))` | 168.41 | 48.90 | 133.11 | 1.265 | 0.367 |
+| has_diff_ids | `isset(array_diff($r['ids'], $r['mask'])[1])` | 178.75 | 51.55 | 149.00 | 1.200 | 0.346 |
+| read_diff_ids | `array_diff($r['ids'], $r['mask'])[1] ?? -1` | 194.69 | 69.78 | 148.72 | 1.309 | 0.469 |
+| copy_diff_tags | `array_diff($r['tags'], $allowed)` | 128.34 | 68.13 | 99.19 | 1.294 | 0.687 |
+| count_diff_tags | `count(array_diff($r['tags'], $allowed))` | 120.21 | 40.01 | 88.71 | 1.355 | 0.451 |
+| has_diff_tags | `isset(array_diff($r['tags'], $allowed)[2])` | 125.99 | 40.14 | 104.67 | 1.204 | 0.384 |
+| copy_values_diff_tags | `array_values(array_diff($r['tags'], $allowed))` | 147.10 | 64.62 | 114.21 | 1.288 | 0.566 |
+| copy_diff_nested | `array_diff($r['meta']['ids'], $r['mask'])` | 196.54 | 88.97 | 158.36 | 1.241 | 0.562 |
+| count_diff_nested | `count(array_diff($r['meta']['ids'], $r['mask']))` | 188.99 | 51.26 | 147.63 | 1.280 | 0.347 |
+| has_diff_nested | `isset(array_diff($r['meta']['ids'], $r['mask'])[0])` | 229.75 | 56.46 | 160.97 | 1.427 | 0.351 |
+| read_values_diff_nested | `array_values(array_diff($r['meta']['ids'], $r['mask']))[0] ?? -1` | 277.95 | 72.53 | 176.93 | 1.571 | 0.410 |
+| copy_diff_extra | `array_diff($r['extra'] ?? [], $r['other'] ?? [])` | 144.07 | 71.77 | 97.53 | 1.477 | 0.736 |
+| count_diff_extra | `count(array_diff($r['extra'] ?? [], $r['other'] ?? []))` | 139.94 | 57.55 | 88.60 | 1.579 | 0.650 |
+| has_diff_extra | `isset(array_diff($r['extra'] ?? [], $r['other'] ?? [])[1])` | 146.46 | 58.33 | 104.88 | 1.396 | 0.556 |
+| read_diff_extra | `array_diff($r['extra'] ?? [], $r['other'] ?? [])[1] ?? -1` | 172.74 | 77.33 | 100.91 | 1.712 | 0.766 |
+| copy_diff_labels | `array_diff($r['labels'], $r['colors'])` | 192.07 | 90.42 | 143.07 | 1.343 | 0.632 |
+| count_diff_labels | `count(array_diff($r['labels'], $r['colors']))` | 180.81 | 47.42 | 128.28 | 1.410 | 0.370 |
+| has_diff_labels | `isset(array_diff($r['labels'], $r['colors'])['end'])` | 200.54 | 47.13 | 146.41 | 1.370 | 0.322 |
+| copy_values_diff_labels | `array_values(array_diff($r['labels'], $r['colors']))` | 243.23 | 83.11 | 182.09 | 1.336 | 0.456 |
+| copy_intersect_ids | `array_intersect($r['ids'], $r['mask'])` | 439.50 | 119.92 | 386.66 | 1.137 | 0.310 |
+| count_intersect_ids | `count(array_intersect($r['ids'], $r['mask']))` | 436.28 | 71.56 | 364.01 | 1.199 | 0.197 |
+| has_intersect_ids | `isset(array_intersect($r['ids'], $r['mask'])[1])` | 446.04 | 72.49 | 386.17 | 1.155 | 0.188 |
+| read_intersect_ids | `array_intersect($r['ids'], $r['mask'])[1] ?? -1` | 467.95 | 90.48 | 378.64 | 1.236 | 0.239 |
+| copy_intersect_tags | `array_intersect($r['tags'], $allowed)` | 297.14 | 74.02 | 238.24 | 1.247 | 0.311 |
+| count_intersect_tags | `count(array_intersect($r['tags'], $allowed))` | 279.89 | 37.59 | 222.24 | 1.259 | 0.169 |
+| has_intersect_tags | `isset(array_intersect($r['tags'], $allowed)[2])` | 287.86 | 43.94 | 246.23 | 1.169 | 0.178 |
+| copy_values_intersect_tags | `array_values(array_intersect($r['tags'], $allowed))` | 319.06 | 77.36 | 267.32 | 1.194 | 0.289 |
+| copy_intersect_nested | `array_intersect($r['meta']['ids'], $r['mask'])` | 454.87 | 124.09 | 400.70 | 1.135 | 0.310 |
+| count_intersect_nested | `count(array_intersect($r['meta']['ids'], $r['mask']))` | 454.24 | 78.20 | 384.47 | 1.181 | 0.203 |
+| has_intersect_nested | `isset(array_intersect($r['meta']['ids'], $r['mask'])[0])` | 470.41 | 80.44 | 401.86 | 1.171 | 0.200 |
+| read_values_intersect_nested | `array_values(array_intersect($r['meta']['ids'], $r['mask']))[0] ?? -1` | 503.93 | 98.93 | 419.47 | 1.201 | 0.236 |
+| copy_intersect_extra | `array_intersect($r['extra'] ?? [], $r['other'] ?? [])` | 310.56 | 115.72 | 263.96 | 1.177 | 0.438 |
+| count_intersect_extra | `count(array_intersect($r['extra'] ?? [], $r['other'] ?? []))` | 300.43 | 77.05 | 249.42 | 1.205 | 0.309 |
+| has_intersect_extra | `isset(array_intersect($r['extra'] ?? [], $r['other'] ?? [])[1])` | 311.66 | 79.43 | 269.96 | 1.154 | 0.294 |
+| read_intersect_extra | `array_intersect($r['extra'] ?? [], $r['other'] ?? [])[1] ?? -1` | 339.30 | 98.04 | 270.35 | 1.255 | 0.363 |
+| copy_intersect_labels | `array_intersect($r['labels'], $r['colors'])` | 358.88 | 114.61 | 299.78 | 1.197 | 0.382 |
+| count_intersect_labels | `count(array_intersect($r['labels'], $r['colors']))` | 343.14 | 45.49 | 289.94 | 1.183 | 0.157 |
+| has_intersect_labels | `isset(array_intersect($r['labels'], $r['colors'])['end'])` | 363.20 | 49.93 | 309.45 | 1.174 | 0.161 |
+| copy_values_intersect_labels | `array_values(array_intersect($r['labels'], $r['colors']))` | 394.81 | 79.59 | 340.51 | 1.159 | 0.234 |

@@ -342,6 +342,10 @@ trait SelectionExpressionTrait
         $presence = null;
         [$left, $before, $after] = $this->captureStmtLines(function () use ($expr, $type, $result, &$presence): string {
             $left = $expr->left;
+            if ($type === Type::VAR && $left instanceof Expr\FuncCall
+                && ($presence = $this->rowBoundaryCoalesce($left, $result)) !== null) {
+                return $result;
+            }
             if ($type === Type::VAR && ($presence = $this->parseDirectArrayPresence($left, true, $result)) !== null) {
                 return $result;
             }

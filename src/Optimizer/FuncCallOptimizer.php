@@ -111,6 +111,7 @@ trait FuncCallOptimizer
             'array_replace_recursive' => ['handler' => 'genArrayMergeContext'],
             'array_combine' => ['handler' => 'genArrayMergeContext'],
             'array_intersect_key' => ['handler' => 'genArrayMergeContext'],
+            'array_diff_key' => ['handler' => 'genArrayMergeContext'],
             'array_pad' => ['handler' => 'genArrayPad'],
             'array_slice' => ['handler' => 'genArrayTransform'],
             'array_reverse' => ['handler' => 'genArrayTransform'],
@@ -444,8 +445,40 @@ trait FuncCallOptimizer
         if (in_array($name, ['array_filter', 'array_map', 'array_find', 'array_find_key', 'array_any', 'array_all'], true)) {
             return $this->genRowCallback($name, $expr);
         }
+        // A callback replay must warn about a missing offset before count()
+        // checks the argument type. Leave coalescing and native receivers alone.
+        if ($this->context->inClosure && ($name === 'count' || $name === 'sizeof')
+            && $this->usesNativeScalarStorage(Type::INT) && $this->rowCall($expr, $name, 1, 1)
+            && ($field = $expr->args[0]->value) instanceof Node\Expr\ArrayDimFetch
+            && !$this->isNativeObjectClass($this->detectClassOfExpr($field))
+            && ($read = $this->callbackTypeOperand($field)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'php::fn::count(' . $read . ')';
+        }
+        if (in_array($name, ['array_diff', 'array_intersect', 'array_diff_assoc', 'array_intersect_assoc', 'array_values'], true)
+            && ($filter = $this->rowValueFilterResult($expr)) !== null) {
+            return $filter;
+        }
+        if (in_array($name, ['array_unique', 'array_values', 'array_keys'], true)
+            && ($unique = $this->rowUniqueResult($expr)) !== null) {
+            return $unique;
+        }
+        if (in_array($name, ['array_flip', 'array_count_values', 'array_fill_keys'], true)
+            && ($set = $this->rowValueSetResult($expr)) !== null) {
+            return $set;
+        }
+        if (in_array($name, ['array_chunk', 'array_pad', 'array_combine'], true)
+            && ($shape = $this->rowShapeResult($expr)) !== null) {
+            return $shape;
+        }
         $config = $this->getFuncCallConfig()[$name] ?? null;
         if ($config === null) {
+            if ($name === 'array_column') {
+                return $this->rowColumnResult($expr) ?? false;
+            }
+            if ($name === 'array_first' || $name === 'array_last') {
+                return $this->rowBoundaryValue($name, $expr) ?? false;
+            }
             if ($name === 'strspn' || $name === 'strcspn') {
                 return $this->rowBuiltin($name, $expr) ?? false;
             }
@@ -558,6 +591,10 @@ trait FuncCallOptimizer
             && ($row = $this->rowBuiltin($name, $expr)) !== null) {
             return $row;
         }
+        if (in_array($name, ['array_reverse', 'array_slice', 'array_keys', 'array_values'], true)
+            && ($view = $this->rowArrayViewResult($name, $expr)) !== null) {
+            return $view;
+        }
         $test = $config['fieldTest'] ?? $this->predicateMask($config);
         if ($test !== null && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
             $value = $expr->args[0]->value;
@@ -610,7 +647,7 @@ trait FuncCallOptimizer
     }
 
     /** Use Zend's ordinary read for each literal offset, including non-array intermediates. */
-    private function callbackTypeOperand(Node\Expr\ArrayDimFetch $field): ?string
+    private function callbackTypeOperand(Node\Expr\ArrayDimFetch $field, bool $silent = false): ?string
     {
         if ($this->noLiteralStrings || !$this->isRowFieldKey($field->dim)
             || $this->context->getMaterializedExpression($field) !== null
@@ -618,7 +655,7 @@ trait FuncCallOptimizer
             return null;
         }
         if ($field->var instanceof Node\Expr\ArrayDimFetch) {
-            if (($parent = $this->callbackTypeOperand($field->var)) === null) {
+            if (($parent = $this->callbackTypeOperand($field->var, $silent)) === null) {
                 return null;
             }
             $args = $parent . ', ' . $this->parseIdentifier($field->dim);
@@ -626,8 +663,9 @@ trait FuncCallOptimizer
             return null;
         }
         // The parent and result must remain owned across offsetGet and error handlers.
+        $mode = $silent ? 'BP_VAR_IS' : 'BP_VAR_R';
         return '[](php::Var parent, php::Var key) { php::Var result; '
-            . 'zend_fetch_dimension_const(result.ptr(), parent.unwrap_ptr(), key.unwrap_ptr(), BP_VAR_R); '
+            . 'zend_fetch_dimension_const(result.ptr(), parent.unwrap_ptr(), key.unwrap_ptr(), ' . $mode . '); '
             . 'php::throwErrorIfOccurred(); return result; }(' . $args . ')';
     }
 
@@ -1392,7 +1430,7 @@ trait FuncCallOptimizer
     private function tryMixedUnaryCall(string $name, Node\Expr\FuncCall $expr, string $type): string|false
     {
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 1, 1)
-            || ($input = $this->mixedReadValue($expr->args[0]->value)) === null) {
+            || ($input = $this->mixedCallbackArgument($expr->args[0]->value)) === null) {
             return false;
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);

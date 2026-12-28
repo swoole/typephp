@@ -39,7 +39,17 @@ def main():
                                               "scalar-callbacks", "captured-callbacks", "sort-callbacks", "map-strings",
                                               "map-records", "map-labels", "map-captures", "map-choices",
                                               "type-callbacks", "string-callbacks", "map-pairs", "keyed-filters",
-                                              "closure-callbacks", "reduce-captures", "length-callbacks"),
+                                              "closure-callbacks", "reduce-captures", "length-callbacks",
+                                              "count-callbacks", "key-callbacks", "membership-callbacks",
+                                              "chain-callbacks", "lookup-callbacks", "split-callbacks",
+                                              "split-size-callbacks", "search-callbacks", "string-metrics",
+                                              "replace-callbacks", "join-callbacks",
+                                              "aggregate-callbacks", "boundary-callbacks",
+                                              "slice-callbacks", "transform-callbacks", "merge-callbacks",
+                                              "key-set-callbacks", "row-array-pairs", "row-array-views",
+                                              "row-boundaries", "endpoint-callbacks", "row-columns", "value-sets",
+                                              "unique-rows", "value-filters", "assoc-filters", "row-regex",
+                                              "regex-callbacks", "array-shapes", "row-shapes"),
                         default="array-hotpaths")
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--rounds", type=int, default=9)
@@ -60,7 +70,18 @@ def main():
                 "map-strings": 40, "map-records": 40, "map-labels": 40,
                 "map-captures": 40, "map-choices": 40, "type-callbacks": 40,
                 "string-callbacks": 40, "map-pairs": 40, "keyed-filters": 48,
-                "closure-callbacks": 48, "reduce-captures": 40, "length-callbacks": 40}.get(args.workload, 24)
+                "closure-callbacks": 48, "reduce-captures": 40, "length-callbacks": 40,
+                "count-callbacks": 40, "key-callbacks": 40, "membership-callbacks": 40,
+                "chain-callbacks": 40, "lookup-callbacks": 40, "split-callbacks": 40,
+                "split-size-callbacks": 40, "search-callbacks": 40, "string-metrics": 40,
+                "replace-callbacks": 40, "join-callbacks": 40,
+                "aggregate-callbacks": 40, "boundary-callbacks": 40,
+                "slice-callbacks": 40, "transform-callbacks": 40, "merge-callbacks": 40,
+                "key-set-callbacks": 40, "row-array-pairs": 40, "row-array-views": 40,
+                "row-boundaries": 40, "endpoint-callbacks": 40, "row-columns": 40,
+                "value-sets": 40, "unique-rows": 40, "value-filters": 40,
+                "assoc-filters": 40, "row-regex": 40, "regex-callbacks": 40,
+                "array-shapes": 40, "row-shapes": 40}.get(args.workload, 24)
     if args.iterations is None:
         args.iterations = 1_000_000 if args.workload == "array-hotpaths" else 15_625
     if args.iterations < 1 or args.rounds < 1:

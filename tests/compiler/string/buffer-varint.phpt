@@ -2,7 +2,6 @@
 Unsigned LEB128 and signed ZigZag preserve all 64 bits and fail without consuming input
 --FILE--
 <?php
-use Std\Bin;
 function checkInts(int $value): void {
     $w = std::writeBuffer();
     $w->writeInt($value, Bin::UVarInt);

@@ -5179,7 +5179,7 @@ abstract class CompilerBase implements PropertyAccessContext
     protected function parseNew(Expr\New_ $expr): string
     {
         if ($this->isBinFormatName($expr->class)) {
-            $this->fatalError($expr, 'Std\\Bin is only available as compile-time format constants');
+            $this->fatalError($expr, 'Bin is a compile-time format enum');
         }
         $this->validateImmutableCall($expr);
         if (!$expr->class instanceof Node\Stmt\Class_ && !$this->isNameExpr($expr->class)) {

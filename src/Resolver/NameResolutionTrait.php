@@ -234,8 +234,8 @@ trait NameResolutionTrait
                 } else {
                     $class = $this->getNamespacedClassName($typeName);
                 }
-                if (strcasecmp($class, 'Std\\Bin') === 0) {
-                    $this->fatalError($type, 'Std\\Bin is a compile-time format selector, not a runtime type');
+                if (strcasecmp($class, 'Bin') === 0) {
+                    $this->fatalError($type, 'Bin is a compile-time enum and cannot be used as a runtime type');
                 }
                 // When a trait is injected into a class, the fully qualified class name is required
                 if ($class and $this->classDef and $this->classDef->trait) {

@@ -1,5 +1,5 @@
 --TEST--
-Std buffer imports, fully qualified names and Bin constants respect namespace boundaries
+Std buffer imports, fully qualified names and global Bin cases respect namespace boundaries
 --FILE--
 <?php
 namespace Vendor {
@@ -14,7 +14,7 @@ namespace Consumer {
     }
 }
 namespace Example {
-    use Std\Bin;
+    use Bin;
     use Std\ReadBuffer;
     use Std\WriteBuffer;
     final class Packet {
@@ -25,7 +25,7 @@ namespace Example {
     }
     function encode(WriteBuffer $w): ReadBuffer {
         $w->writeInt(1, Bin::UInt16LE);
-        $w->writeInt(2, \Std\Bin::UInt16BE);
+        $w->writeInt(2, \Bin::UInt16BE);
         return std::readBuffer($w->toString());
     }
     function check(): void {
@@ -37,7 +37,7 @@ namespace Example {
         $prop = new \ReflectionProperty(Packet::class, 'body');
         echo $prop->getType()->getName(), "\n";
         echo (new \ReflectionMethod(ReadBuffer::class, 'slice'))->getReturnType()->getName(), "\n";
-        var_dump(class_exists('ReadBuffer', false), class_exists('WriteBuffer', false), class_exists('Std\\Bin', false));
+        var_dump(class_exists('ReadBuffer', false), class_exists('WriteBuffer', false), enum_exists('Bin', false));
     }
 }
 namespace {

@@ -2,7 +2,7 @@
 
 ## 0.12.0 (unreleased)
 
-- **Breaking change**. `std::writeBuffer(int $capacity = 0)` creates a `Std\WriteBuffer` that grows automatically. `std::readBuffer($str)` creates a `Std\ReadBuffer`. Use `seek()` and sequential reads or writes in place of indexing. Import `use Std\Bin;` for binary formats. Generators return `Std\FiberGenerator`. The old global class names have no aliases. Rebuild with matching PHPX.
+- **Breaking change**. `std::writeBuffer(int $capacity = 0)` creates a `Std\WriteBuffer` that grows automatically. `std::readBuffer($str)` creates a `Std\ReadBuffer`. Use `seek()` and sequential reads or writes in place of indexing. Use the global `Bin` enum for binary formats, including signed and unsigned 24-bit and 48-bit integers. Generators return `Std\FiberGenerator`. The old global class names have no aliases. Rebuild with matching PHPX.
 - All six [Std containers](docs/en/STD_CONTAINERS.md) support `count()`, `isEmpty()`, `keyExists()`, `contains()`, `getOrDefault()` and `copy()`. Vector adds `push()`, `pop()`, `resize()` and `capacity()`. Vector and fixed Array share `first()`, `last()` and `fill()`. Vector, Map and OrderedMap support `insert()` and `remove()`. Map and OrderedMap return typed vectors from `keys()` and `values()`.
 - Use `std::thread()` to run a closure on a worker thread in an Embed binary. The target needs PHP ZTS and Swoole 6.3.x (at least 6.3.2) built with thread support.
 - Opt into file-level tree shaking with `--tree-shaking` for regular `bin` + `embed` builds. Review the retained files with `--dry` before linking.
@@ -13,7 +13,7 @@
 
 ## 0.12.0（中文，尚未发布）
 
-- **不兼容变更**。`std::writeBuffer(int $capacity = 0)` 创建可自动扩容的 `Std\WriteBuffer`，`std::readBuffer($str)` 创建 `Std\ReadBuffer`。下标访问改用 `seek()` 和顺序读写。二进制格式需导入 `use Std\Bin;`。生成器返回 `Std\FiberGenerator`，旧全局类名不再提供别名。请使用配套 PHPX 重新构建，详见[缓冲区迁移说明](docs/zh-cn/BUFFER.md)。
+- **不兼容变更**。`std::writeBuffer(int $capacity = 0)` 创建可自动扩容的 `Std\WriteBuffer`，`std::readBuffer($str)` 创建 `Std\ReadBuffer`。下标访问改用 `seek()` 和顺序读写。二进制格式使用全局编译期枚举 `Bin`，新增 24 位和 48 位有符号、无符号整数。生成器返回 `Std\FiberGenerator`，旧全局类名不再提供别名。请使用配套 PHPX 重新构建，详见[缓冲区迁移说明](docs/zh-cn/BUFFER.md)。
 - 六种 [Std 容器](docs/zh-cn/STD_CONTAINERS.md)均支持 `count()`、`isEmpty()`、`keyExists()`、`contains()`、`getOrDefault()` 和 `copy()`。Vector 新增 `push()`、`pop()`、`resize()` 和 `capacity()`，与定长 Array 共用 `first()`、`last()` 和 `fill()`。Vector、Map 和 OrderedMap 支持 `insert()` 和 `remove()`。Map 和 OrderedMap 的 `keys()`、`values()` 返回强类型 Vector。
 - Embed 可执行程序可通过 `std::thread()` 在工作线程中运行闭包。目标环境需要 PHP ZTS 和开启线程支持的 Swoole 6.3.x，最低版本为 6.3.2。
 - 普通 `bin` + `embed` 构建可用 `--tree-shaking` 开启[文件级可达性裁剪](docs/zh-cn/FILE_LEVEL_TREE_SHAKING.md)。链接前可加 `--dry` 检查保留的文件。

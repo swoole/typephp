@@ -4,18 +4,18 @@
 
 ## 全局函数名
 
-TypePHP 在全局命名空间提供两个门面类。其他标准库类默认放在 `Std\` 命名空间下。
+TypePHP 在全局命名空间提供两个门面类和一个编译期枚举。其他标准库类默认放在 `Std\` 命名空间下。
 
 - `std::` 提供内置函数。例如 `std::readBuffer($str)` 返回 `Std\ReadBuffer`，`std::writeBuffer(int $capacity = 0)` 返回 `Std\WriteBuffer`。
 - `Type::` 仅用于编译期注解，例如 `#[MethodsFor(Type::Int)]`。
+- `Bin` 是[缓冲区](BUFFER.md)数值读写的全局编译期枚举，例如 `$r->readInt(Bin::UInt32BE)`。
 
 `Std\ReadBuffer`、`Std\WriteBuffer` 和 `Std\FiberGenerator` 是 Zend 运行时类，按 PHP 的命名空间规则引用。
-[缓冲区](BUFFER.md)格式使用 `Std\Bin`。导入 `use Std\Bin;` 后可写 `$r->readInt(Bin::UInt32BE)`。
-`src/polyfills.php` 提供同名常量，AOT 编译时会将格式直接转换为 C++ 调用，不向 Zend 注册格式类。
+`src/polyfills.php` 提供同名枚举，AOT 编译时会将格式直接转换为 C++ 调用，不向 Zend 注册 `Bin`。
 
 对象类型断言使用 `std::object()` 或等价的 `toObject()` 关键词方法。
 
-`std`、`Type`、`Std\Bin` 和方法名不区分大小写。类型常量和格式常量的名称区分大小写。
+`std`、`Type`、`Bin` 和方法名不区分大小写。类型常量和枚举成员的名称区分大小写。
 
 ## 关键词方法
 

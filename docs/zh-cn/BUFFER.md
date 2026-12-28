@@ -22,7 +22,6 @@ TypePHP 的 `string` 是不可变的字节序列。用 `std::readBuffer($str)` �
 
 ```php
 <?php
-use Std\Bin;
 
 function encode(int $command, float $value, string $body): string
 {
@@ -84,8 +83,8 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 | 方法 | 行为 |
 |---|---|
 | `readByte(): int` | 读取一个字节，返回 0 到 255 的整数 |
-| `readInt($format): int` | 按整数格式读取 |
-| `readFloat($format): float` | 按浮点格式读取 |
+| `readInt(Bin $format): int` | 按整数格式读取 |
+| `readFloat(Bin $format): float` | 按浮点格式读取 |
 | `readBytes(?int $length = null): string` | 精确读取指定字节数，省略或传入 `null` 时读取全部剩余数据 |
 | `slice(int $length): Std\ReadBuffer` | 从当前位置取出指定长度的只读视图，父游标前进相同字节数 |
 | `remaining(): int` | 返回 `length() - tell()` |
@@ -100,8 +99,6 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 需要长期保存部分内容时，可用 `toString()` 复制视图内的字节。
 
 ```php
-use Std\Bin;
-
 $r = std::readBuffer("\x02\xac\x02Z");
 $body = $r->slice($r->readInt(Bin::UVarInt));
 $id = $body->readInt(Bin::UVarInt); // 300
@@ -113,8 +110,8 @@ $tail = $r->readBytes();            // 'Z'
 | 方法 | 行为 |
 |---|---|
 | `writeByte(int $value): void` | 写入 0 到 255 的整数 |
-| `writeInt(int $value, $format): void` | 按整数格式写入 |
-| `writeFloat(float $value, $format): void` | 按浮点格式写入 |
+| `writeInt(int $value, Bin $format): void` | 按整数格式写入 |
+| `writeFloat(float $value, Bin $format): void` | 按浮点格式写入 |
 | `writeBytes(string $data): void` | 写入全部字节，包括内嵌的零字节 |
 | `fill(int $value, int $length): void` | 从游标处用同一字节填充指定长度，直接使用 `memset`，无需临时字符串 |
 | `capacity(): int` | 返回预留的总字节数 |
@@ -144,11 +141,13 @@ $w->writeBytes('second'); // $packet 仍为 'first'
 
 定位参数无效、长度为负或整数超出格式范围时抛出 `ValueError`，游标和内容保持不变。
 
-## `Std\Bin`
+## `Bin`
 
-文件顶部添加 `use Std\Bin;` 后，可以写 `$r->readInt(Bin::UInt32BE)`。也可直接使用 `\Std\Bin::UInt32BE`。
-普通 PHP 加载 `src/polyfills.php` 后可通过 `Std\Bin` 获取 28 个同名字符串常量，便于 IDE 补全。
-AOT 只识别直接传给数值读写方法的格式常量，不向 Zend 注册 `Std\Bin`，不能把它用作类型或通过变量传递格式。
+`Bin` 是全局编译期枚举，与 `std`、`Type` 同级。全局代码直接写 `$r->readInt(Bin::UInt32BE)`。
+在命名空间内可导入 `use Bin;`，也可以直接写 `$r->readInt(\Bin::UInt32BE)`。
+`src/polyfills.php` 为普通 PHP 和 IDE 提供含 40 个成员的无关联值枚举。
+AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格式参数，不向 Zend 注册 `Bin`。
+用户代码不能将 `Bin` 用作运行时类型，也不能通过变量传递格式。
 
 定宽格式无后缀时使用本机字节序。`BE` 为大端，`LE` 为小端。跨机器传输时建议显式指定字节序。
 
@@ -156,8 +155,16 @@ AOT 只识别直接传给数值读写方法的格式常量，不向 Zend 注册 
 |---|---|---|---|
 | 1 | `Int8` | `UInt8` | — |
 | 2 | `Int16`、`Int16BE`、`Int16LE` | `UInt16`、`UInt16BE`、`UInt16LE` | — |
+| 3 | `Int24`、`Int24BE`、`Int24LE` | `UInt24`、`UInt24BE`、`UInt24LE` | — |
 | 4 | `Int32`、`Int32BE`、`Int32LE` | `UInt32`、`UInt32BE`、`UInt32LE` | `Float32`、`Float32BE`、`Float32LE` |
+| 6 | `Int48`、`Int48BE`、`Int48LE` | `UInt48`、`UInt48BE`、`UInt48LE` | — |
 | 8 | `Int64`、`Int64BE`、`Int64LE` | `UInt64`、`UInt64BE`、`UInt64LE` | `Float64`、`Float64BE`、`Float64LE` |
+
+24 位和 48 位整数分别读写 3 字节和 6 字节，没有对齐填充。有符号数使用补码，读取时按字段宽度扩展符号位。
+`Int24` 范围为 −8,388,608 至 8,388,607，`UInt24` 范围为 0 至 16,777,215。
+`Int48` 范围为 −140,737,488,355,328 至 140,737,488,355,327，`UInt48` 范围为 0 至 281,474,976,710,655。
+写入越界抛出 `ValueError`，读取不足抛出 `UnderflowException`。两种错误都保留原游标和内容。
+后续候选格式和优先级见 [Bin 扩展方案](BIN_ROADMAP.md)。
 
 PHP 的 `int` 是有符号 64 位整数。`UInt64` 系列保留全部 64 位，最高位为 1 时读回负数。
 例如写入 `-1` 表示 8 个 `0xff` 字节。`Float32` 写入时舍入为单精度，读回为 PHP 的双精度 `float`。
@@ -170,13 +177,13 @@ PHP 的 `int` 是有符号 64 位整数。`UInt64` 系列保留全部 64 位，�
 | `Bin::VarInt` | 有符号整数先经 ZigZag 映射，再按无符号 LEB128 编码 | -123 编码为 `f5 01` |
 
 数据不完整时抛出 `UnderflowException`，编码超过 64 位时抛出 `ValueError`，读游标均不变。
-四个数值读写方法只用于编译器可确定类型的缓冲区。直接传入格式常量，写入值使用对应的整数或浮点数。
+四个数值读写方法只用于编译器可确定类型的缓冲区。直接传入枚举成员，写入值使用对应的整数或浮点数。
 编译器为定宽格式生成 C++ 模板调用，为变长整数直接选择编解码函数，无需运行时查找格式。
 格式变量、动态调用、未定义的格式和整数与浮点格式混用都会导致编译错误。
 
 ## 从旧版 buffer 迁移
 
-使用旧全局类名的代码可在文件顶部添加 `use Std\ReadBuffer;`、`use Std\WriteBuffer;` 和 `use Std\Bin;`。
+使用旧全局类名的代码可在文件顶部添加 `use Std\ReadBuffer;` 和 `use Std\WriteBuffer;`。
 反射和类名字符串使用完整名称。`std::readBuffer()` 与 `std::writeBuffer()` 的调用方式不变。
 
 请同步更新 PHPX 并重新构建。原有的 `std::buffer()`、全局 `buffer` 类、下标读写、`read()`、`write()`、`append()` 和 `resize()` 已移除。

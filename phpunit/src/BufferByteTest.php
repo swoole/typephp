@@ -1,7 +1,6 @@
 <?php
 
 use PHPUnit\Framework\Attributes\DataProvider;
-use Std\Bin;
 use TypePhp\CompilerTest;
 use TypePhp\Exception\TestError;
 
@@ -31,28 +30,33 @@ final class BufferByteTest extends BaseTest
         self::assertStringNotContainsString('typephp_call_method_cached(', $code);
     }
 
-    public function testAllConstantFormatsAreErased(): void
+    public function testAllEnumCasesAreErased(): void
     {
-        $formats = (new ReflectionClass(Bin::class))->getConstants();
+        self::assertFalse((new ReflectionEnum(Bin::class))->isBacked());
+        $formats = array_column(Bin::cases(), null, 'name');
         $body = '$w = std::writeBuffer(); $r = std::readBuffer(str: "");';
-        foreach (['Int8', 'UInt8', 'Int16', 'UInt16', 'Int32', 'UInt32', 'Int64', 'UInt64', 'Float32', 'Float64'] as $base) {
+        $bases = ['Int8', 'UInt8', 'Int16', 'UInt16', 'Int24', 'UInt24', 'Int32', 'UInt32',
+            'Int48', 'UInt48', 'Int64', 'UInt64', 'Float32', 'Float64'];
+        foreach ($bases as $base) {
             $float = str_starts_with($base, 'Float');
             $type = $float ? 'Float' : 'Int';
             $value = $float ? '1.5' : '1';
-            foreach (str_ends_with($base, '8') ? [''] : ['', 'LE', 'BE'] as $suffix) {
+            foreach (in_array($base, ['Int8', 'UInt8'], true) ? [''] : ['', 'LE', 'BE'] as $suffix) {
                 $case = $base . $suffix;
-                self::assertSame($case, $formats[$case]);
+                self::assertSame($case, $formats[$case]->name);
                 unset($formats[$case]);
                 $body .= '$w->write' . $type . "($value, Bin::$case);";
                 $body .= 'echo $r->read' . $type . "(Bin::$case);";
             }
         }
-        self::assertSame(['UVarInt' => 'UVarInt', 'VarInt' => 'VarInt'], $formats);
+        self::assertSame(['UVarInt' => Bin::UVarInt, 'VarInt' => Bin::VarInt], $formats);
         $code = $this->generateBody($body);
         self::assertStringContainsString('php::buffer::createWriter()', $code);
         self::assertStringContainsString('php::buffer::createReader(', $code);
-        self::assertSame(20, substr_count($code, 'php::buffer::writeInt<'));
-        self::assertSame(20, substr_count($code, 'php::buffer::readInt<'));
+        self::assertSame(32, substr_count($code, 'php::buffer::writeInt<'));
+        self::assertSame(32, substr_count($code, 'php::buffer::readInt<'));
+        self::assertStringContainsString('php::buffer::readInt<int32_t, php::binary::Order::Big, 3>', $code);
+        self::assertStringContainsString('php::buffer::writeInt<uint64_t, php::binary::Order::Little, 6>', $code);
         self::assertSame(6, substr_count($code, 'php::buffer::writeFloat<'));
         self::assertSame(6, substr_count($code, 'php::buffer::readFloat<'));
         self::assertStringNotContainsString('Bin', $code);
@@ -90,22 +94,41 @@ final class BufferByteTest extends BaseTest
 
     private function generateBody(string $body): string
     {
+        return $this->generateSource('function example(): void {' . $body . '}');
+    }
+
+    private function generateSource(string $source): string
+    {
         $file = tempnam(sys_get_temp_dir(), 'buffer-');
         try {
-            file_put_contents($file, '<?php use Std\\Bin; function example(): void {' . $body . '}');
+            file_put_contents($file, '<?php ' . $source);
             return $this->generate($file);
         } finally {
             unlink($file);
         }
     }
 
+    public function testBinIsReservedForTheCompileTimeEnum(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('Bin is a built-in type');
+        $this->generateSource('enum Bin { case Custom; }');
+    }
+
+    public function testBinCannotEscapeThroughARuntimeParameter(): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('Bin is a compile-time enum');
+        $this->generateSource('function passthrough(Bin $format): void {}');
+    }
+
     public static function invalidCalls(): iterable
     {
         yield ['$b = std::readBuffer(""); $b->truncate(0);', 'Std\\ReadBuffer::truncate'];
         yield ['$b = std::writeBuffer(); $b->slice(0);', 'Std\\WriteBuffer::slice'];
-        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VarInt);', 'Incompatible Std\\Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeFloat(1.0, Bin::UVarInt);', 'Incompatible Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UVarIntLE);', 'Unknown Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::VarInt);', 'Incompatible Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeFloat(1.0, Bin::UVarInt);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UVarIntLE);', 'Unknown Bin'];
         yield ['std::buffer();', 'std::buffer() was removed'];
         yield ['std::buffer("abc");', 'std::buffer() was removed'];
         yield ['std::writeBuffer("");', 'std::writeBuffer() expects an integer capacity'];
@@ -119,18 +142,23 @@ final class BufferByteTest extends BaseTest
         yield ['std::readBuffer(42);', 'std::readBuffer() expects a string'];
         yield ['$b = std::readBuffer(""); $b->writeByte(1);', 'Std\\ReadBuffer::writeByte'];
         yield ['$b = std::writeBuffer(); $b->readInt(Bin::Int8);', 'Std\\WriteBuffer::readInt'];
-        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::UInt8);', 'Incompatible Std\\Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float64);', 'Incompatible Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::Int8LE);', 'Unknown Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt("UInt8");', 'literal Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $f = "UInt8"; $b->readInt($f);', 'literal Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::UInt8);', 'Incompatible Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float64);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::Int8LE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt("UInt8");', 'literal Bin enum case'];
+        yield ['$b = std::readBuffer(""); $f = "UInt8"; $b->readInt($f);', 'literal Bin enum case'];
         yield ['$f = Bin::UInt8;', 'direct typed buffer call'];
-        yield ['$b = std::readBuffer(""); $b->readInt(\\Bin::UInt8);', 'literal Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(BinaryFormat::UInt8);', 'literal Std\\Bin'];
-        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt8BE);', 'Unknown Std\\Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Unknown Std\\Bin'];
-        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::uint16le);', 'Unknown Std\\Bin'];
+        yield ['$b = std::readBuffer(""); $b->readInt(BinaryFormat::UInt8);', 'literal Bin enum case'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt8BE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::Float24LE);', 'Unknown Bin'];
+        yield ['$b = std::readBuffer(""); $b->readFloat(Bin::Float48BE);', 'Unknown Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Float16);', 'Unknown Bin'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::uint16le);', 'Unknown Bin'];
         yield ['$b = std::writeBuffer(); $b->writeInt(1.25, Bin::Int8);', 'statically typed numeric'];
+        yield ['$b = std::readBuffer(""); $b->readInt();', 'literal Bin enum case'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1);', 'literal Bin enum case'];
+        yield ['$b = std::readBuffer(""); $b->readInt(0, Bin::UInt8);', 'literal Bin enum case'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, 0);', 'literal Bin enum case'];
         yield ['Bin::cases();', 'compile-time format'];
         yield ['new Bin();', 'compile-time format'];
         yield ['$r = std::any(std::readBuffer("a")); $r->readInt(Bin::UInt8);', 'direct typed buffer call'];

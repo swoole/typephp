@@ -4,19 +4,19 @@ This document records the compile-time functions, keyword methods, and related c
 
 ## Global function names
 
-TypePHP provides two global facades. Other standard library classes use the `Std\` namespace by default.
+TypePHP provides two global facades and a global compile-time enum. Other standard library classes use the `Std\` namespace by default.
 
 - `std::` provides built-in functions. `std::readBuffer($str)` returns a `Std\ReadBuffer` and `std::writeBuffer(int $capacity = 0)` returns a `Std\WriteBuffer`.
 - `Type::` is used only in compile-time attributes such as `#[MethodsFor(Type::Int)]`.
+- `Bin` is the global compile-time enum for [buffer](../zh-cn/BUFFER.md) formats, as in `$r->readInt(Bin::UInt32BE)`.
 
 `Std\ReadBuffer`, `Std\WriteBuffer` and `Std\FiberGenerator` are Zend runtime classes and follow PHP namespace rules.
-Import `use Std\Bin;` to use [buffer](../zh-cn/BUFFER.md) formats such as `$r->readInt(Bin::UInt32BE)`.
-`src/polyfills.php` supplies the same constants for PHP tooling. AOT selects the C++ calls at compile time and registers no format class with Zend.
+`src/polyfills.php` supplies the enum for PHP tooling. AOT selects the C++ calls at compile time and registers no `Bin` enum with Zend.
 
 Object type assertions use `std::object()` or the equivalent
 `toObject()` keyword method.
 
-`std`, `Type`, `Std\Bin` and method names are case-insensitive. Type and format constant names are case-sensitive.
+`std`, `Type`, `Bin` and method names are case-insensitive. Type constant names and Bin case names are case-sensitive.
 
 ## Keyword methods
 

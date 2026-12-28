@@ -56,7 +56,7 @@ use TypePhp\Transform\KeywordMethodNameNormalizer;
 abstract class Preprocessor extends CompilerBase
 {
     private const array BUILTIN_CLASS_NAMES = [
-        'std\\readbuffer', 'std\\writebuffer', 'std\\fibergenerator', 'std\\bin',
+        'std\\readbuffer', 'std\\writebuffer', 'std\\fibergenerator', 'bin',
     ];
 
     /**

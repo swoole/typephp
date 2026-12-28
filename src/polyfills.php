@@ -6,8 +6,6 @@
  * @contact  service@swoole.com
  */
 
-namespace {
-
 #[Attribute(Attribute::TARGET_CLASS | Attribute::TARGET_FUNCTION)]
 final readonly class Native
 {
@@ -162,6 +160,51 @@ final class Type
     public const string Box = 'box';
 }
 
+/** Buffer formats. AOT consumes each case directly at the call site. */
+enum Bin
+{
+    case Int8;
+    case UInt8;
+    case Int16;
+    case Int16LE;
+    case Int16BE;
+    case UInt16;
+    case UInt16LE;
+    case UInt16BE;
+    case Int24;
+    case Int24LE;
+    case Int24BE;
+    case UInt24;
+    case UInt24LE;
+    case UInt24BE;
+    case Int32;
+    case Int32LE;
+    case Int32BE;
+    case UInt32;
+    case UInt32LE;
+    case UInt32BE;
+    case Int48;
+    case Int48LE;
+    case Int48BE;
+    case UInt48;
+    case UInt48LE;
+    case UInt48BE;
+    case Int64;
+    case Int64LE;
+    case Int64BE;
+    case UInt64;
+    case UInt64LE;
+    case UInt64BE;
+    case Float32;
+    case Float32LE;
+    case Float32BE;
+    case Float64;
+    case Float64LE;
+    case Float64BE;
+    case UVarInt;
+    case VarInt;
+}
+
 /** Compiler directive that opts inferred integer locals into Variant storage. */
 class varint_types
 {
@@ -236,47 +279,4 @@ class std
     {
         return (bool) $condition;
     }
-}
-
-}
-
-namespace Std {
-
-/** IDE and PHP placeholders. AOT resolves each format by name at the call site. */
-final class Bin
-{
-    private function __construct()
-    {
-    }
-
-    public const string Int8 = 'Int8';
-    public const string UInt8 = 'UInt8';
-    public const string Int16 = 'Int16';
-    public const string Int16LE = 'Int16LE';
-    public const string Int16BE = 'Int16BE';
-    public const string UInt16 = 'UInt16';
-    public const string UInt16LE = 'UInt16LE';
-    public const string UInt16BE = 'UInt16BE';
-    public const string Int32 = 'Int32';
-    public const string Int32LE = 'Int32LE';
-    public const string Int32BE = 'Int32BE';
-    public const string UInt32 = 'UInt32';
-    public const string UInt32LE = 'UInt32LE';
-    public const string UInt32BE = 'UInt32BE';
-    public const string Int64 = 'Int64';
-    public const string Int64LE = 'Int64LE';
-    public const string Int64BE = 'Int64BE';
-    public const string UInt64 = 'UInt64';
-    public const string UInt64LE = 'UInt64LE';
-    public const string UInt64BE = 'UInt64BE';
-    public const string Float32 = 'Float32';
-    public const string Float32LE = 'Float32LE';
-    public const string Float32BE = 'Float32BE';
-    public const string Float64 = 'Float64';
-    public const string Float64LE = 'Float64LE';
-    public const string Float64BE = 'Float64BE';
-    public const string UVarInt = 'UVarInt';
-    public const string VarInt = 'VarInt';
-}
-
 }

@@ -2,7 +2,6 @@
 Buffer errors preserve cursor and contents, including dynamic receiver errors
 --FILE--
 <?php
-use Std\Bin;
 function readSource(mixed $source): Std\ReadBuffer {
     return std::readBuffer($source);
 }

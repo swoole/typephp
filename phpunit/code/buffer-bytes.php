@@ -1,6 +1,5 @@
 <?php
 
-use Std\Bin;
 use Std\ReadBuffer;
 use Std\WriteBuffer;
 
@@ -14,5 +13,5 @@ function editBytes(WriteBuffer $w, ReadBuffer $r, int $value, float $real): int
     $w->writeFloat(format: Bin::Float32BE, value: 1.25);
     $w->writeInt(std::readBuffer('A')->readInt(Bin::UInt8), Bin::UInt8);
     $r->readFloat(Bin::Float32);
-    return $r->readInt(Bin::Int16LE);
+    return $r->readInt(format: \Bin::Int16LE);
 }

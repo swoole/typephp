@@ -2,7 +2,6 @@
 Std\ReadBuffer slices consume the parent, keep independent bounds and survive the source
 --FILE--
 <?php
-use Std\Bin;
 function dynamicSlice(mixed $r): void {
     $part = $r->slice(length: 2);
     echo $part->length(), '/', $part->remaining(), '/', $part->readBytes(), '/', (int) $part->eof(), '/', (string) $part, "\n";

@@ -2,7 +2,6 @@
 Std\ReadBuffer and Std\WriteBuffer encode a packet, backfill the header and share immutable snapshots
 --FILE--
 <?php
-use Std\Bin;
 final class WriterOwner {
     public Std\WriteBuffer $target;
     public function rebind(): int {

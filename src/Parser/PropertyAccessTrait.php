@@ -1350,7 +1350,7 @@ trait PropertyAccessTrait
                         $lines[] = 'if (!typephp_try_unset_property_key(' . $site . ', (' . $dim . ').str())) { '
                             . $array . '.offsetUnset(' . $dim . '); }';
                     } elseif (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
-                        && ($this->getDirectArrayOperandType($var->dim, $dim) === Type::INT
+                        && (in_array($this->getDirectArrayOperandType($var->dim, $dim), [Type::INT, Type::STR], true)
                             || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($var->dim)))) {
                         $lines[] = 'typephp_unset_index(' . $array . ', ' . $dim . ');';
                     } else {

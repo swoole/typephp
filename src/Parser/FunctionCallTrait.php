@@ -816,6 +816,11 @@ trait FunctionCallTrait
             $args = '';
             if ($directBuiltin) {
                 $args = ', php::BuiltinArgs{{}, ' . $this->parseCallArgs($expr->args, $name) . '}';
+                if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                    && in_array($runtimeResultType, [Type::BOOL, Type::INT, Type::FLOAT], true)) {
+                    // The handler still writes a real zval. Only discard the scalar conversion.
+                    return '(void) php::detail::ValueCapture{{php::call(' . $fn . $args . ')}}';
+                }
                 if ($runtimeResultType === Type::STR) {
                     $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
                     return 'php::callString(' . $fn . $args . ')';

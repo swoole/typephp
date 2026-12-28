@@ -32,12 +32,14 @@ trait BinaryOpTrait
             && !($this->context->inClosure && $left instanceof Expr\ArrayDimFetch)
             && ($right instanceof Node\Scalar\Int_ || ($right instanceof Expr\Variable && is_string($right->name)))
             && $this->context->getMaterializedExpression($right) === null
-            && $this->canSnapshotField($left)) {
+            && $this->canSnapshotField($left, allowArray: true)) {
             $other = $this->parseIdentifier($right);
             if ($this->getDirectArrayOperandType($right, $other) === Type::INT
                 || $this->isPlainMixedLocal($right, $other)) {
+                $args = $left instanceof Expr\ArrayDimFetch
+                    ? $this->mixedDimensionReadArguments($left, exactStringKey: true, allowArray: true) : null;
                 return 'typephp_order_field(' . $this->fieldOperation($op) . ', ' . $other . ', '
-                    . $this->fieldReadArguments($left) . ')';
+                    . ($args ?? $this->fieldReadArguments($left)) . ')';
             }
         }
 
@@ -954,7 +956,7 @@ trait BinaryOpTrait
         return $tmp;
     }
 
-    private function canSnapshotField(NodeAbstract $expr): bool
+    private function canSnapshotField(NodeAbstract $expr, bool $allowArray = false): bool
     {
         if ($expr instanceof Expr\ArrayDimFetch) {
             if ($this->isArrayDimFetchUpdate($expr)) {
@@ -964,7 +966,9 @@ trait BinaryOpTrait
             return false;
         }
         return $this->detectTypeOfExpr($expr) === Type::VAR
-            && ($this->isMixedFieldRead($expr, allowMixedKey: true)
+            && (($allowArray && $expr instanceof Expr\ArrayDimFetch
+                    && $this->mixedDimensionReadArguments($expr, allowArray: true) !== null)
+                || $this->isMixedFieldRead($expr, allowMixedKey: true)
                 || $this->isNestedFieldRead($expr, allowMixedKey: true));
     }
 

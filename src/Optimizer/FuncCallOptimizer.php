@@ -86,7 +86,7 @@ trait FuncCallOptimizer
             'is_dir', 'is_file', 'file_exists', 'realpath',
             'in_array', 'array_search',
             'md5', 'sha1', 'hash', 'print_r',
-            'base64_encode', 'base64_decode',
+            'base64_encode', 'base64_decode', 'bin2hex',
             'urlencode', 'urldecode', 'rawurlencode', 'rawurldecode',
             // unserialize needs its Zend frame for warnings and user callbacks.
             'json_encode', 'json_decode', 'serialize',
@@ -414,7 +414,7 @@ trait FuncCallOptimizer
         foreach ([
             Type::STR => [
                 'number_format', 'implode', 'join', 'gettype', 'uniqid',
-                'base64_encode', 'urlencode', 'urldecode', 'rawurlencode', 'rawurldecode',
+                'base64_encode', 'bin2hex', 'urlencode', 'urldecode', 'rawurlencode', 'rawurldecode',
                 'serialize', 'dirname', 'basename', 'substr', 'trim', 'ltrim', 'rtrim',
                 'strtolower', 'strtoupper', 'ucfirst', 'lcfirst', 'chr',
                 'date', 'gmdate', 'random_bytes',

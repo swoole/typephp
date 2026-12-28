@@ -940,6 +940,9 @@ trait BuiltinContextOptimizer
         $bounds = array_slice($expr->args, 1);
         foreach ($bounds as $arg) {
             // A getter can change the offset or length before PHP reads it.
+            if ($source instanceof Expr\Variable && $this->isComputedNativeInteger($arg->value)) {
+                continue;
+            }
             if (!$this->isSimpleIntegerOperand($arg->value)
                 || ($arg->value instanceof Expr\Variable && !$source instanceof Expr\Variable)) {
                 return false;
@@ -3689,6 +3692,12 @@ trait BuiltinContextOptimizer
 
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
+        if (!$this->isNanoMode() && $this->isContextBuiltinCall($value, 'hex2bin', 1, 1)
+            && $this->isPureCompositionValue($input = $value->args[0]->value, Type::STR)
+            && $this->context->getMaterializedExpression($input) === null) {
+            return 'typephp_hex2bin_length(' . $this->builtinResolver('hex2bin') . ', '
+                . $this->builtinResolver('strlen') . ', ' . $this->parseExpr($input) . ')';
+        }
         if (!$this->isNanoMode() && !$this->bigintTypes && !$this->decimalTypes
             && $this->isContextBuiltinCall($value, 'str_repeat', 2, 2)
             && $this->isPureCompositionValue($text = $value->args[0]->value, Type::STR)

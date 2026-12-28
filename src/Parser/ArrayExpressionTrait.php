@@ -113,6 +113,21 @@ trait ArrayExpressionTrait
         return $this->mixedDimensionReadArguments($expr);
     }
 
+    /** Snapshot a static's current value. Never cache its array across calls. */
+    private function staticOffsetRead(Expr\ArrayDimFetch $read): ?string
+    {
+        if ($this->isWasiTarget() || !$read->var instanceof Expr\Variable || !is_string($read->var->name)
+            || !$read->dim || $this->context->getMaterializedExpression($read) !== null
+            || $this->context->getMaterializedExpression($read->var) !== null
+            || $this->getTypedArrayAccessDefinition($read) !== null
+            || !$this->isNativeIntegerValue($read->dim)) {
+            return null;
+        }
+        $name = $this->parseIdentifier($read->var);
+        return ($this->context->staticVars[$name] ?? null) === Type::ARRAY
+            ? $name . ', ' . $this->parseIdentifier($read->dim) : null;
+    }
+
     /** Only pass stable keys, including pure integer expressions on native arrays. */
     private function mixedDimensionReadArguments(
         Expr\ArrayDimFetch $expr,
@@ -164,7 +179,7 @@ trait ArrayExpressionTrait
             return null;
         }
         if ($exactStringKey && $this->isExactStringKey($dim)) {
-            $key = '(' . $key . ').str()';
+            $key = $this->literalStringPointer($key);
         }
         return $base . ', ' . $key;
     }
@@ -580,7 +595,10 @@ trait ArrayExpressionTrait
         [$array, $key, $exactStringKey] = $operands;
         $method = $exactStringKey ? 'issetStringKey' : 'issetValue';
         if ($exactStringKey) {
-            $key = '(' . $key . ').str()';
+            $key = $this->literalStringPointer($key);
+            if (!$getValue && $this->context->inContinuableLoop && !$this->isWasiTarget()) {
+                return 'typephp_isset_dim(' . $array . ', ' . $key . ')';
+            }
         }
         if ($getValue) {
             $result ??= $this->addTmpVar(Type::VAR);

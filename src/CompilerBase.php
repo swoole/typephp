@@ -3560,8 +3560,13 @@ abstract class CompilerBase implements PropertyAccessContext
             $tmpVar = $this->addTmpVar(Type::VAR);
             // Complete argument write-backs and cleanup before checking the
             // captured value and leaving the function.
+            $offset = $v->expr instanceof Expr\ArrayDimFetch && !$this->context->statements->hasPending()
+                ? $this->staticOffsetRead($v->expr) : null;
             $this->addAfterStmtLine($this->genStrictScalarReturnCheck($tmpVar, $returnType)
                 . $this->getIndent() . 'return ' . $this->convertExprType($tmpVar, $returnType, Type::VAR) . ';');
+            if ($offset !== null) {
+                return 'typephp_snapshot_field(' . $tmpVar . ', ' . $offset . ');';
+            }
             return $tmpVar . ' = (' . $expr . ');';
         }
 

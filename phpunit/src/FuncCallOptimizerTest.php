@@ -52,10 +52,10 @@ final class FuncCallOptimizerTest extends BaseTest
         self::assertStringContainsString('php_optimizerdynamicbool()', $code);
         self::assertMatchesRegularExpression('/php::toBool\(php_optimizertypedbool\(\)\);\s*php::fn::in_array/', $code);
         self::assertMatchesRegularExpression(
-            '/php::toInt\(php_optimizertypedint\(\)\);\s*php::toBool\(php::call/',
+            '/php::toInt\(php_optimizertypedint\(\)\);\s*\(void\) php::detail::ValueCapture\{\{php::call/',
             $code,
         );
-        self::assertMatchesRegularExpression('/php_optimizerdynamicbool\(\);\s*php::toBool\(php::call/', $code);
+        self::assertMatchesRegularExpression('/php_optimizerdynamicbool\(\);\s*\(void\) php::detail::ValueCapture\{\{php::call/', $code);
         self::assertStringContainsString('php::fn::hypot(php::toFloat(', $code);
         self::assertStringContainsString('php::VarList{php::null}', $code);
         self::assertMatchesRegularExpression('/php::fn::json_decode\([^;]+php::null\);/', $code);

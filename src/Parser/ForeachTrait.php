@@ -247,6 +247,78 @@ trait ForeachTrait
         return implode(', ', $args);
     }
 
+    /** Only integer leaves and bitwise operators can feed a native comparison. */
+    private function foreachIntegerTerm(Expr $term, string $target): ?string
+    {
+        if ($this->context->getMaterializedExpression($term) !== null) {
+            return null;
+        }
+        if ($term instanceof Expr\Variable && $term->name === $target) {
+            return 'value';
+        }
+        if ($term instanceof Int_ && $this->isNativeIntegerValue($term)) {
+            return $this->parseIdentifier($term);
+        }
+        if ($term instanceof Expr\BinaryOp\BitwiseAnd || $term instanceof Expr\BinaryOp\BitwiseOr
+            || $term instanceof Expr\BinaryOp\BitwiseXor) {
+            $left = $this->foreachIntegerTerm($term->left, $target);
+            $right = $this->foreachIntegerTerm($term->right, $target);
+            if ($left !== null && $right !== null) {
+                return '(' . $left . ' ' . $term->getOperatorSigil() . ' ' . $right . ')';
+            }
+        }
+        return null;
+    }
+
+    /** Conditional exits and a single sum can run against private state until the last visited value is known. */
+    private function filteredSumGuard(Foreach_ $node, string $source): string
+    {
+        if ($node->keyVar || $this->debug || $this->isWasiTarget() || $this->context->inClosure
+            || $this->isNanoMode() || $this->bigintTypes || $this->decimalTypes || $this->functionDef?->generator
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || ($target = $this->rowLocal($node->valueVar)) === null) {
+            return '';
+        }
+        $body = '';
+        $sum = null;
+        foreach ($node->stmts as $stmt) {
+            if ($stmt instanceof Expression && $stmt->expr instanceof Expr\AssignOp\Plus && $sum === null) {
+                $add = $stmt->expr;
+                if (!$add->expr instanceof Expr\Variable || $add->expr->name !== $node->valueVar->name
+                    || !$add->var instanceof Expr\Variable || !is_string($add->var->name)
+                    || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
+                    return '';
+                }
+                $body .= 'if (php::detail::intAddOverflow(total, value, &total)) return Step::Retry; ';
+                continue;
+            }
+            if (!$stmt instanceof If_ || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 1
+                || !$stmt->cond instanceof Expr\BinaryOp) {
+                return '';
+            }
+            $exit = $stmt->stmts[0];
+            if (!($exit instanceof Node\Stmt\Break_ || $exit instanceof Node\Stmt\Continue_) || $exit->num !== null) {
+                return '';
+            }
+            $op = match ($stmt->cond->getOperatorSigil()) {
+                '===', '==' => '==',
+                '!==', '!=' => '!=',
+                '<', '<=', '>', '>=' => $stmt->cond->getOperatorSigil(),
+                default => null,
+            };
+            $left = $this->foreachIntegerTerm($stmt->cond->left, $node->valueVar->name);
+            $right = $this->foreachIntegerTerm($stmt->cond->right, $node->valueVar->name);
+            if ($op === null || $left === null || $right === null) {
+                return '';
+            }
+            $action = $exit instanceof Node\Stmt\Break_ ? 'Stop' : 'Next';
+            $body .= "if ($left $op $right) return Step::$action; ";
+        }
+        return $sum === null ? '' : 'if (!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
+            . ', [](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
+            . $body . 'return Step::Next; })) ';
+    }
+
     private function propertySumGuard(Foreach_ $node, string $source): string
     {
         if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->context->inClosure
@@ -466,7 +538,8 @@ trait ForeachTrait
                 && $this->isPureCompositionValue($node->expr, Type::ARRAY)) {
                 $guard = 'if (!typephp_try_sum_associative(' . $iterable . ', ' . $reduction . ')) ';
             } elseif ($snapshotType === Type::ARRAY && $assignments === '') {
-                $guard = $this->packedCountGuard($node, $iterable);
+                $guard = count($node->stmts) > 1 ? $this->filteredSumGuard($node, $iterable)
+                    : $this->packedCountGuard($node, $iterable);
             } elseif ($snapshotType === Type::ARRAY) {
                 $guard = $this->propertySumGuard($node, $iterable);
             }

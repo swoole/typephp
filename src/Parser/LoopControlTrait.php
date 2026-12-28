@@ -8,10 +8,57 @@
 namespace TypePhp\Parser;
 
 use PhpParser\Node;
+use PhpParser\Node\Expr;
 use TypePhp\Type;
 
 trait LoopControlTrait
 {
+    /** Probe side-effect-free unit-stride loops. The ordinary loop remains intact on a miss. */
+    private function indexedLoopGuard(Expr $condition, Expr $step, Expr $body): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$condition instanceof Expr\BinaryOp\Smaller || !$condition->left instanceof Expr\Variable
+            || !$this->isNativeIntegerValue($condition->left)
+            || !($step instanceof Expr\PreInc || $step instanceof Expr\PostInc)
+            || !$step->var instanceof Expr\Variable || $step->var->name !== $condition->left->name) {
+            return '';
+        }
+        $cursor = $condition->left;
+        $end = $condition->right;
+        $index = $this->parseIdentifier($cursor);
+        if ($body instanceof Expr\AssignOp\Plus && $body->var instanceof Expr\Variable
+            && $this->isNativeIntegerValue($body->var) && $this->isNativeIntegerValue($end)
+            && $body->var->name !== $cursor->name && (!$end instanceof Expr\Variable || $end->name !== $body->var->name)
+            && $body->expr instanceof Expr\ArrayDimFetch && $body->expr->var instanceof Expr\Variable
+            && $this->isPureCompositionValue($body->expr->var, Type::ARRAY)
+            && $body->expr->dim instanceof Expr\Variable && $body->expr->dim->name === $cursor->name
+            && $this->getTypedArrayAccessDefinition($body->expr) === null) {
+            return 'if (!typephp_try_sum_range(' . $this->parseIdentifier($body->expr->var) . ', ' . $index
+                . ', ' . $this->parseIdentifier($end) . ', ' . $this->parseIdentifier($body->var) . ')) ';
+        }
+        if (!$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch
+            || !$body->var->var instanceof Expr\Variable || !$this->isPureCompositionValue($body->var->var, Type::ARRAY)
+            || !$this->rowCall($end, 'count', 1, 1) || $this->noLiteralStrings
+            || !($source = $end->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($source, Type::ARRAY) || $source->name === $body->var->var->name
+            || $this->getTypedArrayAccessDefinition($body->var) !== null) {
+            return '';
+        }
+        $fields = [];
+        foreach ([$body->var->dim, $body->expr] as $field) {
+            if (!$field instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($field->dim)
+                || !$field->var instanceof Expr\ArrayDimFetch || !$field->var->var instanceof Expr\Variable
+                || $field->var->var->name !== $source->name || !$field->var->dim instanceof Expr\Variable
+                || $field->var->dim->name !== $cursor->name || $this->getTypedArrayAccessDefinition($field->var) !== null
+                || ($key = $this->arrayProbeKey($field->dim)) === null) {
+                return '';
+            }
+            $fields[] = $key;
+        }
+        return 'if (!typephp_try_index_range(' . $this->parseIdentifier($source) . ', ' . $index
+            . ', ' . $this->parseIdentifier($body->var->var) . ', ' . implode(', ', $fields) . ')) ';
+    }
+
     protected function parseFor(Node\Stmt\For_ $v): string
     {
         $init  = $v->init;
@@ -33,6 +80,8 @@ trait LoopControlTrait
         $list_expr[] = '';
         $code .= implode(";\n" . $this->getIndent(), $list_expr);
 
+        $guard = count($cond) === 1 && count($loop) === 1 && count($stmts) === 1 && $stmts[0] instanceof Node\Stmt\Expression
+            ? $this->indexedLoopGuard($cond[0], $loop[0], $stmts[0]->expr) : '';
         $list_cond = [];
         $list_cond_expr = [];
         $hasCondStmts = false;
@@ -51,7 +100,7 @@ trait LoopControlTrait
         }
 
         $code .= $this->parseBeforeStmtLines() . PHP_EOL;
-        $code .= 'for (;';
+        $code .= $guard . 'for (;';
         if ($hasCondStmts) {
             $condCode = '[&]() -> bool {';
             if (empty($list_cond)) {
@@ -142,6 +191,9 @@ trait LoopControlTrait
             $code .= $this->getIndent() . 'if (!(' . $cond . ')) { break; }' . PHP_EOL;
         } else {
             $cond = $this->convertConditionExpr($v->cond, $cond);
+            if (count($stmts) === 2 && $stmts[0] instanceof Node\Stmt\Expression && $stmts[1] instanceof Node\Stmt\Expression) {
+                $code .= $this->indexedLoopGuard($v->cond, $stmts[1]->expr, $stmts[0]->expr);
+            }
             $code .= 'while (' . $cond . ') {' . PHP_EOL;
         }
         $code .= $this->parseBlockStmts($stmts);

@@ -10,6 +10,64 @@ use TypePhp\Type;
 /** Optimize byte-oriented string operations on row fields. */
 trait StringChainOptimizer
 {
+    /** All operands must remain stable until the last borrowed byte is consumed. */
+    private function borrowedStringOperand(Expr $part, string &$checks, string $fallback): ?string
+    {
+        if ($this->context->getMaterializedExpression($part) !== null) {
+            return null;
+        }
+        if (($part instanceof Node\Scalar\String_ || $part instanceof Expr\Variable)
+            && $this->isPureCompositionValue($part, Type::STR)) {
+            return '(' . $this->parseExprAsValue($part) . ').str()';
+        }
+        if (!$part instanceof Expr\ArrayDimFetch || !$part->var instanceof Expr\Variable
+            || !$this->isPureCompositionValue($part->var, Type::ARRAY)
+            || ($args = $this->mixedDimensionReadArguments($part, exactStringKey: true, allowArray: true)) === null) {
+            return null;
+        }
+        $slot = $this->genTmpVarName();
+        $checks .= 'const auto *' . $slot . ' = typephp_probe_integer_dim(' . $args . '); '
+            . 'if (!' . $slot . ' || Z_TYPE_P(' . $slot . ') != IS_STRING) return ' . $fallback . '(); ';
+        return 'Z_STR_P(' . $slot . ')';
+    }
+
+    private function concatStringConsumer(Expr\FuncCall $call, Expr $subject, string $name, Expr $first, ?Expr $second = null): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $this->functionDef?->generator
+            || $call->getAttribute('rowBuiltinFallback') || $call->getAttribute('typephpAsync')
+            || !$subject instanceof Expr\BinaryOp\Concat || $this->context->getMaterializedExpression($subject) !== null) {
+            return null;
+        }
+        $parts = [];
+        $this->flattenConcatExpr($subject, $parts);
+        if (count($parts) > 16) {
+            return null;
+        }
+        $fallback = $this->genTmpVarName();
+        $checks = '';
+        $args = [];
+        foreach ($parts as $part) {
+            if ($this->isPureNativeIntegerExpression($part)) {
+                $args[] = $this->parseExprAsValue($part);
+            } elseif (($text = $this->borrowedStringOperand($part, $checks, $fallback)) !== null) {
+                $args[] = $text;
+            } else {
+                return null;
+            }
+        }
+        $needle = $this->borrowedStringOperand($first, $checks, $fallback);
+        $replace = $second ? $this->borrowedStringOperand($second, $checks, $fallback) : null;
+        if ($needle === null || ($second && $replace === null) || $checks === '') {
+            return null;
+        }
+        $type = $second ? Type::INT : Type::BOOL;
+        $concat = 'php::concatParts({' . implode(', ', $args) . '})';
+        $result = $second ? 'typephp_replace_length(php::Str(' . $needle . '), php::Str(' . $replace . '), ' . $concat . ')'
+            : 'php::fn::' . $name . '(' . $concat . ', php::Str(' . $needle . '))';
+        return '[&](auto ' . $fallback . ') -> ' . $type . ' { ' . $checks . 'return ' . $result . '; }('
+            . $this->rowBuiltinFallback($call, $type, true) . ')';
+    }
+
     private function rowStringTransform(Expr\FuncCall $call): ?string
     {
         if (!$call->name instanceof Node\Name) {

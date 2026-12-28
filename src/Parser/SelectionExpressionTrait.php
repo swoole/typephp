@@ -458,6 +458,51 @@ trait SelectionExpressionTrait
         return $result;
     }
 
+    /** A stable local offset needs one lookup. array_key_exists also selects stored nulls. */
+    private function selectedLocalOffset(Expr\Ternary $expr, bool $integerTerm = false): ?string
+    {
+        $read = $expr->if;
+        $test = $expr->cond;
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\Variable
+            || !$read->dim instanceof Expr\Variable || !$this->isPureCompositionValue($read->var, Type::ARRAY)
+            || !$expr->else instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($expr->else)
+            || $this->isWasiTarget() || $this->debug || $this->getTypedArrayAccessDefinition($read) !== null
+            || $this->context->getMaterializedExpression($test) !== null
+            || ($args = $this->mixedDimensionReadArguments($read, allowArray: true)) === null) {
+            return null;
+        }
+        if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $test->vars[0] instanceof Expr\ArrayDimFetch) {
+            $base = $test->vars[0]->var;
+            $key = $test->vars[0]->dim;
+            $keepNull = 'false';
+        } elseif ($this->isContextBuiltinCall($test, 'array_key_exists', 2, 2) && !$test->getAttribute('typephpAsync')) {
+            $base = $test->args[1]->value;
+            $key = $test->args[0]->value;
+            $keepNull = 'true';
+        } else {
+            return null;
+        }
+        if (!$base instanceof Expr\Variable || $base->name !== $read->var->name
+            || !$key instanceof Expr\Variable || $key->name !== $read->dim->name
+            || $this->context->getMaterializedExpression($key) !== null
+            || $this->context->getMaterializedExpression($base) !== null) {
+            return null;
+        }
+        if ($integerTerm) {
+            // Only isset treats a present null like a missing key. Leave
+            // array_key_exists to the ordinary value selection and conversion.
+            if ($keepNull === 'true') {
+                return null;
+            }
+            return 'typephp_integer_dim(php::detail::probeDim(' . $this->parseIdentifier($base)
+                . '.const_ptr(), ' . $this->parseIdentifier($key) . '), {'
+                . $this->parseIdentifier($expr->else) . ', true})';
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_select_dim<' . $keepNull . '>(' . $args . ', ' . $this->parseIdentifier($expr->else) . ')';
+    }
+
     protected function parseTernary(Expr\Ternary $expr): string
     {
         // Boxing a Native pointer as a Zend value can silently select the
@@ -474,6 +519,9 @@ trait SelectionExpressionTrait
         $this->assertExprCanBeUsedAsCondition($expr->cond, 'ternary condition');
         $this->assertExprCanBeUsedAsValue($expr->if, 'ternary branch');
         $this->assertExprCanBeUsedAsValue($expr->else, 'ternary branch');
+        if (($selected = $this->selectedLocalOffset($expr)) !== null) {
+            return $selected;
+        }
         $ifType = $this->detectTypeOfExpr($expr->if);
         $elseType = $this->detectTypeOfExpr($expr->else);
         $typeChanged = !$nativeSelection && $ifType !== $elseType;

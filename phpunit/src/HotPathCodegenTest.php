@@ -41,14 +41,17 @@ final class HotPathCodegenTest extends \BaseTest
             '/php::copyValue\([^;]*\+[^;]*\)\};.*php::copyValue\(typephp_dim_arithmetic<false>.*typephp_store_dim\(/s',
             $body,
         );
-        self::assertMatchesRegularExpression(
-            '/php::copyValue\(typephp_dim_arithmetic<true>.*php::copyValue\(i\).*typephp_store_dim\(/s',
+        self::assertStringContainsString('typephp_try_update_index<true>(rows, i, 10L, 2L)', $body);
+        // The helper receives the CV by reference and snapshots it after the RHS.
+        self::assertStringContainsString(
+            'typephp_assign_index(rows, {php::copyValue(typephp_dim_arithmetic<true>(10L, 2L, rows, i))}, i)',
             $body,
         );
 
         self::assertSame(1, preg_match('/php_hotpatheffectfulindices\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_read_dim_into(', $match[1]);
         self::assertStringNotContainsString('typephp_update_dim<', $match[1]);
+        self::assertStringNotContainsString('typephp_try_update_index<', $match[1]);
         self::assertSame(2, substr_count($match[1], 'i++'));
     }
 

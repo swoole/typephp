@@ -2561,6 +2561,7 @@ abstract class CompilerBase implements PropertyAccessContext
         $lines     = [];
         $last = array_key_last($stmts);
         $store = null;
+        $transfers = [];
         $consumers = $this->stdPipelineConsumers($stmts);
         $paired = [];
         $forwarded = null;
@@ -2607,12 +2608,20 @@ abstract class CompilerBase implements PropertyAccessContext
                     } elseif ($this->inGeneratorBody && $v->expr instanceof Expr\YieldFrom) {
                         $result = $this->parseYieldFromStmt($v->expr);
                     } else {
+                        if ($previous !== null) {
+                            $this->forwardStoredCondition($previous[0], $v->expr, $lines[$previous[1]]);
+                        }
                         $expression = $this->parseExpr($v->expr);
                         $result = $expression === '' ? '' : $expression . ';';
                         if ($v->expr instanceof Expr\Assign && $result !== '') {
                             $result = $this->guardRepeatedStringStore($v->expr, $result);
                         }
                         if (!$this->context->statements->hasPending() && !$this->debug && !$this->inGeneratorBody) {
+                            if ($result !== '' && $v->expr instanceof Expr\Assign && $this->canOptimizeRowBuiltins()
+                                && !$this->context->inClosure && !$this->functionDef?->generator
+                                && ($copy = $this->packedTransfer($v->expr)) !== null) {
+                                $transfers[count($lines)] = $copy;
+                            }
                             $target = $this->context->statements->integerStore;
                             if ($target && ($v->expr instanceof Expr\Assign || $v->expr instanceof Expr\AssignOp\Coalesce)
                                 && $v->expr->var === $target) {
@@ -2713,6 +2722,9 @@ abstract class CompilerBase implements PropertyAccessContext
             }
         }
 
+        if (count($transfers) > 1) {
+            $this->guardPackedTransfers($lines, $transfers);
+        }
         $code = '';
         foreach ($lines as $line) {
             $code .= $this->formatStatementFragment($line) . PHP_EOL;
@@ -5338,6 +5350,13 @@ abstract class CompilerBase implements PropertyAccessContext
         }
 
         $args = $expr->args;
+        $defaults = [];
+        if ($expr->class instanceof Node\Name
+            && ($direct = $this->directConstructor($ctorClassName, $args, $defaults)) !== null) {
+            $arguments = $args ? $this->parseCallArgs($args, '__construct', $ctorClassName) : 'php::VarList<0>{}';
+            return 'typephp_new_promoted_object(' . $cePtr . ', ' . $direct . ', ' . $arguments
+                . ($defaults ? ', ' . implode(', ', $defaults) : '') . ')';
+        }
         if (empty($args)) {
             if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget()
                 && $expr->class instanceof Node\Name && strcasecmp(ltrim($ctorClassName, '\\'), 'stdClass') === 0) {
@@ -5346,10 +5365,6 @@ abstract class CompilerBase implements PropertyAccessContext
             return 'php::newObject(' . $cePtr . ')';
         }
         $arguments = $this->parseCallArgs($args, '__construct', $ctorClassName);
-        if ($expr->class instanceof Node\Name
-            && ($promoted = $this->promotedConstructor($ctorClassName, $args)) !== null) {
-            return 'typephp_new_promoted_object(' . $cePtr . ', ' . $promoted . ', ' . $arguments . ')';
-        }
         $builtin = strtolower(ltrim($ctorClassName, '\\'));
         if (!$this->debug && !$this->isNanoMode() && !$this->isWasiTarget() && $expr->class instanceof Node\Name
             && in_array($builtin, ['reflectionclass', 'reflectionfunction', 'exception', 'error', 'arrayobject', 'arrayiterator'], true)

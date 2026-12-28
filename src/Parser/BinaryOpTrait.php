@@ -1289,6 +1289,73 @@ trait BinaryOpTrait
      * @param list<Node|string>|null $appendParts Pass an empty list to collect
      *     RHS operands for a mixed .=, including the names of ordered temporaries.
      */
+    /** Distribute literal affixes into a single conditional. Never hoist an unchosen arm. */
+    private function conditionalConcat(array $parts): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || count($parts) > 16) {
+            return null;
+        }
+        $prefix = '';
+        $suffix = '';
+        $choice = null;
+        foreach ($parts as $part) {
+            if ($this->context->getMaterializedExpression($part) !== null) {
+                return null;
+            }
+            if ($part instanceof Node\Scalar\String_ && !$part->hasAttribute('noLiteralString')) {
+                if ($choice) {
+                    $suffix .= $part->value;
+                } else {
+                    $prefix .= $part->value;
+                }
+            } elseif (!$choice && $part instanceof Expr\Ternary && $part->if && $this->isPureNativeIntegerExpression($part->cond)) {
+                $choice = $part;
+            } else {
+                return null;
+            }
+        }
+        if (!$choice) {
+            return null;
+        }
+        $arms = [];
+        foreach ([$choice->if, $choice->else] as $arm) {
+            if (!$arm instanceof Expr\BinaryOp\Concat && !$arm instanceof Node\Scalar\String_) {
+                return null;
+            }
+            $items = [];
+            $this->flattenConcatExpr($arm, $items);
+            $text = $prefix;
+            $args = [];
+            foreach ($items as $item) {
+                if ($item instanceof Node\Scalar\String_ && !$item->hasAttribute('noLiteralString')) {
+                    $text .= $item->value;
+                } elseif ($this->isPureNativeIntegerExpression($item)) {
+                    if ($text !== '') {
+                        $args[] = new Node\Scalar\String_($text);
+                        $text = '';
+                    }
+                    $args[] = $item;
+                } else {
+                    return null;
+                }
+            }
+            $text .= $suffix;
+            if (!$args) {
+                $arms[] = $this->getLiteralString($text);
+                continue;
+            }
+            if ($text !== '') {
+                $args[] = new Node\Scalar\String_($text);
+            }
+            $value = $this->tryIntegerConcat($args);
+            if ($value === null) {
+                return null;
+            }
+            $arms[] = $value;
+        }
+        return '(php::toBool(' . $this->parseExprAsValue($choice->cond) . ') ? ' . $arms[0] . ' : ' . $arms[1] . ')';
+    }
+
     protected function parseFlattenedConcat(
         NodeAbstract $expr,
         array $prefixExpressions = [],
@@ -1300,6 +1367,9 @@ trait BinaryOpTrait
         $this->flattenConcatExpr($expr, $items, $foldParts);
         if ($appendParts !== null) {
             $appendParts = $items;
+        }
+        if ($prefixExpressions === [] && !$forAppend && ($conditional = $this->conditionalConcat($items)) !== null) {
+            return $conditional;
         }
         if ($prefixExpressions === [] && ($packed = $this->tryPackConcat($items)) !== null) {
             return $packed;
@@ -2066,6 +2136,20 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpIdentical(Expr\BinaryOp $expr): string
     {
+        $read = $expr->left;
+        $literal = $expr->right;
+        if ($literal instanceof Expr\ArrayDimFetch) {
+            [$read, $literal] = [$literal, $read];
+        }
+        if (!$this->isWasiTarget() && !$this->debug && $this->usesNativeScalarStorage(Type::INT)
+            && $literal instanceof Node\Scalar\String_ && strlen($literal->value) === 1
+            && $read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\Variable
+            && $this->isPureCompositionValue($read->var, Type::STR) && $read->dim
+            && $this->isSimpleIntegerOperand($read->dim) && $this->context->getMaterializedExpression($read) === null
+            && $this->context->getMaterializedExpression($read->var) === null) {
+            return 'typephp_byte_equals(' . $this->parseIdentifier($read->var) . ', '
+                . $this->parseExprAsValue($read->dim) . ', ' . ord($literal->value) . ')';
+        }
         $predicate = $this->genBuiltinPredicateComparison($expr);
         if ($predicate !== false) {
             return $predicate;

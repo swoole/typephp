@@ -210,6 +210,34 @@ trait AssignOpTrait
             return null;
         }
         $key = $this->parseIdentifier($dim);
+        if (!$literal && $this->getRawVarType($array) === Type::ARRAY && $this->isNativeIntegerValue($dim)
+            && !$this->debug && !$this->isNanoMode() && !$this->functionDef?->generator) {
+            if ($right instanceof Expr\ArrayDimFetch && $right->var instanceof Variable
+                && $this->isPureCompositionValue($right->var, Type::ARRAY) && $right->dim
+                && $this->isNativeIntegerValue($right->dim) && $this->getTypedArrayAccessDefinition($right) === null
+                && $this->context->getMaterializedExpression($right) === null
+                && $this->context->getMaterializedExpression($right->var) === null) {
+                $input = $this->parseIdentifier($right->var) . ', ' . $this->parseIdentifier($right->dim);
+                $rhs = 'typephp_detail::copyOffsetOperand(' . $input . ')';
+            } elseif ($right instanceof Variable && is_string($right->name)
+                && $this->isPlainMixedLocal($right, $this->parseIdentifier($right))) {
+                $input = $this->parseExprAsValue($right);
+                $rhs = 'php::copyValue(' . $input . ')';
+            } elseif ($this->isDimArithmetic($right) && ($value = $this->parseDimArithmetic($right)) !== null) {
+                $read = $right->left->left;
+                if ($read->var instanceof Variable && $read->var->name === $target->var->name
+                    && $read->dim instanceof Variable && $read->dim->name === $dim->name) {
+                    $subtract = $right instanceof Expr\BinaryOp\Minus ? 'true' : 'false';
+                    return 'if (!typephp_try_update_index<' . $subtract . '>(' . $array . ', ' . $key . ', '
+                        . $this->parseIdentifier($right->left->right) . ', ' . $this->parseIdentifier($right->right)
+                        . ')) { typephp_assign_index(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . '); }';
+                }
+                return null;
+            } else {
+                return null;
+            }
+            return 'typephp_assign_index(' . $array . ', {' . $rhs . '}, ' . $key . ')';
+        }
         if (!$literal && (!$this->hasLocalVar($key) || $this->hasStaticVar($key) || $this->hasScopeGlobalVar($key)
             || !in_array($this->getRawVarType($key), [Type::STR, Type::VAR], true))
         ) {
@@ -243,6 +271,10 @@ trait AssignOpTrait
             return $this->emitMsvcArrayStore($array, $key, $value, $literal);
         }
         if ($literal) {
+            if ($this->getRawVarType($array) === Type::ARRAY && $this->canOptimizeRowBuiltins()
+                && $this->isPureNativeIntegerExpression($right)) {
+                $this->context->statements->integerStore = $target;
+            }
             return 'typephp_assign_string_dim(' . $array . ', {{php::copyValue(' . $key
                 . ')}, {php::copyValue(' . $value . ')}})';
         }
@@ -279,6 +311,15 @@ trait AssignOpTrait
             && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
             && ($site = $this->integerPropertyArraySite($left)) !== null) {
             return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')';
+        }
+
+        if ($resultUnused && $left instanceof Expr\PropertyFetch && $this->isPureNativeIntegerExpression($right)
+            && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
+            && ($chain = $this->chainedIntegerProperty($left)) !== null) {
+            $value = $this->parseExprAsValue($right);
+            [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignPropertyFetch($left, $right, $target));
+            return 'if (!php::detail::tryChildInteger<true>(' . $chain . ', ' . $value . ')) { '
+                . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
         }
 
         $rightExpr = $this->parseExprAsValue($right);
@@ -1851,6 +1892,14 @@ trait AssignOpTrait
             && ($sum = $this->tryAccumulateProperties($node->expr, $var)) !== null) {
             return $var . ' = ' . $sum;
         }
+        if ($addType === Type::INT && $node->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+            && $node->expr instanceof Expr\PropertyFetch
+            && ($chain = $this->chainedIntegerProperty($node->expr)) !== null) {
+            $node->expr->setAttribute('ordinaryChildAccess', true);
+            $result = $this->guardedAccumulation($node, 'php::detail::tryChildInteger<false>(' . $chain . ', ' . $var . ')');
+            $node->expr->setAttribute('ordinaryChildAccess', false);
+            return $result;
+        }
         if ($addType === Type::INT && $node->expr instanceof Expr\PropertyFetch
             && ($site = $this->integerPropertyArraySite($node->expr)) !== null) {
             return $var . ' = ' . $site[0] . '.addAt(' . $var . ', ' . $site[1] . ')';
@@ -2724,6 +2773,84 @@ trait AssignOpTrait
      * No cleanup, key evaluation, user code or intervening branch may run.
      * A slow store or an overflowing addition repeats the original read.
      */
+    /** Reuse a checked literal store only in the very next condition, before any side effect. */
+    private function forwardStoredCondition(Expr\ArrayDimFetch $store, Expr $consumer, string &$write): void
+    {
+        if (!$store->var instanceof Variable || !$store->dim instanceof Node\Scalar\String_
+            || !$consumer instanceof Expr\Assign || !$consumer->var instanceof Variable || !is_string($consumer->var->name)
+            || !$consumer->expr instanceof Expr\Ternary || !($read = $consumer->expr->cond) instanceof Expr\ArrayDimFetch
+            || !$read->var instanceof Variable || $read->var->name !== $store->var->name
+            || !$read->dim instanceof Node\Scalar\String_ || $read->dim->value !== $store->dim->value) {
+            return;
+        }
+        $term = $this->addTmpVar('TypePhpIntegerTerm');
+        $write = $term . ' = ' . $write;
+        $read->setAttribute('storedCondition', $term);
+    }
+
+    /** Group consecutive local copies, retaining their original lowered statements on failure. */
+    private function guardPackedTransfers(array &$lines, array $copies): void
+    {
+        $array = '';
+        $steps = [];
+        $slots = [];
+        $first = 0;
+        $next = -1;
+        $group = $this->genTmpVarName();
+        foreach ($copies as $line => $copy) {
+            if ($next !== $line || $copy[0] !== $array || count($steps) === 16) {
+                $this->wrapPackedTransfers($lines, $first, $next, $array, $group, $steps, $slots);
+                $array = $copy[0];
+                $steps = [];
+                $slots = [];
+                $first = $line;
+            }
+            $steps[] = $group . '.copy(' . $copy[1] . ', ' . $copy[2] . ');';
+            $slots[$copy[1]] = true;
+            $slots[$copy[2]] = true;
+            $next = $line + 1;
+        }
+        $this->wrapPackedTransfers($lines, $first, $next, $array, $group, $steps, $slots);
+    }
+
+    private function wrapPackedTransfers(
+        array &$lines, int $first, int $next, string $array, string $group, array $steps, array $slots,
+    ): void {
+        if (count($steps) < 2) {
+            return;
+        }
+        $lines[$first] = 'if (!typephp_try_packed_transfers(' . $array . ', [&](auto ' . $group . ') { '
+            . implode(' ', $steps) . ' }, ' . implode(', ', array_keys($slots)) . ')) { ' . $lines[$first];
+        $lines[$next - 1] .= ' }';
+    }
+
+    private function packedTransfer(Expr\Assign $copy): ?array
+    {
+        $array = '';
+        $args = [];
+        foreach ([$copy->var, $copy->expr] as $operand) {
+            if ($operand instanceof Variable && is_string($operand->name)
+                && $this->isPlainMixedLocal($operand, $this->parseIdentifier($operand))) {
+                $args[] = $this->parseIdentifier($operand);
+                continue;
+            }
+            if (!$operand instanceof Expr\ArrayDimFetch || !$operand->var instanceof Variable
+                || !$this->isPureCompositionValue($operand->var, Type::ARRAY) || !$operand->dim
+                || !$this->isNativeIntegerValue($operand->dim) || $this->getTypedArrayAccessDefinition($operand) !== null
+                || $this->context->getMaterializedExpression($operand) !== null
+                || $this->context->getMaterializedExpression($operand->var) !== null) {
+                return null;
+            }
+            $base = $this->parseIdentifier($operand->var);
+            if ($array !== '' && $base !== $array) {
+                return null;
+            }
+            $array = $base;
+            $args[] = $this->parseIdentifier($operand->dim);
+        }
+        return $array === '' ? null : [$array, $args[0], $args[1]];
+    }
+
     private function forwardIntegerStore(Expr\ArrayDimFetch $store, Expr $consumer, string &$write, string $read): string
     {
         if (!$consumer instanceof Expr\AssignOp\Plus || !$consumer->expr instanceof Expr\ArrayDimFetch
@@ -2919,6 +3046,10 @@ trait AssignOpTrait
             && $expr->var instanceof Variable && is_string($expr->var->name)
             && !$expr->expr instanceof Expr\ArrayDimFetch) {
             $type = $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var));
+            if ($type === Type::INT && $expr->expr instanceof Expr\Ternary
+                && ($selected = $this->selectedLocalOffset($expr->expr, integerTerm: true)) !== null) {
+                return $this->guardedAccumulation($expr, 'typephp_accumulate_integers(' . $target . ', ' . $selected . ')');
+            }
             if ($type === Type::INT && $expr->expr instanceof Expr\BinaryOp) {
                 $args = $steps = [];
                 $simpleSum = true;
@@ -3685,6 +3816,10 @@ trait AssignOpTrait
                 && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
                 && ($site = $this->arrayPropertyIndexSite($left)) !== null) {
                 $this->context->statements->integerStore = $left;
+                if ($left->dim instanceof Variable) {
+                    return 'typephp_store_property_index_cv(' . $site . ', {php::copyValue(' . $this->parseExpr($right)
+                        . ')}, ' . $this->parseIdentifier($left->dim) . ')';
+                }
                 return 'typephp_store_property_index(' . $site . ', {{php::copyValue(' . $this->parseIdentifier($left->dim)
                     . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
             }
@@ -3743,6 +3878,16 @@ trait AssignOpTrait
 
         if ($expr->var instanceof Expr\ArrayDimFetch) {
             $this->declareArrayWriteRoot($expr->var);
+            if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                && $expr->expr instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->expr)
+                && ($site = $this->arrayPropertyIndexSite($expr->var)) !== null) {
+                $key = $this->parseIdentifier($expr->var->dim);
+                $rhs = $this->parseIdentifier($expr->expr);
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseCoalesceAssignment($expr));
+                return 'if (!typephp_try_coalesce_property_index(' . $site . ', {{php::copyValue(' . $key
+                    . ')}, {php::copyValue(' . $rhs . ')}})) { ' . $this->formatCapturedStmtLines($pre)
+                    . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
             if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && !$this->isWasiTarget()
                 && !$this->debug && $expr->var->var instanceof Variable && is_string($expr->var->var->name)
                 && !$this->isSuperGlobal($expr->var->var->name)

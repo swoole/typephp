@@ -24,6 +24,14 @@ trait TypeConversionTrait
         }
         if ($field instanceof Node\Expr\BinaryOp\Coalesce) {
             $cast = $this->tryLiteralCoalesce($field, $type);
+        } elseif ($type === Type::BOOL && $field instanceof Node\Expr\ArrayDimFetch
+            && $field->var instanceof Node\Expr\Variable && $this->isPureCompositionValue($field->var, Type::ARRAY)
+            && $this->isRowFieldKey($field->dim) && !$this->noLiteralStrings && !$this->isWasiTarget()
+            && ($args = $this->mixedDimensionReadArguments($field, exactStringKey: true, allowArray: true)) !== null) {
+            $cast = 'typephp_array_truth(' . $args . ')';
+            if (($term = $field->getAttribute('storedCondition')) !== null) {
+                $cast = '(' . $term . '.valid ? ' . $term . '.value != 0 : ' . $cast . ')';
+            }
         } elseif ($this->context->inClosure && $type === Type::BOOL && $field instanceof Node\Expr\ArrayDimFetch
             && ($read = $this->callbackOffsetRead($field)) !== null) {
             // Negation and boolean operators read their operands normally.

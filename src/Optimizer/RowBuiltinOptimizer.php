@@ -138,6 +138,10 @@ trait RowBuiltinOptimizer
             return null;
         }
         if ($name === 'in_array' || $name === 'array_search' || $name === 'array_key_exists') {
+            if ($name !== 'array_key_exists' && count($call->args) === 3
+                && $this->rowCall($call->args[1]->value, 'array_column', 2, 2)) {
+                return $this->strictColumnLookup($call, $name);
+            }
             if (($call->args[1]->value ?? null) instanceof Expr\ArrayDimFetch) {
                 return $this->rowArrayLookup($call, $name);
             }
@@ -486,6 +490,45 @@ trait RowBuiltinOptimizer
         return '[&]() -> bool { ' . $reads . 'const int ' . $result . ' = ' . $scan . '(' . $slot . ', '
             . $table . '.const_ptr()); if (' . $result . ' >= 0) return ' . $result . ' != 0; return '
             . $this->rowBuiltinFallback($call, Type::BOOL, true) . '(); }()';
+    }
+
+    /** Search a sequential projection without allocating the intermediate PHP array. */
+    private function strictColumnLookup(Expr\FuncCall $call, string $name): ?string
+    {
+        $needle = $call->args[0]->value;
+        $column = $call->args[1]->value;
+        $source = $column->args[0]->value;
+        $field = $column->args[1]->value;
+        if ($this->noLiteralStrings || $this->nativeBoolLiteral($call->args[2]->value) !== 'true'
+            || !$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
+            || $this->context->getMaterializedExpression($source) !== null
+            || !$this->isRowFieldKey($field) || ($key = $this->arrayProbeKey($field)) === null
+            || $this->context->getMaterializedExpression($needle) !== null) {
+            return null;
+        }
+        if ($this->isPureNativeIntegerExpression($needle)) {
+            $param = Type::INT;
+            $test = 'Z_TYPE_P(value) == IS_LONG && Z_LVAL_P(value) == needle';
+        } elseif (($needle instanceof Node\Scalar\String_ || $needle instanceof Expr\Variable)
+            && $this->isPureCompositionValue($needle, Type::STR)) {
+            $param = 'const php::Str &';
+            $test = 'Z_TYPE_P(value) == IS_STRING && zend_string_equals(Z_STR_P(value), needle.str())';
+        } else {
+            return null;
+        }
+        $search = $name === 'array_search';
+        $type = $search ? Type::VAR : Type::BOOL;
+        $result = $search ? 'match < 0 ? php::Var(false) : php::Var(match)' : 'match >= 0';
+        // array_column finishes before the search. Even after finding a match,
+        // a later object may run a getter. Only missing fields are skipped.
+        return '[&](const php::Array &rows, ' . $param . ' needle, auto miss) -> ' . $type . ' { '
+            . 'if (!rows.isArray()) return miss(); php::Int match = -1, index = 0; zval *row; '
+            . 'ZEND_HASH_FOREACH_VAL(rows.array(), row) { ZVAL_DEREF(row); '
+            . 'const auto *value = php::detail::probeDim(row, ' . $key . '); '
+            . 'if (!value) return miss(); if (value == php::undef()) continue; '
+            . 'if (match < 0 && ' . $test . ') match = index; ++index; '
+            . '} ZEND_HASH_FOREACH_END(); return ' . $result . '; }(' . $this->parseIdentifier($source)
+            . ', ' . $this->parseExprAsValue($needle) . ', ' . $this->rowBuiltinFallback($call, $type, true) . ')';
     }
 
     private function rowArrayLookup(Expr\FuncCall $call, string $name): ?string

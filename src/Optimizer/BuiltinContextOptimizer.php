@@ -472,7 +472,8 @@ trait BuiltinContextOptimizer
             'str_ends_with' => 'EndsWith',
         };
         if (!$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 2, 2)) {
-            $code = $this->rowStringPair($expr, $expr, $name)
+            $code = $this->concatStringConsumer($expr, $expr->args[0]->value, $name, $expr->args[1]->value)
+                ?? $this->rowStringPair($expr, $expr, $name)
                 ?? $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)
                 ?? $this->mixedStringTest($expr, $name, $test);
             if ($code === null && $this->canSnapshotField($expr->args[0]->value)
@@ -1028,6 +1029,19 @@ trait BuiltinContextOptimizer
         }
         if ($name === 'array_diff_key') {
             return false;
+        }
+        if ($merge && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, 'array_merge', 3, 16)) {
+            $locals = [];
+            foreach ($expr->args as $arg) {
+                if (!$arg->value instanceof Expr\Variable || !$this->isPureCompositionValue($arg->value, Type::ARRAY)
+                    || $this->context->getMaterializedExpression($arg->value) !== null) {
+                    return $this->dispatchFuncCall($name, $expr, $config);
+                }
+                $locals[] = $this->parseIdentifier($arg->value);
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'php::fn::array_merge(' . implode(', ', $locals) . ')';
         }
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, 2, 2)) {
             return $merge ? $this->dispatchFuncCall($name, $expr, $config) : false;
@@ -3796,6 +3810,12 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\FuncCall && $this->rowCall($expr, 'strlen', 1, 1)
+            && $this->rowCall($value, 'str_replace', 3, 3)
+            && ($length = $this->concatStringConsumer($expr, $value->args[2]->value, 'str_replace',
+                $value->args[0]->value, $value->args[1]->value)) !== null) {
+            return $length;
+        }
         if ($value instanceof Expr\Cast\String_ && ($key = $value->expr) instanceof Expr\FuncCall
             && !$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)
             && !$key->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null

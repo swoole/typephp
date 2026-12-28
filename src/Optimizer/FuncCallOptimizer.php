@@ -1963,6 +1963,23 @@ trait FuncCallOptimizer
         if ($folded !== false) return $folded;
         if ($this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 1, 1)) {
             $value = $receiver->value;
+            if (!$e->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+                && $this->rowCall($value, 'array_intersect', 2, 2)) {
+                $arrays = [];
+                foreach ($value->args as $arg) {
+                    if (!$this->rowCall($arg->value, 'array_keys', 1, 1)
+                        || !($input = $arg->value->args[0]->value) instanceof Node\Expr\Variable
+                        || !$this->isPureCompositionValue($input, Type::ARRAY)
+                        || $this->context->getMaterializedExpression($input) !== null) {
+                        break;
+                    }
+                    $arrays[] = $this->parseIdentifier($input);
+                }
+                if (count($arrays) === 2) {
+                    return 'typephp_count_common_keys(' . implode(', ', $arrays) . ', '
+                        . $this->rowBuiltinFallback($e, Type::INT, true) . ')';
+                }
+            }
             if (($size = $this->enumCaseCount($value)) !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $this->genIntegerLiteral($size);
@@ -1974,6 +1991,10 @@ trait FuncCallOptimizer
                 && ($no = $this->enumCaseCount($value->else)) !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $this->parseExpr(new Node\Expr\Ternary($value->cond, new Node\Scalar\Int_($yes), new Node\Scalar\Int_($no)));
+            }
+            if (!$e->getAttribute('rowBuiltinFallback') && ($site = $this->arrayPropertySite($value)) !== null) {
+                $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_count_array_property(' . $site . ', ' . $this->rowBuiltinFallback($e, Type::INT, true) . ')';
             }
             $args = $this->fieldReadArguments($receiver->value, allowArray: true);
             if ($args !== null) {

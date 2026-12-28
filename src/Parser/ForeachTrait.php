@@ -389,6 +389,46 @@ trait ForeachTrait
             . $body . 'return Step::Next; })) ';
     }
 
+    /** Recognize one or both independent bounds, in either operand order. */
+    private function integerBoundsGuard(Foreach_ $node, string $source): string
+    {
+        if ($node->keyVar || $this->debug || $this->isWasiTarget() || $this->isNanoMode()
+            || $this->context->inClosure || $this->functionDef?->generator || count($node->stmts) > 2
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || ($row = $this->rowLocal($node->valueVar)) === null || $row === $source) {
+            return '';
+        }
+        $bounds = ['<' => 'nullptr', '>' => 'nullptr'];
+        foreach ($node->stmts as $stmt) {
+            if (!$stmt instanceof If_ || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 1
+                || !$stmt->stmts[0] instanceof Expression || !$stmt->cond instanceof Expr\BinaryOp
+                || !($assign = $stmt->stmts[0]->expr) instanceof Expr\Assign
+                || !$assign->var instanceof Expr\Variable || !is_string($assign->var->name)
+                || $this->rowLocal($assign->expr) !== $row
+                || $this->getNativeScalarOperandType($assign->var, $bound = $this->parseIdentifier($assign->var)) !== Type::INT) {
+                return '';
+            }
+            $op = $stmt->cond->getOperatorSigil();
+            if (!isset($bounds[$op])) {
+                return '';
+            }
+            $other = $stmt->cond->right;
+            if ($this->rowLocal($stmt->cond->left) !== $row) {
+                if ($this->rowLocal($other) !== $row) {
+                    return '';
+                }
+                $other = $stmt->cond->left;
+                $op = $op === '<' ? '>' : '<';
+            }
+            if (!$other instanceof Expr\Variable || $other->name !== $assign->var->name || $bounds[$op] !== 'nullptr') {
+                return '';
+            }
+            $bounds[$op] = '&' . $bound;
+        }
+        return $bounds['<'] === $bounds['>'] ? '' : 'if (!typephp_try_integer_bounds(' . $source . ', ' . $row
+            . ', ' . $bounds['<'] . ', ' . $bounds['>'] . ')) ';
+    }
+
     /** Only pure reads of literal offsets may be replayed after a failed row probe. */
     private function rowLoopGuard(Foreach_ $node, string $source): string
     {
@@ -665,6 +705,9 @@ trait ForeachTrait
                 }
                 if ($guard === '') {
                     $guard = $this->rowLoopGuard($node, $iterable);
+                }
+                if ($guard === '') {
+                    $guard = $this->integerBoundsGuard($node, $iterable);
                 }
             } elseif ($snapshotType === Type::ARRAY) {
                 $guard = $this->propertySumGuard($node, $iterable);

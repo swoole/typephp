@@ -10,14 +10,58 @@ namespace TypePhp\Generator;
 
 use PhpParser\Node;
 use TypePhp\Entity\ArgInfo;
+use TypePhp\Entity\ClassDef;
+use TypePhp\Type;
 
 trait PropertyPromotion
 {
-    /**
-     * Only a named, exact class with a promotion-only constructor can omit
-     * the Zend call frame. Keep the ordinary argument lowering for fallback.
-     */
-    private function promotedConstructor(string $class, array $args): ?string
+    /** Only simple initializers can run without a Zend constructor frame. */
+    private function simpleInitializers(ClassDef $class, Node\Stmt\ClassMethod $ctor): bool
+    {
+        $parameters = [];
+        foreach ($ctor->params as $param) {
+            if (!$param->var instanceof Node\Expr\Variable || !is_string($param->var->name)) {
+                return false;
+            }
+            $parameters[$param->var->name] = true;
+        }
+        foreach ($ctor->stmts as $stmt) {
+            if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Node\Expr\Assign
+                || !($left = $stmt->expr->var) instanceof Node\Expr\PropertyFetch
+                || !$left->var instanceof Node\Expr\Variable || $left->var->name !== 'this'
+                || !$left->name instanceof Node\Identifier || !$class->hasProperty($left->name->toString())) {
+                return false;
+            }
+            $property = $class->getProperty($left->name->toString());
+            if (!$property->isPublic() || $property->isStatic() || $property->isReadonly()
+                || $property->isPrivateSet() || $property->isProtectedSet() || $property->virtual
+                || $property->getter !== null || $property->setter !== null) {
+                return false;
+            }
+            $value = $stmt->expr->expr;
+            if ($value instanceof Node\Expr\New_ && $value->class instanceof Node\Name && !$value->args) {
+                continue;
+            }
+            if (!$this->simpleInitializerValue($value, $parameters)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function simpleInitializerValue(Node\Expr $value, array $parameters): bool
+    {
+        if ($value instanceof Node\Expr\BinaryOp\Plus || $value instanceof Node\Expr\BinaryOp\Minus
+            || $value instanceof Node\Expr\BinaryOp\Mul) {
+            return $this->simpleInitializerValue($value->left, $parameters)
+                && $this->simpleInitializerValue($value->right, $parameters);
+        }
+        return $value instanceof Node\Scalar\Int_ || ($value instanceof Node\Expr\Variable
+            && is_string($value->name) && isset($parameters[$value->name]));
+    }
+
+    /** Keep the original supplied arguments intact for Zend's fallback. */
+    private function directConstructor(string $class, array $args, array &$defaults): ?string
     {
         if ($class === '' || !$this->hasClass($class) || $this->debug || $this->isWasiTarget()
             || $this->varIntTypes || $this->bigintTypes || $this->decimalTypes) {
@@ -30,15 +74,36 @@ trait PropertyPromotion
         }
         $ctor = $def->getMethod('__construct');
         $function = $ctor->functionDef;
-        if (!$function || !$this->canGuardMethodSignature($function, count($args))
-            || $ctor->node?->stmts !== [] || !$ctor->node->isPublic() || $ctor->node->attrGroups) {
+        if (!$function || !$this->canGuardMethodSignature($function, count($function->argInfoList))
+            || count($args) > count($function->argInfoList)
+            || $ctor->node?->stmts === null || !$ctor->node->isPublic() || $ctor->node->attrGroups) {
+            return null;
+        }
+        $initializers = $ctor->node->stmts !== [];
+        if ($initializers && !$this->simpleInitializers($def, $ctor->node)) {
             return null;
         }
         foreach ($function->argInfoList as $i => $param) {
-            $arg = $args[$i];
-            if (!$arg instanceof Node\Arg || $arg->name !== null || $arg->unpack || $arg->byRef
-                || !$param->property || !$this->isStrictScalarType($param->type)) {
+            if (!$this->isStrictScalarType($param->type)) {
                 return null;
+            }
+            if (isset($args[$i])) {
+                $arg = $args[$i];
+                if (!$arg instanceof Node\Arg || $arg->name !== null || $arg->unpack || $arg->byRef) {
+                    return null;
+                }
+            } else {
+                $default = $ctor->node->params[$i]->default ?? null;
+                if ($param->type !== Type::INT || !$default instanceof Node\Scalar\Int_) {
+                    return null;
+                }
+                $defaults[] = $this->parseIdentifier($default);
+            }
+            if (!$param->property) {
+                if (!$initializers) {
+                    return null;
+                }
+                continue;
             }
             $name = $param->phpName ?: $this->unescapeVarName($param->name);
             if (!$def->hasProperty($name)) {

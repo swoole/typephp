@@ -1740,6 +1740,7 @@ trait MethodCallTrait
             return null;
         }
 
+        $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($nativeFunc));
         $calledCe = $this->getCalledCeExpr();
         $direct = 'php::Var(' . self::PREFIX . $nativeFunc . '(this_))';
         $fallback = $this->parseLateStaticRuntimeCall($expr, $method, $methodPtr);
@@ -2107,6 +2108,8 @@ trait MethodCallTrait
                     } catch (PlaceHolder) {
                         return $this->genPlaceHolder($this->genArray($callScope));
                     }
+                    // The implementation may be inherited from a file the caller never names.
+                    $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($nativeFunc));
                     // When a method definition calls a current-class method via self::method(), the this_ pointer must still be passed
                     if ($this->methodDef and $self) {
                         $object = 'this_';

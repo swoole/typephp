@@ -46,12 +46,14 @@ function main() {
 }
 
 ?>
---EXPECT--
+--EXPECTF--
 string(5) "hello"
 string(5) "empty"
 int(42)
 string(8) "fallback"
 string(5) "final"
+
+Warning: Undefined array key "missing" in %s on line %d
 string(9) "not found"
 string(7) "present"
 string(5) "hello"

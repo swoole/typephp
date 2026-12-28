@@ -1011,6 +1011,26 @@ trait SelectionExpressionTrait
                 return $this->parseCoalesceSelection($expr, $type);
             }
         }
+        if ($op === self::OP_NOT_EMPTY && $left instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($left->dim)
+            && $left->var instanceof Expr\Variable && $this->isPureCompositionValue($left->var, Type::ARRAY)
+            && !$this->noLiteralStrings && !$this->isWasiTarget() && !$this->functionDef?->generator
+            && !$right instanceof Expr\Throw_ && $this->context->getMaterializedExpression($left->dim) === null
+            && ($args = $this->mixedDimensionReadArguments($left, exactStringKey: true, allowArray: true)) !== null) {
+            // Keep fallback statements inside the lazy branch, and snapshot
+            // their value before any temporary receiver is released.
+            [$other, $before, $after] = $this->parseExprWithCapturedStmts($right);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            $body = $this->formatCapturedStmtLines($before);
+            if ($after) {
+                $tmp = $this->genTmpVarName();
+                $body .= 'auto ' . $tmp . ' = php::copyValue(' . $other . '); '
+                    . $this->formatCapturedStmtLines($after) . 'return ' . $tmp . ';';
+            } else {
+                $body .= 'return php::copyValue(' . $other . ');';
+            }
+            return 'typephp_truthy_dim(' . $args . ', [&]() { ' . $body . ' })';
+        }
         $leftType = $this->detectTypeOfExpr($left);
         $propertyArray = $this->getTypedArrayPropertyReadDefinition($left);
         $simpleShorthand = $op === self::OP_NOT_EMPTY

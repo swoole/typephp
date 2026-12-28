@@ -56,6 +56,13 @@ trait ArrayExpressionTrait
             && $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($key->cond);
     }
 
+    private function selectedKeyPointer(Expr\Ternary $key): string
+    {
+        return '((' . $this->parseExpr($key->cond) . ') ? '
+            . $this->literalStringPointer($this->parseIdentifier($key->if)) . ' : '
+            . $this->literalStringPointer($this->parseIdentifier($key->else)) . ')';
+    }
+
     /** @return array{string, string, bool}|null */
     protected function getDirectArrayDimOperands(
         NodeAbstract $expr, bool $allowMixed = false, bool $allowSelection = false,
@@ -345,6 +352,14 @@ trait ArrayExpressionTrait
         }
         if ($expr->dim instanceof Expr\BinaryOp) {
             return $this->mixedDimensionReadArguments($expr, allowArray: true);
+        }
+        if ($expr->dim instanceof Expr\Ternary && $expr->var instanceof Expr\ArrayDimFetch
+            && $expr->var->var instanceof Expr\Variable && $this->isPureCompositionValue($expr->var->var, Type::ARRAY)
+            && $this->isRowFieldKey($expr->var->dim) && $this->isSelectedStringKey($expr->dim)
+            && $this->context->getMaterializedExpression($expr) === null
+            && $this->getTypedArrayAccessDefinition($expr) === null
+            && ($parent = $this->getArrayProbeArguments($expr->var)) !== null) {
+            return $parent . ', ' . $this->selectedKeyPointer($expr->dim);
         }
         if ($expr->dim instanceof Expr\Ternary
             && $this->context->getMaterializedExpression($expr) === null

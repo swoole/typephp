@@ -247,6 +247,60 @@ trait ForeachTrait
         return implode(', ', $args);
     }
 
+    /** Fold a value combined with an independent counter or the byte length of a string key. */
+    private function weightedSumGuard(Foreach_ $node, string $source): string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->context->inClosure || $this->isNanoMode()
+            || $this->bigintTypes || $this->decimalTypes || $this->functionDef?->generator
+            || count($node->stmts) !== ($node->keyVar ? 1 : 2)
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || ($target = $this->rowLocal($node->valueVar)) === null
+            || !$node->stmts[0] instanceof Expression || !($add = $node->stmts[0]->expr) instanceof Expr\AssignOp\Plus
+            || !$this->isNativeIntegerValue($add->var) || !$add->var instanceof Expr\Variable
+            || !($term = $add->expr) instanceof Expr\BinaryOp || $this->context->getMaterializedExpression($term) !== null) {
+            return '';
+        }
+        $op = match ($term->getOperatorSigil()) {
+            '+' => 'intAddOverflow',
+            '-' => 'intSubOverflow',
+            '*' => 'intMulOverflow',
+            default => null,
+        };
+        if ($op === null) {
+            return '';
+        }
+        $value = $term->left;
+        $weight = $term->right;
+        if ($op !== 'intSubOverflow' && $this->rowLocal($weight) === $target) {
+            [$value, $weight] = [$weight, $value];
+        }
+        if ($this->rowLocal($value) !== $target) {
+            return '';
+        }
+        $sum = $this->parseIdentifier($add->var);
+        if ($node->keyVar) {
+            $key = $this->rowLocal($node->keyVar);
+            if (!$key || $key === $target || !$this->isContextBuiltinCall($weight, 'strlen', 1, 1)
+                || $weight->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($weight) !== null
+                || !($cast = $weight->args[0]->value) instanceof Expr\Cast\String_
+                || $this->rowLocal($cast->expr) !== $key) {
+                return '';
+            }
+            return "if (!typephp_try_sum_associative<php::detail::$op>($source, $sum, $target, &$key)) ";
+        }
+        if (!$weight instanceof Expr\Variable || !$this->isNativeIntegerValue($weight)
+            || !$node->stmts[1] instanceof Expression || $weight->name === $add->var->name) {
+            return '';
+        }
+        $inc = $node->stmts[1]->expr;
+        if ((!$inc instanceof Expr\PostInc && !$inc instanceof Expr\PreInc)
+            || !$inc->var instanceof Expr\Variable || $inc->var->name !== $weight->name) {
+            return '';
+        }
+        $counter = $this->parseIdentifier($weight);
+        return "if (!typephp_try_sum_counted<php::detail::$op>($source, $sum, $target, $counter)) ";
+    }
+
     /** Only integer leaves and bitwise operators can feed a native comparison. */
     private function foreachIntegerTerm(Expr $term, string $target): ?string
     {
@@ -540,6 +594,9 @@ trait ForeachTrait
             } elseif ($snapshotType === Type::ARRAY && $assignments === '') {
                 $guard = count($node->stmts) > 1 ? $this->filteredSumGuard($node, $iterable)
                     : $this->packedCountGuard($node, $iterable);
+                if ($guard === '') {
+                    $guard = $this->weightedSumGuard($node, $iterable);
+                }
             } elseif ($snapshotType === Type::ARRAY) {
                 $guard = $this->propertySumGuard($node, $iterable);
             }

@@ -417,12 +417,15 @@ trait RowBuiltinOptimizer
             $source = $source->left;
         }
         $input = null;
-        if (($key = $this->rowFieldPath($source, $input)) === null) {
+        $nested = $source instanceof Expr\ArrayDimFetch && $source->var instanceof Expr\ArrayDimFetch;
+        if (($key = $this->rowFieldPath($source, $input, allowArray: $nested)) === null) {
             return null;
         }
+        $table = $this->getRawVarType($input) === Type::ARRAY ? '[[maybe_unused]] auto *table' : 'table';
         return $this->guardedRowResult($call, $type, $input,
             'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $missing
-            . 'if (!field || Z_TYPE_P(field) != IS_ARRAY) return fallback(); table = Z_ARRVAL_P(field); ' . $body);
+            . 'if (!field || Z_TYPE_P(field) != IS_ARRAY) return fallback(); '
+            . $table . ' = Z_ARRVAL_P(field); ' . $body);
     }
 
     /**

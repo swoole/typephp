@@ -138,9 +138,9 @@ final class HotPathCodegenTest extends \BaseTest
         self::assertStringContainsString('php::toBool(hash)', $code);
         self::assertStringContainsString('php::toBool(flag)', $code);
 
-        // Compound receivers retain the evaluate-once chain implementation.
+        // A literal array offset is read once and the fallback stays lazy.
         self::assertMatchesRegularExpression(
-            '/php::notEmpty\(hash, \{\{php::ArrayDimFetch, php::Var\(get_str\(\d+\)\)\}\}, tmp_var_\d+\)/',
+            '/typephp_truthy_dim\(hash, \(get_str\(\d+\)\)\.str\(\), \[&\]\(\) \{ return php::copyValue\(fallback\); \}\)/',
             $code,
         );
     }

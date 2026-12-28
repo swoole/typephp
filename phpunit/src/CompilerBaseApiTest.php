@@ -1036,7 +1036,9 @@ PHP);
 
         $extension = file_get_contents($this->compiler->genExtension());
 
-        $this->assertStringContainsString('php::toInt(php::call(', implode("\n", $generatedSources));
+        $generated = implode("\n", $generatedSources);
+        $this->assertStringContainsString('php::call(get_persistent_func(', $generated);
+        $this->assertStringNotContainsString('php::toInt(php::call(', $generated);
         $this->assertStringContainsString(
             "static const zend_module_dep typephp_app_module_deps[] = {\n"
             . "    ZEND_MOD_REQUIRED(\"MBSTRING\")\n"

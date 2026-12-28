@@ -80,6 +80,15 @@ trait AssignOpTrait
         if ($consume && $left->dim !== null && ($total = $this->arrayTotalProbe($right)) !== null) {
             return $this->parseArrayDimAssignment($left, $right, consume: true, total: $total);
         }
+        // A native integer's decimal representation is normalized back to
+        // that same integer by Zend. Preserve computed-key capture before RHS.
+        if ($consume && $left->dim instanceof Expr\Cast\String_
+            && $this->context->getMaterializedExpression($left->dim) === null
+            && $this->isComputedNativeInteger($left->dim->expr)) {
+            $integerTarget = clone $left;
+            $integerTarget->dim = $left->dim->expr;
+            return $this->parseArrayDimAssignment($integerTarget, $right, consume: true);
+        }
         if ($computedKey || ($consume && ($this->isMixedFieldRead($right) || $this->isNestedFieldRead($right)
             || ($left->dim !== null && $this->isDimArithmetic($right))))) {
             return $this->parseArrayDimAssignment($left, $right, null, $consume);
@@ -1087,7 +1096,11 @@ trait AssignOpTrait
             $this->preparePropertyWriteTarget($left->var);
             return $this->parseAssignStaticPropertyArrayDim($left, $right);
         } elseif ($left instanceof Expr\ArrayDimFetch) {
-            $consume = $resultUnused && $this->canConsumeNestedArrayWrite($left);
+            $consume = $resultUnused && ($this->canConsumeNestedArrayWrite($left)
+                || ($left->dim === null && $left->var instanceof Expr\ArrayDimFetch
+                    && $this->canConsumeNestedArrayWrite($left->var) && $this->isRowFieldKey($left->var->dim)
+                    && $this->context->getMaterializedExpression($left->var->dim) === null
+                    && $this->getTypedArrayAccessDefinition($left) === null));
             $total = $consume && $left->dim !== null ? $this->arrayTotalProbe($right) : null;
             return $this->parseArrayDimAssignment($left, $right, null, $consume, $total);
         }
@@ -1195,9 +1208,10 @@ trait AssignOpTrait
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
-            && $right instanceof Expr\Ternary && $right->if !== null
+            && $right instanceof Expr\Ternary
             && (($this->getLoweredExpressionType($right) === Type::VAR
-                    && $this->isScalarSelectionArm($right->if) && $this->isScalarSelectionArm($right->else))
+                    && ($right->if === null ? $right->getAttribute(self::ATTR_OWNED_RESULT, false)
+                        : $this->isScalarSelectionArm($right->if) && $this->isScalarSelectionArm($right->else)))
                 || ($right->if instanceof Expr\ClassConstFetch && $right->else instanceof Expr\ClassConstFetch
                     && $right->if->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT
                     && $right->else->getAttribute(self::ATTR_LOWERED_TYPE) === Type::OBJECT))) {
@@ -2665,7 +2679,7 @@ trait AssignOpTrait
                 return null;
             }
             if ($this->isExactStringKey($read->dim)) {
-                $keys[] = '(' . $this->parseIdentifier($read->dim) . ').str()';
+                $keys[] = $this->literalStringPointer($this->parseIdentifier($read->dim));
             } elseif ($read->dim instanceof Node\Scalar\Int_ && $this->detectTypeOfExpr($read->dim) === Type::INT) {
                 $keys[] = $this->parseIdentifier($read->dim);
             } else {
@@ -2677,6 +2691,7 @@ trait AssignOpTrait
             || !is_string($read->var->name) || $this->isSuperGlobal($read->var->name)
             || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_
                 || $this->isExactStringKey($read->dim) || $read->dim instanceof Expr\Ternary
+                || $this->isComputedNativeInteger($read->dim)
                 || ($read->dim instanceof Variable && $this->isNativeIntegerValue($read->dim)))
             || $this->context->getMaterializedExpression($read) !== null
             || $this->context->getMaterializedExpression($read->var) !== null
@@ -3058,6 +3073,10 @@ trait AssignOpTrait
             }
             return [$copy, [], []];
         }
+        if ($consume && $expr instanceof Node\Scalar\String_ && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($expr) === null) {
+            return ['php::copyValue(' . $this->literalStringPointer($this->parseIdentifier($expr)) . ')', [], []];
+        }
         [$value, $before, $after] = $this->parseExprWithCapturedStmts($expr);
         return ['php::copyValue(' . $value . ')', $before, $after];
     }
@@ -3114,13 +3133,18 @@ trait AssignOpTrait
         }
         $type = $this->detectTypeOfExpr($target->var);
         $nested = null;
+        // Treat the final [] as an operation on the captured two-key path.
+        // The literal inner offset is captured before the RHS, just as for a store.
+        $appendNested = $consume && $target->dim === null && $target->var instanceof Expr\ArrayDimFetch
+            && $target->var->var instanceof Expr\ArrayDimFetch;
+        $path = $appendNested ? $target->var : $target;
         [$container, $containerBefore, $containerAfter, $containerResolve] =
-            $this->parseArrayDimWriteContainer($target->var, $consume, $nested);
-        if ($target->dim === null) {
+            $this->parseArrayDimWriteContainer($path->var, $consume, $nested);
+        if ($path->dim === null) {
             $key = self::VALUE_NULL;
             $keyBefore = $keyAfter = [];
         } else {
-            [$key, $keyBefore, $keyAfter] = $this->captureArrayOperand($target->dim, $consume);
+            [$key, $keyBefore, $keyAfter] = $this->captureArrayOperand($path->dim, $consume);
         }
         [$value, $rightBefore, $rightAfter] = $this->captureArrayOperand($right, $consume);
         if ($total !== null) {
@@ -3145,8 +3169,8 @@ trait AssignOpTrait
         $keyCapture = $this->formatCapturedStmtLines($keyBefore)
             . $this->getIndent() . $storage . $stableKey . '{' . $key . '};' . PHP_EOL
             . $this->formatCapturedStmtLines($keyAfter);
-        $lateKey = $target->dim instanceof Variable && is_string($target->dim->name);
-        if (!$lateKey && $target->dim !== null) {
+        $lateKey = $path->dim instanceof Variable && is_string($path->dim->name);
+        if (!$lateKey && $path->dim !== null) {
             $code .= $keyCapture;
         }
         $code .= $this->formatCapturedStmtLines($rightBefore);
@@ -3158,6 +3182,12 @@ trait AssignOpTrait
         // Computed keys/receivers already own their results. Borrow slots
         // afterwards: the RHS may unset them, rehash their parent or throw.
         $code .= $this->formatCapturedStmtLines($containerResolve);
+        if ($appendNested) {
+            [$base, $index] = $nested;
+            $code .= $this->getIndent() . "typephp_append_nested_dim({$base}, {$index}.get(), "
+                . "{$stableKey}.get(), {$stableValue}.value);" . PHP_EOL;
+            return $code . $this->formatCapturedStmtLines($containerAfter) . $this->getIndent() . '}()';
+        }
         if ($nested !== null && ($operator === '+' || $operator === '-') && $this->isRowFieldKey($target->dim)) {
             [$base, $index] = $nested;
             $code .= $this->getIndent() . $this->tryGroupedIntegerUpdate(

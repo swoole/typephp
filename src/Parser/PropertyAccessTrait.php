@@ -1457,6 +1457,17 @@ trait PropertyAccessTrait
      */
     private function parseNestedArrayUnset(Expr\ArrayDimFetch $expr): string
     {
+        if ($this->canConsumeNestedArrayWrite($expr) && $this->isExactStringKey($expr->dim)
+            && $this->isRowFieldKey($expr->var->dim) && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($expr->var->dim) === null
+            && $this->context->getMaterializedExpression($expr->dim) === null) {
+            $outer = $this->parseIdentifier($expr->var->dim);
+            if ($this->isExactStringKey($expr->var->dim)) {
+                $outer = $this->literalStringPointer($outer);
+            }
+            return 'typephp_unset_nested_index(' . $this->parseIdentifier($expr->var->var) . ', ' . $outer
+                . ', ' . $this->literalStringPointer($this->parseIdentifier($expr->dim)) . ')';
+        }
         $dimensions = [];
         $root = $expr;
         while ($root instanceof Expr\ArrayDimFetch) {

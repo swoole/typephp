@@ -722,7 +722,7 @@ trait BuiltinContextOptimizer
 
     protected function genExplode(string $name, Expr\FuncCall $expr, array $config): string|false
     {
-        if ($this->rowCall($expr, 'explode', 2, 2)
+        if ($this->rowCall($expr, 'explode', 2, 3)
             && ($split = $this->concatStringConsumer($expr, $expr->args[1]->value, 'explode', $expr->args[0]->value)) !== null) {
             return $split;
         }

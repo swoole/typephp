@@ -26,16 +26,25 @@ use TypePhp\Generator\Symbol;
 trait PropertyAccessTrait
 {
     /** Only the offset is invariant. PHPX checks the object and array on every access. */
-    private function arrayPropertyIndexSite(Expr\ArrayDimFetch $expr): ?string
+    private function arrayPropertyIndexSite(Expr\ArrayDimFetch $expr, bool $read = false): ?string
     {
         if (!$expr->dim || $this->context->getMaterializedExpression($expr->dim) !== null
             || $this->context->getMaterializedExpression($expr) !== null
-            || !(($expr->dim instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->dim))
+            || !($this->isNativeIntegerValue($expr->dim)
                 || (!$this->noLiteralStrings && $this->isExactStringKey($expr->dim))
                 || ($expr->dim instanceof Expr\Variable && $this->isPureCompositionValue($expr->dim, Type::STR)))) {
             return null;
         }
-        return $this->arrayPropertySite($expr->var);
+        $base = $expr->var;
+        if ($read && $base instanceof Expr\MethodCall && $base->name instanceof Node\Identifier
+            && $base->var instanceof Expr\Variable && $this->context->getMaterializedExpression($base) === null) {
+            $owner = $this->detectDeclaredClassOfExpr($base->var);
+            if (!$this->hasClass($owner) || $this->isNativeObjectClass($owner)
+                || ($base = $this->simplePropertyGetter($base, $owner, Type::ARRAY)) === null) {
+                return null;
+            }
+        }
+        return !$read && $base instanceof Expr\NullsafePropertyFetch ? null : $this->arrayPropertySite($base);
     }
 
     /** Both offsets must refer to the same stable CV on the same local object. */
@@ -65,7 +74,8 @@ trait PropertyAccessTrait
     {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
             || $this->context->inClosure || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting
-            || !$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+            || !($property instanceof Expr\PropertyFetch || $property instanceof Expr\NullsafePropertyFetch)
+            || !$property->name instanceof Node\Identifier
             || !$property->var instanceof Expr\Variable || !$this->isPureCompositionValue($property->var, Type::OBJECT)
             || $this->context->getMaterializedExpression($property) !== null
             || $this->context->getMaterializedExpression($property->var) !== null) {
@@ -154,6 +164,32 @@ trait PropertyAccessTrait
         return [$cache, $object, $member];
     }
 
+    /** The caller must guard the exact receiver class before bypassing dispatch. */
+    private function simplePropertyGetter(Expr\MethodCall $base, string $owner, string $type): ?Expr\PropertyFetch
+    {
+        $class = $this->getClass($owner);
+        $name = $base->name->toString();
+        if ($base->args || $base->getAttribute('typephpAsync') || $class->extends !== '' || $class->usedTraits
+            || $class->trait || !$class->hasMethod($name) || str_starts_with($name, '__')) {
+            return null;
+        }
+        $method = $class->getMethod($name);
+        $node = $method->node;
+        if (!$node || !$node->isPublic() || $node->isStatic() || $node->byRef || $node->attrGroups
+            || $node->params || !$node->stmts || count($node->stmts) !== 1
+            || !$node->stmts[0] instanceof Node\Stmt\Return_
+            || !($read = $node->stmts[0]->expr) instanceof Expr\PropertyFetch
+            || !$read->name instanceof Node\Identifier || !$read->var instanceof Expr\Variable
+            || $read->var->name !== 'this' || !$method->functionDef || $method->functionDef->stub) {
+            return null;
+        }
+        if ($method->functionDef->returnType !== $type || $method->functionDef->returnTypeCheck
+            || $method->functionDef->containerReturn || $method->functionDef->hasMultiReturn()) {
+            return null;
+        }
+        return new Expr\PropertyFetch($base->var, $read->name);
+    }
+
     /** Borrow the intermediate object only when both declaring classes can be checked. */
     private function chainedIntegerProperty(Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr): ?string
     {
@@ -175,23 +211,11 @@ trait PropertyAccessTrait
         }
         $property = $base;
         if ($base instanceof Expr\MethodCall) {
-            $class = $this->getClass($owner);
-            $name = $base->name->toString();
-            if ($base->args || $base->getAttribute('typephpAsync') || $class->extends !== '' || $class->usedTraits
-                || $class->trait || !$class->hasMethod($name) || str_starts_with($name, '__')) {
+            $property = $this->simplePropertyGetter($base, $owner, Type::OBJECT);
+            if (!$property) {
                 return null;
             }
-            $method = $class->getMethod($name);
-            $node = $method->node;
-            if (!$node || !$node->isPublic() || $node->isStatic() || $node->byRef || $node->attrGroups
-                || $node->params || !$node->stmts || count($node->stmts) !== 1
-                || !$node->stmts[0] instanceof Node\Stmt\Return_
-                || !($read = $node->stmts[0]->expr) instanceof Expr\PropertyFetch
-                || !$read->name instanceof Node\Identifier || !$read->var instanceof Expr\Variable
-                || $read->var->name !== 'this' || !$method->functionDef || $method->functionDef->stub) {
-                return null;
-            }
-            $property = new Expr\PropertyFetch($base->var, $read->name);
+            $method = $this->getClass($owner)->getMethod($base->name->toString());
         }
         $link = $this->findReadablePropertyDefinition($property);
         if (!$link || !$link->isPublic() || $link->isStatic() || $link->virtual || $link->getter !== null
@@ -1461,7 +1485,7 @@ trait PropertyAccessTrait
                 } else {
                     $array = $this->parseIdentifier($var->var);
                     $dim = $this->parseIdentifier($var->dim);
-                    if (($this->isExactStringKey($var->dim) || $var->dim instanceof Expr\Variable)
+                    if (($this->isExactStringKey($var->dim) || ($var->dim instanceof Expr\Variable && $this->isPureCompositionValue($var->dim, Type::STR)))
                         && ($site = $this->arrayPropertyIndexSite($var)) !== null) {
                         $lines[] = 'if (!typephp_try_unset_property_key(' . $site . ', (' . $dim . ').str())) { '
                             . $array . '.offsetUnset(' . $dim . '); }';

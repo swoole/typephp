@@ -5851,6 +5851,11 @@ abstract class CompilerBase implements PropertyAccessContext
         if (in_array($type, [Type::BIGINT, Type::BIGFLOAT, Type::DECIMAL], true)) {
             return '!(' . $this->convertBoolExpr($this->parseExprAsValue($expr->expr), $type) . ')';
         }
+        if ($type === Type::ARRAY && !$this->isWasiTarget() && $expr->expr instanceof Expr\Variable
+            && $this->isPureCompositionValue($expr->expr, Type::ARRAY) && !$this->getTypedArrayDefinition($expr->expr)
+            && $this->context->getMaterializedExpression($expr->expr) === null) {
+            return '(' . $this->parseIdentifier($expr->expr) . '.count() == 0)';
+        }
         return $this->parseChainedExpr($expr->expr, self::OP_EMPTY);
     }
 

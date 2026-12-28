@@ -1860,6 +1860,7 @@ abstract class Preprocessor extends CompilerBase
         }
         if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);
+            $functionDef->integerLookupLeaf = $this->isIntegerLookupLeaf($v, $functionDef);
             $functionDef->integerLeafCallback = $this->canCallPackedLeaf($v, $functionDef);
             if ($functionDef->integerLeafCallback && $functionDef->returnType === Type::VAR) {
                 $body = $v->stmts[0]->expr;

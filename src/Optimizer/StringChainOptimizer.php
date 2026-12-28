@@ -20,6 +20,11 @@ trait StringChainOptimizer
             && $this->isPureCompositionValue($part, Type::STR)) {
             return '(' . $this->parseExprAsValue($part) . ').str()';
         }
+        if (($local = $this->rowLocal($part)) !== null) {
+            $slot = $this->genTmpVarName();
+            $checks .= "const auto *$slot = $local.unwrap_ptr(); if (Z_TYPE_P($slot) != IS_STRING) return $fallback(); ";
+            return "Z_STR_P($slot)";
+        }
         if (!$part instanceof Expr\ArrayDimFetch || !$part->var instanceof Expr\Variable
             || !$this->isPureCompositionValue($part->var, Type::ARRAY)
             || ($args = $this->mixedDimensionReadArguments($part, exactStringKey: true, allowArray: true)) === null) {
@@ -31,8 +36,10 @@ trait StringChainOptimizer
         return 'Z_STR_P(' . $slot . ')';
     }
 
-    private function concatStringConsumer(Expr\FuncCall $call, Expr $subject, string $name, Expr $first, ?Expr $second = null): ?string
-    {
+    private function concatStringConsumer(
+        Expr\FuncCall $call, Expr $subject, string $name, Expr $first, ?Expr $second = null,
+        ?Expr\BinaryOp $comparison = null,
+    ): ?string {
         if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $this->functionDef?->generator
             || $call->getAttribute('rowBuiltinFallback') || $call->getAttribute('typephpAsync')
             || !$subject instanceof Expr\BinaryOp\Concat || $this->context->getMaterializedExpression($subject) !== null) {
@@ -64,7 +71,16 @@ trait StringChainOptimizer
         if ($name === 'explode') {
             $type = Type::ARRAY;
             $checks .= 'if (!ZSTR_LEN(' . $needle . ')) return ' . $fallback . '(); ';
-            $result = 'php::fn::explode(php::Str(' . $needle . '), ' . $concat . ')';
+            $limit = $call->args[2]->value ?? null;
+            if ($limit && !$this->isNativeIntegerValue($limit)) {
+                return null;
+            }
+            $result = 'php::fn::explode(php::Str(' . $needle . '), ' . $concat
+                . ($limit ? ', ' . $this->parseIdentifier($limit) : '') . ')';
+        } elseif ($comparison) {
+            $type = Type::BOOL;
+            $result = '[](const php::Str &text, zend_string *t) { auto *s = text.str(); return '
+                . $this->rowStringPairResult($name) . '; }(' . $concat . ', ' . $needle . ')';
         } elseif ($second) {
             $type = Type::INT;
             $result = 'typephp_replace_length(php::Str(' . $needle . '), php::Str(' . $replace . '), '
@@ -74,7 +90,7 @@ trait StringChainOptimizer
             $result = 'php::fn::' . $name . '(' . $concat . ', php::Str(' . $needle . '))';
         }
         return '[&](auto ' . $fallback . ') -> ' . $type . ' { ' . $checks . 'return ' . $result . '; }('
-            . $this->rowBuiltinFallback($call, $type, true) . ')';
+            . $this->rowBuiltinFallback($comparison ?? $call, $type, true) . ')';
     }
 
     private function borrowedRepeatLength(Expr\FuncCall $call, Expr\FuncCall $repeat): ?string
@@ -589,7 +605,8 @@ trait StringChainOptimizer
             return null;
         }
         if (($test = $this->stringSearchTest($call, $zero)) !== null
-            && ($pair = $this->rowStringPair($positive, $call, $test)) !== null) {
+            && ($pair = $this->rowStringPair($positive, $call, $test)
+                ?? $this->concatStringConsumer($call, $call->args[0]->value, $test, $call->args[1]->value, null, $positive)) !== null) {
             return $pair;
         }
         if ($this->rowCall($call, 'strpos', 2, 2)) {

@@ -99,6 +99,34 @@ trait ArrayExpressionTrait
         return [$array, $key, $this->isExactStringKey($expr->dim)];
     }
 
+    /** Only fold canonical indices representable even on a 32-bit target. */
+    private function literalIntegerIndex(Expr $key): ?string
+    {
+        if (!$key instanceof Node\Scalar\String_ || strlen($key->value) > 9
+            || $this->isExactStringKey($key) || $this->context->getMaterializedExpression($key) !== null) {
+            return null;
+        }
+        return $key->value . 'L';
+    }
+
+    private function selectedIntegerIndex(Expr\Ternary $key): ?string
+    {
+        if (!$key->if || !$this->isPureNativeIntegerExpression($key->cond)
+            || $this->context->getMaterializedExpression($key) !== null) {
+            return null;
+        }
+        $indices = [];
+        foreach ([$key->if, $key->else] as $arm) {
+            $index = $arm instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($arm)
+                ? $this->parseIdentifier($arm) : $this->literalIntegerIndex($arm);
+            if ($index === null) {
+                return null;
+            }
+            $indices[] = $index;
+        }
+        return '((' . $this->parseExpr($key->cond) . ') ? ' . $indices[0] . ' : ' . $indices[1] . ')';
+    }
+
     private function isExactStringKey(Expr $key): bool
     {
         return $key instanceof Node\Scalar\String_

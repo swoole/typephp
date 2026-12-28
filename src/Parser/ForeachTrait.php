@@ -270,6 +270,31 @@ trait ForeachTrait
         return implode(', ', $args);
     }
 
+    private function castLengthOperand(Expr $call): ?Expr
+    {
+        if (!$this->rowCall($call, 'strlen', 1, 1) || !($cast = $call->args[0]->value) instanceof Expr\Cast\String_
+            || $this->context->getMaterializedExpression($cast) !== null
+            || $this->context->getMaterializedExpression($call) !== null) {
+            return null;
+        }
+        return $cast->expr;
+    }
+
+    private function lengthSumGuard(Foreach_ $node, string $source): string
+    {
+        if ($node->keyVar || !$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Expression
+            || !($add = $node->stmts[0]->expr) instanceof Expr\AssignOp\Plus
+            || !$add->var instanceof Expr\Variable || !$this->isNativeIntegerValue($add->var)
+            || !($value = $this->castLengthOperand($add->expr)) instanceof Expr\Variable
+            || !$node->valueVar instanceof Expr\Variable || $value->name !== $node->valueVar->name
+            || ($target = $this->rowLocal($value)) === null) {
+            return '';
+        }
+        return 'if (!typephp_try_sum_lengths(' . $source . ', ' . $this->parseIdentifier($add->var) . ', ' . $target . ')) ';
+    }
+
     /** Fold a value combined with an independent counter or the byte length of a string key. */
     private function weightedSumGuard(Foreach_ $node, string $source): string
     {
@@ -324,8 +349,8 @@ trait ForeachTrait
         return "if (!typephp_try_sum_counted<php::detail::$op>($source, $sum, $target, $counter)) ";
     }
 
-    /** Only integer leaves and bitwise operators can feed a native comparison. */
-    private function foreachIntegerTerm(Expr $term, string $target): ?string
+    /** Capture stable locals by value. Checked arithmetic retries the original loop on overflow. */
+    private function foreachIntegerTerm(Expr $term, string $target, array &$captures, string &$body): ?string
     {
         if ($this->context->getMaterializedExpression($term) !== null) {
             return null;
@@ -333,14 +358,25 @@ trait ForeachTrait
         if ($term instanceof Expr\Variable && $term->name === $target) {
             return 'value';
         }
+        if ($term instanceof Expr\Variable && $this->isNativeIntegerValue($term)) {
+            $name = $this->parseIdentifier($term);
+            return $captures[$name] ??= $this->genTmpVarName();
+        }
         if ($term instanceof Int_ && $this->isNativeIntegerValue($term)) {
             return $this->parseIdentifier($term);
         }
         if ($term instanceof Expr\BinaryOp\BitwiseAnd || $term instanceof Expr\BinaryOp\BitwiseOr
-            || $term instanceof Expr\BinaryOp\BitwiseXor) {
-            $left = $this->foreachIntegerTerm($term->left, $target);
-            $right = $this->foreachIntegerTerm($term->right, $target);
+            || $term instanceof Expr\BinaryOp\BitwiseXor || $term instanceof Expr\BinaryOp\Plus
+            || $term instanceof Expr\BinaryOp\Minus) {
+            $left = $this->foreachIntegerTerm($term->left, $target, $captures, $body);
+            $right = $this->foreachIntegerTerm($term->right, $target, $captures, $body);
             if ($left !== null && $right !== null) {
+                if ($term instanceof Expr\BinaryOp\Plus || $term instanceof Expr\BinaryOp\Minus) {
+                    $op = $term instanceof Expr\BinaryOp\Plus ? 'intAddOverflow' : 'intSubOverflow';
+                    $result = $this->genTmpVarName();
+                    $body .= "php::Int $result; if (php::detail::$op($left, $right, &$result)) return Step::Retry; ";
+                    return $result;
+                }
                 return '(' . $left . ' ' . $term->getOperatorSigil() . ' ' . $right . ')';
             }
         }
@@ -358,6 +394,7 @@ trait ForeachTrait
         }
         $body = '';
         $sum = null;
+        $captures = [];
         foreach ($node->stmts as $stmt) {
             if ($stmt instanceof Expression && $stmt->expr instanceof Expr\AssignOp\Plus && $sum === null) {
                 $add = $stmt->expr;
@@ -383,16 +420,23 @@ trait ForeachTrait
                 '<', '<=', '>', '>=' => $stmt->cond->getOperatorSigil(),
                 default => null,
             };
-            $left = $this->foreachIntegerTerm($stmt->cond->left, $node->valueVar->name);
-            $right = $this->foreachIntegerTerm($stmt->cond->right, $node->valueVar->name);
+            $left = $this->foreachIntegerTerm($stmt->cond->left, $node->valueVar->name, $captures, $body);
+            $right = $this->foreachIntegerTerm($stmt->cond->right, $node->valueVar->name, $captures, $body);
             if ($op === null || $left === null || $right === null) {
                 return '';
             }
             $action = $exit instanceof Node\Stmt\Break_ ? 'Stop' : 'Next';
             $body .= "if ($left $op $right) return Step::$action; ";
         }
-        return $sum === null ? '' : 'if (!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
-            . ', [](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
+        if ($sum === null || isset($captures[$sum])) {
+            return '';
+        }
+        $bindings = [];
+        foreach ($captures as $name => $alias) {
+            $bindings[] = $alias . ' = ' . $name;
+        }
+        return 'if (!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
+            . ', [' . implode(', ', $bindings) . '](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
             . $body . 'return Step::Next; })) ';
     }
 
@@ -512,32 +556,69 @@ trait ForeachTrait
             . $this->parseExprAsValue($needle) . ', ' . $field . ')) ';
     }
 
-    private function propertySumGuard(Foreach_ $node, string $source): string
+    private function integerLoopProperty(Foreach_ $node, Expr $property): ?string
     {
-        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->context->inClosure
-            || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting || $node->keyVar
-            || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Expression
-            || !$node->stmts[0]->expr instanceof Expr\AssignOp\Plus
-            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
-            || !$node->valueVar instanceof Expr\Variable || !$this->isPureCompositionValue($node->valueVar, Type::OBJECT)) {
-            return '';
-        }
-        $add = $node->stmts[0]->expr;
-        $property = $add->expr;
-        if (!$add->var instanceof Expr\Variable || !is_string($add->var->name)
-            || !$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+        if (!$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
             || !$property->var instanceof Expr\Variable || $property->var->name !== $node->valueVar->name
-            || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
-            return '';
+            || $this->context->getMaterializedExpression($property) !== null) {
+            return null;
         }
         $class = $this->detectDeclaredClassOfExpr($property->var);
         $field = $this->findReadablePropertyDefinition($property);
         if (!$field || !$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter !== null
             || $field->type !== Type::INT || $this->isNativeObjectClass($class)) {
+            return null;
+        }
+        return $this->loopPropertySite($class, $property);
+    }
+
+    /** Only pure projections, comparisons and sums can defer the loop's observable writes. */
+    private function propertyLoopGuard(Foreach_ $node, string $source): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$this->allowLocalClassEntryHoisting || $node->keyVar || count($node->stmts) !== 1
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || !$node->valueVar instanceof Expr\Variable || !$this->isPureCompositionValue($node->valueVar, Type::OBJECT)) {
             return '';
         }
-        return 'if (!typephp_try_sum_property(' . $source . ', ' . $sum . ', ' . $this->parseIdentifier($node->valueVar)
-            . ', ' . $this->loopPropertySite($class, $property) . ')) ';
+        $stmt = $node->stmts[0];
+        $target = $this->parseIdentifier($node->valueVar);
+        if ($stmt instanceof If_ && !$stmt->else && !$stmt->elseifs && count($stmt->stmts) === 1
+            && $stmt->stmts[0] instanceof Expression && $stmt->cond instanceof Expr\BinaryOp
+            && (($inc = $stmt->stmts[0]->expr) instanceof Expr\PreInc || $inc instanceof Expr\PostInc)
+            && $inc->var instanceof Expr\Variable && $this->isNativeIntegerValue($inc->var)
+            && in_array($op = $stmt->cond->getOperatorSigil(), ['<', '<=', '>', '>='], true)
+            && $this->isNativeIntegerValue($stmt->cond->right)
+            && (!($stmt->cond->right instanceof Expr\Variable) || $stmt->cond->right->name !== $inc->var->name)
+            && ($site = $this->integerLoopProperty($node, $stmt->cond->left)) !== null) {
+            $limit = $this->parseIdentifier($stmt->cond->right);
+            return 'if (!typephp_try_count_property(' . $source . ', ' . $this->parseIdentifier($inc->var)
+                . ", $target, $site, [bound = $limit](php::Int value) { return value $op bound; })) ";
+        }
+        if (!$stmt instanceof Expression) {
+            return '';
+        }
+        $action = $stmt->expr;
+        if ($action instanceof Expr\AssignOp\Plus && $action->var instanceof Expr\Variable
+            && $this->isNativeIntegerValue($action->var)
+            && ($site = $this->integerLoopProperty($node, $action->expr)) !== null) {
+            return 'if (!typephp_try_sum_property(' . $source . ', ' . $this->parseIdentifier($action->var)
+                . ", $target, $site)) ";
+        }
+        if (!$action instanceof Expr\Assign || !$action->var instanceof Expr\ArrayDimFetch
+            || !$action->var->var instanceof Expr\Variable || $action->var->var->name === $node->expr->name
+            || !$this->isPureCompositionValue($action->var->var, Type::ARRAY)
+            || $this->getTypedArrayAccessDefinition($action->var) !== null
+            || ($site = $this->integerLoopProperty($node, $action->expr)) === null) {
+            return '';
+        }
+        $key = $action->var->dim;
+        $index = $key ? $this->integerLoopProperty($node, $key) : null;
+        if ($key && $index === null) {
+            return '';
+        }
+        return 'if (!typephp_try_project_property(' . $source . ', ' . $this->parseIdentifier($action->var->var)
+            . ", $target, $site" . ($index ? ', ' . $index : '') . ')) ';
     }
 
     /** Only tests of the current value and constants can run before committing loop writes. */
@@ -734,6 +815,9 @@ trait ForeachTrait
                 $guard = count($node->stmts) > 1 ? $this->filteredSumGuard($node, $iterable)
                     : $this->packedCountGuard($node, $iterable);
                 if ($guard === '') {
+                    $guard = $this->lengthSumGuard($node, $iterable);
+                }
+                if ($guard === '') {
                     $guard = $this->weightedSumGuard($node, $iterable);
                 }
                 if ($guard === '') {
@@ -743,7 +827,7 @@ trait ForeachTrait
                     $guard = $this->integerBoundsGuard($node, $iterable);
                 }
             } elseif ($snapshotType === Type::ARRAY) {
-                $guard = $this->propertySumGuard($node, $iterable);
+                $guard = $this->propertyLoopGuard($node, $iterable);
             }
             $code = $this->getIndent() . $declaration . PHP_EOL;
             if ($reduction !== '' && $snapshotType === Type::ARRAY) {
@@ -886,10 +970,14 @@ trait ForeachTrait
         $iterableVar = $iterableType === Type::ARRAY
             ? $this->addArrayValueTmpVar() : $this->addTmpVar($iterableType);
 
-        $code .= $iterableVar . ' = ' . $expr . ';' . PHP_EOL;
-        $code .= $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY ? Type::ARRAY : null);
-
-        return $code;
+        $loop = $iterableVar . ' = ' . $expr . ';' . PHP_EOL
+            . $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY ? Type::ARRAY : null);
+        if (!$node->byRef && $node->expr instanceof Expr\PropertyFetch
+            && ($args = $this->packedIntegerReductionArgs($node)) !== ''
+            && ($site = $this->arrayPropertySite($node->expr)) !== null) {
+            return $code . 'if (!typephp_try_sum_array_property(' . $site . ', ' . $args . ')) { ' . $loop . ' }';
+        }
+        return $code . $loop;
     }
 
     private function canBindTypedPropertyForeachTargets(Foreach_ $node, array $definition): bool

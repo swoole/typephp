@@ -352,6 +352,71 @@ trait FunctionCallTrait
             . $this->getIndent() . '} else { ' . $local . ' = ' . $result . '; }';
     }
 
+    protected function isIntegerLookupLeaf(Node\Stmt\Function_ $node, FunctionDef $function): bool
+    {
+        if ($node->attrGroups || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Node\Stmt\Return_
+            || !(($body = $node->stmts[0]->expr) instanceof Expr\BinaryOp\Coalesce)
+            || !$body->left instanceof Expr\ArrayDimFetch || count($function->argInfoList) !== 3
+            || $function->returnType !== Type::INT || $function->returnTypeCheck || $function->hasMultiReturn()) {
+            return false;
+        }
+        $operands = [$body->left->var, $body->left->dim, $body->right];
+        foreach ($function->argInfoList as $i => $param) {
+            if (!$operands[$i] instanceof Variable || $operands[$i]->name !== $param->phpName
+                || $param->typeCheck || $param->byRef || $param->variadic || $param->typedArray || $param->stdContainer
+                || ($i === 0 && $param->type !== Type::ARRAY) || ($i === 2 && $param->type !== Type::INT)
+                || ($i === 1 && !in_array($param->type, [Type::INT, Type::STR], true))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Keep argument binding and return-type errors in the ordinary call on a miss. */
+    private function inlineIntegerLookup(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file || count($call->args) !== 3
+            || $call->getAttribute('typephpAsync') || $call->getAttribute(self::ATTR_MULTI_RETURN_IMPL)) {
+            return null;
+        }
+        foreach ($call->args as $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name || $arg->byRef || $arg->unpack
+                || $this->context->getMaterializedExpression($arg->value) !== null) {
+                return null;
+            }
+        }
+        $base = $call->args[0]->value;
+        $key = $call->args[1]->value;
+        $default = $call->args[2]->value;
+        if (!$this->isNativeIntegerValue($default)) {
+            return null;
+        }
+        if ($function->argInfoList[1]->type === Type::STR && $this->isSelectedStringKey($key)) {
+            $index = $this->selectedKeyPointer($key);
+        } elseif ($function->argInfoList[1]->type === Type::INT ? $this->isNativeIntegerValue($key)
+            : $this->isPureCompositionValue($key, Type::STR)) {
+            $index = $this->parseIdentifier($key);
+        } else {
+            return null;
+        }
+        if ($base instanceof Variable && $this->isPureCompositionValue($base, Type::ARRAY)
+            && !$this->getTypedArrayDefinition($base)) {
+            $lookup = 'typephp_probe_integer_dim(' . $this->parseIdentifier($base) . ', ' . $index . ')';
+        } elseif ($base instanceof Expr\PropertyFetch && ($site = $this->arrayPropertySite($base)) !== null) {
+            $lookup = 'php::detail::probePropertyIndex(' . $site . ', ' . $index . ')';
+        } else {
+            return null;
+        }
+        [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
+        $hit = $this->genTmpVarName();
+        $result = $this->genTmpVarName();
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return '[&]() -> php::Int { auto ' . $hit . ' = typephp_integer_dim(' . $lookup . ', {'
+            . $this->parseIdentifier($default) . ", true}); if ($hit.valid) return $hit.value; "
+            . $this->formatCapturedStmtLines($before) . 'auto ' . $result . ' = ' . self::PREFIX . $native . '(' . $args
+            . '); ' . $this->formatCapturedStmtLines($after) . 'return ' . $result . '; }()';
+    }
+
     // Use the normal argument binder, including named argument reordering. A
     // Variant on the left preserves PHP's promotion to double on overflow.
     private function inlineIntegerBinaryLeaf(Expr\FuncCall $call, FunctionDef $function): ?string
@@ -654,6 +719,10 @@ trait FunctionCallTrait
                     if ($functionDef->integerReferenceUpdate !== null
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
                         return $update;
+                    }
+                    if ($functionDef->integerLookupLeaf
+                        && ($lookup = $this->inlineIntegerLookup($expr, $functionDef, $nativeFn)) !== null) {
+                        return $lookup;
                     }
                     if ($functionDef->integerBinaryLeaf !== null) {
                         $callee = $this->inlineIntegerBinaryLeaf($expr, $functionDef) ?? $callee;

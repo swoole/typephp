@@ -348,6 +348,15 @@ trait SelectionExpressionTrait
 
     protected function parseCoalesceSelection(Expr\BinaryOp\Coalesce $expr, string $type): string
     {
+        if ($type === Type::INT && $expr->left instanceof Expr\FuncCall && $this->canOptimizeRowBuiltins()
+            && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+            && $this->getNonNullSelectionType($expr->left) === Type::INT
+            && ($function = $this->resolveCalledFunctionDef($expr->left)) !== null
+            && !$function->stub && !$function->returnsByRef && $function->returnType === Type::VAR
+            && $function->returnTypeCheck && !$function->hasMultiReturn()) {
+            return '[](const php::Var &value) -> php::Int { return value.isNull() ? '
+                . $this->parseIdentifier($expr->right) . ' : php::toInt(value); }(' . $this->parseExpr($expr->left) . ')';
+        }
         if ($type === Type::VAR && ($token = $this->rowSplitValue($expr)) !== null) {
             return $token;
         }

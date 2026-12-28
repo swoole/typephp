@@ -13,6 +13,17 @@ use TypePhp\Type;
 
 trait LoopControlTrait
 {
+    private function countedLocalArray(Expr $expr): ?string
+    {
+        if (!$this->rowCall($expr, 'count', 1, 1)
+            || !($base = $expr->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($base, Type::ARRAY) || $this->getTypedArrayDefinition($base) !== null
+            || $this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        return $this->parseIdentifier($base);
+    }
+
     /** Probe side-effect-free unit-stride loops. The ordinary loop remains intact on a miss. */
     private function indexedLoopGuard(Expr $condition, Expr $step, Expr $body): string
     {
@@ -27,7 +38,7 @@ trait LoopControlTrait
         $end = $condition->right;
         $index = $this->parseIdentifier($cursor);
         if ($body instanceof Expr\AssignOp\Plus && $body->var instanceof Expr\Variable
-            && $this->isNativeIntegerValue($body->var) && $this->isNativeIntegerValue($end)
+            && $this->isNativeIntegerValue($body->var)
             && $body->var->name !== $cursor->name && (!$end instanceof Expr\Variable || $end->name !== $body->var->name)
             && $body->expr instanceof Expr\ArrayDimFetch
             && $body->expr->dim instanceof Expr\Variable && $body->expr->dim->name === $cursor->name
@@ -42,8 +53,12 @@ trait LoopControlTrait
                 $base = $base->var;
             }
             if ($base instanceof Expr\Variable && $this->isPureCompositionValue($base, Type::ARRAY)) {
+                $limit = $this->isNativeIntegerValue($end) ? $this->parseIdentifier($end) : $this->countedLocalArray($end);
+                if ($limit === null) {
+                    return '';
+                }
                 return 'if (!typephp_try_sum_range(' . $this->parseIdentifier($base) . ', ' . $index
-                    . ', ' . $this->parseIdentifier($end) . ', ' . $this->parseIdentifier($body->var) . $row . ')) ';
+                    . ', ' . $limit . ', ' . $this->parseIdentifier($body->var) . $row . ')) ';
             }
         }
         if (!$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch

@@ -775,8 +775,67 @@ trait RowBuiltinOptimizer
             . '} ZEND_HASH_FOREACH_END(); return result; }(' . $binding[2] . ')';
     }
 
+    /** A conditional between local arrays is a borrowed input, never an owned result. */
+    private function selectedKeySet(Expr\FuncCall $call): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
+            || (!$this->rowCall($call, 'array_intersect_key', 2, 2) && !$this->rowCall($call, 'array_diff_key', 2, 2))
+            || !($left = $call->args[0]->value) instanceof Expr\Variable
+            || !($choice = $call->args[1]->value) instanceof Expr\Ternary || !$choice->if
+            || !$this->isPureNativeIntegerExpression($choice->cond)
+            || $this->context->getMaterializedExpression($choice) !== null) {
+            return null;
+        }
+        foreach ([$left, $choice->if, $choice->else] as $base) {
+            if (!$base instanceof Expr\Variable || !$this->isPureCompositionValue($base, Type::ARRAY)
+                || $this->getTypedArrayDefinition($base) || $this->context->getMaterializedExpression($base) !== null) {
+                return null;
+            }
+        }
+        $op = $this->rowCall($call, 'array_diff_key', 2, 2) ? 'array_diff_key' : 'array_intersect_key';
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+        $call->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return '[](const php::Array &a, const php::Array &b, auto miss) { if (!a.isArray() || !b.isArray()) return miss(); '
+            . 'auto *first = a.array(); auto *second = b.array(); ' . $this->copyKeySetEntries($op)
+            . 'return php::Array::adoptArray(out); }(' . $this->parseIdentifier($left) . ', ('
+            . $this->parseExpr($choice->cond) . ' ? ' . $this->parseIdentifier($choice->if) . ' : '
+            . $this->parseIdentifier($choice->else) . '), ' . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
+    }
+
+    /** Combining two complete columns does not require two intermediate arrays. */
+    private function combineColumns(Expr\FuncCall $call): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $call->getAttribute('rowBuiltinFallback')
+            || !$this->rowCall($call, 'array_combine', 2, 2)) {
+            return null;
+        }
+        $source = null;
+        $fields = [];
+        foreach ($call->args as $arg) {
+            $column = $arg->value;
+            if (!$this->rowCall($column, 'array_column', 2, 2)
+                || $this->context->getMaterializedExpression($column) !== null
+                || !($rows = $column->args[0]->value) instanceof Expr\Variable
+                || !$this->isPureCompositionValue($rows, Type::ARRAY) || $this->getTypedArrayDefinition($rows)
+                || $this->context->getMaterializedExpression($rows) !== null
+                || ($source !== null && $source !== $rows->name)
+                || !$this->isRowFieldKey($column->args[1]->value)
+                || ($field = $this->arrayProbeKey($column->args[1]->value)) === null) {
+                return null;
+            }
+            $source = $rows->name;
+            $fields[] = $field;
+        }
+        $call->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_combine_columns(' . $this->parseIdentifier($call->args[0]->value->args[0]->value)
+            . ', ' . implode(', ', $fields) . ', ' . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
+    }
+
     private function rowArrayPairResult(Expr\FuncCall $call): ?string
     {
+        if (($direct = $this->selectedKeySet($call) ?? $this->combineColumns($call)) !== null) {
+            return $direct;
+        }
         if (($pair = $this->rowArrayPair($call)) === null) {
             return null;
         }

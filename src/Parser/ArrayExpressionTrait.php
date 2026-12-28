@@ -44,9 +44,22 @@ trait ArrayExpressionTrait
             && $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($key);
     }
 
-    /** @return array{string, string, bool}|null */
-    protected function getDirectArrayDimOperands(NodeAbstract $expr, bool $allowMixed = false): ?array
+    /** Read probes can replay a selection only if its condition cannot invoke PHP. */
+    private function isSelectedStringKey(Expr $key): bool
     {
+        return $key instanceof Expr\Ternary && $key->if !== null && !$this->noLiteralStrings
+            && $this->isExactStringKey($key->if) && $this->isExactStringKey($key->else)
+            && $this->context->getMaterializedExpression($key) === null
+            && $this->context->getMaterializedExpression($key->if) === null
+            && $this->context->getMaterializedExpression($key->else) === null
+            && !$this->isWasiTarget() && !$this->bigintTypes && !$this->decimalTypes
+            && $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($key->cond);
+    }
+
+    /** @return array{string, string, bool}|null */
+    protected function getDirectArrayDimOperands(
+        NodeAbstract $expr, bool $allowMixed = false, bool $allowSelection = false,
+    ): ?array {
         if (!$expr instanceof Expr\ArrayDimFetch || $expr->dim === null
             || !$this->isVarExpr($expr->var)
             || $this->getTypedArrayAccessDefinition($expr) !== null) {
@@ -57,6 +70,9 @@ trait ArrayExpressionTrait
             && !($allowMixed && $this->isPlainMixedLocal($expr->var, $array))
         ) {
             return null;
+        }
+        if ($allowSelection && $this->isSelectedStringKey($expr->dim)) {
+            return [$array, $this->parseExpr($expr->dim), true];
         }
         if ($this->isComputedArrayIndex($expr->dim)) {
             return [$array, $this->parseExpr($expr->dim), false];
@@ -532,7 +548,7 @@ trait ArrayExpressionTrait
             }
             return '(Z_TYPE_P(' . $read . '.unwrap_ptr()) > IS_NULL)';
         }
-        $operands = $this->getDirectArrayDimOperands($expr);
+        $operands = $this->getDirectArrayDimOperands($expr, allowSelection: true);
         if ($operands === null) {
             if (!$getValue && $expr instanceof Expr\ArrayDimFetch
                 && ($test = $this->mixedStringOffsetTest($expr)) !== null) {

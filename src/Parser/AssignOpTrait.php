@@ -2669,11 +2669,12 @@ trait AssignOpTrait
         }
         if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Variable
             || !is_string($read->var->name) || $this->isSuperGlobal($read->var->name)
-            || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($read->dim))
+            || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_
+                || $this->isExactStringKey($read->dim) || $read->dim instanceof Expr\Ternary)
             || $this->context->getMaterializedExpression($read) !== null
             || $this->context->getMaterializedExpression($read->var) !== null
             || $this->getLiteralArrayElement($read) !== null
-            || ($args = $this->getDirectArrayDimOperands($read, $allowMixed)) === null
+            || ($args = $this->getDirectArrayDimOperands($read, $allowMixed, allowSelection: true)) === null
             || $this->context->getConstantLiteral($args[0]) !== null) {
             return null;
         }

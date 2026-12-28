@@ -1495,13 +1495,24 @@ trait RowBuiltinOptimizer
         if (!$arg instanceof Expr\ArrayDimFetch || !$arg->dim instanceof Node\Scalar\Int_
             || $arg->dim->value < 0 || !$this->isNativeIntegerValue($arg->dim)
             || !$this->rowCall($arg->var, 'array_keys', 1, 1)
-            || ($input = $this->rowLocal($arg->var->args[0]->value)) === null) {
+            || $this->context->getMaterializedExpression($arg) !== null
+            || $this->context->getMaterializedExpression($source = $arg->var->args[0]->value) !== null) {
             return null;
+        }
+        $input = $this->rowLocal($source);
+        $setup = '';
+        if ($input === null) {
+            if (!$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
+                || $this->getTypedArrayDefinition($source) !== null) {
+                return null;
+            }
+            $input = $this->parseIdentifier($source);
+            $setup = 'if (!row.isArray()) return fallback(); auto *table = row.array(); ';
         }
         $index = $this->parseIdentifier($arg->dim);
         // Physical bucket order equals array_keys order only without holes.
         return $this->guardedRowResult($call, Type::INT, $input,
-            'if (HT_IS_PACKED(table) || !HT_IS_WITHOUT_HOLES(table) || ' . $index
+            $setup . 'if (HT_IS_PACKED(table) || !HT_IS_WITHOUT_HOLES(table) || ' . $index
             . ' >= table->nNumUsed) return fallback(); auto *key = table->arData[' . $index . '].key; '
             . 'return key ? static_cast<php::Int>(ZSTR_LEN(key)) : fallback();');
     }

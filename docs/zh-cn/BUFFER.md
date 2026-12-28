@@ -84,6 +84,7 @@ $w->writeByte(ord('B'));   // 覆盖最后一个字节，长度仍为 1025
 |---|---|
 | `readByte(): int` | 读取一个字节，返回 0 到 255 的整数 |
 | `readInt(Bin $format): int` | 按整数格式读取 |
+| `readBigInt(Bin $format): BigInt` | 精确读取 UInt64、Int128 或 UInt128 |
 | `readFloat(Bin $format): float` | 按浮点格式读取 |
 | `readBytes(?int $length = null): string` | 精确读取指定字节数，省略或传入 `null` 时读取全部剩余数据 |
 | `slice(int $length): Std\ReadBuffer` | 从当前位置取出指定长度的只读视图，父游标前进相同字节数 |
@@ -111,6 +112,7 @@ $tail = $r->readBytes();            // 'Z'
 |---|---|
 | `writeByte(int $value): void` | 写入 0 到 255 的整数 |
 | `writeInt(int $value, Bin $format): void` | 按整数格式写入 |
+| `writeBigInt(BigInt $value, Bin $format): void` | 按 UInt64、Int128 或 UInt128 写入大整数 |
 | `writeFloat(float $value, Bin $format): void` | 按浮点格式写入 |
 | `writeBytes(string $data): void` | 写入全部字节，包括内嵌的零字节 |
 | `fill(int $value, int $length): void` | 从游标处用同一字节填充指定长度，直接使用 `memset`，无需临时字符串 |
@@ -145,7 +147,7 @@ $w->writeBytes('second'); // $packet 仍为 'first'
 
 `Bin` 是全局编译期枚举，与 `std`、`Type` 同级。全局代码直接写 `$r->readInt(Bin::UInt32BE)`。
 在命名空间内可导入 `use Bin;`，也可以直接写 `$r->readInt(\Bin::UInt32BE)`。
-`src/polyfills.php` 为普通 PHP 和 IDE 提供含 69 个成员的无关联值枚举。
+`src/polyfills.php` 为普通 PHP 和 IDE 提供含 75 个成员的无关联值枚举。
 AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格式参数，不向 Zend 注册 `Bin`。
 用户代码不能将 `Bin` 用作运行时类型，也不能通过变量传递格式。
 
@@ -159,6 +161,7 @@ AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格�
 | 4 | `Int32`、`Int32BE`、`Int32LE` | `UInt32`、`UInt32BE`、`UInt32LE` | `Float32`、`Float32BE`、`Float32LE` |
 | 6 | `Int48`、`Int48BE`、`Int48LE` | `UInt48`、`UInt48BE`、`UInt48LE` | — |
 | 8 | `Int64`、`Int64BE`、`Int64LE` | `UInt64`、`UInt64BE`、`UInt64LE` | `Float64`、`Float64BE`、`Float64LE` |
+| 16 | `Int128`、`Int128BE`、`Int128LE` | `UInt128`、`UInt128BE`、`UInt128LE` | — |
 
 24 位和 48 位整数分别读写 3 字节和 6 字节，没有对齐填充。有符号数使用补码，读取时按字段宽度扩展符号位。
 `Int24` 范围为 −8,388,608 至 8,388,607，`UInt24` 范围为 0 至 16,777,215。
@@ -166,10 +169,32 @@ AOT 只接受直接传给数值读写方法的枚举成员，编译后消除格�
 写入越界抛出 `ValueError`，读取不足抛出 `UnderflowException`。两种错误都保留原游标和内容。
 后续候选格式和优先级见 [Bin 扩展方案](BIN_ROADMAP.md)。
 
-PHP 的 `int` 是有符号 64 位整数。`UInt64` 系列保留全部 64 位，最高位为 1 时读回负数。
-例如写入 `-1` 表示 8 个 `0xff` 字节。`Float32` 写入时舍入为单精度，读回为 PHP 的双精度 `float`。
+### 大整数读写
 
-### 16 位浮点数
+`readBigInt()` 始终返回 `BigInt`，`writeBigInt()` 的值参数必须是 `BigInt`。超出 PHP `int` 范围的字面值请用十进制字符串传给 `std::bigInt()`，避免先转为浮点数而损失精度。
+
+| 格式（均可加 BE 或 LE） | 字节数 | 允许的数值 |
+|---|---|---|
+| `UInt64` | 8 | 0 至 2⁶⁴ − 1 |
+| `Int128` | 16 | −2¹²⁷ 至 2¹²⁷ − 1，使用补码 |
+| `UInt128` | 16 | 0 至 2¹²⁸ − 1 |
+
+两种读法都消耗 8 字节。对于 8 个 `ff`，`readInt(Bin::UInt64BE)` 保留位模式并返回 `-1`，`readBigInt(Bin::UInt64BE)` 返回正数 `18446744073709551615`。
+`writeInt(-1, Bin::UInt64BE)` 仍写入 8 个 `ff`。大整数方法严格检查范围，无符号格式拒绝负数。
+128 位格式只用于大整数方法。格式不匹配时编译失败。写入越界抛出 `ValueError`，读取不足抛出 `UnderflowException`，失败时游标和内容不变。
+
+```php
+$w = std::writeBuffer();
+$w->writeBigInt(std::bigInt("18446744073709551615"), Bin::UInt64BE);
+$w->writeBigInt(std::bigInt("-2"), Bin::Int128LE);
+$r = std::readBuffer($w->toString());
+echo $r->readBigInt(Bin::UInt64BE)->toString(), "/", $r->readBigInt(Bin::Int128LE)->toString();
+// 18446744073709551615/-2
+```
+
+### 浮点数
+
+`Float32` 写入时舍入为单精度，读回为 PHP 的双精度 `float`。
 
 `Float16` 使用 IEEE 754 binary16（5 位指数、10 位小数字段）。`BFloat16` 使用 8 位指数、7 位小数字段，范围更大，精度更低。
 两者都用 `writeFloat()` 和 `readFloat()`。写入从 PHP 双精度直接舍入到最近的可表示值，恰好在中点时取偶数，溢出得到带符号的无穷。
@@ -216,7 +241,7 @@ echo bin2hex($w->toString()); // 202612281835493e003fc0822c
 VLQ 每字节的最高位表示是否继续。写出最短形式，读取最多接受 10 字节。具体协议若规定更短的上限，调用方应另外检查。
 
 数据不完整时抛出 `UnderflowException`，编码超过 64 位时抛出 `ValueError`，读游标均不变。
-四个数值读写方法只用于编译器可确定类型的缓冲区。直接传入枚举成员，写入值使用对应的整数或浮点数。
+数值读写方法只用于编译器可确定类型的缓冲区。直接传入枚举成员，写入值使用对应的 `int`、`BigInt` 或 `float`。
 编译器为定宽格式生成 C++ 模板调用，为变长整数直接选择编解码函数，无需运行时查找格式。
 格式变量、动态调用、未定义的格式和整数与浮点格式混用都会导致编译错误。
 

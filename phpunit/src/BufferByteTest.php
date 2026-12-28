@@ -50,6 +50,14 @@ final class BufferByteTest extends BaseTest
                 $body .= 'echo $r->read' . $type . "(Bin::$case);";
             }
         }
+        foreach (['UInt64', 'Int128', 'UInt128'] as $base) {
+            foreach (['', 'LE', 'BE'] as $suffix) {
+                $case = $base . $suffix;
+                self::assertSame($case, constant('Bin::' . $case)->name);
+                unset($formats[$case]);
+                $body .= '$w->writeBigInt($r->readBigInt(Bin::' . $case . '), Bin::' . $case . ');';
+            }
+        }
         self::assertSame(['UVarInt' => Bin::UVarInt, 'VarInt' => Bin::VarInt, 'VLQ' => Bin::VLQ], $formats);
         $code = $this->generateBody($body);
         self::assertStringContainsString('php::buffer::createWriter()', $code);
@@ -58,6 +66,12 @@ final class BufferByteTest extends BaseTest
         self::assertSame(32, substr_count($code, 'php::buffer::readInt<'));
         self::assertStringContainsString('php::buffer::readInt<int32_t, php::binary::Order::Big, 3>', $code);
         self::assertStringContainsString('php::buffer::writeInt<uint64_t, php::binary::Order::Little, 6>', $code);
+        self::assertSame(9, substr_count($code, 'php::buffer::readBigInt<'));
+        self::assertSame(9, substr_count($code, 'php::buffer::writeBigInt<'));
+        self::assertStringContainsString('php::buffer::readBigInt<8, false, php::binary::Order::Big>', $code);
+        self::assertStringContainsString('php::buffer::writeBigInt<16, true, php::binary::Order::Little>', $code);
+        self::assertStringContainsString('php::buffer::readBigInt<16, false, php::binary::Order::Native>', $code);
+        self::assertStringNotContainsString('typephp_call_method_cached(', $code);
         self::assertSame(22, substr_count($code, 'php::buffer::readBCD<'));
         self::assertSame(22, substr_count($code, 'php::buffer::writeBCD<'));
         self::assertStringContainsString('php::buffer::writeBCD<2, php::binary::Order::Big>', $code);
@@ -174,6 +188,16 @@ final class BufferByteTest extends BaseTest
         yield ['$b = std::writeBuffer(); $b->writeInt(1);', 'literal Bin enum case'];
         yield ['$b = std::readBuffer(""); $b->readInt(0, Bin::UInt8);', 'literal Bin enum case'];
         yield ['$b = std::writeBuffer(); $b->writeInt(1, 0);', 'literal Bin enum case'];
+        yield ['$b = std::readBuffer(""); $b->readInt(Bin::UInt128);', 'requires readBigInt()'];
+        yield ['$b = std::writeBuffer(); $b->writeInt(1, Bin::Int128LE);', 'requires writeBigInt()'];
+        yield ['$b = std::readBuffer(""); $b->readBigInt(Bin::Int64);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readBigInt(Bin::UVarInt);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readBigInt(Bin::Float64);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readBigInt(Bin::BCD64);', 'Incompatible Bin'];
+        yield ['$b = std::readBuffer(""); $b->readBigInt("UInt128");', 'literal Bin enum case'];
+        yield ['$b = std::writeBuffer(); $b->writeBigInt(1, Bin::UInt64BE);', 'expects a BigInt'];
+        yield ['$b = std::writeBuffer(); $b->writeBigInt("1", Bin::Int128);', 'expects a BigInt'];
+        yield ['$b = std::writeBuffer(); $b->writeBigInt(1.0, Bin::Int128);', 'expects a BigInt'];
         yield ['Bin::cases();', 'compile-time format'];
         yield ['new Bin();', 'compile-time format'];
         yield ['$r = std::any(std::readBuffer("a")); $r->readInt(Bin::UInt8);', 'direct typed buffer call'];

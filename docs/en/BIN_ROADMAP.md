@@ -29,6 +29,11 @@ The 29 additional cases bring the total to 69. All use the existing numeric meth
 - `VLQ` uses the most significant seven-bit group first, up to 64 bits. It encodes 300 as `82 2c`, compared with `ac 02` for `UVarInt`.
 - IoT devices can use `readInt()` and `writeInt()` for unsigned packed BCD. The 22 cases cover 1–8 bytes, with explicit endian variants for multibyte fields. `Bin::BCD56BE` stores 20261228183549 in seven bytes. Sign and flag nibbles are invalid.
 
+## Third release
+
+`readBigInt()` and `writeBigInt()` reuse the `UInt64` family and add `Int128`, `UInt128` and their `BE` and `LE` variants, bringing the total to 75 cases.
+The BigInt methods preserve the full unsigned 64-bit numerical range. Existing `readInt()` and `writeInt()` calls preserve UInt64 bit patterns.
+
 ## Priorities for future work
 
 These proposals are not available yet. The initial search covered 635 tracked PHP and PHPT files in `examples` (229), `benchmark` (238) and `tests/project` (168). Searches for candidate names and common call patterns did not yield enough evidence to measure adoption. The ranking estimates likely use in application code from protocol coverage and the cost of existing workarounds. It uses no production telemetry. Reassess by counting distinct projects, excluding generated code, tests and benchmarks.
@@ -39,7 +44,7 @@ These proposals are not available yet. The initial search covered 635 tracked PH
 | 2 | `QuicInt` | Specialized. [QUIC](https://www.rfc-editor.org/rfc/rfc9000.html#section-16) and [HTTP/3 frames](https://www.rfc-editor.org/rfc/rfc9114.html#section-7.1) usually go through transport libraries. The top two bits select 1, 2, 4 or 8 bytes, up to 62 value bits. |
 | 3 | 40- and 56-bit integers | Low. Reuse narrow integer support when protocols justify 12 more cases. |
 
-Fixed point requires scale and rounding rules. Integers wider than 64 bits are deferred.
+Fixed point requires scale and rounding rules. Integers wider than 128 bits are deferred.
 
 ### Deferred proposal for length-prefixed strings
 

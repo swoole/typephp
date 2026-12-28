@@ -711,6 +711,7 @@ trait MethodCallTrait
             'readbytes' => ['readBytes', Type::STR, $count ? [Type::INT] : [], 'std\\readbuffer'],
             'slice' => ['slice', Type::OBJECT, [Type::INT], 'std\\readbuffer'],
             'readint' => ['readInt', Type::INT, ['Bin'], 'std\\readbuffer'],
+            'readbigint' => ['readBigInt', Type::BIGINT, ['Bin'], 'std\\readbuffer'],
             'readfloat' => ['readFloat', Type::FLOAT, ['Bin'], 'std\\readbuffer'],
             'capacity' => [$method, Type::INT, [], 'std\\writebuffer'],
             'clear' => [$method, Type::VOID, [], 'std\\writebuffer'],
@@ -720,6 +721,7 @@ trait MethodCallTrait
             'writebyte' => ['writeByte', Type::VOID, [Type::INT], 'std\\writebuffer'],
             'writebytes' => ['writeBytes', Type::VOID, [Type::STR], 'std\\writebuffer'],
             'writeint' => ['writeInt', Type::VOID, [Type::INT, 'Bin'], 'std\\writebuffer'],
+            'writebigint' => ['writeBigInt', Type::VOID, [Type::BIGINT, 'Bin'], 'std\\writebuffer'],
             'writefloat' => ['writeFloat', Type::VOID, [Type::FLOAT, 'Bin'], 'std\\writebuffer'],
             default => null,
         };
@@ -800,6 +802,9 @@ trait MethodCallTrait
                 if ($takesLength) {
                     return null;
                 }
+                if ($type === Type::BIGINT) {
+                    $this->fatalError($arg->value, 'writeBigInt() expects a BigInt value');
+                }
                 $this->fatalError($arg->value, 'Expected a statically typed numeric value for ' . $method . '()');
             }
         }
@@ -816,8 +821,9 @@ trait MethodCallTrait
     {
         $case = $format->name;
         $floating = str_ends_with($method, 'Float');
+        $big = str_ends_with($method, 'BigInt');
         $direction = str_starts_with($method, 'read') ? 'read' : 'write';
-        if (in_array($case, ['VarInt', 'UVarInt', 'VLQ'], true)) {
+        if (!$big && in_array($case, ['VarInt', 'UVarInt', 'VLQ'], true)) {
             if ($floating) {
                 $this->fatalError($format, "Incompatible Bin::{$case} for float");
             }
@@ -829,6 +835,21 @@ trait MethodCallTrait
             default => 'Native',
         };
         $base = $order === 'Native' ? $case : substr($case, 0, -2);
+        if ($big) {
+            $layout = match ($base) {
+                'UInt64' => '8, false',
+                'Int128' => '16, true',
+                'UInt128' => '16, false',
+                default => null,
+            };
+            if ($layout === null) {
+                $this->fatalError($format, "Incompatible Bin::{$case} for {$method}(), expected UInt64, Int128 or UInt128");
+            }
+            return $method . '<' . $layout . ', php::binary::Order::' . $order . '>';
+        }
+        if ($base === 'Int128' || $base === 'UInt128') {
+            $this->fatalError($format, "Bin::{$case} requires {$direction}BigInt()");
+        }
         if (preg_match('/^BCD(8|16|24|32|40|48|56|64)$/D', $base, $parts)) {
             if ($parts[1] === '8' && $order !== 'Native') {
                 $this->fatalError($format, "Unknown Bin::{$case}");
@@ -899,7 +920,8 @@ trait MethodCallTrait
             if ($capture !== null) {
                 $snapshot = $this->addTmpVar(Type::VAR);
                 $this->materializeStatementTemporary($snapshot, 'php::copyValue(' . $receiver . ')');
-                $bufferArgs = [$snapshot, $this->binaryArgument($args[0], $capture)];
+                // BigInt expressions produce boxed PHP values, including nested buffer reads.
+                $bufferArgs = [$snapshot, $this->binaryArgument($args[0], $capture === Type::BIGINT ? Type::VAR : $capture)];
             } else {
                 $bufferArgs = [$receiver];
                 foreach ($args as $arg) {

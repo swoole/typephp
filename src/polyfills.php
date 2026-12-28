@@ -195,6 +195,12 @@ enum Bin
     case UInt64;
     case UInt64LE;
     case UInt64BE;
+    case Int128;
+    case Int128LE;
+    case Int128BE;
+    case UInt128;
+    case UInt128LE;
+    case UInt128BE;
     case BCD8;
     case BCD16;
     case BCD16LE;

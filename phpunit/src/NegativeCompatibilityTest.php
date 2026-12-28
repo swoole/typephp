@@ -63,6 +63,57 @@ final class NegativeCompatibilityTest extends PHPUnit\Framework\TestCase
         rmdir($this->testRoot);
     }
 
+    public function testDynamicLocalAssignmentsWarnWithoutRejectingDynamicBoundaries(): void
+    {
+        $trait = $this->testRoot . DIRECTORY_SEPARATOR . 'ReadsRows.php';
+        $program = $this->testRoot . DIRECTORY_SEPARATOR . 'program.php';
+        file_put_contents($trait, <<<'PHP'
+<?php
+trait ReadsRows {
+    public function read(?array $input): void {
+        $rows = [];
+        $rows = $input;
+    }
+}
+PHP);
+        file_put_contents($program, <<<'PHP'
+<?php
+class FirstReader {
+    use ReadsRows;
+    public int $count;
+}
+class SecondReader { use ReadsRows; }
+function acceptInt(int $value): void {}
+function convertValue(mixed $value, int &$ref): int {
+    $number = 0;
+    $number = $value;
+    $dynamic = null;
+    $dynamic = $value;
+    $reader = new FirstReader();
+    $reader->count = $value;
+    $reader = null;
+    $ref = $value;
+    acceptInt($value);
+    return $value;
+}
+PHP);
+
+        global $translator;
+        $translator = CompilerTest::create($this->testRoot);
+        $reporter = new NegativeCompatibilityDiagnosticReporter();
+        $translator->setDiagnosticReporter($reporter);
+        $translator->addFiles([$trait, $program]);
+        $translator->prepareFile($trait);
+        $translator->prepareFile($program);
+        $translator->convertFile($trait);
+        $translator->convertFile($program);
+
+        self::assertEqualsCanonicalizing([
+            'Warning: Assigning var to local $rows of type array may change the value in ' . $trait . ':5',
+            'Warning: Assigning var to local $number of type int may change the value in ' . $program . ':10',
+        ], $reporter->warnings);
+    }
+
     /**
      * @dataProvider incompatibilityProvider
      */

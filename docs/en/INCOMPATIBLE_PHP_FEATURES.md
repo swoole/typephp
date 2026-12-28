@@ -70,9 +70,12 @@ incompatible with or more restrictive than standard PHP.
   in C++, but the static analysis phase uses known expression types to reject
   definitely incompatible arguments, return values, and property assignments
   ahead of time; dynamic values still retain their runtime type checks.
-- Once a local variable's type has been statically inferred as a concrete native
-  type, reassigning it to an incompatible type within the same scope is not
-  supported.
+- Assigning a value of a known incompatible type to a local with a fixed type
+  causes a compile-time error. If the source is a `var`, the compiler issues a
+  warning and continues. For example, after `$rows = []`, assigning the result
+  of a function returning `?array` to `$rows` converts `null` to an empty array.
+  To preserve `null`, store the result in a new variable or initialize the local
+  with `$rows = null` from the start.
 
 ## declare
 

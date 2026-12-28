@@ -14,6 +14,10 @@ use PhpParser\Node\Expr\Variable;
 trait CompilerDiagnosticTrait
 {
     protected int $preprocessingWarningCount = 0;
+
+    /** @var array<string, true> */
+    private array $reportedTraitWarnings = [];
+
     /**
      * Report a compiler fatal error.
      */
@@ -30,7 +34,25 @@ trait CompilerDiagnosticTrait
     protected function warning(Node $node, string $msg): void
     {
         $this->preprocessingWarningCount++;
-        $this->getDiagnosticReporter()->warning($node, $this->file, $msg);
+        $origin = $this->methodDef?->traitOrigin ?? '';
+        if ($origin !== '' && $this->hasClass($origin)) {
+            // A trait method is translated once per consuming class.
+            $file = $this->getClass($origin)->sourceFile;
+            $key = $file . ':' . $node->getStartLine() . ':' . $node->getStartFilePos() . ':' . $msg;
+            if (isset($this->reportedTraitWarnings[$key])) {
+                return;
+            }
+            $this->reportedTraitWarnings[$key] = true;
+        } else {
+            $file = $this->file;
+        }
+        $this->getDiagnosticReporter()->warning($node, $file, $msg);
+    }
+
+    protected function warnDynamicLocalAssignment(Variable $left, string $type): void
+    {
+        $target = $this->staticTypeNameOfExpr($left, $type);
+        $this->warning($left, "Warning: Assigning var to local \${$left->name} of type {$target} may change the value");
     }
 
     protected function fatalCompileTimeAttribute(

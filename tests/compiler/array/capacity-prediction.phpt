@@ -7,6 +7,11 @@ function capacityForValues(int $size): array {
     for ($i = 0; $i < $size; ++$i) { $out[] = $i * 3 + 1; }
     return $out;
 }
+function capacityNonzeroStart(): array {
+    $out = [];
+    for ($i = 1; $i < 4; ++$i) { $out[] = $i; }
+    return $out;
+}
 function capacityForeachValues(array $input): array {
     $out = [];
     foreach ($input as $value) { $out[] = (int)$value + 1; }
@@ -49,6 +54,7 @@ function capacityMixedValues(int &$value): array {
         'e' => $value++, 5 => $value++, 'g' => $value++, 7 => $value++, 'i' => $value++];
 }
 function main(): void {
+    var_dump(capacityNonzeroStart() === [1, 2, 3]);
     foreach ([0, 1, 8, 9, 64, 1024] as $size) {
         $rows = capacityForValues((int)$size);
         var_dump(count($rows) === $size);
@@ -81,6 +87,7 @@ function main(): void {
 }
 ?>
 --EXPECT--
+bool(true)
 bool(true)
 bool(true)
 bool(true)

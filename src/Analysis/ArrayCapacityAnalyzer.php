@@ -53,6 +53,8 @@ final class ArrayCapacityAnalyzer
 
     private function loopHint(Node $loop, string $target, bool $map): ?array
     {
+        // Keep nullable storage when bootstrapping. An array local would coerce null to [].
+        $hint = null;
         if ($loop instanceof Stmt\Foreach_) {
             $source = $this->variable($loop->expr);
             $value = $this->variable($loop->valueVar);
@@ -66,7 +68,11 @@ final class ArrayCapacityAnalyzer
             if ($key !== '' && $key !== $value) {
                 $iterations[$key] = self::DISTINCT;
             }
-        } elseif ($loop instanceof Stmt\For_ && ($hint = $this->forHint($loop, $target)) !== null) {
+        } elseif ($loop instanceof Stmt\For_) {
+            $hint = $this->forHint($loop, $target);
+            if ($hint === null) {
+                return null;
+            }
             // Repeated passes over the same input share the same key space.
             // Never multiply the two bounds or execute the loop body early.
             if ($map && is_int($hint['bound']) && $hint['bound'] > 0 && count($loop->stmts) === 1

@@ -1131,6 +1131,11 @@ trait AssignOpTrait
                         $this->checkTypedReferenceAssignExpr($left, $rawVarType, $type);
                     } else {
                         $this->checkVarAssignExpr($left, $finalVarType, $type);
+                        if ($type === Type::VAR && !$assigningNullToTypedObject
+                            && $finalVarType !== Type::VAR && $finalVarType !== Type::REF
+                            && $this->hasLocalVar($var)) {
+                            $this->warnDynamicLocalAssignment($left, $finalVarType);
+                        }
                     }
                     $declaredObjectClass = $this->getDeclaredObjectType($var);
                     if (!$assigningNullToTypedObject

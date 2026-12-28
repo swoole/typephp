@@ -595,6 +595,10 @@ trait FuncCallOptimizer
             && ($view = $this->rowArrayViewResult($name, $expr)) !== null) {
             return $view;
         }
+        if (in_array($name, ['hexdec', 'octdec', 'bindec'], true)
+            && ($decoded = $this->prefixedBaseConversion($name, $expr)) !== null) {
+            return $decoded;
+        }
         $test = $config['fieldTest'] ?? $this->predicateMask($config);
         if ($test !== null && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
             $value = $expr->args[0]->value;
@@ -1971,7 +1975,7 @@ trait FuncCallOptimizer
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $this->parseExpr(new Node\Expr\Ternary($value->cond, new Node\Scalar\Int_($yes), new Node\Scalar\Int_($no)));
             }
-            $args = $this->fieldReadArguments($receiver->value);
+            $args = $this->fieldReadArguments($receiver->value, allowArray: true);
             if ($args !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_count_field(php::fn::count, ' . $args . ')';

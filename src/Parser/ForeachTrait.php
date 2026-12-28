@@ -9,6 +9,7 @@
 
 namespace TypePhp\Parser;
 
+use PhpParser\Node;
 use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Name;
@@ -246,6 +247,34 @@ trait ForeachTrait
         return implode(', ', $args);
     }
 
+    private function propertySumGuard(Foreach_ $node, string $source): string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->context->inClosure
+            || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting || $node->keyVar
+            || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Expression
+            || !$node->stmts[0]->expr instanceof Expr\AssignOp\Plus
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || !$node->valueVar instanceof Expr\Variable || !$this->isPureCompositionValue($node->valueVar, Type::OBJECT)) {
+            return '';
+        }
+        $add = $node->stmts[0]->expr;
+        $property = $add->expr;
+        if (!$add->var instanceof Expr\Variable || !is_string($add->var->name)
+            || !$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+            || !$property->var instanceof Expr\Variable || $property->var->name !== $node->valueVar->name
+            || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
+            return '';
+        }
+        $class = $this->detectDeclaredClassOfExpr($property->var);
+        $field = $this->findReadablePropertyDefinition($property);
+        if (!$field || !$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter !== null
+            || $field->type !== Type::INT || $this->isNativeObjectClass($class)) {
+            return '';
+        }
+        return 'if (!typephp_try_sum_property(' . $source . ', ' . $sum . ', ' . $this->parseIdentifier($node->valueVar)
+            . ', ' . $this->loopPropertySite($class, $property) . ')) ';
+    }
+
     /** Only tests of the current value and constants can run before committing loop writes. */
     private function foreachValueTest(Expr $condition, string $target, bool &$truth): ?string
     {
@@ -433,8 +462,13 @@ trait ForeachTrait
                 ? $this->packedIntegerReductionArgs($node) : '';
             if ($reduction !== '' && $snapshotType === Type::VAR && $this->isPlainMixedLocal($node->expr, $iterable)) {
                 $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction . ')) ';
-            } elseif ($snapshotType === Type::ARRAY && $assignments === '' && $reduction === '') {
+            } elseif ($snapshotType === Type::ARRAY && $reduction !== '' && $node->expr instanceof Expr\Variable
+                && $this->isPureCompositionValue($node->expr, Type::ARRAY)) {
+                $guard = 'if (!typephp_try_sum_associative(' . $iterable . ', ' . $reduction . ')) ';
+            } elseif ($snapshotType === Type::ARRAY && $assignments === '') {
                 $guard = $this->packedCountGuard($node, $iterable);
+            } elseif ($snapshotType === Type::ARRAY) {
+                $guard = $this->propertySumGuard($node, $iterable);
             }
             $code = $this->getIndent() . $declaration . PHP_EOL;
             if ($reduction !== '' && $snapshotType === Type::ARRAY) {

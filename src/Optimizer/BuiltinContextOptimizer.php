@@ -3658,8 +3658,44 @@ trait BuiltinContextOptimizer
             . $length . ' : ' . $fallback . '; }(' . implode(', ', [$input, ...$args]) . ')';
     }
 
+    /** Fold a literal digit prefix while keeping the original calls for overflow. */
+    private function prefixedBaseConversion(string $name, Expr\FuncCall $call): ?string
+    {
+        if ($this->isNanoMode() || $this->isWasiTarget() || $this->noLiteralStrings
+            || $this->bigintTypes || $this->decimalTypes || !$this->usesNativeScalarStorage(Type::INT)
+            || !$this->isContextBuiltinCall($call, $name, 1, 1)
+            || !($concat = $call->args[0]->value) instanceof Expr\BinaryOp\Concat
+            || !$concat->left instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($concat) !== null
+            || $this->context->getMaterializedExpression($concat->left) !== null) {
+            return null;
+        }
+        [$encoder, $bits, $digits] = match ($name) {
+            'hexdec' => ['dechex', 4, '/^[0-9a-fA-F]+$/D'],
+            'octdec' => ['decoct', 3, '/^[0-7]+$/D'],
+            'bindec' => ['decbin', 1, '/^[01]+$/D'],
+        };
+        $prefix = $concat->left->value;
+        $inner = $concat->right;
+        if (strlen($prefix) * $bits > 31 || !preg_match($digits, $prefix)
+            || !$this->isContextBuiltinCall($inner, $encoder, 1, 1) || $inner->getAttribute('typephpAsync')
+            || $this->context->getMaterializedExpression($inner) !== null
+            || !$this->isPureNativeIntegerExpression($number = $inner->args[0]->value)) {
+            return null;
+        }
+        return 'php::fn::prefixed_base_decode<' . $bits . '>(' . $this->parseIdentifier($concat->left)
+            . ', ' . intval($prefix, 1 << $bits) . 'L, ' . $this->parseExpr($number) . ')';
+    }
+
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
+        if (!$this->isNanoMode() && !$this->bigintTypes && !$this->decimalTypes
+            && $this->isContextBuiltinCall($value, 'str_repeat', 2, 2)
+            && $this->isPureCompositionValue($text = $value->args[0]->value, Type::STR)
+            && $this->context->getMaterializedExpression($text) === null
+            && $this->isPureNativeIntegerExpression($times = $value->args[1]->value)) {
+            return 'typephp_repeat_length(' . $this->parseExpr($text) . ', ' . $this->parseExpr($times) . ')';
+        }
         if (($length = $this->transformedStringLength($value)) !== null) {
             return $length;
         }

@@ -168,7 +168,7 @@ trait AssignOpTrait
     }
 
     /** Only for immediate consumers that never retain a borrowed field. */
-    protected function fieldReadArguments(NodeAbstract $expr): ?string
+    protected function fieldReadArguments(NodeAbstract $expr, bool $allowArray = false): ?string
     {
         if ($this->isNestedFieldRead($expr, allowMixedKey: true)) {
             // The intermediate receiver may be a temporary whose destructor
@@ -176,7 +176,7 @@ trait AssignOpTrait
             return $this->copyNestedField($expr);
         }
         return $expr instanceof Expr\ArrayDimFetch
-            ? $this->mixedDimensionReadArguments($expr, allowMixedKey: true)
+            ? $this->mixedDimensionReadArguments($expr, allowMixedKey: true, allowArray: $allowArray)
             : $this->propertyProbeArguments($expr);
     }
 
@@ -263,10 +263,10 @@ trait AssignOpTrait
         }
 
         if ($resultUnused && $left instanceof Expr\PropertyFetch && $left->var instanceof Expr\ArrayDimFetch
-            && $this->isNativeIntegerValue($right)
+            && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
             && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
             && ($site = $this->integerPropertyArraySite($left)) !== null) {
-            return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseIdentifier($right) . ')';
+            return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')';
         }
 
         $rightExpr = $this->parseExprAsValue($right);
@@ -1382,7 +1382,8 @@ trait AssignOpTrait
     private function isScalarSelectionArm(Expr $arm): bool
     {
         return $arm instanceof Node\Scalar\String_ || $arm instanceof Node\Scalar\Int_
-            || $arm instanceof Node\Scalar\Float_ || $this->isScalarBool($arm)
+            || $arm instanceof Node\Scalar\Float_ || $this->isScalarBool($arm) || $this->isNull($arm)
+            || $this->isComputedNativeInteger($arm)
             || ($arm instanceof Variable && is_string($arm->name)
                 && $this->getNativeScalarOperandType($arm, $this->escapeVarName($arm->name)) !== null);
     }
@@ -2652,6 +2653,11 @@ trait AssignOpTrait
             $helper = 'typephp_isset_dim_select';
             $suffix = ', ' . $this->parseIdentifier($term->if) . ', ' . $this->parseIdentifier($term->else);
         }
+        if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
+            && ($site = $this->arrayPropertyIndexSite($read)) !== null) {
+            $key = $this->parseIdentifier($read->dim);
+            return ['php::detail::probePropertyIndex(' . $site . ', ' . $key . ')', $helper, $suffix];
+        }
         $keys = [];
         while ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\ArrayDimFetch) {
             if (!$read->dim || $this->context->getMaterializedExpression($read) !== null
@@ -2670,7 +2676,8 @@ trait AssignOpTrait
         if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Variable
             || !is_string($read->var->name) || $this->isSuperGlobal($read->var->name)
             || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_
-                || $this->isExactStringKey($read->dim) || $read->dim instanceof Expr\Ternary)
+                || $this->isExactStringKey($read->dim) || $read->dim instanceof Expr\Ternary
+                || ($read->dim instanceof Variable && $this->isNativeIntegerValue($read->dim)))
             || $this->context->getMaterializedExpression($read) !== null
             || $this->context->getMaterializedExpression($read->var) !== null
             || $this->getLiteralArrayElement($read) !== null
@@ -3651,11 +3658,12 @@ trait AssignOpTrait
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
-            if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isNativeIntegerValue($right)
+            if ($resultUnused && $left instanceof Expr\ArrayDimFetch
+                && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
                 && ($site = $this->arrayPropertyIndexSite($left)) !== null) {
                 $this->context->statements->integerStore = $left;
                 return 'typephp_store_property_index(' . $site . ', {{php::copyValue(' . $this->parseIdentifier($left->dim)
-                    . ')}, {php::copyValue(' . $this->parseIdentifier($right) . ')}})';
+                    . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
             }
             $consume = $resultUnused && !$this->isWasiTarget()
                 && ($this->isPlainArrayProperty($left->var)
@@ -3905,6 +3913,10 @@ trait AssignOpTrait
             $code .= $this->getIndent() . 'return (' . $var . ' = ' . $rhsTmp . ');' . PHP_EOL;
             $code .= $this->getIndent() . '}()';
             return $code;
+        }
+        if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && !$this->isWasiTarget()
+            && $this->isPlainMixedLocal($expr->var, $var) && $this->isNativeIntegerValue($expr->expr)) {
+            return 'if (!(' . $isset . ')) { typephp_assign_field(' . $var . ', ' . $right . '); }';
         }
         return '(' . $isset . '?' . $var . ':(' . $var . ' = ' . $right . '))';
     }

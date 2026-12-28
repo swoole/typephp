@@ -37,8 +37,8 @@ trait ArrayExpressionTrait
             || ($type === Type::INT && $this->usesNativeScalarStorage($type)) ? $type : null;
     }
 
-    // The key must not move a conversion, diagnostic or callback across a lookup.
-    private function isComputedArrayIndex(?Expr $key): bool
+    // A computed native integer cannot trigger conversions, diagnostics or callbacks.
+    private function isComputedNativeInteger(?Expr $key): bool
     {
         return $key instanceof Expr\BinaryOp && !$this->isWasiTarget() && !$this->bigintTypes && !$this->decimalTypes
             && $this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($key);
@@ -74,7 +74,7 @@ trait ArrayExpressionTrait
         if ($allowSelection && $this->isSelectedStringKey($expr->dim)) {
             return [$array, $this->parseExpr($expr->dim), true];
         }
-        if ($this->isComputedArrayIndex($expr->dim)) {
+        if ($this->isComputedNativeInteger($expr->dim)) {
             return [$array, $this->parseExpr($expr->dim), false];
         }
         if (!$this->isVarExpr($expr->dim) && !$expr->dim instanceof Node\Scalar\Int_
@@ -145,7 +145,7 @@ trait ArrayExpressionTrait
             return null;
         }
         if ($dim instanceof Expr\BinaryOp) {
-            return $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY && $this->isComputedArrayIndex($dim)
+            return $this->getDirectArrayOperandType($expr->var, $base) === Type::ARRAY && $this->isComputedNativeInteger($dim)
                 ? $base . ', ' . $this->parseExpr($dim) : null;
         }
         $key = $this->parseIdentifier($dim);
@@ -330,6 +330,12 @@ trait ArrayExpressionTrait
         }
         if ($expr->dim instanceof Expr\BinaryOp) {
             return $this->mixedDimensionReadArguments($expr, allowArray: true);
+        }
+        if ($expr->dim instanceof Expr\Ternary
+            && $this->context->getMaterializedExpression($expr) === null
+            && $this->context->getMaterializedExpression($expr->var) === null
+            && ($operands = $this->getDirectArrayDimOperands($expr, allowSelection: true)) !== null) {
+            return $operands[0] . ', (' . $operands[1] . ').str()';
         }
         // With a single direct array receiver only the key can invoke user
         // code. Snapshot the field once, even on a probe miss.

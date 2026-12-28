@@ -31,7 +31,9 @@ trait PropertyAccessTrait
         $property = $expr->var;
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
             || $this->context->inClosure || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting
-            || !$expr->dim instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($expr->dim)
+            || !$expr->dim || $this->context->getMaterializedExpression($expr->dim) !== null
+            || !(($expr->dim instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->dim))
+                || (!$this->noLiteralStrings && $this->isExactStringKey($expr->dim)))
             || !$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
             || !$property->var instanceof Expr\Variable || !$this->isPureCompositionValue($property->var, Type::OBJECT)
             || $this->context->getMaterializedExpression($expr) !== null
@@ -49,14 +51,18 @@ trait PropertyAccessTrait
             || $field->getter !== null || $field->setter !== null || $field->typedArray || $field->type !== Type::ARRAY) {
             return null;
         }
+        return $this->parseIdentifier($property->var) . ', ' . $this->loopPropertySite($class, $property);
+    }
+
+    private function loopPropertySite(string $class, Expr\PropertyFetch $property): string
+    {
         $offset = $this->getPropertyOffset($class, $property->name->toString());
         if (!isset($this->context->loopPropertyOffsets[$offset])) {
             $slot = $this->addTmpVar('const uint32_t');
             $this->context->localVarInitializers[$slot] = $offset;
             $this->context->loopPropertyOffsets[$offset] = $slot;
         }
-        return $this->parseIdentifier($property->var) . ', ' . $this->getLocalClassEntryPtr($class)
-            . ', ' . $this->context->loopPropertyOffsets[$offset];
+        return $this->getLocalClassEntryPtr($class) . ', ' . $this->context->loopPropertyOffsets[$offset];
     }
 
     /** @return array{string, string}|null */
@@ -1340,7 +1346,10 @@ trait PropertyAccessTrait
                 } else {
                     $array = $this->parseIdentifier($var->var);
                     $dim = $this->parseIdentifier($var->dim);
-                    if (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
+                    if ($this->isExactStringKey($var->dim) && ($site = $this->arrayPropertyIndexSite($var)) !== null) {
+                        $lines[] = 'if (!typephp_try_unset_property_key(' . $site . ', (' . $dim . ').str())) { '
+                            . $array . '.offsetUnset(' . $dim . '); }';
+                    } elseif (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
                         && ($this->getDirectArrayOperandType($var->dim, $dim) === Type::INT
                             || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($var->dim)))) {
                         $lines[] = 'typephp_unset_index(' . $array . ', ' . $dim . ');';

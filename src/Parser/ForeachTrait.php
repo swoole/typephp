@@ -204,10 +204,17 @@ trait ForeachTrait
             return ['true', $step];
         }
 
-        if ($node->byRef && !$node->keyVar && $node->valueVar instanceof Expr\Variable
-            && is_string($node->valueVar->name) && !$this->isWasiTarget()) {
-            $target = $this->parseIdentifier($node->valueVar);
-            return ["{$iterator}.nextValueRef({$target})", ''];
+        if ($node->byRef && $node->valueVar instanceof Expr\Variable && is_string($node->valueVar->name)
+            && !$this->isWasiTarget()) {
+            if (!$node->keyVar) {
+                $target = $this->parseIdentifier($node->valueVar);
+                return ["{$iterator}.nextValueRef({$target})", ''];
+            }
+            if ($key !== null && $keyWrite === '' && $node->keyVar instanceof Expr\Variable
+                && $this->isPlainMixedLocal($node->keyVar, $key) && $node->valueVar->name !== $node->keyVar->name) {
+                $target = $this->parseIdentifier($node->valueVar);
+                return ["{$iterator}.nextKeyValueRef({$key}, {$target})", ''];
+            }
         }
 
         // A key conversion can run user code or throw. Never fetch the value
@@ -429,6 +436,28 @@ trait ForeachTrait
             . ', ' . $bounds['<'] . ', ' . $bounds['>'] . ')) ';
     }
 
+    /** A literal set value, or a lookup by the same foreach key with a literal default. */
+    private function keyedProjectionGuard(Expr $value, string $args, string $row, string $dest): string
+    {
+        $lookup = '';
+        if ($value instanceof Expr\BinaryOp\Coalesce && $value->left instanceof Expr\ArrayDimFetch
+            && $value->left->var instanceof Expr\Variable && $value->left->dim
+            && $this->rowLocal($value->left->dim) === $row
+            && $this->isPureCompositionValue($value->left->var, Type::ARRAY)
+            && $this->getTypedArrayAccessDefinition($value->left) === null
+            && $this->context->getMaterializedExpression($value->left) === null
+            && ($input = $this->parseIdentifier($value->left->var)) !== $dest && $input !== $row) {
+            $lookup = ', &' . $input;
+            $value = $value->right;
+        }
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return '';
+        }
+        $literal = $value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($value)
+            ? $this->parseIdentifier($value) : $this->nativeBoolLiteral($value);
+        return $literal === null ? '' : 'if (!typephp_try_project_keys(' . $args . ', ' . $literal . $lookup . ')) ';
+    }
+
     /** Only pure reads of literal offsets may be replayed after a failed row probe. */
     private function rowLoopGuard(Foreach_ $node, string $source): string
     {
@@ -450,10 +479,14 @@ trait ForeachTrait
             if ($op instanceof Expr\Assign && $op->var instanceof Expr\ArrayDimFetch && $op->var->dim
                 && $op->var->var instanceof Expr\Variable && $this->isPureCompositionValue($op->var->var, Type::ARRAY)
                 && $this->getTypedArrayAccessDefinition($op->var) === null
-                && ($dest = $this->parseIdentifier($op->var->var)) !== $source
-                && ($index = $this->rowFieldKey($op->var->dim, $row)) !== null
-                && ($field = $this->rowFieldKey($op->expr, $row)) !== null) {
-                return 'if (!typephp_try_index_rows(' . $args . $dest . ', ' . $index . ', ' . $field . ')) ';
+                && ($dest = $this->parseIdentifier($op->var->var)) !== $source && $dest !== $row) {
+                if (($index = $this->rowFieldKey($op->var->dim, $row)) !== null
+                    && ($field = $this->rowFieldKey($op->expr, $row)) !== null) {
+                    return 'if (!typephp_try_index_rows(' . $args . $dest . ', ' . $index . ', ' . $field . ')) ';
+                }
+                if ($this->rowLocal($op->var->dim) === $row) {
+                    return $this->keyedProjectionGuard($op->expr, $args . $dest, $row, $dest);
+                }
             }
             return '';
         }

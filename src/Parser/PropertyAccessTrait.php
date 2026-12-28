@@ -38,6 +38,29 @@ trait PropertyAccessTrait
         return $this->arrayPropertySite($expr->var);
     }
 
+    /** Both offsets must refer to the same stable CV on the same local object. */
+    private function repeatedPropertyIndex(Expr\ArrayDimFetch $target, Expr $read): ?string
+    {
+        if (!$target->var instanceof Expr\PropertyFetch || !$target->dim instanceof Expr\Variable
+            || !$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\PropertyFetch
+            || !$read->dim instanceof Expr\Variable || $read->dim->name !== $target->dim->name
+            || !$target->var->name instanceof Node\Identifier || !$read->var->name instanceof Node\Identifier
+            || $target->var->name->name !== $read->var->name->name
+            || !$target->var->var instanceof Expr\Variable || !$read->var->var instanceof Expr\Variable
+            || $target->var->var->name !== $read->var->var->name || !$this->canOptimizeRowBuiltins()
+            || !($this->isNativeIntegerValue($target->dim) || $this->isPureCompositionValue($target->dim, Type::STR))
+            || $this->context->getMaterializedExpression($target) !== null
+            || $this->context->getMaterializedExpression($target->dim) !== null
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->context->getMaterializedExpression($read->dim) !== null
+            || $this->context->getMaterializedExpression($read->var) !== null
+            || $this->context->getMaterializedExpression($read->var->var) !== null
+            || ($site = $this->arrayPropertySite($target->var)) === null) {
+            return null;
+        }
+        return $site . ', ' . $this->parseIdentifier($target->dim);
+    }
+
     private function arrayPropertySite(Expr $property): ?string
     {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
@@ -132,13 +155,13 @@ trait PropertyAccessTrait
     }
 
     /** Borrow the intermediate object only when both declaring classes can be checked. */
-    private function chainedIntegerProperty(Expr\PropertyFetch $expr): ?string
+    private function chainedIntegerProperty(Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr): ?string
     {
         $base = $expr->var;
         if ($this->class || !$this->canOptimizeRowBuiltins() || !$this->allowLocalClassEntryHoisting
             || !$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
             || $expr->getAttribute('ordinaryChildAccess') || !$expr->name instanceof Node\Identifier
-            || (!$base instanceof Expr\PropertyFetch && !$base instanceof Expr\MethodCall)
+            || (!$base instanceof Expr\PropertyFetch && !$base instanceof Expr\NullsafePropertyFetch && !$base instanceof Expr\MethodCall)
             || !$base->name instanceof Node\Identifier || !$base->var instanceof Expr\Variable
             || !$this->isPureCompositionValue($base->var, Type::OBJECT)
             || $this->context->getMaterializedExpression($expr) !== null
@@ -189,6 +212,31 @@ trait PropertyAccessTrait
         }
         return $this->parseIdentifier($base->var) . ', ' . $this->loopPropertySite($owner, $property)
             . ', ' . $this->loopPropertySite($link->class, $expr);
+    }
+
+    /** Only plain declared fields may participate in a replayable arithmetic expression. */
+    private function integerPropertyProbe(Expr\PropertyFetch|Expr\NullsafePropertyFetch $read): ?string
+    {
+        if (!$read->var instanceof Expr\Variable) {
+            $chain = $this->chainedIntegerProperty($read);
+            return $chain === null ? null : 'php::detail::probeChildProperty<false>(' . $chain . ')';
+        }
+        if (!$this->canOptimizeRowBuiltins() || !$this->allowLocalClassEntryHoisting || $this->class
+            || $this->context->inClosure || $this->functionDef?->generator || !$read->name instanceof Node\Identifier
+            || !$this->isPureCompositionValue($read->var, Type::OBJECT)
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->context->getMaterializedExpression($read->var) !== null
+            || !($field = $this->findReadablePropertyDefinition($read))
+            || !$field->isPublic() || $field->isStatic() || $field->type !== Type::INT || $field->virtual
+            || $field->getter !== null || $field->setter !== null) {
+            return null;
+        }
+        $class = $this->detectDeclaredClassOfExpr($read->var);
+        if (!$this->hasClass($class) || $this->isNativeObjectClass($class)) {
+            return null;
+        }
+        return 'php::detail::plainProperty<false>(' . $this->parseIdentifier($read->var) . '.const_ptr(), '
+            . $this->loopPropertySite($class, $read) . ')';
     }
 
     private function propertyProbeReceiver(NodeAbstract $expr): ?string

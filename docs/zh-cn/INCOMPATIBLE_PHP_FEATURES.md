@@ -113,6 +113,9 @@
 
 ## 运行时动态能力
 
+- **绝对禁止在运行期调用 `zend_disable_functions()`。** `bin` 和 `ext` 使用相同的模块级函数缓存。PHP 启动配置和 FPM 工作进程初始化可以设置 `disable_functions`。进入请求处理阶段后，扩展和宿主不得调用该 API，也不得通过 FastCGI 按请求下发禁用列表。
+- Zend 删除函数表项时可能释放对应的 `zend_function`，使已经缓存的指针失效，后续调用可能导致进程崩溃。TypePHP 不会动态拦截该 API，也不提供运行时关闭缓存的开关。要修改禁用列表，请更新启动配置并重启相关进程。Swoole 在原函数对象上切换 `handler` 不会删除函数表项。
+
 - 含数组类常量或 enum case AST 类常量的 TypePHP 扩展必须通过 `php.ini` 加载，不支持 `dl()` 临时加载。这些常量使用 Zend 的请求级常量表，在 ZTS 并发请求间隔离；持久占位 AST 必须先由模块 `MSHUTDOWN` 释放，临时模块的销毁顺序无法满足此要求。bin 模式不受此加载限制。
 
 - `eval()`、`include`、`include_once`、`require` 和 `require_once` 仅支持执行独立 PHP 代码，不提供标准 PHP 的调用者上下文捕获语义。动态代码不能依赖 TypePHP 调用者的 `$this`、类或命名空间作用域、可见性权限、局部变量、参数、引用绑定、调用栈或其他 AOT 执行状态；不保证从动态代码反向访问或修改这些状态。

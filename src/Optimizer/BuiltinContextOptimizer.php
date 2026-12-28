@@ -722,6 +722,10 @@ trait BuiltinContextOptimizer
 
     protected function genExplode(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($this->rowCall($expr, 'explode', 2, 2)
+            && ($split = $this->concatStringConsumer($expr, $expr->args[1]->value, 'explode', $expr->args[0]->value)) !== null) {
+            return $split;
+        }
         return $this->mixedExplode($expr) ?? $this->dispatchFuncCall($name, $expr, $config);
     }
 
@@ -3810,11 +3814,17 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
-        if ($value instanceof Expr\FuncCall && $this->rowCall($expr, 'strlen', 1, 1)
-            && $this->rowCall($value, 'str_replace', 3, 3)
-            && ($length = $this->concatStringConsumer($expr, $value->args[2]->value, 'str_replace',
-                $value->args[0]->value, $value->args[1]->value)) !== null) {
-            return $length;
+        if ($value instanceof Expr\FuncCall && $this->rowCall($expr, 'strlen', 1, 1)) {
+            if (($length = $this->borrowedRepeatLength($expr, $value)) !== null) {
+                return $length;
+            }
+            foreach (['str_replace', 'str_ireplace'] as $replace) {
+                if ($this->rowCall($value, $replace, 3, 3)
+                    && ($length = $this->concatStringConsumer($expr, $value->args[2]->value, $replace,
+                        $value->args[0]->value, $value->args[1]->value)) !== null) {
+                    return $length;
+                }
+            }
         }
         if ($value instanceof Expr\Cast\String_ && ($key = $value->expr) instanceof Expr\FuncCall
             && !$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)

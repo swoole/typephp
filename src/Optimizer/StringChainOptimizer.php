@@ -60,12 +60,39 @@ trait StringChainOptimizer
         if ($needle === null || ($second && $replace === null) || $checks === '') {
             return null;
         }
-        $type = $second ? Type::INT : Type::BOOL;
         $concat = 'php::concatParts({' . implode(', ', $args) . '})';
-        $result = $second ? 'typephp_replace_length(php::Str(' . $needle . '), php::Str(' . $replace . '), ' . $concat . ')'
-            : 'php::fn::' . $name . '(' . $concat . ', php::Str(' . $needle . '))';
+        if ($name === 'explode') {
+            $type = Type::ARRAY;
+            $checks .= 'if (!ZSTR_LEN(' . $needle . ')) return ' . $fallback . '(); ';
+            $result = 'php::fn::explode(php::Str(' . $needle . '), ' . $concat . ')';
+        } elseif ($second) {
+            $type = Type::INT;
+            $result = 'typephp_replace_length(php::Str(' . $needle . '), php::Str(' . $replace . '), '
+                . $concat . ($name === 'str_ireplace' ? ', true' : '') . ')';
+        } else {
+            $type = Type::BOOL;
+            $result = 'php::fn::' . $name . '(' . $concat . ', php::Str(' . $needle . '))';
+        }
         return '[&](auto ' . $fallback . ') -> ' . $type . ' { ' . $checks . 'return ' . $result . '; }('
             . $this->rowBuiltinFallback($call, $type, true) . ')';
+    }
+
+    private function borrowedRepeatLength(Expr\FuncCall $call, Expr\FuncCall $repeat): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
+            || $this->functionDef?->generator || !$this->rowCall($repeat, 'str_repeat', 2, 2)
+            || !$repeat->args[0]->value instanceof Expr\ArrayDimFetch
+            || !$this->isPureNativeIntegerExpression($times = $repeat->args[1]->value)) {
+            return null;
+        }
+        $fallback = $this->genTmpVarName();
+        $checks = '';
+        $unit = $this->borrowedStringOperand($repeat->args[0]->value, $checks, $fallback);
+        if ($unit === null) {
+            return null;
+        }
+        return '[&](auto ' . $fallback . ') -> php::Int { ' . $checks . 'return typephp_repeat_length(php::Str('
+            . $unit . '), ' . $this->parseExprAsValue($times) . '); }(' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
     }
 
     private function rowStringTransform(Expr\FuncCall $call): ?string

@@ -77,6 +77,15 @@ trait AssignOpTrait
             && $this->getDirectArrayOperandType($left->var, $array) === Type::ARRAY
             && $this->getTypedArrayAccessDefinition($left) === null;
         $computedKey = $left->dim !== null && $this->shouldMaterializeOrderedOperand($left->dim);
+        if ($consume && $left->dim === null && $this->canOptimizeRowBuiltins()
+            && $right instanceof Expr\BinaryOp\Plus && $right->left instanceof Variable
+            && $this->context->getMaterializedExpression($right) === null
+            && $this->isPlainMixedLocal($right->left, $local = $this->parseIdentifier($right->left))
+            && $this->isPureNativeIntegerExpression($right->right)) {
+            return 'if (!typephp_try_append_sum(' . $array . ', ' . $local . ', '
+                . $this->parseExprAsValue($right->right) . ')) { ' . $array . '.appendValue('
+                . $this->parseExprAsValue($right) . '); }';
+        }
         if ($consume && $left->dim !== null && ($total = $this->arrayTotalProbe($right)) !== null) {
             return $this->parseArrayDimAssignment($left, $right, consume: true, total: $total);
         }
@@ -205,12 +214,18 @@ trait AssignOpTrait
             return null;
         }
 
+        if ($this->getRawVarType($array) === Type::ARRAY && $this->isComputedNativeInteger($dim)
+            && $this->isPureNativeIntegerExpression($right) && $this->canOptimizeRowBuiltins()) {
+            return 'typephp_assign_computed_index(' . $array . ', {{php::copyValue(' . $this->parseIdentifier($dim)
+                . ')}, {php::copyValue(' . $this->parseExprAsValue($right) . ')}})';
+        }
         $literal = $this->isExactStringKey($dim);
         if (!$literal && !$this->isVarExpr($dim)) {
             return null;
         }
         $key = $this->parseIdentifier($dim);
-        if (!$literal && $this->getRawVarType($array) === Type::ARRAY && $this->isNativeIntegerValue($dim)
+        if (!$literal && $this->getRawVarType($array) === Type::ARRAY
+            && ($this->isNativeIntegerValue($dim) || ($this->isDimArithmetic($right) && $this->isPlainMixedLocal($dim, $key)))
             && !$this->debug && !$this->isNanoMode() && !$this->functionDef?->generator) {
             if ($right instanceof Expr\ArrayDimFetch && $right->var instanceof Variable
                 && $this->isPureCompositionValue($right->var, Type::ARRAY) && $right->dim
@@ -228,9 +243,10 @@ trait AssignOpTrait
                 if ($read->var instanceof Variable && $read->var->name === $target->var->name
                     && $read->dim instanceof Variable && $read->dim->name === $dim->name) {
                     $subtract = $right instanceof Expr\BinaryOp\Minus ? 'true' : 'false';
+                    $store = $this->isNativeIntegerValue($dim) ? 'typephp_assign_index' : 'typephp_assign_dim';
                     return 'if (!typephp_try_update_index<' . $subtract . '>(' . $array . ', ' . $key . ', '
                         . $this->parseIdentifier($right->left->right) . ', ' . $this->parseIdentifier($right->right)
-                        . ')) { typephp_assign_index(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . '); }';
+                        . ')) { ' . $store . '(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . '); }';
                 }
                 return null;
             } else {
@@ -1222,6 +1238,12 @@ trait AssignOpTrait
         if ($left instanceof Variable && $rawAssignedType === Type::STR && $right instanceof Expr\Ternary
             && $right->if instanceof Node\Scalar\String_ && $right->else instanceof Node\Scalar\String_) {
             $this->context->stringAlternatives[$var] = [$right->if->value, $right->else->value];
+        }
+        if ($resultUnused && !$foldIntoDeclaration && $this->canOptimizeRowBuiltins()
+            && $left instanceof Variable && $right instanceof Variable && $left->name !== $right->name
+            && $left->getAttribute('copiedForWrite') && $this->isPureCompositionValue($left, Type::ARRAY) && $this->isPureCompositionValue($right, Type::ARRAY)
+            && $this->getTypedArrayDefinition($left) === null && $this->getTypedArrayDefinition($right) === null) {
+            return 'typephp_copy_for_write(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->context->inContinuableLoop
             && $left instanceof Variable && $rawAssignedType === Type::ARRAY && $this->hasLocalVar($var)
@@ -2724,6 +2746,10 @@ trait AssignOpTrait
             $helper = 'typephp_isset_dim_select';
             $suffix = ', ' . $this->parseIdentifier($term->if) . ', ' . $this->parseIdentifier($term->else);
         }
+        if ($read instanceof Expr\PropertyFetch || $read instanceof Expr\NullsafePropertyFetch) {
+            $property = $this->integerPropertyProbe($read);
+            return $property === null ? null : [$property, $helper, $suffix];
+        }
         if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
             && ($site = $this->arrayPropertyIndexSite($read)) !== null) {
             $key = $this->parseIdentifier($read->dim);
@@ -2933,7 +2959,9 @@ trait AssignOpTrait
         // an earlier field. The expression optimizer handles these separately.
         foreach ($terms as $term) {
             if (!$term instanceof Expr\ArrayDimFetch && !$term instanceof Expr\BinaryOp\Coalesce
-                && !$term instanceof Variable && !$term instanceof Expr\Ternary) {
+                && !$term instanceof Variable && !$term instanceof Expr\Ternary
+                && !$term instanceof Expr\PropertyFetch && !$term instanceof Expr\NullsafePropertyFetch
+                && !$term instanceof Expr\FuncCall) {
                 return null;
             }
         }
@@ -2941,6 +2969,13 @@ trait AssignOpTrait
         $slots = [];
         $hasDimension = false;
         foreach (array_reverse($terms) as $term) {
+            if ($term instanceof Expr\FuncCall && $this->rowCall($term, 'count', 1, 1)
+                && ($source = $term->args[0]->value) instanceof Variable && $this->isPureCompositionValue($source, Type::ARRAY)
+                && $this->context->getMaterializedExpression($source) === null
+                && $this->getTypedArrayDefinition($source) === null) {
+                $args[] = 'typephp_array_count_term(' . $this->parseIdentifier($source) . ')';
+                continue;
+            }
             if (count($terms) > 1 && $term instanceof Variable && is_string($term->name)
                 && $this->isPlainMixedLocal($term, $name = $this->escapeVarName($term->name))) {
                 $args[] = 'typephp_integer_dim(' . $name . '.unwrap_ptr())';
@@ -3812,6 +3847,18 @@ trait AssignOpTrait
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
+            if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isDimArithmetic($right)
+                && $this->isNativeIntegerValue($right->left->right) && $this->isNativeIntegerValue($right->right)
+                && ($index = $this->repeatedPropertyIndex($left, $right->left->left)) !== null) {
+                $subtract = $right instanceof Expr\BinaryOp\Minus ? 'true' : 'false';
+                [$ordinary, $before, $after] = $this->captureStmtLines(
+                    fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
+                );
+                return 'if (!typephp_try_update_property_index<' . $subtract . '>(' . $index . ', '
+                    . $this->parseIdentifier($right->left->right) . ', ' . $this->parseIdentifier($right->right)
+                    . ')) { ' . $this->formatCapturedStmtLines($before) . $ordinary . '; '
+                    . $this->formatCapturedStmtLines($after) . '}';
+            }
             if ($resultUnused && $left instanceof Expr\ArrayDimFetch
                 && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
                 && ($site = $this->arrayPropertyIndexSite($left)) !== null) {

@@ -29,12 +29,22 @@ trait LoopControlTrait
         if ($body instanceof Expr\AssignOp\Plus && $body->var instanceof Expr\Variable
             && $this->isNativeIntegerValue($body->var) && $this->isNativeIntegerValue($end)
             && $body->var->name !== $cursor->name && (!$end instanceof Expr\Variable || $end->name !== $body->var->name)
-            && $body->expr instanceof Expr\ArrayDimFetch && $body->expr->var instanceof Expr\Variable
-            && $this->isPureCompositionValue($body->expr->var, Type::ARRAY)
+            && $body->expr instanceof Expr\ArrayDimFetch
             && $body->expr->dim instanceof Expr\Variable && $body->expr->dim->name === $cursor->name
             && $this->getTypedArrayAccessDefinition($body->expr) === null) {
-            return 'if (!typephp_try_sum_range(' . $this->parseIdentifier($body->expr->var) . ', ' . $index
-                . ', ' . $this->parseIdentifier($end) . ', ' . $this->parseIdentifier($body->var) . ')) ';
+            $base = $body->expr->var;
+            $row = '';
+            if ($base instanceof Expr\ArrayDimFetch && $base->dim instanceof Expr\Variable
+                && $this->isNativeIntegerValue($base->dim) && $base->dim->name !== $cursor->name
+                && $base->dim->name !== $body->var->name && $this->getTypedArrayAccessDefinition($base) === null
+                && $this->context->getMaterializedExpression($base) === null) {
+                $row = ', ' . $this->parseIdentifier($base->dim);
+                $base = $base->var;
+            }
+            if ($base instanceof Expr\Variable && $this->isPureCompositionValue($base, Type::ARRAY)) {
+                return 'if (!typephp_try_sum_range(' . $this->parseIdentifier($base) . ', ' . $index
+                    . ', ' . $this->parseIdentifier($end) . ', ' . $this->parseIdentifier($body->var) . $row . ')) ';
+            }
         }
         if (!$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch
             || !$body->var->var instanceof Expr\Variable || !$this->isPureCompositionValue($body->var->var, Type::ARRAY)

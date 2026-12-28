@@ -877,6 +877,12 @@ trait RowBuiltinOptimizer
     /** Share callback projections and their size-only paths with ordinary row loops. */
     private function rowShapeResult(Expr\FuncCall $call, bool $countOnly = false): ?string
     {
+        // Let genArrayPad use the dense-list writer for a direct array input.
+        if (!$countOnly && $this->rowCall($call, 'array_pad', 3, 3)
+            && $call->args[0]->value instanceof Expr\Variable
+            && $this->isPureCompositionValue($call->args[0]->value, Type::ARRAY)) {
+            return null;
+        }
         if (($binding = $this->rowShapeBinding($call)) === null) {
             return null;
         }

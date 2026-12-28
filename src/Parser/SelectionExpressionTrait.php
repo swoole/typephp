@@ -463,6 +463,13 @@ trait SelectionExpressionTrait
     {
         $read = $expr->if;
         $test = $expr->cond;
+        if ($integerTerm && $read instanceof Expr\ArrayDimFetch && $test instanceof Expr\Isset_
+            && count($test->vars) === 1 && $expr->else instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->else)
+            && $this->context->getMaterializedExpression($test) === null
+            && ($index = $this->repeatedPropertyIndex($read, $test->vars[0])) !== null) {
+            return 'typephp_integer_dim(php::detail::probePropertyIndex(' . $index . '), {'
+                . $this->parseIdentifier($expr->else) . ', true})';
+        }
         if (!$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\Variable
             || !$read->dim instanceof Expr\Variable || !$this->isPureCompositionValue($read->var, Type::ARRAY)
             || !$expr->else instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($expr->else)

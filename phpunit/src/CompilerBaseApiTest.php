@@ -2425,6 +2425,8 @@ YAML);
         $this->assertStringContainsString('php::getPersistentCache(php_persistent_class_map[index]', $extension);
         $this->assertStringContainsString('for (auto &slot : php_persistent_class_map)', $extension);
         $this->assertStringContainsString('php::resetPersistentCache(slot);', $extension);
+        $this->assertStringContainsString('php::detail::registerBuiltinCache(type);', $extension);
+        $this->assertStringContainsString('php::detail::unregisterBuiltinCache(type);', $extension);
         $this->assertStringNotContainsString('#ifdef ZTS', $data);
         $this->assertStringNotContainsString('compare_exchange_strong', $extension);
         $this->assertStringNotContainsString('// internal symbol caches', $extension);

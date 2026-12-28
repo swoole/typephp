@@ -1791,6 +1791,7 @@ CODE;
         $code .= $this->getIndent() . 'zend_interned_strings_switch_storage(true);' . PHP_EOL;
         $code .= $this->getIndent() . 'EG(current_module)->type = MODULE_TEMPORARY;' . PHP_EOL;
         $code .= '}' . PHP_EOL;
+        $code .= 'php::detail::registerBuiltinCache(type);' . PHP_EOL;
         $code .= 'return SUCCESS;' . PHP_EOL;
         $code .= '}' . PHP_EOL . PHP_EOL;
         // minit end
@@ -1827,6 +1828,7 @@ CODE;
         if ($this->isSapiBuild()) {
             $code .= 'typephp_opcode_table_shutdown();' . PHP_EOL;
         }
+        $code .= 'php::detail::unregisterBuiltinCache(type);' . PHP_EOL;
         $code .= 'return SUCCESS;' . PHP_EOL;
         $code .= '}' . PHP_EOL . PHP_EOL;
 

@@ -174,18 +174,34 @@ trait ForeachTrait
         $direct = $snapshotType === Type::ARRAY || $snapshotType === Type::VAR;
         [$key, $keyWrite] = $this->parseForeachKeyBinding($node, $iterator);
         [$value, $valueWrite] = $this->parseForeachValueBinding($node, $iterator);
+        $probe = null;
+        if ($snapshotType === Type::ARRAY && !$node->keyVar && $value !== null && $valueWrite !== ''
+            && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode() && !$this->context->inClosure
+            && !$this->functionDef?->generator && $this->allowLocalClassEntryHoisting
+            && $node->valueVar instanceof Expr\Variable && $this->isPureCompositionValue($node->valueVar, Type::OBJECT)) {
+            $class = $this->detectDeclaredClassOfExpr($node->valueVar);
+            if ($this->hasClass($class) && !$this->isNativeObjectClass($class)) {
+                $probe = $iterator . '.tryBindObject(' . $this->parseIdentifier($node->valueVar) . ', '
+                    . $value . ', ' . $this->getLocalClassEntryPtr($class) . ')';
+            }
+        }
         $budget = 16;
         if ($node->valueVar instanceof Expr\List_ && !$this->isWasiTarget()
             && ($targets = $this->packedListTargets($node->valueVar, $budget)) !== null) {
-            $fallback = $this->indentStr . str_replace(PHP_EOL, PHP_EOL . $this->indentStr, rtrim($valueWrite)) . PHP_EOL;
             if ($snapshotType === Type::ARRAY && !$node->keyVar) {
-                $step = $this->getIndent() . "if (!typephp_try_unpack_next({$iterator}, {$value}, {$targets})) {" . PHP_EOL
-                    . $this->getIndent(2) . "if (!{$iterator}.nextPackedValue({$value})) break;" . PHP_EOL
+                $probe = "typephp_try_unpack_next({$iterator}, {$value}, {$targets})";
+            } else {
+                $fallback = $this->indentStr . str_replace(PHP_EOL, PHP_EOL . $this->indentStr, rtrim($valueWrite)) . PHP_EOL;
+                $valueWrite = $this->getIndent() . "if (!typephp_unpack_scalars({$value}, {$targets})) {" . PHP_EOL
                     . $fallback . $this->getIndent() . '}' . PHP_EOL;
-                return ['true', $step];
             }
-            $valueWrite = $this->getIndent() . "if (!typephp_unpack_scalars({$value}, {$targets})) {" . PHP_EOL
+        }
+        if ($probe !== null) {
+            $fallback = $this->indentStr . str_replace(PHP_EOL, PHP_EOL . $this->indentStr, rtrim($valueWrite)) . PHP_EOL;
+            $step = $this->getIndent() . "if (!{$probe}) {" . PHP_EOL
+                . $this->getIndent(2) . "if (!{$iterator}.nextPackedValue({$value})) break;" . PHP_EOL
                 . $fallback . $this->getIndent() . '}' . PHP_EOL;
+            return ['true', $step];
         }
 
         if ($node->byRef && !$node->keyVar && $node->valueVar instanceof Expr\Variable
@@ -371,6 +387,56 @@ trait ForeachTrait
         return $sum === null ? '' : 'if (!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
             . ', [](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
             . $body . 'return Step::Next; })) ';
+    }
+
+    /** Only pure reads of literal offsets may be replayed after a failed row probe. */
+    private function rowLoopGuard(Foreach_ $node, string $source): string
+    {
+        if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->context->inClosure
+            || $this->functionDef?->generator || $node->keyVar || count($node->stmts) !== 1
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || ($row = $this->rowLocal($node->valueVar)) === null || $row === $source) {
+            return '';
+        }
+        $stmt = $node->stmts[0];
+        $args = $source . ', ' . $row . ', ';
+        if ($stmt instanceof Expression) {
+            $op = $stmt->expr;
+            if ($op instanceof Expr\AssignOp\Plus && $op->var instanceof Expr\Variable && is_string($op->var->name)
+                && $this->getNativeScalarOperandType($op->var, $sum = $this->parseIdentifier($op->var)) === Type::INT
+                && ($key = $this->rowFieldKey($op->expr, $row)) !== null) {
+                return 'if (!typephp_try_sum_rows(' . $args . $sum . ', ' . $key . ')) ';
+            }
+            if ($op instanceof Expr\Assign && $op->var instanceof Expr\ArrayDimFetch && $op->var->dim
+                && $op->var->var instanceof Expr\Variable && $this->isPureCompositionValue($op->var->var, Type::ARRAY)
+                && $this->getTypedArrayAccessDefinition($op->var) === null
+                && ($dest = $this->parseIdentifier($op->var->var)) !== $source
+                && ($index = $this->rowFieldKey($op->var->dim, $row)) !== null
+                && ($field = $this->rowFieldKey($op->expr, $row)) !== null) {
+                return 'if (!typephp_try_index_rows(' . $args . $dest . ', ' . $index . ', ' . $field . ')) ';
+            }
+            return '';
+        }
+
+        if (!$stmt instanceof If_ || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 2
+            || !$stmt->cond instanceof Expr\BinaryOp\Identical || !$stmt->stmts[0] instanceof Expression
+            || !$stmt->stmts[1] instanceof Node\Stmt\Break_ || $stmt->stmts[1]->num !== null) {
+            return '';
+        }
+        $assign = $stmt->stmts[0]->expr;
+        $filter = $stmt->cond->left;
+        $needle = $stmt->cond->right;
+        if ($needle instanceof Expr\ArrayDimFetch) {
+            [$filter, $needle] = [$needle, $filter];
+        }
+        if (!$assign instanceof Expr\Assign || !$assign->var instanceof Expr\Variable || !is_string($assign->var->name)
+            || $this->getNativeScalarOperandType($assign->var, $result = $this->parseIdentifier($assign->var)) !== Type::INT
+            || !$this->isSimpleIntegerOperand($needle) || ($key = $this->rowFieldKey($filter, $row)) === null
+            || ($field = $this->rowFieldKey($assign->expr, $row)) === null) {
+            return '';
+        }
+        return 'if (!typephp_try_find_row(' . $args . $result . ', ' . $key . ', '
+            . $this->parseExprAsValue($needle) . ', ' . $field . ')) ';
     }
 
     private function propertySumGuard(Foreach_ $node, string $source): string
@@ -596,6 +662,9 @@ trait ForeachTrait
                     : $this->packedCountGuard($node, $iterable);
                 if ($guard === '') {
                     $guard = $this->weightedSumGuard($node, $iterable);
+                }
+                if ($guard === '') {
+                    $guard = $this->rowLoopGuard($node, $iterable);
                 }
             } elseif ($snapshotType === Type::ARRAY) {
                 $guard = $this->propertySumGuard($node, $iterable);

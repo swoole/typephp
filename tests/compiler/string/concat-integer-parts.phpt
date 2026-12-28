@@ -14,8 +14,17 @@ function replaceNumber(int &$n): string
     $n = 42;
     return '!';
 }
+function slicedParts(string $s, int $offset, int $length): void
+{
+    $original = $s;
+    $s = substr($s, $offset, $length) . 123 . substr($s, -2);
+    echo bin2hex($original), '/', bin2hex($s), "\n";
+}
 function main(): void
 {
+    slicedParts("a\0cd", -3, -1);
+    slicedParts('ab', 7, 10);
+    slicedParts('xyz', PHP_INT_MIN, PHP_INT_MIN);
     integerParts("x\0", PHP_INT_MIN, "\0y");
     integerParts('', PHP_INT_MAX, '');
     integerParts('/', 0, '/');
@@ -30,6 +39,9 @@ function main(): void
 }
 ?>
 --EXPECT--
+61006364/00633132336364
+6162/3132336162
+78797a/313233797a
 bool(true)
 string(48) "78002d393232333337323033363835343737353830380079"
 0-0

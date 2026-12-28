@@ -35,10 +35,10 @@ final class ArrayFieldWriteTest extends BaseTest
         self::assertSame(2, substr_count($match[1], 'typephp_append_dim('));
         self::assertStringContainsString('typephp_copy_property(row, ', $match[1]);
         self::assertMatchesRegularExpression(
-            '/probeFieldOffset<BP_VAR_R>.*?php::copyValue\(\*slot\).*?php::copyValue\(typephp_read_dim\(input, offset\)\).*?\}\(row, 0L\).*?typephp_append_dim\(/s',
+            '/typephp_detail::copyOffsetOperand\(row, 0L\).*?typephp_append_dim\(/s',
             $match[1],
         );
-        self::assertMatchesRegularExpression('/typephp_copy_dim\(row, .*php::copyValue\(key\).*typephp_store_dim\(/s', $match[1]);
+        self::assertMatchesRegularExpression('/typephp_detail::copyOffsetOperand\(row, .*php::copyValue\(key\).*typephp_store_dim\(/s', $match[1]);
 
         self::assertSame(1, preg_match('/php_returnedfieldwrite\([^\n]*\) \{(.*?)\n\}/s', $code, $match));
         self::assertStringNotContainsString('typephp_append_dim(', $match[1]);

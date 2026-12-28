@@ -54,7 +54,7 @@ trait PropertyAccessTrait
         return $this->parseIdentifier($property->var) . ', ' . $this->loopPropertySite($class, $property);
     }
 
-    private function loopPropertySite(string $class, Expr\PropertyFetch $property): string
+    private function loopPropertySite(string $class, Expr\PropertyFetch|Expr\NullsafePropertyFetch $property): string
     {
         $offset = $this->getPropertyOffset($class, $property->name->toString());
         if (!isset($this->context->loopPropertyOffsets[$offset])) {

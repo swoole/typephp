@@ -29,6 +29,8 @@ final class ThirdHotPathStorageTest extends BaseTest
         foreach (['concatProven', 'concatNativeResult'] as $name) {
             self::assertStringContainsString('php::concatStrings({', $this->body($code, $name));
         }
+        self::assertStringContainsString('php::concatParts({typephp_substr_part(left, 1L)', $this->body($code, 'concatSlice'));
+        self::assertStringNotContainsString('typephp_substr_part(', $this->body($code, 'concatSliceEffect'));
         foreach (['concatMixed', 'concatProperty', 'concatGlobal', 'concatStatic'] as $name) {
             self::assertStringNotContainsString('php::concatStrings(', $this->body($code, $name));
         }

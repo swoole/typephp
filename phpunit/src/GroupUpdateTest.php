@@ -25,7 +25,7 @@ final class GroupUpdateTest extends BaseTest
         self::assertStringContainsString('intAddOverflow(Z_LVAL_P(slot)', $body);
         self::assertStringContainsString('intSubOverflow(Z_LVAL_P(slot)', $body);
         self::assertMatchesRegularExpression(
-            '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(step\).*?intSubOverflow.*?typephp_writable_dim/s',
+            '/typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?php::copyValue\(step\).*?intSubOverflow.*?typephp_writable_dim/s',
             $body,
         );
         self::assertMatchesRegularExpression(

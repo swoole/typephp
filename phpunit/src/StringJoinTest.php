@@ -19,7 +19,7 @@ final class StringJoinTest extends BaseTest
         self::assertStringContainsString('TypePhpFormatPart(Z_LVAL_P(', $joins[1]);
         self::assertStringContainsString('zend_string_tolower(Z_STR_P(', $joins[1]);
         self::assertMatchesRegularExpression(
-            '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(.*?php::detail::trimSpan.*?typephp_store_dim/s',
+            '/typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?php::copyValue\(.*?php::detail::trimSpan.*?typephp_store_dim/s',
             $joins[1],
         );
         self::assertStringNotContainsString('typephp_try_format(', $other[1]);

@@ -789,11 +789,28 @@ trait BuiltinContextOptimizer
         if ($other instanceof Expr\Array_) {
             $pure = true;
             foreach ($other->items as $item) {
-                if ($item === null || $item->byRef || $item->unpack || $item->key !== null
-                    || !$this->isPureSyntaxOperand($item->value)) { $pure = false; break; }
+                if ($item === null || $item->byRef || $item->unpack
+                    || ($item->key !== null && !$this->isPureMergeKey($item->key))
+                    || (!$this->isPureSyntaxOperand($item->value) && !$this->isComputedNativeInteger($item->value))) {
+                    $pure = false;
+                    break;
+                }
             }
         }
         if ($pure) { $call->setAttribute('aotMergeTarget', $name); }
+    }
+
+    private function isPureMergeKey(Expr $key): bool
+    {
+        if ($this->context->getMaterializedExpression($key) !== null) {
+            return false;
+        }
+        if ($key instanceof Expr\BinaryOp\Concat) {
+            return $this->isPureMergeKey($key->left) && $this->isPureMergeKey($key->right);
+        }
+        return $key instanceof Node\Scalar\String_
+            || ($key instanceof Expr\Variable && $this->isPureCompositionValue($key, Type::STR))
+            || $this->isPureNativeIntegerExpression($key);
     }
 
     /** Only borrow plain locals. A dimension or property read may call back into PHP. */

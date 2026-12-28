@@ -19,11 +19,11 @@ final class GroupStatsTest extends BaseTest
         self::assertStringContainsString('else if (Z_TYPE_P(slot) <= IS_NULL) store();', $stats[1]);
         self::assertStringContainsString('if (!slot || Z_TYPE_P(slot) <= IS_NULL) fallback();', $stats[1]);
         self::assertMatchesRegularExpression(
-            '/ValueCapture (tmp_var_\d+)\{.*?php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(sum\).*?typephp_writable_dim\(\w+, \1\.get\(\)/s',
+            '/ValueCapture (tmp_var_\d+)\{.*?typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?php::copyValue\(sum\).*?typephp_writable_dim\(\w+, \1\.get\(\)/s',
             $stats[1],
         );
         self::assertMatchesRegularExpression(
-            '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(key\).*?typephp_writable_dim.*?\.isArray\(\) && .*?DimUpdate::Subtract>/s',
+            '/typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?php::copyValue\(key\).*?typephp_writable_dim.*?\.isArray\(\) && .*?DimUpdate::Subtract>/s',
             $stats[1],
         );
         self::assertStringContainsString('DimUpdate::Add>', $stats[1]);

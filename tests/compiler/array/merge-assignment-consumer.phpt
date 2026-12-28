@@ -10,7 +10,17 @@ function mergeAliased(): array {$out=[1,2];$alias=$out;$chunk=[3];$out=array_mer
 function mergeIterated(): array {$out=[1,2];$chunk=[3];foreach($out as $v){$out=array_merge($out,$chunk);}return $out;}
 function mergeEffect(array &$out): array {$out=[9];return [8];}
 function mergeRhs(): array {$out=std::any([1]);$out=array_merge($out,mergeEffect($out));return $out;}
+function mergeFields(int $n): void
+{
+    $map = ['k1' => 8, 0 => 'first'];
+    $copy = $map;
+    $map = array_merge($map, ['k' . $n => $n + 2]);
+    $map = array_merge($map, ['k' . $n => $n * 2, 9 => 'next']);
+    $map[] = 'last';
+    echo json_encode([$map, $copy]), "\n";
+}
 function main(): void {
+ mergeFields(1);
  echo json_encode(mergeScalars([0,'0',false,null,0.5,'x'])),"\n";
  echo json_encode(mergeCanonical()),"\n",json_encode(mergeNoncanonical()),"\n",json_encode(mergeHoles()),"\n";
  echo json_encode(mergeAliased()),"\n",json_encode(mergeIterated()),"\n",json_encode(mergeRhs()),"\n";
@@ -19,6 +29,7 @@ function main(): void {
 }
 ?>
 --EXPECT--
+[{"k1":2,"0":"first","1":"next","2":"last"},{"k1":8,"0":"first"}]
 [0,"0",false,null,0.5,"x"]
 {"0":"a","x":"d","1":"c","2":"e","3":"f"}
 {"0":"a","x":"d","1":"c","2":"e","3":"f"}

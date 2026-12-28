@@ -324,6 +324,28 @@ trait SelectionExpressionTrait
         return $target . '(' . $fallback . ', ' . $args . ')';
     }
 
+    /** Guard only direct public integer fields. A miss keeps the complete original selection. */
+    private function integerCoalesceSite(Expr $read): ?string
+    {
+        if ((!$read instanceof Expr\PropertyFetch && !$read instanceof Expr\NullsafePropertyFetch)
+            || !$read->name instanceof Node\Identifier || !$read->var instanceof Expr\Variable
+            || !$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
+            || !$this->allowLocalClassEntryHoisting || $this->debug || $this->isWasiTarget()
+            || !$this->usesNativeScalarStorage(Type::INT) || !$this->isPureCompositionValue($read->var, Type::OBJECT)
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->context->getMaterializedExpression($read->var) !== null) {
+            return null;
+        }
+        $class = $this->detectDeclaredClassOfExpr($read->var);
+        $field = $this->findReadablePropertyDefinition($read);
+        if (!$field || !$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter !== null
+            || $field->setter !== null || $field->type !== Type::INT || !$this->hasClass($class)
+            || $this->isNativeObjectClass($class)) {
+            return null;
+        }
+        return $this->parseIdentifier($read->var) . ', ' . $this->loopPropertySite($class, $read);
+    }
+
     protected function parseCoalesceSelection(Expr\BinaryOp\Coalesce $expr, string $type): string
     {
         if ($type === Type::VAR && ($token = $this->rowSplitValue($expr)) !== null) {
@@ -378,6 +400,7 @@ trait SelectionExpressionTrait
             return $this->parseIdentifier($left);
         });
         $this->checkVarMustExist($expr->left, $left);
+        $site = $type === Type::INT ? $this->integerCoalesceSite($expr->left) : null;
         $this->appendCapturedStmtLinesToContext($before);
         foreach ($after as $line) {
             $this->addAfterStmtLine($line);
@@ -423,6 +446,10 @@ trait SelectionExpressionTrait
             . $this->getIndent() . $result . ' = ' . $format($right) . ';' . PHP_EOL
             . $this->formatCapturedStmtLines($rightAfter));
         $code .= $this->getIndent() . '}';
+        if ($site !== null) {
+            $code = 'if (!typephp_try_read_integer(' . $result . ', ' . $site . ')) {' . PHP_EOL
+                . $this->getIndent(2) . $code . PHP_EOL . $this->getIndent() . '}';
+        }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);
         $this->context->registerMaterializedExpression($expr, $result, $code);
         if ($probe !== $left) {
@@ -995,6 +1022,34 @@ trait SelectionExpressionTrait
             . 'return ' . ($nullTest ? 'Z_TYPE_P(slot) == IS_NULL' : 'php::copyValue(*slot)') . '; }, ' . $args . ')';
     }
 
+    private function lazyOffsetSelection(NodeAbstract $expr, Expr $left, Expr $right, string $op): ?string
+    {
+        if (!$left instanceof Expr\ArrayDimFetch || !$this->isRowFieldKey($left->dim)
+            || !$left->var instanceof Expr\Variable || !$this->isPureCompositionValue($left->var, Type::ARRAY)
+            || $this->noLiteralStrings || $this->isWasiTarget() || $this->functionDef?->generator
+            || $right instanceof Expr\Throw_ || $this->context->getMaterializedExpression($left->dim) !== null
+            || ($args = $this->mixedDimensionReadArguments($left, exactStringKey: true, allowArray: true)) === null) {
+            return null;
+        }
+        // Keep fallback statements inside the lazy branch, and snapshot
+        // their value before any temporary receiver is released.
+        [$other, $before, $after] = $this->parseExprWithCapturedStmts($right);
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        $body = $this->formatCapturedStmtLines($before);
+        if ($after) {
+            $tmp = $this->genTmpVarName();
+            $body .= 'auto ' . $tmp . ' = php::copyValue(' . $other . '); '
+                . $this->formatCapturedStmtLines($after) . 'return ' . $tmp . ';';
+        } elseif ($right->getAttribute(self::ATTR_OWNED_RESULT, false) && $this->getLoweredExpressionType($right) === Type::VAR) {
+            $body .= 'return ' . $other . ';';
+        } else {
+            $body .= 'return php::copyValue(' . $other . ');';
+        }
+        $helper = $op === self::OP_NOT_EMPTY ? 'typephp_truthy_dim' : 'typephp_coalesced_dim';
+        return $helper . '(' . $args . ', [&]() { ' . $body . ' })';
+    }
+
     protected function parseValueSelection(NodeAbstract $expr, Expr $left, Expr $right, string $op): string
     {
         $this->assertExprCanBeUsedAsValue($left, 'selection value');
@@ -1008,28 +1063,15 @@ trait SelectionExpressionTrait
             $nativeProperty = $left instanceof Expr\PropertyFetch
                 && $this->isNativeObjectClass($this->detectClassOfExpr($left->var));
             if (!$nativeProperty) {
+                if ($type === Type::VAR && $right instanceof Expr\Ternary
+                    && ($selection = $this->lazyOffsetSelection($expr, $left, $right, $op)) !== null) {
+                    return $selection;
+                }
                 return $this->parseCoalesceSelection($expr, $type);
             }
-        }
-        if ($op === self::OP_NOT_EMPTY && $left instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($left->dim)
-            && $left->var instanceof Expr\Variable && $this->isPureCompositionValue($left->var, Type::ARRAY)
-            && !$this->noLiteralStrings && !$this->isWasiTarget() && !$this->functionDef?->generator
-            && !$right instanceof Expr\Throw_ && $this->context->getMaterializedExpression($left->dim) === null
-            && ($args = $this->mixedDimensionReadArguments($left, exactStringKey: true, allowArray: true)) !== null) {
-            // Keep fallback statements inside the lazy branch, and snapshot
-            // their value before any temporary receiver is released.
-            [$other, $before, $after] = $this->parseExprWithCapturedStmts($right);
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
-            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
-            $body = $this->formatCapturedStmtLines($before);
-            if ($after) {
-                $tmp = $this->genTmpVarName();
-                $body .= 'auto ' . $tmp . ' = php::copyValue(' . $other . '); '
-                    . $this->formatCapturedStmtLines($after) . 'return ' . $tmp . ';';
-            } else {
-                $body .= 'return php::copyValue(' . $other . ');';
-            }
-            return 'typephp_truthy_dim(' . $args . ', [&]() { ' . $body . ' })';
+        } elseif ($op === self::OP_NOT_EMPTY
+            && ($selection = $this->lazyOffsetSelection($expr, $left, $right, $op)) !== null) {
+            return $selection;
         }
         $leftType = $this->detectTypeOfExpr($left);
         $propertyArray = $this->getTypedArrayPropertyReadDefinition($left);

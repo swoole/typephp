@@ -216,6 +216,9 @@ trait AssignOpTrait
             return null;
         }
         if (!$this->canEmitDirectArrayWriteOperand($right)
+            && !($literal && $this->getRawVarType($array) === Type::ARRAY
+                && $right instanceof Expr\Ternary && $right->if !== null
+                && $this->isScalarSelectionArm($right->if) && $this->isScalarSelectionArm($right->else))
             && ($literal || $this->getRawVarType($array) !== Type::ARRAY
                 || (!$this->isNativeCounterUpdate($right) && !$this->isDimArithmetic($right)))) {
             return null;
@@ -1205,6 +1208,11 @@ trait AssignOpTrait
                 $this->detectClassOfExpr($right->if),
                 $this->detectClassOfExpr($right->else),
             ];
+            return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
+        }
+        if ($resultUnused && !$foldIntoDeclaration && $right instanceof Expr\BinaryOp\Coalesce
+            && $right->getAttribute(self::ATTR_OWNED_RESULT, false) && $this->isPlainMixedLocal($left, $var)
+            && $this->getLoweredExpressionType($right) === Type::VAR) {
             return 'typephp_assign_field(' . $var . ', ' . $rightExpr . ')';
         }
         if ($resultUnused && !$foldIntoDeclaration && !$this->isWasiTarget() && $this->isPlainMixedLocal($left, $var)
@@ -3048,30 +3056,15 @@ trait AssignOpTrait
         }
         if ($consume && $expr instanceof Expr\ArrayDimFetch
             && ($operands = $this->mixedStringOffsetOperands($expr)) !== null) {
-            // Own the byte or array bucket before the next operand can run
-            // PHP. probeFieldOffset also handles negative string offsets.
-            $offsetCopy = '[](php::Var &input, php::Int offset) -> php::Var { zval byte; '
-                . 'const auto *slot = typephp_detail::probeFieldOffset<BP_VAR_R>(input.unwrap_ptr(), offset, byte); '
-                . 'if (slot) return php::copyValue(*slot); '
-                . 'if (input.isString()) { zend_error(E_WARNING, "Uninitialized string offset " ZEND_LONG_FMT, offset); '
-                . 'php::throwErrorIfOccurred(); return php::copyValue(ZSTR_EMPTY_ALLOC()); } '
-                . 'return php::copyValue(typephp_read_dim(input, offset)); }(' . implode(', ', $operands) . ')';
-            return [$offsetCopy, [], []];
+            return ['typephp_detail::copyOffsetOperand(' . implode(', ', $operands) . ')', [], []];
         }
-        // Keep this nullable result separate from the string above. A
-        // failed probe must reach the copyValue fallback during bootstrap.
-        if ($consume && ($copy = $this->copyDimensionValue($expr)) !== null) {
-            // Reuse the literal hash in loops, but always copy the live
-            // bucket before evaluating another operand or resolving a write.
-            if ($this->context->inContinuableLoop && !$this->noLiteralStrings
-                && $expr instanceof Expr\ArrayDimFetch && $this->isExactStringKey($expr->dim)) {
-                $base = $this->parseIdentifier($expr->var);
-                $key = $this->literalStringPointer($this->parseIdentifier($expr->dim));
-                $slot = $this->genTmpVarName();
-                $copy = '[&]() { const auto *' . $slot . ' = php::detail::probeDim(' . $base . '.unwrap_ptr(), '
-                    . $key . '); return ' . $slot . ' ? php::copyValue(*' . $slot . ') : ' . $copy . '; }()';
+        if ($consume && $expr instanceof Expr\ArrayDimFetch
+            && ($args = $this->dimensionReadArguments($expr)) !== null) {
+            if ($this->context->inContinuableLoop && !$this->noLiteralStrings && $this->isExactStringKey($expr->dim)) {
+                $args = $this->parseIdentifier($expr->var) . ', '
+                    . $this->literalStringPointer($this->parseIdentifier($expr->dim));
             }
-            return [$copy, [], []];
+            return ['typephp_detail::copyOffsetOperand(' . $args . ')', [], []];
         }
         if ($consume && $expr instanceof Node\Scalar\String_ && !$this->noLiteralStrings
             && $this->context->getMaterializedExpression($expr) === null) {

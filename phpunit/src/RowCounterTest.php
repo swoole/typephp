@@ -19,7 +19,7 @@ final class RowCounterTest extends BaseTest
             self::assertStringContainsString('typephp_update_dim<php::DimUpdate::' . $operation . '>', $updates[1]);
         }
         self::assertMatchesRegularExpression(
-            '/ValueCapture (tmp_var_\d+)\{.*?php::copyValue\(\*tmp_var_\d+\).*?Increment>\(out, \1\.get\(\)\)/s',
+            '/ValueCapture (tmp_var_\d+)\{.*?typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?Increment>\(out, \1\.get\(\)\)/s',
             $updates[1],
         );
         self::assertStringContainsString('typephp_copy_nested_dim(', $updates[1]);

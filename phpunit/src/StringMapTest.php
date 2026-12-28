@@ -20,7 +20,7 @@ final class StringMapTest extends BaseTest
         self::assertSame(2, substr_count($maps[1], 'php::Str(span.data, span.length)'));
         self::assertStringContainsString('Z_TYPE_P(field) != IS_STRING) return fallback()', $maps[1]);
         self::assertMatchesRegularExpression(
-            '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(.*?php_trim\(s, nullptr, 0, 2\).*?typephp_store_dim/s',
+            '/typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?php::copyValue\(.*?php_trim\(s, nullptr, 0, 2\).*?typephp_store_dim/s',
             $maps[1],
         );
         self::assertStringNotContainsString('php_trim(s, nullptr', $other[1]);

@@ -20,7 +20,7 @@ final class GroupedTotalTest extends BaseTest
         self::assertStringContainsString('intSubOverflow(a.value, b.value', $totals[1]);
         self::assertStringContainsString('Undefined array key', $totals[1]);
         self::assertMatchesRegularExpression(
-            '/ValueCapture (tmp_var_\d+)\{.*?php::copyValue\(\*tmp_var_\d+\).*?intAddOverflow.*?typephp_store_dim\(\w+, \1\.get\(\)/s',
+            '/ValueCapture (tmp_var_\d+)\{.*?typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?intAddOverflow.*?typephp_store_dim\(\w+, \1\.get\(\)/s',
             $totals[1],
         );
         self::assertMatchesRegularExpression(

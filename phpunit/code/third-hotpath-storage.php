@@ -11,7 +11,9 @@ final class ThirdHotpathRoot {
 }
 function concatPair(mixed $value): string { return '?q=' . urlencode($value); }
 function concatProven(string $left, string $right): string { return $left . ':' . $right; }
-function concatNativeResult(string $left, string $right): string { return substr($left, 1) . ':' . $right; }
+function concatNativeResult(string $left, string $right): string { return strtolower($left) . ':' . $right; }
+function concatSliceEffect(string $left): string { return substr($left, 1) . ':' . ($left = 'changed'); }
+function concatSlice(string $left, string $right): string { return substr($left, 1) . ':' . $right; }
 function concatMixed(mixed $left, string $right): string { return $left . ':' . $right; }
 function concatAffix(mixed $value): string { return 'a' . "b\0" . $value . '.php'; }
 function interpolateAffix(mixed $value): string { return "[$value]"; }

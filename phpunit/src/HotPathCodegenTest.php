@@ -14,7 +14,7 @@ final class HotPathCodegenTest extends \BaseTest
         self::assertStringContainsString('intSubOverflow(', $body);
         self::assertStringContainsString('typephp_integer_dim(index.unwrap_ptr())', $body);
         self::assertMatchesRegularExpression(
-            '/php::copyValue\(\*tmp_var_\d+\).*?php::copyValue\(\*tmp_var_\d+\).*?typephp_update_dim<php::DimUpdate::Add>/s',
+            '/typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?typephp_detail::copyOffsetOperand\(row, tmp_var_\d+\).*?typephp_update_dim<php::DimUpdate::Add>/s',
             $body,
         );
         self::assertMatchesRegularExpression(

@@ -1656,6 +1656,7 @@ trait BinaryOpTrait
         ) {
             return null;
         }
+        $slices = [];
         $integers = [];
         foreach ($parts as $index => $part) {
             if ($this->context->getMaterializedExpression($part) !== null) {
@@ -1667,6 +1668,15 @@ trait BinaryOpTrait
             }
             if ($part instanceof Expr\Variable && is_string($part->name)
                 && $this->isConcatStringStorage($part, $this->escapeVarName($part->name))) {
+                continue;
+            }
+            if ($this->isContextBuiltinCall($part, 'substr', 2, 3) && !$part->getAttribute('typephpAsync')
+                && ($source = $part->args[0]->value) instanceof Expr\Variable
+                && $this->isPureCompositionValue($source, Type::STR)
+                && $this->context->getMaterializedExpression($source) === null
+                && $this->isSimpleIntegerOperand($part->args[1]->value)
+                && (!isset($part->args[2]) || $this->isSimpleIntegerOperand($part->args[2]->value))) {
+                $slices[$index] = $part;
                 continue;
             }
             $number = $part instanceof Expr\Cast\String_ ? $part->expr : $part;
@@ -1685,7 +1695,7 @@ trait BinaryOpTrait
             }
             $integers[$index] = $number;
         }
-        if ($integers === []) {
+        if (!$integers && !$slices) {
             return null;
         }
         // Fixed literal edges let the compiler copy both spans with known
@@ -1699,7 +1709,13 @@ trait BinaryOpTrait
         }
         $args = [];
         foreach ($parts as $index => $part) {
-            if (isset($integers[$index])) {
+            if (isset($slices[$index])) {
+                $operands = [];
+                foreach ($slices[$index]->args as $arg) {
+                    $operands[] = $this->parseExprAsValue($arg->value);
+                }
+                $args[] = 'typephp_substr_part(' . implode(', ', $operands) . ')';
+            } elseif (isset($integers[$index])) {
                 $args[] = $this->parseOrderedOperand($integers[$index], false);
             } else {
                 $args[] = '&(' . $this->parseExpr($part) . ')';

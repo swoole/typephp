@@ -1,5 +1,6 @@
 <?php
 
+use TypePhp\Backend\ClangCl;
 use TypePhp\Backend\CompilerBackend;
 use TypePhp\Backend\Gcc;
 use TypePhp\Backend\Msvc;
@@ -45,41 +46,32 @@ final class FourthHotPathStorageTest extends BaseTest
 
     public function testLocalStoresCaptureOperandsAndKeepComputedKeysSequenced(): void
     {
-        $code = $this->generate(backend: new Gcc(new Linux()));
+        foreach ([new Gcc(new Linux()), new Msvc(new Windows()), new ClangCl(new Windows())] as $backend) {
+            $this->assertStoreSnapshots($this->generate(backend: $backend));
+        }
+    }
+
+    private function assertStoreSnapshots(string $code): void
+    {
         $literal = $this->body($code, 'literalStore');
-        self::assertStringContainsString('typephp_assign_string_dim(values, ', $literal);
+        self::assertMatchesRegularExpression(
+            '/typephp_assign_string_dim\(values, \{\{php::copyValue\([^;]+\.str\(\)\)\}, \{php::copyValue\(name\)\}\}\)/',
+            $literal,
+        );
         self::assertSame(2, substr_count($literal, 'php::copyValue('));
         self::assertStringContainsString('typephp_assign_dim(values, {php::copyValue(value)}, key)', $this->body($code, 'mixedReceiverStore'));
+        $counter = $this->body($code, 'mixedKeyCounter');
+        self::assertStringContainsString('typephp_try_update_index<false>(values, key, 0L, 1L)', $counter);
+        self::assertStringContainsString(
+            'typephp_assign_dim(values, {php::copyValue(typephp_dim_arithmetic<false>(0L, 1L, values, key))}, key)',
+            $counter,
+        );
         foreach (['assignedStore', 'computedStore', 'numericStringStore'] as $name) {
             self::assertStringNotContainsString('typephp_assign_', $this->body($code, $name));
         }
         $computed = $this->body($code, 'computedStore');
         self::assertSame(1, substr_count($computed, 'php_computedpresencekey('));
         self::assertSame(2, substr_count($computed, 'php::copyValue('));
-    }
-
-    public function testMsvcStoresUseLocalSnapshotsInPhpEvaluationOrder(): void
-    {
-        $code = $this->generate(backend: new Msvc(new Windows()));
-        self::assertStringNotContainsString('typephp_assign_string_dim(', $code);
-        self::assertStringNotContainsString('typephp_assign_dim(', $code);
-        self::assertStringContainsString('typephp_assign_integer_index(values, index, value)', $code);
-        self::assertStringContainsString('values.assignInteger(key, value)', $this->body($code, 'directIntegerStore'));
-        $literal = $this->body($code, 'literalStore');
-        $variable = $this->body($code, 'mixedReceiverStore');
-        self::assertSame(2, substr_count($literal, 'php::copyValue('));
-        self::assertSame(2, substr_count($variable, 'php::copyValue('));
-        self::assertMatchesRegularExpression(
-            '/ValueCapture (\w+)\{php::copyValue\([^;]+\.str\(\)\)\};\s*php::detail::ValueCapture (\w+)\{php::copyValue\(name\)\};\s*php::detail::assignDim<true>\(values, \1\.get\(\), \2\.value\)/',
-            $literal,
-        );
-        self::assertMatchesRegularExpression(
-            '/ValueCapture (\w+)\{php::copyValue\(value\)\};\s*php::detail::ValueCapture (\w+)\{php::copyValue\(key\)\};\s*php::detail::assignDim<false>\(values, \2\.get\(\), \1\.value\)/',
-            $variable,
-        );
-        foreach (['assignedStore', 'computedStore', 'numericStringStore'] as $name) {
-            self::assertStringNotContainsString('php::detail::assignDim<', $this->body($code, $name));
-        }
     }
 
     public function testDirectPresenceAndIntegerConsumersPreserveStorageBoundaries(): void

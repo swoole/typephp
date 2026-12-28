@@ -6,6 +6,10 @@ function directIntegerStore(array $values, int $index, string $key, int $value):
     return $values;
 }
 function mixedIntegerStore(array $values, mixed $key, mixed $value): array { $values[$key] = $value; return $values; }
+function mixedKeyCounter(array $values, mixed $key): array {
+    $values[$key] = ($values[$key] ?? 0) + 1;
+    return $values;
+}
 function mixedReceiverStore(mixed $values, string $key, int $value): mixed { $values[$key] = $value; return $values; }
 function assignedStore(array $values, string $key, int $value): int { return $values[$key] = $value; }
 function literalStore(array $values, string $name): array { $values['name'] = $name; return $values; }

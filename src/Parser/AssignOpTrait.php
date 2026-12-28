@@ -13,7 +13,6 @@ use PhpParser\Node\ArrayItem;
 use PhpParser\Node\Expr;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\NodeAbstract;
-use TypePhp\Backend\Msvc;
 use TypePhp\Resolver\PropertyWriteTarget;
 use TypePhp\Syntax\GenericLowering;
 use TypePhp\Type;
@@ -284,11 +283,6 @@ trait AssignOpTrait
             } elseif ($right instanceof Expr\ConstFetch && $this->isNullExpr($right)) {
                 $value = 'nullptr';
             }
-        }
-        if ($this->getCompilerBackend() instanceof Msvc) {
-            return $this->emitMsvcArrayStore($array, $key, $value, $literal);
-        }
-        if ($literal) {
             if ($this->getRawVarType($array) === Type::ARRAY && $this->canOptimizeRowBuiltins()
                 && $this->isPureNativeIntegerExpression($right)) {
                 $this->context->statements->integerStore = $target;
@@ -298,20 +292,6 @@ trait AssignOpTrait
         }
         // The helper snapshots a CV key only after the RHS has been captured.
         return 'typephp_assign_dim(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . ')';
-    }
-
-    private function emitMsvcArrayStore(string $array, string $key, string $value, bool $literal): string
-    {
-        // MSVC attempts to copy the non-copyable aggregates passed by value to
-        // typephp_assign_* (C2280). Construct them locally and pass references
-        // to the same PHPX store, reading a variable key only after the RHS.
-        $offset = $this->genTmpVarName();
-        $rhs = $this->genTmpVarName();
-        $captureKey = 'php::detail::ValueCapture ' . $offset . '{php::copyValue(' . $key . ')}; ';
-        $captureValue = 'php::detail::ValueCapture ' . $rhs . '{php::copyValue(' . $value . ')}; ';
-        return '[&]() { ' . ($literal ? $captureKey . $captureValue : $captureValue . $captureKey)
-            . 'php::detail::assignDim<' . $this->escapeBool($literal) . '>(' . $array . ', '
-            . $offset . '.get(), ' . $rhs . '.value); }()';
     }
 
     protected function parseAssignPropertyFetch(

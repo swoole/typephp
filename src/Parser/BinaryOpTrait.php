@@ -731,6 +731,15 @@ trait BinaryOpTrait
 
         $left = $this->constantNumericValue($expr->left, $nativeSemantics);
         $right = $this->constantNumericValue($expr->right, $nativeSemantics);
+        return $this->constantBinaryValue($expr, $left, $right, $nativeSemantics);
+    }
+
+    private function constantBinaryValue(
+        BinaryOp $expr,
+        int|float|null $left,
+        int|float|null $right,
+        bool $nativeSemantics
+    ): int|float|null {
         if ($left === null || $right === null) {
             return null;
         }

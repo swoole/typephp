@@ -462,6 +462,7 @@ class Translator extends Preprocessor
             ['--proxy <url>', 'Proxy URL used for network transfers'],
             ['--tree-shaking', 'Prune unreachable PHP files (bin with embed only, off by default)'],
             ['--no-progress', 'Print one compilation line per file instead of a progress bar'],
+            ['--stack-size <size>', 'Windows executable stack reserve in bytes, K or M (e.g. 32M)'],
             ['--no-console', 'Hide the console window (Windows GUI applications only)'],
             ['--sanitize <type>', 'Enable a sanitizer such as address or undefined'],
             ['--build-dir <dir>', 'Directory for generated C++ and build files'],
@@ -585,6 +586,10 @@ class Translator extends Preprocessor
             $this->noProgress = true;
         }
 
+        if ($this->climate->arguments->defined('stack-size')) {
+            $this->setStackSize($this->climate->arguments->get('stack-size'));
+        }
+
         // Hide the console window
         if ($this->climate->arguments->defined('no-console')) {
             $this->noConsole = true;
@@ -674,6 +679,21 @@ class Translator extends Preprocessor
             // The final executable dependency audit remains the authority on
             // whether those archives introduced an unsupported host import.
         }
+    }
+
+    protected function setStackSize(mixed $value): void
+    {
+        $size = is_int($value) || is_string($value) ? strtoupper(trim((string) $value)) : '';
+        if (!preg_match('/^[1-9][0-9]*[KM]?$/D', $size)) {
+            $this->error('stack-size must be a positive byte count or a size such as 512K or 32M');
+        }
+        $multiplier = str_ends_with($size, 'M') ? 1048576 : (str_ends_with($size, 'K') ? 1024 : 1);
+        $digits = rtrim($size, 'KM');
+        $number = (int) $digits;
+        if ((string) $number !== $digits || $number > intdiv(PHP_INT_MAX, $multiplier)) {
+            $this->error('stack-size is too large');
+        }
+        $this->stackSize = $number * $multiplier;
     }
 
     /** Apply this option early because YAML source conditions depend on it. */
@@ -5312,6 +5332,10 @@ CODE;
 
         if (!empty($cfg['no-progress'])) {
             $this->noProgress = true;
+        }
+
+        if (array_key_exists('stack-size', $cfg)) {
+            $this->setStackSize($cfg['stack-size']);
         }
 
         if (!empty($cfg['no-console'])) {

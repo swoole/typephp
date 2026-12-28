@@ -167,6 +167,9 @@ jobs:
         shell: bash
         run: php bin/test-bootstrap-signatures.php --compiler=./tpc
 
+      - name: Test bootstrap stack usage
+        run: php bin/test-bootstrap-stack.php --compiler=./tpc
+
       - name: Upload Linux x64 build outputs
         uses: actions/upload-artifact@v4
         with:

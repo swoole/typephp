@@ -267,9 +267,24 @@ trait PythonModuleTrait
 
     protected function isPythonBinaryOperatorExpr(NodeAbstract $expr): bool
     {
-        return $expr instanceof Expr\BinaryOp
-            && $this->getPythonBinaryOperator($expr) !== null
-            && ($this->isPythonObjectExpr($expr->left) || $this->isPythonObjectExpr($expr->right));
+        if (!$expr instanceof Expr\BinaryOp || $this->getPythonBinaryOperator($expr) === null) {
+            return false;
+        }
+        // Arithmetic propagates PyObject, comparisons produce bool. Avoid
+        // recursively re-entering class detection for each arithmetic node.
+        $pending = [$expr->right, $expr->left];
+        do {
+            $operand = array_pop($pending);
+            if ($this->isNumericBinaryOp($operand)) {
+                if ($this->isPythonProxyClass('PyObject')) {
+                    $pending[] = $operand->right;
+                    $pending[] = $operand->left;
+                }
+            } elseif ($this->isPythonObjectExpr($operand)) {
+                return true;
+            }
+        } while ($pending);
+        return false;
     }
 
     protected function pythonOperatorReturnsBool(Expr\BinaryOp $expr): bool

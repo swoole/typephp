@@ -414,6 +414,8 @@ jobs:
           $env:PATH = "$env:PHPX_HOME\build;$env:PATH"
           php bin/test-bootstrap-signatures.php --compiler=./tpc.exe
           if ($LASTEXITCODE -ne 0) { throw 'Bootstrap signature regression failed' }
+          php bin/test-bootstrap-stack.php --compiler=./tpc.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Bootstrap stack regression failed' }
           Remove-Item Env:PHPRC
 
       - name: Run Windows smoke tests
@@ -626,6 +628,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "Standalone TypePHP release compiler failed with exit code $LASTEXITCODE"
           }
+          php bin/test-bootstrap-stack.php --compiler=./tpc.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Bootstrap stack regression failed' }
           # package.php copies PHP_HOME into the portable SDK. setup-swoole
           # keeps only the extra SDK DLLs needed by this module alongside it.
           $swoole = Get-Item -LiteralPath $env:SWOOLE_EXTENSION

@@ -136,6 +136,7 @@ tree-shaking:
 | `--target-platform <triple>` | 交叉编译目标 triple。 |
 | `--lto` | 启用 Link Time Optimization。 |
 | `--sanitize <type>` | 启用 sanitizer，例如 `address`、`undefined`。 |
+| `--stack-size <size>` | 设置生成的 Windows EXE 的栈预留大小。可用字节数或 K、M 后缀，如 `32M`。对应项目配置 `stack-size: 32M`，命令行优先。省略时使用链接器默认值。 |
 | `--no-console` | Windows GUI 模式隐藏控制台窗口。 |
 | `--profile` | Linux 上启用 gperftools profiler，并强制重编译相关对象。 |
 

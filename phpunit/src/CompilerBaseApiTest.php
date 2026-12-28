@@ -8,6 +8,10 @@
 
 namespace TypePhp\Tests;
 
+use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\BinaryOp;
+use PhpParser\Node\Scalar\Float_;
+use PhpParser\Node\Scalar\Int_;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use TypePhp\Build\CompilerRuntime;
@@ -1706,6 +1710,90 @@ YAML);
 
         $this->assertSame(['typephp-os'], $this->compiler->getLinkLibs());
         $this->assertSame([dirname($projectFile) . '/build'], $this->compiler->getLinkPaths());
+    }
+
+    public function testBinaryTypeInferencePreservesTheExpressionTree(): void
+    {
+        $left = new Int_(0);
+        $right = new Int_(1);
+        for ($i = 0; $i < 1024; $i++) {
+            $left = new BinaryOp\BitwiseOr($left, new Int_(1));
+            $right = new BinaryOp\ShiftRight(new Int_(1), $right);
+        }
+        $sum = new BinaryOp\Plus($left, new Float_(1.5));
+        $this->assertSame(Type::FLOAT, $this->invokeMethod('detectTypeOfExpr', $sum));
+        $mask = new BinaryOp\BitwiseAnd($sum, $right);
+        $this->assertSame(Type::INT, $this->invokeMethod('detectTypeOfExpr', $mask));
+        $union = new BinaryOp\Plus(new Array_(), new BinaryOp\Plus(new Array_(), new Array_()));
+        $this->assertSame(Type::ARRAY, $this->invokeMethod('detectTypeOfExpr', $union));
+    }
+
+    public function testDeepVarIntExpressionUsesActualOperandOrderForDivision(): void
+    {
+        $this->setPropertyValue('varIntTypes', true);
+        $sum = new Int_(0);
+        for ($i = 0; $i < 1024; $i++) {
+            $sum = new BinaryOp\Plus($sum, new Int_(1));
+        }
+        $exact = new BinaryOp\Div($sum, new Int_(2));
+        $fraction = new BinaryOp\Div(new Int_(2), $sum);
+        $overflow = new BinaryOp\Plus($sum, new Int_(PHP_INT_MAX));
+        $this->assertSame(Type::INT, $this->invokeMethod('detectTypeOfExpr', $exact));
+        $this->assertSame(Type::FLOAT, $this->invokeMethod('detectTypeOfExpr', $fraction));
+        $this->assertSame(Type::FLOAT, $this->invokeMethod('detectTypeOfExpr', $overflow));
+    }
+
+    public function testCommandLineStackSizeOverridesProjectSetting(): void
+    {
+        global $argv;
+        $argv = ['compiler.php', '--stack-size', '512k'];
+        $this->compiler = CompilerTest::create($this->testDir);
+        $project = $this->createProjectFile("stack-size: 32M\nsources: [main.php]\n");
+        $this->invokeMethod('parseProjectYaml', $project);
+        $this->assertSame(33554432, $this->getPropertyValue('stackSize'));
+        $this->invokeMethod('applyCommandLineArguments');
+        $this->assertSame(524288, $this->getPropertyValue('stackSize'));
+    }
+
+    public function testStackReserveOnlyAppliesToWindowsExecutables(): void
+    {
+        $this->setPropertyValue('platform', new Windows());
+        $this->setPropertyValue('nanoMode', true);
+        $flags = fn () => $this->invokeMethod('getLinkCommandOptions')->toArray()['ldflags'];
+        $this->assertStringNotContainsString('/STACK:', $flags());
+        $this->invokeMethod('setStackSize', 4194304);
+        $this->assertStringContainsString('/STACK:4194304', $flags());
+        $this->setPropertyValue('buildMode', CompilerBase::BUILD_MODE_EXT);
+        $this->assertStringNotContainsString('/STACK:', $flags());
+        $this->setPropertyValue('buildMode', CompilerBase::BUILD_MODE_BIN);
+        $this->setPropertyValue('platform', new Macos());
+        $this->assertStringNotContainsString('/STACK:', $flags());
+    }
+
+    public function testStackSizeConflictsWithExplicitStackLinkFlag(): void
+    {
+        $this->setPropertyValue('platform', new Windows());
+        $this->setPropertyValue('nanoMode', true);
+        $this->setPropertyValue('ldflags', '/DEBUG /stack:1048576');
+        $this->invokeMethod('setStackSize', '32M');
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('stack-size');
+        $this->invokeMethod('getLinkCommandOptions');
+    }
+
+    #[DataProvider('invalidStackSizes')]
+    public function testInvalidStackSizeIsRejected(mixed $value): void
+    {
+        $this->expectException(TestError::class);
+        $this->expectExceptionMessage('stack-size');
+        $this->invokeMethod('setStackSize', $value);
+    }
+
+    public static function invalidStackSizes(): iterable
+    {
+        foreach ([0, -1, null, true, 1.5, '12MB', '32M /DEBUG', PHP_INT_MAX . 'K', PHP_INT_MAX . '0'] as $value) {
+            yield [$value];
+        }
     }
 
     public function testNanoModeSupportsLibraryBuildsButRejectsExtensions(): void

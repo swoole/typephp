@@ -241,6 +241,11 @@ class Constants
             'required' => false,
             'defaultValue' => 4,
         ],
+        'stack-size' => [
+            'longPrefix' => 'stack-size',
+            'description' => 'Stack reserve for Windows executables, in bytes or with a K or M suffix',
+            'required' => false,
+        ],
         'no-console' => [
             'longPrefix' => 'no-console',
             'description' => 'Hide console window (Windows only, use /SUBSYSTEM:WINDOWS)',

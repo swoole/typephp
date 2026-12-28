@@ -168,6 +168,12 @@ trait NativeCommandOptionsTrait
         $libraries = array_merge($libraries, $this->linkLibs);
 
         $ldflags = $this->ldflags;
+        if ($this->stackSize > 0 && $this->isWindows() && $this->isBuildModeBin() && !$this->isWasiTarget()) {
+            if (preg_match('~(?:^|\s)[/-]STACK:~i', $ldflags)) {
+                $this->error('Use either stack-size or /STACK in ld-flags, not both');
+            }
+            $ldflags = trim($ldflags . ' /STACK:' . $this->stackSize);
+        }
         $postLdflags = '';
         if ($this->isPhpBuilderBuild()
             && $this->hasSapi('embed')

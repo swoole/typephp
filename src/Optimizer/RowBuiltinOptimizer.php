@@ -206,7 +206,12 @@ trait RowBuiltinOptimizer
                 $lengths[] = 'typephp_integer_length(' . $this->parseExpr($part) . ')';
             } elseif ($part instanceof Expr\PropertyFetch
                 && ($site = $this->plainLoopPropertySite($part, Type::STR) ?? $this->plainLoopPropertySite($part, Type::INT)) !== null) {
-                $fields[] = 'php::detail::probeScalarProperty(' . $site . ')';
+                $fields[] = 'typephp_cast_length(php::detail::probeScalarProperty(' . $site . '))';
+            } elseif ($part instanceof Expr\BinaryOp\Coalesce && $part->left instanceof Expr\ArrayDimFetch
+                && ($part->right instanceof Node\Scalar\Int_ || $part->right instanceof Node\Scalar\String_)
+                && $this->context->getMaterializedExpression($part) === null
+                && ($slot = $this->propertyDimensionProbe($part->left)) !== null) {
+                $fields[] = 'typephp_cast_length(' . $slot . ', {' . strlen((string) $part->right->value) . ', true})';
             } else {
                 return null;
             }
@@ -223,6 +228,23 @@ trait RowBuiltinOptimizer
             . implode(', ', $fields) . '}, ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
     }
 
+    private function integerPropertyWalk(Expr\FuncCall $call): ?string
+    {
+        if ($call->getAttribute('rowBuiltinFallback') || !$this->canOptimizeRowBuiltins()
+            || !$this->rowCall($call, 'array_walk', 2, 2)
+            || !$call->args[0]->value instanceof Expr\PropertyFetch
+            || !$call->args[1]->value instanceof Node\Scalar\String_
+            || ($native = $this->literalLocalCallback($call->args[1]->value->value)) === null
+            || ($update = $this->getFunction($native)->walkReferenceUpdate) === null
+            || !in_array($update[0], ['intAddOverflow', 'intSubOverflow'], true)
+            || ($site = $this->arrayPropertySite($call->args[0]->value)) === null) {
+            return null;
+        }
+        return '(typephp_try_walk_property<' . $this->escapeBool($update[0] === 'intSubOverflow') . '>('
+            . $site . ', ' . $this->genIntegerLiteral($update[1]) . ') || ('
+            . $this->rowBuiltinFallback($call, Type::BOOL, true) . ')())';
+    }
+
     private function rowBuiltin(string $name, Expr\FuncCall $call): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
@@ -232,7 +254,7 @@ trait RowBuiltinOptimizer
         if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
             return $this->propertyConcatLength($call, $call->args[0]->value);
         }
-        if (in_array($name, ['substr_count', 'strpos', 'strrpos'], true)
+        if (in_array($name, ['substr_count', 'strpos', 'strrpos', 'stripos', 'strripos'], true)
             && count($call->args) === 2 && !$this->noLiteralStrings
             && $call->args[1]->value instanceof Expr\ArrayDimFetch) {
             $miss = $this->genTmpVarName();
@@ -240,6 +262,13 @@ trait RowBuiltinOptimizer
             $source = $this->borrowedStringOperand($call->args[0]->value, $checks, $miss);
             $needle = $this->borrowedStringOperand($call->args[1]->value, $checks, $miss);
             if ($source !== null && $needle !== null) {
+                if ($name === 'stripos' || $name === 'strripos') {
+                    return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
+                        . 'if (ZSTR_LEN(' . $needle . ') != 1 || static_cast<unsigned char>(ZSTR_VAL('
+                        . $needle . ')[0]) >= 128) return ' . $miss . '(); '
+                        . 'return typephp_find_ascii_byte<' . $this->escapeBool($name === 'strripos') . '>('
+                        . $source . ', ZSTR_VAL(' . $needle . ')[0]); }(' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+                }
                 if ($name !== 'substr_count') {
                     return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
                         . 'return typephp_find_string<' . $this->escapeBool($name === 'strrpos') . '>('
@@ -251,8 +280,14 @@ trait RowBuiltinOptimizer
                     . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
             }
         }
+        if ($name === 'array_is_list' && count($call->args) === 1
+            && ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[0]->value))) !== null) {
+            return '[](const zval *field, auto fallback) { return field ? zend_array_is_list(Z_ARRVAL_P(field))'
+                . ' : fallback(); }(php::detail::propertyArray<false>(' . $site . '), '
+                . $this->rowBuiltinFallback($call, Type::BOOL, true) . ')';
+        }
         if (in_array($name, ['array_sum', 'array_product', 'array_key_first', 'array_key_last'], true)
-            && $call->args[0]->value instanceof Expr\PropertyFetch) {
+            && $this->arrayWithEmptyDefault($call->args[0]->value) instanceof Expr\PropertyFetch) {
             return $this->propertyArrayBuiltin($name, $call);
         }
         if ($name === 'in_array' || $name === 'array_search' || $name === 'array_key_exists') {
@@ -263,6 +298,21 @@ trait RowBuiltinOptimizer
                 && ($site = $this->staticArrayPropertySite($field)) !== null) {
                 return 'typephp_array_key_exists(' . $this->builtinResolver($name) . ', '
                     . $this->parseIdentifier($key) . ', ' . $site . ')';
+            }
+            if ($name === 'in_array' && count($call->args) === 3
+                && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
+                && $call->args[1]->value instanceof Expr\StaticPropertyFetch
+                && ($site = $this->staticArrayPropertySite($call->args[1]->value)) !== null) {
+                $needle = $call->args[0]->value;
+                if ($this->isPureNativeIntegerExpression($needle)
+                    || ($needle instanceof Expr\Ternary && $needle->if
+                        && $this->context->getMaterializedExpression($needle) === null
+                        && $this->isPureNativeIntegerExpression($needle->cond)
+                        && $this->isNativeIntegerValue($needle->if) && $this->isNativeIntegerValue($needle->else))) {
+                    return '[](const php::Var &table, php::Int value, auto fallback) { const auto *slot = table.unwrap_ptr(); '
+                        . 'return Z_TYPE_P(slot) == IS_ARRAY ? typephp_array_contains_int(slot, value) : fallback(); }('
+                        . $site . ', ' . $this->parseExpr($needle) . ', ' . $this->rowBuiltinFallback($call, Type::BOOL, true) . ')';
+                }
             }
             if ($name === 'in_array' && count($call->args) === 3
                 && $this->nativeBoolLiteral($call->args[2]->value) === 'true'

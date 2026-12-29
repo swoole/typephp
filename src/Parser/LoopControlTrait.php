@@ -220,6 +220,25 @@ trait LoopControlTrait
      * fall through to their normal codegen path.
      */
 
+    /** Drain only when every shift, assignment and addition is known to be unobservable. */
+    private function shiftSumGuard(Expr $condition, Expr $body): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$condition instanceof Expr\BinaryOp\NotIdentical || !$this->isNullExpr($condition->right)
+            || !($assign = $condition->left) instanceof Expr\Assign
+            || !$this->rowCall($assign->expr, 'array_shift', 1, 1)
+            || !($array = $assign->expr->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($array, Type::ARRAY) || $this->getTypedArrayDefinition($array)
+            || $this->context->getMaterializedExpression($array) !== null
+            || !$body instanceof Expr\AssignOp\Plus || !$body->var instanceof Expr\Variable
+            || !$this->isNativeIntegerValue($body->var) || ($target = $this->rowLocal($assign->var)) === null
+            || $target !== $this->rowLocal($body->expr)) {
+            return '';
+        }
+        return 'if (!typephp_try_shift_sum(' . $this->parseIdentifier($array) . ', ' . $target . ', '
+            . $this->parseIdentifier($body->var) . ')) ';
+    }
+
     protected function parseWhile(Node\Stmt\While_ $v): string
     {
         $stmts = $v->stmts;
@@ -229,6 +248,10 @@ trait LoopControlTrait
         $guard = count($stmts) === 2 && $stmts[0] instanceof Node\Stmt\Expression && $stmts[1] instanceof Node\Stmt\Expression
             ? $this->indexedLoopGuard($v->cond, $stmts[1]->expr, $stmts[0]->expr) : '';
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
+        // The assignment in the condition may declare the iteration variable.
+        if (count($stmts) === 1 && $stmts[0] instanceof Node\Stmt\Expression) {
+            $guard = $this->shiftSumGuard($v->cond, $stmts[0]->expr);
+        }
 
         $code = $this->parseBeforeStmtLines() . PHP_EOL . $guard;
         if ($beforeStmts || $afterStmts) {

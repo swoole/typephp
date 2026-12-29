@@ -3354,6 +3354,11 @@ trait AssignOpTrait
     private function integerSelectionTerm(Expr\Ternary $expr): ?string
     {
         $test = $expr->cond;
+        if ($test instanceof Expr\Empty_ && $expr->if && ($local = $this->rowLocal($test->expr)) !== null
+            && $local === $this->rowLocal($expr->else) && $this->isNativeIntegerValue($expr->if)
+            && $this->context->getMaterializedExpression($test) === null) {
+            return 'typephp_elvis_integer(' . $local . '.unwrap_ptr(), ' . $this->parseIdentifier($expr->if) . ')';
+        }
         if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $test->vars[0] instanceof Expr\ArrayDimFetch
             && $expr->if instanceof Expr\ArrayDimFetch && ($slot = $this->propertyDimensionProbe($expr->if)) !== null
             && $slot === $this->propertyDimensionProbe($test->vars[0])) {
@@ -3410,8 +3415,20 @@ trait AssignOpTrait
         if ($array instanceof Expr\StaticPropertyFetch && ($site = $this->staticArrayPropertySite($array)) !== null) {
             return 'typephp_array_count_term(' . $site . ')';
         }
+        if (($array instanceof Expr\PropertyFetch || $array instanceof Expr\NullsafePropertyFetch)
+            && ($site = $this->chainedPropertySite($array, Type::ARRAY)) !== null) {
+            return 'typephp_array_count_term(php::detail::probeChildProperty<false>(' . $site . '))';
+        }
         $site = $this->arrayPropertySite($array);
         return $site === null ? null : 'typephp_property_count_term(' . $site . ')';
+    }
+
+    private function coalescedIntegerSlot(Expr $read): ?string
+    {
+        if ($read instanceof Expr\PropertyFetch && ($site = $this->nullableIntegerSite($read)) !== null) {
+            return 'typephp_nullable_integer_slot(' . $site . ')';
+        }
+        return $read instanceof Expr\ArrayDimFetch ? ($this->integerDimensionTerm($read)[0] ?? null) : null;
     }
 
     /** Only the last summand may write. Both additions must fit before committing either result. */
@@ -3461,19 +3478,19 @@ trait AssignOpTrait
             && ($store = $this->accumulatePropertyStore($next, $local)) !== null) {
             return $this->guardedAccumulation($expr, $store);
         }
-        if ($next instanceof Expr\BinaryOp\Coalesce && $next->left instanceof Expr\ArrayDimFetch
+        if ($next instanceof Expr\BinaryOp\Coalesce
             && $next->right instanceof Expr\FuncCall && $next->right->name instanceof Node\Name
             && !$next->right->args && $this->canOptimizeRowBuiltins()
             && $this->detectTypeOfExpr($next->right) === Type::INT
             && $this->context->getMaterializedExpression($next) === null
             && $this->context->getMaterializedExpression($next->right) === null
-            && ($term = $this->integerDimensionTerm($next->left)) !== null) {
+            && ($slot = $this->coalescedIntegerSlot($next->left)) !== null) {
             // Once the default runs we must not replay the expression, even
             // on overflow. Keep the original addition for that case.
             [$value, $pre, $post] = $this->parseExprWithCapturedStmts($next->right);
             if (!$pre && !$post) {
                 return $this->guardedAccumulation($expr, 'typephp_accumulate_default(' . $local . ', '
-                    . $term[0] . ', [&]() { return ' . $value . '; })');
+                    . $slot . ', [&]() { return ' . $value . '; })');
             }
         }
         if ($next instanceof Expr\BinaryOp\Coalesce && $next->right instanceof Node\Scalar\Int_
@@ -4558,15 +4575,23 @@ trait AssignOpTrait
                     . $this->parseIdentifier($right->left->right) . ', ' . $this->parseExpr($right->right) . ')) { '
                     . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
             }
-            if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isStableLocalIndex($left->dim)
+            if ($resultUnused && $left instanceof Expr\ArrayDimFetch
+                && ($this->isStableLocalIndex($left->dim)
+                    || ($left->dim instanceof Node\Scalar\String_ && !$this->noLiteralStrings)
+                    || ($left->dim instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($left->dim)))
                 && $this->context->getMaterializedExpression($left) === null
+                && $this->context->getMaterializedExpression($left->dim) === null
                 && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
                 && ($chain = $this->chainedPropertySite($left->var, Type::ARRAY)) !== null) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(
                     fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
                 );
+                $key = $this->parseIdentifier($left->dim);
+                if ($left->dim instanceof Node\Scalar\String_) {
+                    $key = $this->literalStringPointer($key);
+                }
                 return 'if (!php::detail::tryStoreChildIndex(' . $chain . ', {php::copyValue('
-                    . $this->parseExpr($right) . ')}, ' . $this->parseIdentifier($left->dim) . ')) { '
+                    . $this->parseExpr($right) . ')}, ' . $key . ')) { '
                     . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
             }
             if ($resultUnused && $left->dim === null && $this->canOptimizeRowBuiltins()

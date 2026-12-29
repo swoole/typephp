@@ -2197,8 +2197,9 @@ trait BuiltinContextOptimizer
             return false;
         }
         $plan = $callback instanceof Expr\ArrowFunction ? $this->integerCallbackPlan($callback, 2) : null;
+        $lookup = $plan === null ? $this->lookupReducer($callback, $body) : null;
         $captures = [];
-        if ($plan === null && ($step = $this->rowReducerStep($callback, $body, $captures)) === null) {
+        if ($plan === null && !$lookup && ($step = $this->rowReducerStep($callback, $body, $captures)) === null) {
             return false;
         }
         $input = $this->parseExprAsValue($source);
@@ -2211,6 +2212,12 @@ trait BuiltinContextOptimizer
         if ($reducer !== null) {
             return 'php::detail::reduceIntegers(' . $input . ', ' . $initial . ', ' . $reducer . ', ' . $fallback . ')';
         }
+        if ($lookup) {
+            [$keyType, $map, $missing] = $lookup;
+            return '[](const php::Array &keys, const php::Array &table, php::Int total, auto fallback) -> php::Var { '
+                . 'if (!typephp_try_sum_lookups<' . $keyType . '>(keys, table, ' . $missing . ', total)) return fallback(); '
+                . 'return php::Var(total); }(' . $input . ', ' . $map . ', ' . $initial . ', ' . $fallback . ')';
+        }
         // The accumulator is private until the last row succeeds. No callback,
         // conversion or diagnostic may run before a replay from the original seed.
         return '[' . $this->callbackBindings($captures) . '](const php::Array &source, php::Int total, auto fallback) -> php::Var { '
@@ -2220,6 +2227,37 @@ trait BuiltinContextOptimizer
             . 'zval *item; ZEND_HASH_FOREACH_VAL(source.array(), item) { '
             . 'if (UNEXPECTED(reduceRow(item, total) < 0)) return fallback(); '
             . '} ZEND_HASH_FOREACH_END(); return php::Var(total); }(' . $input . ', ' . $initial . ', ' . $fallback . ')';
+    }
+
+    /** @return array{string, string, string}|null Expected key type, captured array and missing value. */
+    private function lookupReducer(Expr\ArrowFunction|Expr\Closure $callback, Expr $body): ?array
+    {
+        if ($this->bigintTypes || $this->decimalTypes || count($callback->params) !== 2
+            || !$callback->returnType instanceof Node\Identifier || $callback->returnType->toLowerString() !== 'int'
+            || !$body instanceof Expr\BinaryOp\Plus || !$body->left instanceof Expr\Variable
+            || !$body->right instanceof Expr\BinaryOp\Coalesce
+            || !($read = $body->right->left) instanceof Expr\ArrayDimFetch
+            || !$read->var instanceof Expr\Variable || !$read->dim instanceof Expr\Variable
+            || !$body->right->right instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($body->right->right)
+            || !$this->isPureCompositionValue($read->var, Type::ARRAY) || $this->getTypedArrayDefinition($read->var)
+            || $this->context->getMaterializedExpression($read->var) !== null) {
+            return null;
+        }
+        foreach ($callback->params as $i => $param) {
+            if ($param->byRef || $param->variadic || $param->default || $param->attrGroups
+                || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
+                || !$param->type instanceof Node\Identifier || $param->var->name === $read->var->name
+                || $param->var->name !== ($i ? $read->dim->name : $body->left->name)) {
+                return null;
+            }
+        }
+        $map = $this->parseIdentifier($read->var);
+        $key = $callback->params[1]->type->toLowerString();
+        if ($callback->params[0]->type->toLowerString() !== 'int' || !in_array($key, ['int', 'string'], true)
+            || !$this->callbackUsesMatch($callback, [$map => true])) {
+            return null;
+        }
+        return [$key === 'int' ? 'IS_LONG' : 'IS_STRING', $map, $this->parseIdentifier($body->right->right)];
     }
 
     /** @param array<string, string> $captures */

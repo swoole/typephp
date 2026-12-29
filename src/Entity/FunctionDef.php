@@ -48,6 +48,10 @@ class FunctionDef
     public bool $generator = false;
     /** @var array{string, int}|null Sole operation of a non-escaping integer reference update. */
     public ?array $integerReferenceUpdate = null;
+    /** @var array{bool, int}|null Subtract flag and default for a single by-reference array update. */
+    public ?array $indexReferenceUpdate = null;
+    /** @var array{string, int}|null Non-escaping integer update, with an optional unused integer key. */
+    public ?array $walkReferenceUpdate = null;
     /** A free function whose entire body constructs and throws an exception. */
     public bool $throwFactory = false;
     /** Pure scalar return expression with no user calls or observable Zend frame. */

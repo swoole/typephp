@@ -272,6 +272,14 @@ trait SelectionExpressionTrait
             return $this->nullsafeProbeArguments($left);
         }
         if ($left instanceof Expr\ArrayDimFetch) {
+            if ($left->var instanceof Expr\ClassConstFetch && $this->isStableLocalIndex($left->dim)
+                && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
+                && $this->context->getMaterializedExpression($left) === null
+                && $this->context->getMaterializedExpression($left->var) === null
+                && $this->isHoistSafeClassConstFetch($left->var)
+                && ($constant = $left->var->getAttribute('nativeArrayConstant')) !== null) {
+                return $constant . ', ' . $this->parseIdentifier($left->dim);
+            }
             return $this->mixedDimensionReadArguments($left, exactStringKey: true);
         }
         if ($left instanceof Expr\Variable && is_string($left->name) && !$this->isSuperGlobal($left->name)) {
@@ -373,6 +381,15 @@ trait SelectionExpressionTrait
         }
         if ($type === Type::VAR && ($token = $this->rowSplitValue($expr)) !== null) {
             return $token;
+        }
+        if ($type === Type::VAR && !$expr->getAttribute('rowBuiltinFallback')
+            && $expr->left instanceof Expr\ArrayDimFetch && $expr->left->var instanceof Expr\PropertyFetch
+            && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+            && ($slot = $this->propertyDimensionProbe($expr->left)) !== null) {
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return '[](TypePhpIntegerTerm term, auto fallback) { return term.valid ? php::Var(term.value) : fallback(); }('
+                . 'typephp_integer_dim(' . $slot . ', {' . $this->parseIdentifier($expr->right) . ', true}), '
+                . $this->rowBuiltinFallback($expr, Type::VAR, false) . ')';
         }
         if ($type === Type::VAR && ($value = $this->tryLiteralCoalesce($expr)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);

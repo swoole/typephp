@@ -1861,6 +1861,21 @@ abstract class Preprocessor extends CompilerBase
         if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);
             $functionDef->integerLookupLeaf = $this->isIntegerLookupLeaf($v, $functionDef);
+            $functionDef->indexReferenceUpdate = IntegerReferenceUpdate::detectIndex($v, $functionDef);
+            if (!$v->attrGroups && $functionDef->returnType === Type::VOID && in_array(count($v->params), [1, 2], true)
+                && $v->params[0]->byRef && !($v->params[1]->byRef ?? false)) {
+                $plain = true;
+                foreach ($v->params as $param) {
+                    if ($param->variadic || $param->default || $param->attrGroups
+                        || !$param->type instanceof Node\Identifier || $param->type->toLowerString() !== 'int') {
+                        $plain = false;
+                        break;
+                    }
+                }
+                if ($plain) {
+                    $functionDef->walkReferenceUpdate = IntegerReferenceUpdate::detect($v->stmts, $v->params[0]);
+                }
+            }
             $functionDef->staticIntegerLookup = $this->staticIntegerLookup($v, $functionDef);
             $functionDef->integerLeafCallback = $this->canCallPackedLeaf($v, $functionDef);
             if ($functionDef->integerLeafCallback && $functionDef->returnType === Type::VAR) {

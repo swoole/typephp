@@ -327,6 +327,35 @@ trait FunctionCallTrait
         return true;
     }
 
+    private function inlineIndexReferenceUpdate(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file
+            || !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION) || $call->getAttribute('typephpAsync')
+            || count($call->args) !== 3) {
+            return null;
+        }
+        foreach ($call->args as $arg) {
+            if (!$arg instanceof Node\Arg || $arg->name || $arg->byRef || $arg->unpack
+                || $this->context->getMaterializedExpression($arg->value) !== null) {
+                return null;
+            }
+        }
+        [$subtract, $default] = $function->indexReferenceUpdate;
+        $key = $call->args[1]->value;
+        $amount = $call->args[2]->value;
+        if (!$call->args[0]->value instanceof Expr\PropertyFetch || !$this->isStableLocalIndex($key)
+            || $this->detectTypeOfExpr($key) !== $function->argInfoList[1]->type
+            || !$this->isPureNativeIntegerExpression($amount)
+            || ($site = $this->arrayPropertySite($call->args[0]->value)) === null) {
+            return null;
+        }
+        [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
+        return 'if (!typephp_try_update_property_index<' . $this->escapeBool($subtract) . '>(' . $site . ', '
+            . $this->parseIdentifier($key) . ', ' . $this->genIntegerLiteral($default) . ', ' . $this->parseExpr($amount)
+            . ')) { ' . $this->formatCapturedStmtLines($before) . self::PREFIX . $native . '(' . $args . '); '
+            . $this->formatCapturedStmtLines($after) . '}';
+    }
+
     /** On overflow the ordinary bridge must still diagnose a float write-back. */
     private function inlineReferenceUpdate(Expr\FuncCall $call, string $native, array $update): ?string
     {
@@ -378,21 +407,37 @@ trait FunctionCallTrait
         if ($this->class || $node->attrGroups || count($node->stmts) !== 2 || count($function->argInfoList) !== 1
             || $function->returnType !== Type::INT || $function->returnTypeCheck || $function->hasMultiReturn()
             || !$node->stmts[0] instanceof Node\Stmt\Static_ || count($node->stmts[0]->vars) !== 1
-            || !$node->stmts[1] instanceof Node\Stmt\Return_
-            || !($body = $node->stmts[1]->expr) instanceof Expr\BinaryOp\Coalesce
-            || !$body->left instanceof Expr\ArrayDimFetch || !$body->right instanceof Node\Scalar\Int_
-            || !$body->left->var instanceof Variable || !$body->left->dim instanceof Variable) {
+            || !$node->stmts[1] instanceof Node\Stmt\Return_) {
+            return null;
+        }
+        $body = $node->stmts[1]->expr;
+        if ($body instanceof Expr\BinaryOp\Coalesce) {
+            $read = $body->left;
+            $default = $body->right;
+        } elseif ($body instanceof Expr\Ternary && $body->cond instanceof Expr\Isset_
+            && count($body->cond->vars) === 1 && ($test = $body->cond->vars[0]) instanceof Expr\ArrayDimFetch
+            && $test->var instanceof Variable && $test->dim instanceof Variable
+            && ($read = $body->if) instanceof Expr\ArrayDimFetch && $read->var instanceof Variable
+            && $read->dim instanceof Variable && $read->var->name === $test->var->name
+            && $read->dim->name === $test->dim->name) {
+            $default = $body->else;
+        } else {
+            return null;
+        }
+        if (!$read instanceof Expr\ArrayDimFetch || !$default instanceof Node\Scalar\Int_
+            || !$read->var instanceof Variable || !$read->dim instanceof Variable) {
             return null;
         }
         $table = $node->stmts[0]->vars[0];
         $param = $function->argInfoList[0];
         if (!$table->default instanceof Expr\Array_ || !is_string($table->var->name)
-            || $table->var->name !== $body->left->var->name || $body->left->dim->name !== $param->phpName
+            || $table->var->name !== $read->var->name || $read->dim->name !== $param->phpName
+            || $table->var->name === $param->phpName
             || $param->typeCheck || $param->byRef || $param->variadic || $param->stdContainer
             || !in_array($param->type, [Type::INT, Type::STR], true)) {
             return null;
         }
-        return [$this->escapeStaticVar($this->escapeVarName($table->var->name)), $body->right->value];
+        return [$this->escapeStaticVar($this->escapeVarName($table->var->name)), $default->value];
     }
 
     /** Keep argument binding and return-type errors in the ordinary call on a miss. */
@@ -568,6 +613,12 @@ trait FunctionCallTrait
 
     private function literalIntegerLeaf(string $name): ?string
     {
+        $native = $this->literalLocalCallback($name);
+        return $native && $this->getFunction($native)->integerLeafCallback ? $native : null;
+    }
+
+    private function literalLocalCallback(string $name): ?string
+    {
         if ($name === '' || str_contains($name, "\0") || str_contains($name, '::')) {
             return null;
         }
@@ -576,7 +627,7 @@ trait FunctionCallTrait
             return null;
         }
         $function = $this->getFunction($native);
-        if ($function->nativeOnly || !$function->integerLeafCallback || !$function->exported || $function->sourceFile !== $this->file
+        if ($function->nativeOnly || !$function->exported || $function->sourceFile !== $this->file
             || strcasecmp($name, $function->getNamespacedName()) !== 0) {
             return null;
         }
@@ -758,6 +809,10 @@ trait FunctionCallTrait
                         : self::PREFIX . $nativeFn;
                     if ($functionDef->integerReferenceUpdate !== null
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
+                        return $update;
+                    }
+                    if ($functionDef->indexReferenceUpdate !== null
+                        && ($update = $this->inlineIndexReferenceUpdate($expr, $functionDef, $nativeFn)) !== null) {
                         return $update;
                     }
                     if (($functionDef->integerLookupLeaf || $functionDef->staticIntegerLookup !== null)

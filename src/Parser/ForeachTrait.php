@@ -407,10 +407,14 @@ trait ForeachTrait
     /** Conditional exits and a single sum can run against private state until the last visited value is known. */
     private function filteredSumGuard(Foreach_ $node, string $source): string
     {
-        if ($node->keyVar || $this->debug || $this->isWasiTarget() || $this->context->inClosure
+        if ($node->byRef || $this->debug || $this->isWasiTarget() || $this->context->inClosure
             || $this->isNanoMode() || $this->bigintTypes || $this->decimalTypes || $this->functionDef?->generator
             || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
             || ($target = $this->rowLocal($node->valueVar)) === null) {
+            return '';
+        }
+        $key = $node->keyVar ? $this->rowLocal($node->keyVar) : null;
+        if ($node->keyVar && ($key === null || $key === $target)) {
             return '';
         }
         $body = '';
@@ -466,6 +470,9 @@ trait ForeachTrait
         $bindings = $propagateBreak ? ['&_brk_flag'] : [];
         $guards = '';
         foreach ($captures as $name => $alias) {
+            if ($name === $key) {
+                continue;
+            }
             if ($this->getRawVarType($name) === Type::VAR) {
                 $guards .= 'Z_TYPE_P(' . $name . '.const_ptr()) != IS_LONG || ';
                 $bindings[] = $alias . ' = Z_LVAL_P(' . $name . '.const_ptr())';
@@ -474,8 +481,10 @@ trait ForeachTrait
             }
         }
         return 'if (' . $guards . '!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
-            . ', [' . implode(', ', $bindings) . '](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
-            . $body . 'return Step::Next; })) ';
+            . ', [' . implode(', ', $bindings) . '](php::Int &total, [[maybe_unused]] php::Int value'
+            . ($key !== null ? ', [[maybe_unused]] php::Int ' . ($captures[$key] ?? 'index') : '')
+            . ') { using Step = php::detail::IntegerStep; ' . $body . 'return Step::Next; }'
+            . ($key !== null ? ', &' . $key : '') . ')) ';
     }
 
     /** Recognize one or both independent bounds, in either operand order. */

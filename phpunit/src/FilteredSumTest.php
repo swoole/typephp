@@ -2,12 +2,12 @@
 
 final class FilteredSumTest extends BaseTest
 {
-    public function testOnlyPureKeylessIntegerLoopsCanReplay(): void
+    public function testOnlyPureIntegerLoopsCanReplay(): void
     {
         global $translator;
         $this->compile('filtered-sums.php');
         $code = file_get_contents($translator->getCppFile(TYPEPHP_ROOT_PATH . '/phpunit/code/filtered-sums.php'));
-        self::assertSame(1, substr_count($code, 'typephp_try_fold_integers('));
+        self::assertSame(2, substr_count($code, 'typephp_try_fold_integers('));
         self::assertStringContainsString('Step::Stop', $code);
         self::assertStringContainsString('Step::Next', $code);
         self::assertStringContainsString('Step::Retry', $code);

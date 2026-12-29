@@ -143,7 +143,9 @@ trait SwitchTrait
         $source = $stmt->cond;
         $default = null;
         if ($source instanceof Node\Expr\BinaryOp\Coalesce && $source->left instanceof Node\Expr\ArrayDimFetch
-            && $source->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($source->right)
+            && (($source->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($source->right))
+                || ($source->right instanceof Node\Scalar\String_ && !$this->noLiteralStrings))
+            && $this->context->getMaterializedExpression($source->right) === null
             && ($probe = $this->propertyDimensionProbe($source->left)) !== null) {
             $default = $this->parseIdentifier($source->right);
         } elseif ($source instanceof Node\Expr\ArrayDimFetch) {

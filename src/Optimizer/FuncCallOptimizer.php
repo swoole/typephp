@@ -495,13 +495,16 @@ trait FuncCallOptimizer
         }
         $config = $this->getFuncCallConfig()[$name] ?? null;
         if ($config === null) {
+            if ($name === 'array_walk') {
+                return $this->integerPropertyWalk($expr) ?? false;
+            }
             if ($name === 'array_column') {
                 return $this->rowColumnResult($expr) ?? false;
             }
             if ($name === 'array_first' || $name === 'array_last') {
                 return $this->rowBoundaryValue($name, $expr) ?? false;
             }
-            if ($name === 'strspn' || $name === 'strcspn') {
+            if ($name === 'strspn' || $name === 'strcspn' || $name === 'strripos') {
                 return $this->rowBuiltin($name, $expr) ?? false;
             }
             return false;
@@ -607,7 +610,8 @@ trait FuncCallOptimizer
             $name = $targetName;
         }
 
-        if (in_array($name, ['count', 'strlen', 'strpos', 'strrpos', 'substr_count', 'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv',
+        if (in_array($name, ['count', 'array_is_list', 'strlen', 'strpos', 'strrpos', 'stripos', 'substr_count',
+            'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv',
             'array_search', 'array_key_exists', 'array_key_first', 'array_key_last',
             'floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite', 'strcmp', 'strcasecmp'], true)
             && ($row = $this->rowBuiltin($name, $expr)) !== null) {
@@ -2064,7 +2068,8 @@ trait FuncCallOptimizer
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return $this->parseExpr(new Node\Expr\Ternary($value->cond, new Node\Scalar\Int_($yes), new Node\Scalar\Int_($no)));
             }
-            if (!$e->getAttribute('rowBuiltinFallback') && ($site = $this->arrayPropertySite($value)) !== null) {
+            if (!$e->getAttribute('rowBuiltinFallback')
+                && ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($value))) !== null) {
                 $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_count_array_property(' . $site . ', ' . $this->rowBuiltinFallback($e, Type::INT, true) . ')';
             }

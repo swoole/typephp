@@ -10,6 +10,33 @@ use TypePhp\Type;
 /** Optimize byte-oriented string operations on row fields. */
 trait StringChainOptimizer
 {
+    /**
+     * A failed probe must leave the ordinary assignment completely intact.
+     * Only borrow direct locals and literals, so a miss never repeats a conversion.
+     *
+     * @param array{string, Expr, Expr, string, string} $operands
+     */
+    private function inPlaceReplaceProbe(array $operands): ?string
+    {
+        [$target, $search, $replacement, $from, $to] = $operands;
+        foreach ([$search, $replacement] as $value) {
+            if ($this->context->getMaterializedExpression($value) !== null
+                || ($value instanceof Node\Scalar\String_ && ($this->noLiteralStrings || $value->hasAttribute('noLiteralString')))
+                || (!$value instanceof Expr\Variable && !$value instanceof Node\Scalar\String_)) {
+                return null;
+            }
+        }
+        $helper = 'typephp_try_replace_in_place';
+        if ($search instanceof Node\Scalar\String_ && $replacement instanceof Node\Scalar\String_) {
+            $width = strlen($search->value);
+            if ($width === 0 || $width !== strlen($replacement->value)) {
+                return null;
+            }
+            $helper .= '<' . $width . '>';
+        }
+        return $helper . '(' . $target . ', ' . $from . ', ' . $to . ')';
+    }
+
     /** All operands must remain stable until the last borrowed byte is consumed. */
     private function borrowedStringOperand(Expr $part, string &$checks, string $fallback): ?string
     {

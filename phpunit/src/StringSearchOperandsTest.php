@@ -36,5 +36,16 @@ final class StringSearchOperandsTest extends BaseTest
             self::assertStringContainsString($helper, $methods);
             self::assertStringNotContainsString($helper, $fallback);
         }
+
+        $self = $this->body($code, 'replaceself');
+        self::assertSame(3, substr_count($self, 'typephp_try_replace_in_place'));
+        self::assertSame(3, substr_count($self, 'typephp_mixed_replace('));
+        self::assertStringContainsString('typephp_try_replace_in_place<3>(text, ', $self);
+        self::assertStringContainsString('typephp_try_replace_in_place<1>(text, ', $self);
+        self::assertStringContainsString('typephp_try_replace_in_place(text, search, replacement)', $self);
+        self::assertStringNotContainsString('zend_string_forget_hash_val(', $self);
+        $mixed = $this->body($code, 'replacemixed');
+        self::assertStringContainsString('typephp_try_replace_in_place<2>(text, ', $mixed);
+        self::assertStringNotContainsString('typephp_try_replace_in_place', $this->body($code, 'replaceordinary'));
     }
 }

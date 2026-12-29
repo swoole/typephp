@@ -1111,7 +1111,7 @@ trait BuiltinContextOptimizer
             return false;
         }
         $code = $this->parseExpr($normalized);
-        foreach ([self::ATTR_LOWERED_TYPE, self::ATTR_KNOWN_RESULT_KINDS] as $attribute) {
+        foreach ([self::ATTR_LOWERED_TYPE, self::ATTR_KNOWN_RESULT_KINDS, self::ATTR_REPLACE_OPERANDS] as $attribute) {
             $expr->setAttribute($attribute, $normalized->getAttribute($attribute));
         }
         return $code;
@@ -1417,9 +1417,17 @@ trait BuiltinContextOptimizer
                 && $expr->args[1]->value instanceof Node\Scalar\String_)) !== null) {
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
             $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
-            return 'typephp_mixed_replace(' . $this->builtinResolver($name) . ', '
-                . $this->parseExpr($expr->args[0]->value) . ', ' . $this->parseExpr($expr->args[1]->value)
-                . ', ' . $subject . ')';
+            $resolver = $this->builtinResolver($name);
+            $search = $this->parseExpr($expr->args[0]->value);
+            $replacement = $this->parseExpr($expr->args[1]->value);
+            // Only the resolved three-argument builtin can supply an in-place
+            // assignment. Normalized string methods pass through here too.
+            if ($expr->args[2]->value instanceof Expr\Variable && !$expr->getAttribute('typephpAsync')) {
+                $expr->setAttribute(self::ATTR_REPLACE_OPERANDS, [
+                    $subject, $expr->args[0]->value, $expr->args[1]->value, $search, $replacement,
+                ]);
+            }
+            return 'typephp_mixed_replace(' . $resolver . ', ' . $search . ', ' . $replacement . ', ' . $subject . ')';
         }
         if (($case || $first || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
             && ($value = $this->unaryStringOperand($expr->args[0]->value)) !== null) {

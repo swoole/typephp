@@ -30,3 +30,28 @@ function searchFallbacks(mixed $value, string $needle, int $offset): array
         str_replace('x', 'y', $value, $count),
     ];
 }
+
+function replaceSelf(string $text, string $search, string $replacement): string
+{
+    $text = str_replace('AAA', 'BBB', $text);
+    $text = $text->replace('B', 'C');
+    return $text = str_replace($search, $replacement, $text);
+}
+
+function replaceMixed(mixed $text): mixed
+{
+    $text = str_replace("a\0", "\0b", $text);
+    return $text;
+}
+
+function replaceOrdinary(string $text, string $other): string
+{
+    $count = 0;
+    $text = str_replace('a', 'bb', $text);
+    $text = $text->replace('bb', 'c');
+    $text = str_replace('c', '', $text);
+    $text = str_replace('', '', $text);
+    $text = str_replace('x', 'y', $text, $count);
+    $text = str_replace('x', 'y', $other);
+    return $text;
+}

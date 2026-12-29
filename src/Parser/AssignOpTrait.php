@@ -1244,6 +1244,8 @@ trait AssignOpTrait
         if ($right instanceof Expr\BinaryOp\Concat) {
             // An AST can be lowered repeatedly, or already be materialized.
             $right->setAttribute(self::ATTR_CONCAT_STRING_PAIR, null);
+        } elseif ($right instanceof Expr\FuncCall || $right instanceof Expr\MethodCall) {
+            $right->setAttribute(self::ATTR_REPLACE_OPERANDS, null);
         }
         $rightExpr = $this->parseAssignRightExpr($right);
         if ($propertyWriteTarget !== null) {
@@ -1389,6 +1391,13 @@ trait AssignOpTrait
         if ($foldIntoDeclaration) {
             $this->context->localVarInitializers[$var] = $assignedExpr;
             return '';
+        }
+        if ($left instanceof Variable && ($right instanceof Expr\FuncCall || $right instanceof Expr\MethodCall)
+            && ($operands = $right->getAttribute(self::ATTR_REPLACE_OPERANDS)) !== null
+            && $operands[0] === $var
+            && ($this->isPlainMixedLocal($left, $var) || $this->isPureCompositionValue($left, Type::STR))
+            && ($probe = $this->inPlaceReplaceProbe($operands)) !== null) {
+            return '(' . $probe . ' ? ' . $var . ' : (' . $var . ' = ' . $assignedExpr . '))';
         }
         return $var . ' = ' . $assignedExpr;
     }

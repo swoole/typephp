@@ -120,7 +120,7 @@ final class NewObjectCodegenTest extends \BaseTest
         self::assertLessThan($ensureDefaults, $createObject);
         self::assertLessThan($allocateObject, $ensureDefaults);
         self::assertStringContainsString(
-            '= typephp_request_array_default_runtimearraydefaultcodegen__values;',
+            ', typephp_request_array_default_runtimearraydefaultcodegen__values);',
             $extension,
         );
         self::assertStringContainsString(

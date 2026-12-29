@@ -322,7 +322,10 @@ trait CallArgumentGenerator
                 }
                 if ($sourceArgIndex !== $variadicArgIndex) {
                     $argInfo = $this->getArgInfo($arg, $nativeFunc, $sourceArgIndex);
-                    $value = $this->getTypeConvertedArg($arg, $argInfo, $callableName, $sourceArgIndex);
+                    $value = $this->getTypeConvertedArg(
+                        $arg, $argInfo, $callableName, $sourceArgIndex,
+                        count($sourceArgs) === 1 && count($functionDef->argInfoList) === 1 && !$functionDef->stub,
+                    );
                     $resolvedArgs[$sourceArgIndex] = $functionDef->stub
                         ? $this->checkNativeStubArgument($argInfo, $value, $arg->value)
                         : $value;

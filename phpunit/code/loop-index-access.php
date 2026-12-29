@@ -62,3 +62,20 @@ function updateIndexes(array $rows, string $key, IndexGroup $group, IndexOwner $
         unset($value);
     }
 }
+
+function indexedCounters(array $items, int $key, int $other): int
+{
+    $sum = 0;
+    for ($i = 0; $i < 10; $i++) {
+        $sum += ++$items[$key] + $items[$other]--;
+        // The key changes between reads. It cannot be probed ahead of time.
+        $sum += ++$items[$key++] + $items[$key]--;
+    }
+    return $sum;
+}
+
+function adjustCounter(array &$items, string $key, int $amount): void
+{
+    $items[$key] = ($items[$key] ?? 1) + $amount;
+    $items[$key] = ($items['another'] ?? 1) + $amount;
+}

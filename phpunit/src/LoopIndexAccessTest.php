@@ -33,6 +33,8 @@ final class LoopIndexAccessTest extends BaseTest
         $translator->prepareFile($file);
         $code = file_get_contents($translator->convertFile($file));
 
+        self::assertSame(1, substr_count($code, 'typephp_accumulate_counters('));
+        self::assertSame(1, substr_count($code, 'typephp_try_update_index<false>('));
         self::assertSame(2, substr_count($code, 'typephp_store_property_index('));
         self::assertSame(2, substr_count($code, 'typephp_coalesce_integer('));
         self::assertSame(1, substr_count($code, ' = typephp_store_property_index('));

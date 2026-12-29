@@ -171,11 +171,26 @@ trait NativeTypeCompatibilityTrait
         return false;
     }
 
+    private function canInlineArrayArgument(Node\Expr\Array_ $array): bool
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->getMaterializedExpression($array) !== null) {
+            return false;
+        }
+        foreach ($array->items as $item) {
+            if (!$item || $item->byRef || $item->unpack || ($item->key && !$this->isRowFieldKey($item->key))
+                || !$this->isPureNativeIntegerExpression($item->value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected function getTypeConvertedArg(
         Node\Arg $arg,
         ArgInfo $argInfo,
         string $callableName = '',
-        int $argIndex = 0
+        int $argIndex = 0,
+        bool $singleArgument = false,
     ): string
     {
         $arg = $this->normalizeBareFunctionCallableArgument(
@@ -353,6 +368,13 @@ trait NativeTypeCompatibilityTrait
             return $this->convertToRef($arg->value);
         }
 
+        // No other argument can change the captured integers. Construct the
+        // array directly in the callee's by-value parameter.
+        if ($singleArgument && $argInfo->type === Type::ARRAY && $type === Type::ARRAY
+            && $arg->value instanceof Node\Expr\Array_ && $this->canInlineArrayArgument($arg->value)) {
+            $this->checkVarAssignExpr($arg, $argInfo->type, $type);
+            return $this->parseExprAsValue($arg->value);
+        }
         $expr = $this->parseOrderedArg($arg);
         $expr = $this->materializeCallArgValue($arg->value, $expr);
 

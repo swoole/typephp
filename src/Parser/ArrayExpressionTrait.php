@@ -37,6 +37,12 @@ trait ArrayExpressionTrait
             || ($type === Type::INT && $this->usesNativeScalarStorage($type)) ? $type : null;
     }
 
+    private function isStableLocalIndex(?Expr $key): bool
+    {
+        return $key instanceof Expr\Variable && $this->context->getMaterializedExpression($key) === null
+            && ($this->isNativeIntegerValue($key) || $this->isPureCompositionValue($key, Type::STR));
+    }
+
     // A computed native integer cannot trigger conversions, diagnostics or callbacks.
     private function isComputedNativeInteger(?Expr $key): bool
     {
@@ -69,6 +75,8 @@ trait ArrayExpressionTrait
     ): ?array {
         if (!$expr instanceof Expr\ArrayDimFetch || $expr->dim === null
             || !$this->isVarExpr($expr->var)
+            || $this->context->getMaterializedExpression($expr->dim) !== null
+            || $this->context->getMaterializedExpression($expr->var) !== null
             || $this->getTypedArrayAccessDefinition($expr) !== null) {
             return null;
         }

@@ -65,6 +65,12 @@ trait BinaryOpTrait
         $leftType  = $this->detectTypeOfExpr($left);
         $rightType = $this->detectTypeOfExpr($right);
         $this->assertPhpArrayArithmeticOperands($left, $right, $op, $leftType, $rightType);
+        if ($op === '+' && $this->canOptimizeRowBuiltins() && $left instanceof Expr\Variable
+            && $right instanceof Expr\Variable && $this->isPureCompositionValue($left, Type::ARRAY)
+            && $this->isPureCompositionValue($right, Type::ARRAY) && !$this->getTypedArrayDefinition($left)
+            && !$this->getTypedArrayDefinition($right)) {
+            return 'typephp_array_union(' . $leftExpr . ', ' . $rightExpr . ')';
+        }
 
         if ($leftType === Type::BIGFLOAT || $rightType === Type::BIGFLOAT) {
             // BigFloat cannot implicitly mix with BigInt or Decimal — risk of precision loss

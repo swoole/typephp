@@ -1643,6 +1643,12 @@ trait BuiltinContextOptimizer
 
     protected function genFilteredValues(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        $input = $expr->args[0]->value ?? null;
+        if ($input instanceof Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->rowCall($expr, 'array_values', 1, 1) && $this->canOptimizeRowBuiltins()
+            && ($site = $this->arrayPropertySite($input)) !== null) {
+            return 'typephp_property_values(' . $site . ', ' . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
+        }
         $typed = $this->genTypeFilteredValues($name, $expr, $config);
         if ($typed !== false) {
             return $typed;
@@ -3614,7 +3620,7 @@ trait BuiltinContextOptimizer
                 return false;
             }
         }
-        if ($this->usesNativeScalarStorage(Type::INT) && $this->isNativeIntegerValue($expr->args[0]->value)) {
+        if ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($expr->args[0]->value)) {
             $config['args'] = 'i_?i_?s_?s';
             $config['target'] = 'number_format_integer';
         }

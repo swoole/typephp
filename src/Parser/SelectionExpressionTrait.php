@@ -398,6 +398,11 @@ trait SelectionExpressionTrait
                 return $result;
             }
             if ($type === Type::VAR && ($presence = $this->parseNestedFieldPresence($left, false, $result)) !== null) {
+                if ($left instanceof Expr\ArrayDimFetch && $left->var instanceof Expr\PropertyFetch
+                    && ($site = $this->arrayPropertyIndexSite($left)) !== null) {
+                    $presence = 'typephp_fetch_property_index(' . $result . ', ' . $site . ', '
+                        . $this->parseIdentifier($left->dim) . ', [&]() { return ' . $presence . '; })';
+                }
                 return $result;
             }
             if ($left instanceof Expr\ArrayDimFetch

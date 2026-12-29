@@ -3579,6 +3579,14 @@ abstract class CompilerBase implements PropertyAccessContext
             && $this->isStrictScalarType($returnType)) {
             // Keep the zval type until the declared return boundary has been
             // checked. Converting first would silently coerce invalid values.
+            // A materialized coalesce already owns its result. With no pending
+            // write-backs it can be checked in place without another snapshot.
+            if ($v->expr instanceof Expr\BinaryOp\Coalesce && $this->context->statements->afterCount() === 0
+                && $this->context->getMaterializedExpression($v->expr) === $expr
+                && $this->getRawVarType($expr) === Type::VAR) {
+                return $this->genStrictScalarReturnCheck($expr, $returnType)
+                    . $this->getIndent() . 'return ' . $this->convertExprType($expr, $returnType, Type::VAR) . ';';
+            }
             $tmpVar = $this->addTmpVar(Type::VAR);
             // Complete argument write-backs and cleanup before checking the
             // captured value and leaving the function.

@@ -135,10 +135,14 @@ trait SwitchTrait
         $source = $stmt->cond;
         if ($source instanceof Node\Expr\ArrayDimFetch) {
             $input = null;
-            if (($path = $this->rowFieldPath($source, $input)) === null) {
+            if (($path = $this->rowFieldPath($source, $input)) !== null) {
+                $probe = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+            } elseif (($args = $this->getDirectArrayDimOperands($source)) !== null
+                && $this->context->getMaterializedExpression($source) === null) {
+                $probe = 'php::detail::probeDim(' . $args[0] . '.unwrap_ptr(), ' . $args[1] . ')';
+            } else {
                 return null;
             }
-            $probe = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
         } elseif ($this->isPlainMixedLocal($source, $read)) {
             $probe = $read . '.unwrap_ptr()';
         } else {

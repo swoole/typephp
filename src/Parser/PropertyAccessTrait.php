@@ -36,6 +36,18 @@ trait PropertyAccessTrait
             return null;
         }
         $base = $expr->var;
+        if ($base instanceof Expr\PropertyFetch && $base->var instanceof Expr\Variable && $base->var->name === 'this'
+            && $base->name instanceof Node\Identifier && $this->classDef && !$this->classDef->trait
+            && !$this->classDef->nativeObject && !$this->context->inClosure && !$this->functionDef?->generator
+            && !$this->debug && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $this->context->getMaterializedExpression($base) === null
+            && ($field = $this->findReadablePropertyDefinition($base)) !== null
+            && $field->type === Type::ARRAY && !$field->nullable && !$field->typedArray && !$field->virtual
+            && $field->isPublic() && !$field->isStatic() && !$field->getter && !$field->setter
+            && !$field->isReadonly() && !$field->isPrivateSet() && !$field->isProtectedSet()) {
+            $class = $this->getFullClassName();
+            return 'this_, ' . $this->getLocalClassEntryPtr($class) . ', ' . $this->getPropertyOffset($class, $base->name->name);
+        }
         if ($read && $base instanceof Expr\MethodCall && $base->name instanceof Node\Identifier
             && $base->var instanceof Expr\Variable && $this->context->getMaterializedExpression($base) === null) {
             $owner = $this->detectDeclaredClassOfExpr($base->var);
@@ -1672,7 +1684,16 @@ trait PropertyAccessTrait
         $body[] = 'auto &&' . $rootName . ' = ' . $rootCode . ';';
         $operations = [];
         $cleanup = [];
+        $stablePair = count($dimensions) === 2 && $this->canOptimizeRowBuiltins() && !$this->noLiteralStrings
+            && ($this->isRowFieldKey($dimensions[0]) || $this->isStableLocalIndex($dimensions[0]))
+            && $this->isStableLocalIndex($dimensions[1])
+            && $this->context->getMaterializedExpression($dimensions[0]) === null;
         foreach ($dimensions as $dimension) {
+            // List initialization snapshots both plain keys in source order.
+            if ($stablePair) {
+                $operations[] = '{php::ArrayDimFetch, php::Var(' . $this->parseIdentifier($dimension) . ')}';
+                continue;
+            }
             [$keyCode, $keyBefore, $keyAfter] = $this->parseExprWithCapturedStmts($dimension);
             array_push($body, ...$keyBefore);
             $keyName = $this->genTmpVarName();
@@ -1683,7 +1704,20 @@ trait PropertyAccessTrait
         $body[] = 'php::unset(' . $rootName . ', {' . implode(', ', $operations) . '});';
         array_push($body, ...$cleanup, ...$rootAfter);
 
-        return '[&]() {' . PHP_EOL . implode(PHP_EOL, $body) . PHP_EOL . '}()';
+        $ordinary = '[&]() {' . PHP_EOL . implode(PHP_EOL, $body) . PHP_EOL . '}()';
+        if ($stablePair) {
+            $base = null;
+            if ($this->canConsumeNestedArrayWrite($expr)) {
+                $base = $this->parseIdentifier($root) . '.ptr()';
+            } elseif ($root instanceof Expr\PropertyFetch && ($site = $this->arrayPropertyIndexSite($expr->var)) !== null) {
+                $base = 'php::detail::propertyArray<true>(' . $site . ')';
+            }
+            if ($base !== null) {
+                return 'if (!typephp_try_unset_nested(' . $base . ', ' . $this->parseIdentifier($dimensions[0])
+                    . ', ' . $this->parseIdentifier($dimensions[1]) . ')) ' . $ordinary;
+            }
+        }
+        return $ordinary;
     }
 
     /** Look up declaration metadata without lowering the receiver or emitting diagnostics. */

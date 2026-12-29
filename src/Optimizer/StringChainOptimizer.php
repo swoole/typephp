@@ -39,9 +39,9 @@ trait StringChainOptimizer
             return null;
         }
         $steps = [];
-        $mode = 0;
-        $mask = null;
-        $hasMapping = false;
+        $hasReplacement = false;
+        $hasSlice = false;
+        $trims = 0;
         $source = $call;
         while ($source instanceof Expr\FuncCall && $source->name instanceof Node\Name) {
             $name = $this->resolveStaticFunctionCallTarget($source->name)['lower'];
@@ -60,38 +60,50 @@ trait StringChainOptimizer
                     return null;
                 }
                 $steps[] = [$name, $from->value, $to->value];
-                $hasMapping = true;
+                $hasReplacement = true;
             } elseif ($name === 'strtolower' || $name === 'strtoupper') {
                 if (!$this->rowCall($source, $name, 1, 1)) {
                     return null;
                 }
                 $steps[] = [$name, '', ''];
-            } elseif (in_array($name, ['trim', 'ltrim', 'rtrim'], true) && $this->rowCall($source, $name, 1, 2)) {
-                // Only trim the original input. A later trim would see bytes
-                // written by earlier replacements, including new whitespace.
-                $mode = match ($name) { 'ltrim' => 1, 'rtrim' => 2, default => 3 };
-                if (isset($source->args[1])) {
-                    $characters = $source->args[1]->value;
-                    if (!$characters instanceof Node\Scalar\String_
-                        || ($mask = CharacterMask::parse($characters->value)) === null) {
-                        return null;
-                    }
+            } elseif ($name === 'substr' && $this->rowCall($source, $name, 2, 3)) {
+                if (($slice = $this->stringSliceOperands($source)) === null) {
+                    return null;
                 }
-                $source = $source->args[0]->value;
-                break;
+                $steps[] = ['substr', $slice[0], $slice[1]];
+                $hasSlice = true;
+            } elseif (in_array($name, ['trim', 'ltrim', 'rtrim'], true) && $this->rowCall($source, $name, 1, 2)) {
+                if (($trim = $this->stringTrimOperands($name, $source)) === null) {
+                    return null;
+                }
+                $steps[] = ['trim', $trim[0], $trim[1]];
+                ++$trims;
             } else {
                 return null;
             }
             $source = $source->args[$index]->value;
         }
-        if (!$hasMapping || ($target = $this->stringAssignmentLocal($call, $source)) === null) {
+        // Leave simple trim + case calls to the existing trimCase lowering.
+        if ((!$hasReplacement && !$hasSlice && $trims < 2)
+            || ($target = $this->stringAssignmentLocal($call, $source)) === null) {
             return null;
         }
 
-        // Each step acts independently on one byte. Evaluate the complete
-        // domain once, in PHP evaluation order, including duplicate strtr keys.
-        $bytes = pack('C*', ...range(0, 255));
+        $identity = pack('C*', ...range(0, 255));
+        $bytes = $identity;
+        $spans = [];
         foreach (array_reverse($steps) as [$operation, $from, $to]) {
+            // Slices preserve byte positions. A trim sees only the mappings
+            // preceding it, even when later mappings undo their effects.
+            if ($operation === 'substr') {
+                $spans[] = 'TypePhpSubstrSpan{' . $this->stringSliceArguments($from, $to) . '}';
+                continue;
+            }
+            if ($operation === 'trim') {
+                $mask = $bytes === $identity ? $to : CharacterMask::beforeMapping($to, $bytes);
+                $spans[] = 'TypePhpTrimSpan{' . $from . ($mask === null ? '' : ', &' . $this->compositionMask($mask)) . '}';
+                continue;
+            }
             $bytes = match ($operation) {
                 'strtolower' => strtolower($bytes),
                 'strtoupper' => strtoupper($bytes),
@@ -100,10 +112,48 @@ trait StringChainOptimizer
                 'strtr' => strtr($bytes, $from, $to),
             };
         }
-        $table = $this->genTmpVarName();
-        $this->addBeforeStmtLine('static constexpr TypePhpByteMap ' . $table . '("' . StringLiteralGenerator::escape($bytes) . '");');
-        $args = $target . ', ' . $table . ', ' . $mode . ($mask === null ? '' : ', &' . $this->compositionMask($mask));
-        return [$target, 'typephp_try_map_in_place(' . $args . ')'];
+        $mapping = 'nullptr';
+        if ($bytes !== $identity) {
+            $table = $this->genTmpVarName();
+            $this->addBeforeStmtLine('static constexpr TypePhpByteMap ' . $table . '("' . StringLiteralGenerator::escape($bytes) . '");');
+            $mapping = '&' . $table;
+        }
+        $args = implode(', ', [$target, $mapping, ...$spans]);
+        return [$target, 'typephp_try_string_chain_in_place(' . $args . ')'];
+    }
+
+    /** @return array{Expr, ?Expr}|null */
+    private function stringSliceOperands(Expr\FuncCall $call): ?array
+    {
+        $offset = $call->args[1]->value;
+        $length = $call->args[2]->value ?? null;
+        if ($length && $this->isNull($length)) {
+            $length = null;
+        }
+        if (!$this->usesNativeScalarStorage(Type::INT) || !$this->isSimpleIntegerOperand($offset)
+            || ($length && !$this->isSimpleIntegerOperand($length))) {
+            return null;
+        }
+        return [$offset, $length];
+    }
+
+    private function stringSliceArguments(Expr $offset, ?Expr $length): string
+    {
+        return $this->parseExpr($offset) . ($length ? ', ' . $this->parseExpr($length) : '');
+    }
+
+    /** @return array{int, ?string}|null */
+    private function stringTrimOperands(string $name, Expr\FuncCall $call): ?array
+    {
+        $mode = match ($name) { 'ltrim' => 1, 'rtrim' => 2, default => 3 };
+        $characters = $call->args[1]->value ?? null;
+        if ($characters === null) {
+            return [$mode, null];
+        }
+        if (!$characters instanceof Node\Scalar\String_ || ($bits = CharacterMask::parse($characters->value)) === null) {
+            return null;
+        }
+        return [$mode, $bits];
     }
 
     /** A failed probe must not repeat a conversion or evaluate an effect twice. */
@@ -163,29 +213,16 @@ trait StringChainOptimizer
                 return;
             }
         } elseif ($name === 'substr') {
-            $offset = $call->args[1]->value;
-            $length = $call->args[2]->value ?? null;
-            if ($length && $this->isNull($length)) {
-                $length = null;
-            }
-            if (!$this->usesNativeScalarStorage(Type::INT) || !$this->isSimpleIntegerOperand($offset)
-                || ($length && !$this->isSimpleIntegerOperand($length))) {
+            if (($slice = $this->stringSliceOperands($call)) === null) {
                 return;
             }
-            $probe = 'typephp_try_substr_in_place(' . $target . ', ' . $this->parseExpr($offset)
-                . ($length ? ', ' . $this->parseExpr($length) : '') . ')';
+            $probe = 'typephp_try_substr_in_place(' . $target . ', ' . $this->stringSliceArguments(...$slice) . ')';
         } elseif (in_array($name, ['ltrim', 'rtrim', 'trim'], true)) {
-            $mode = match ($name) {
-                'ltrim' => 1, 'rtrim' => 2, default => 3,
-            };
-            $mask = '';
-            if (isset($call->args[1])) {
-                $characters = $call->args[1]->value;
-                if (!$characters instanceof Node\Scalar\String_ || ($bits = CharacterMask::parse($characters->value)) === null) {
-                    return;
-                }
-                $mask = ', &' . $this->compositionMask($bits);
+            if (($trim = $this->stringTrimOperands($name, $call)) === null) {
+                return;
             }
+            [$mode, $bits] = $trim;
+            $mask = $bits === null ? '' : ', &' . $this->compositionMask($bits);
             $probe = 'typephp_try_trim_in_place(' . $target . ', ' . $mode . $mask . ')';
         } else {
             $probe = 'typephp_try_' . $name . '_in_place(' . $target . ')';

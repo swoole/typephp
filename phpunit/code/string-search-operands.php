@@ -123,6 +123,24 @@ function chainOrdinary(string $text, string $other, string $replacement): string
     $text = str_replace('a', 'b', trim($text), $count);
     $text = str_replace('a', $replacement, trim($text));
     $text = str_replace('a', 'b', trim($text, 'z..a'));
-    $text = trim(str_replace('a', ' ', $text));
     return $text = strtr(strtolower($text), ['x' => 'y']);
+}
+
+function spanChainSelf(string $text, int $offset, int $length): string
+{
+    $text = trim(str_replace('a', ' ', $text));
+    $text = $text->trim()->substr($offset, $length)->rTrim();
+    $text = substr(substr($text, -8), 1, -1);
+    $text = str_replace('x', 'y', trim(strtolower($text), 'a..c'));
+    return $text = rtrim(ltrim($text, '0..9'), 'x');
+}
+
+function spanChainOrdinary(string $text, string $other, int $offset, string $mask): string
+{
+    $text = substr(trim($text), $offset++);
+    $text = trim(substr($text, 0, $offset++));
+    $text = trim(substr($text, 1), $mask);
+    $text = substr(trim($text, 'z..a'), 1);
+    $text = trim(substr($other, 1));
+    return $text = substr(str_replace('a', 'bb', $text), 1);
 }

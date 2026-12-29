@@ -72,8 +72,15 @@ final class StringSearchOperandsTest extends BaseTest
 
         $chain = $this->body($code, 'chainself');
         self::assertSame(4, substr_count($chain, 'static constexpr TypePhpByteMap '));
-        self::assertSame(4, substr_count($chain, 'typephp_try_map_in_place(text, '));
+        self::assertSame(4, substr_count($chain, 'typephp_try_string_chain_in_place(text, '));
         self::assertStringContainsString('static constexpr php::fn::TrimMask ', $chain);
-        self::assertStringNotContainsString('typephp_try_map_in_place(', $this->body($code, 'chainordinary'));
+        self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'chainordinary'));
+
+        $spans = $this->body($code, 'spanchainself');
+        self::assertSame(5, substr_count($spans, 'typephp_try_string_chain_in_place(text, '));
+        self::assertSame(3, substr_count($spans, 'typephp_try_string_chain_in_place(text, nullptr, '));
+        self::assertStringContainsString('TypePhpTrimSpan{3}, TypePhpSubstrSpan{offset, length}, TypePhpTrimSpan{2}', $spans);
+        self::assertStringContainsString('TypePhpTrimSpan{3, &', $spans);
+        self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'spanchainordinary'));
     }
 }

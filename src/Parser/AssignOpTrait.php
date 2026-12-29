@@ -3141,14 +3141,23 @@ trait AssignOpTrait
                 $args[] = $this->parseIdentifier($operand);
                 continue;
             }
-            if (!$operand instanceof Expr\ArrayDimFetch || !$operand->var instanceof Variable
-                || !$this->isPureCompositionValue($operand->var, Type::ARRAY) || !$operand->dim
-                || !$this->isNativeIntegerValue($operand->dim) || $this->getTypedArrayAccessDefinition($operand) !== null
+            if (!$operand instanceof Expr\ArrayDimFetch || !$operand->dim
+                || $this->getTypedArrayAccessDefinition($operand) !== null
                 || $this->context->getMaterializedExpression($operand) !== null
-                || $this->context->getMaterializedExpression($operand->var) !== null) {
+                || $this->context->getMaterializedExpression($operand->var) !== null
+                || $this->context->getMaterializedExpression($operand->dim) !== null) {
                 return null;
             }
-            $base = $this->parseIdentifier($operand->var);
+            if ($operand->var instanceof Variable && $this->isPureCompositionValue($operand->var, Type::ARRAY)
+                && $this->isNativeIntegerValue($operand->dim)) {
+                $base = $this->parseIdentifier($operand->var);
+            } elseif ($operand->var instanceof Expr\PropertyFetch && !$this->noLiteralStrings
+                && ($this->isExactStringKey($operand->dim) || $this->isNativeIntegerValue($operand->dim))
+                && ($site = $this->arrayPropertySite($operand->var)) !== null) {
+                $base = 'php::detail::propertyArray<true>(' . $site . ')';
+            } else {
+                return null;
+            }
             if ($array !== '' && $base !== $array) {
                 return null;
             }
@@ -3521,17 +3530,30 @@ trait AssignOpTrait
         }
         if ($operation === null && $this->canOptimizeRowBuiltins() && $this->isCounterExpression($next)) {
             $updates = [];
+            $staticSlot = null;
             foreach (array_reverse($terms) as $term) {
-                if (!$this->isCounterExpression($term) || !$term->var instanceof Expr\ArrayDimFetch
-                    || !$this->isStableLocalIndex($term->var->dim)
+                if (!$this->isCounterExpression($term)
                     || $this->context->getMaterializedExpression($term) !== null
-                    || $this->context->getMaterializedExpression($term->var) !== null
-                    || ($pair = $this->getDirectArrayDimOperands($term->var)) === null) {
+                    || $this->context->getMaterializedExpression($term->var) !== null) {
+                    return null;
+                }
+                if ($term->var instanceof Expr\StaticPropertyFetch && $next->var instanceof Expr\StaticPropertyFetch
+                    && ($slot = $this->staticIntegerCounterSlot($term->var)) !== null) {
+                    // Resolving a second static property could run a class initializer.
+                    $staticSlot ??= $slot;
+                    if ($slot !== $staticSlot) {
+                        return null;
+                    }
+                } elseif ($term->var instanceof Expr\ArrayDimFetch && $staticSlot === null
+                    && $this->isStableLocalIndex($term->var->dim)
+                    && ($pair = $this->getDirectArrayDimOperands($term->var)) !== null) {
+                    $slot = 'typephp_counter_slot(' . $pair[0] . ', ' . $pair[1] . ')';
+                } else {
                     return null;
                 }
                 $delta = $term instanceof Expr\PreDec || $term instanceof Expr\PostDec ? '-1' : '1';
                 $post = $this->escapeBool($term instanceof Expr\PostInc || $term instanceof Expr\PostDec);
-                $updates[] = '{typephp_counter_slot(' . $pair[0] . ', ' . $pair[1] . '), ' . $delta . ', ' . $post . '}';
+                $updates[] = '{' . $slot . ', ' . $delta . ', ' . $post . '}';
             }
             return $this->guardedAccumulation($expr, 'typephp_accumulate_counters(' . $local
                 . ', {' . implode(', ', $updates) . '})');

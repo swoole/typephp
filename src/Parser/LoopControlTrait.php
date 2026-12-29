@@ -45,8 +45,21 @@ trait LoopControlTrait
         }
         $index = $this->parseIdentifier($cursor);
         $term = $body instanceof Expr\AssignOp\Plus ? $body->expr : null;
+        $invariant = '';
+        if (!$isset && $term instanceof Expr\BinaryOp\Plus && $body->var instanceof Expr\Variable
+            && $term->left instanceof Expr\ArrayDimFetch && $term->left->var instanceof Expr\Variable
+            && $this->isPureCompositionValue($term->left->var, Type::ARRAY)
+            && $term->left->dim instanceof Expr\Variable && $this->isNativeIntegerValue($term->left->dim)
+            && !in_array($term->left->dim->name, [$cursor->name, $body->var->name], true)
+            && $this->getTypedArrayAccessDefinition($term->left) === null
+            && $this->context->getMaterializedExpression($term) === null
+            && $this->context->getMaterializedExpression($term->left) === null
+            && ($probe = $this->integerDimensionTerm($term->left)) !== null) {
+            $invariant = ', typephp_integer_dim(' . $probe[0] . ')';
+            $term = $term->right;
+        }
         $mask = '';
-        if (!$isset && $term instanceof Expr\BinaryOp\BitwiseAnd && $term->right instanceof Node\Scalar\Int_
+        if (!$isset && $invariant === '' && $term instanceof Expr\BinaryOp\BitwiseAnd && $term->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($term->right) && $this->context->getMaterializedExpression($term) === null) {
             $mask = '<' . $this->parseIdentifier($term->right) . '>';
             $term = $term->left;
@@ -81,8 +94,9 @@ trait LoopControlTrait
                 if ($limit === null) {
                     return '';
                 }
-                return 'if (!typephp_try_sum_range' . $mask . '(' . $this->parseIdentifier($base) . ', ' . $index
-                    . ', ' . $limit . ', ' . $this->parseIdentifier($body->var) . $row . ')) ';
+                $helper = $invariant === '' ? 'typephp_try_sum_range' . $mask : 'typephp_try_sum_offset_range';
+                return 'if (!' . $helper . '(' . $this->parseIdentifier($base) . ', ' . $index
+                    . ', ' . $limit . ', ' . $this->parseIdentifier($body->var) . $invariant . $row . ')) ';
             }
         }
         if (!$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch

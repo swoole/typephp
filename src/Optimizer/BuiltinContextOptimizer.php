@@ -3445,22 +3445,42 @@ trait BuiltinContextOptimizer
             || $this->context->inClosure || $this->functionDef?->generator
             || !$param->type instanceof Node\Name || $param->byRef || $param->variadic || $param->default || $param->attrGroups
             || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
-            || $callback->returnType?->toLowerString() !== 'int'
-            || !$result instanceof Expr\BinaryOp\Coalesce || !$result->right instanceof Node\Scalar\Int_
-            || !$this->isNativeIntegerValue($result->right) || !($read = $result->left) instanceof Expr\ArrayDimFetch
-            || !($property = $read->var) instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
-            || !$property->var instanceof Expr\Variable || $property->var->name !== $param->var->name
-            || !($key = $read->dim) instanceof Expr\Variable || !is_string($key->name) || $key->name === $param->var->name
-            || (!$this->isNativeIntegerValue($key) && !$this->isPureCompositionValue($key, Type::STR))
-            || !$this->callbackUsesMatch($callback, [$this->escapeVarName($key->name) => true])
             || !($owner = $this->resolveCompileTimeInstanceofClass($param->type)) || !$this->hasClass($owner)
-            || $this->isNativeObjectClass($owner) || !$this->getClass($owner)->hasProperty($property->name->name)) {
+            || $this->isNativeObjectClass($owner)) {
+            return null;
+        }
+        $concat = $result instanceof Expr\BinaryOp\Concat && $result->left instanceof Node\Scalar\String_
+            && !$this->noLiteralStrings && $callback->returnType?->toLowerString() === 'string';
+        if ($concat) {
+            if (!$this->callbackUsesMatch($callback, [])) {
+                return null;
+            }
+            $property = $result->right;
+        } else {
+            if ($callback->returnType?->toLowerString() !== 'int'
+                || !$result instanceof Expr\BinaryOp\Coalesce || !$result->right instanceof Node\Scalar\Int_
+                || !$this->isNativeIntegerValue($result->right) || !($read = $result->left) instanceof Expr\ArrayDimFetch
+                || !($key = $read->dim) instanceof Expr\Variable || !is_string($key->name) || $key->name === $param->var->name
+                || !$this->isStableLocalIndex($key)
+                || !$this->callbackUsesMatch($callback, [$this->escapeVarName($key->name) => true])) {
+                return null;
+            }
+            $property = $read->var;
+        }
+        if (!$property instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+            || !$property->var instanceof Expr\Variable || $property->var->name !== $param->var->name
+            || !$this->getClass($owner)->hasProperty($property->name->name)) {
             return null;
         }
         $field = $this->getClass($owner)->getProperty($property->name->name);
         if (!$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter || $field->setter
-            || $field->type !== Type::ARRAY || $field->typedArray || $field->nullable) {
+            || $field->type !== ($concat ? Type::INT : Type::ARRAY) || $field->typedArray || $field->nullable) {
             return null;
+        }
+        if ($concat) {
+            return 'typephp_map_property_prefix(' . $this->parseIdentifier($source) . ', '
+                . $this->loopPropertySite($owner, $property) . ', ' . $this->parseIdentifier($result->left) . ', '
+                . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
         }
         return 'typephp_map_property_index(' . $this->parseIdentifier($source) . ', '
             . $this->loopPropertySite($owner, $property) . ', ' . $this->parseIdentifier($key) . ', '
@@ -3479,11 +3499,7 @@ trait BuiltinContextOptimizer
             || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
             || $callback->returnType?->toLowerString() !== ($map ? 'int' : 'bool')
             || !$result instanceof Expr\BinaryOp || !$result->left instanceof Expr\Variable
-            || $result->left->name !== $param->var->name || !$result->right instanceof Expr\PropertyFetch
-            || !$result->right->var instanceof Expr\Variable || !is_string($result->right->var->name)
-            || $result->right->var->name === $param->var->name
-            || !$this->callbackUsesMatch($callback, [$this->escapeVarName($result->right->var->name) => true])
-            || ($site = $this->plainLoopPropertySite($result->right, Type::INT)) === null) {
+            || $result->left->name !== $param->var->name) {
             return null;
         }
         $op = $map ? match (true) {
@@ -3502,6 +3518,25 @@ trait BuiltinContextOptimizer
             return null;
         }
         $operation = $map ? 'php::detail::' . $op : $op;
+        $bound = $result->right;
+        if ($bound instanceof Expr\BinaryOp\Coalesce && $bound->right instanceof Node\Scalar\Int_
+            && $this->isNativeIntegerValue($bound->right) && $bound->left instanceof Expr\ArrayDimFetch
+            && ($array = $bound->left->var) instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
+            && $this->isStableLocalIndex($key = $bound->left->dim)
+            && $array->name !== $param->var->name && $key->name !== $param->var->name
+            && $this->callbackUsesMatch($callback, [
+                $this->escapeVarName($array->name) => true, $this->escapeVarName($key->name) => true,
+            ]) && ($probe = $this->integerDimensionTerm($bound)) !== null) {
+            return 'typephp_integer_bound_callback<' . $this->escapeBool($map) . '>('
+                . $this->parseIdentifier($source) . ', typephp_integer_dim(' . $probe[0] . $probe[2] . '), '
+                . $operation . ', ' . $this->arrayCallbackFallback($call, Type::ARRAY, nested: false) . ')';
+        }
+        if (!$bound instanceof Expr\PropertyFetch || !$bound->var instanceof Expr\Variable
+            || !is_string($bound->var->name) || $bound->var->name === $param->var->name
+            || !$this->callbackUsesMatch($callback, [$this->escapeVarName($bound->var->name) => true])
+            || ($site = $this->plainLoopPropertySite($bound, Type::INT)) === null) {
+            return null;
+        }
         return 'typephp_integer_property_callback<' . $this->escapeBool($map) . '>('
             . $this->parseIdentifier($source) . ', ' . $site . ', ' . $operation . ', '
             . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
@@ -3548,12 +3583,15 @@ trait BuiltinContextOptimizer
         return $this->genRowCallback($producer, $inner, $expr, $name);
     }
 
-    /** A miss must execute the original nested calls without probing the callback twice. */
-    private function arrayCallbackFallback(Expr\FuncCall $consumer, string $type): string
+    /** Preserve weak scalar coercion by the internal array function on a guard miss. */
+    private function arrayCallbackFallback(Expr\FuncCall $consumer, string $type, bool $nested = true): string
     {
         $ordinary = clone $consumer;
-        $ordinary->args[0] = clone $ordinary->args[0];
-        $inner = $ordinary->args[0]->value = clone $ordinary->args[0]->value;
+        $inner = $ordinary;
+        if ($nested) {
+            $ordinary->args[0] = clone $ordinary->args[0];
+            $inner = $ordinary->args[0]->value = clone $ordinary->args[0]->value;
+        }
         $inner->setAttribute('rowBuiltinFallback', true);
         $map = $this->rowCall($inner, 'array_map', 2, 2);
         $index = $map ? 0 : 1;
@@ -3565,7 +3603,7 @@ trait BuiltinContextOptimizer
             $callback->returnType ??= new Node\Identifier('mixed');
         }
         $consumer->setAttribute(self::ATTR_LOWERED_TYPE, $type);
-        return $this->rowBuiltinFallback($ordinary, $type, $type === Type::INT);
+        return $this->rowBuiltinFallback($ordinary, $type, !$nested || $type === Type::INT);
     }
 
     private function genRowCallback(

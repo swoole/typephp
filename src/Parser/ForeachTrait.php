@@ -421,6 +421,7 @@ trait ForeachTrait
         $sum = null;
         $captures = [];
         $propagateBreak = false;
+        $keyLength = false;
         foreach ($node->stmts as $stmt) {
             if ($stmt instanceof Expression && $stmt->expr instanceof Expr\AssignOp\Plus && $sum === null) {
                 $add = $stmt->expr;
@@ -429,6 +430,11 @@ trait ForeachTrait
                     return '';
                 }
                 $amount = $this->foreachIntegerTerm($add->expr, $node->valueVar->name, $captures, $body);
+                if ($amount === null && $key !== null && ($operand = $this->castLengthOperand($add->expr)) instanceof Expr\Variable
+                    && $operand->name === $node->keyVar->name && $this->context->getMaterializedExpression($operand) === null) {
+                    $keyLength = true;
+                    $amount = 'index';
+                }
                 if ($amount === null) {
                     return '';
                 }
@@ -464,7 +470,7 @@ trait ForeachTrait
                 $body .= "if ($left $op $right) return Step::$action; ";
             }
         }
-        if ($sum === null || isset($captures[$sum])) {
+        if ($sum === null || isset($captures[$sum]) || ($keyLength && isset($captures[$key]))) {
             return '';
         }
         $bindings = $propagateBreak ? ['&_brk_flag'] : [];
@@ -480,7 +486,8 @@ trait ForeachTrait
                 $bindings[] = $alias . ' = ' . $name;
             }
         }
-        return 'if (' . $guards . '!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
+        $mode = $keyLength ? '<true>' : '';
+        return 'if (' . $guards . '!typephp_try_fold_integers' . $mode . '(' . $source . ', ' . $sum . ', ' . $target
             . ', [' . implode(', ', $bindings) . '](php::Int &total, [[maybe_unused]] php::Int value'
             . ($key !== null ? ', [[maybe_unused]] php::Int ' . ($captures[$key] ?? 'index') : '')
             . ') { using Step = php::detail::IntegerStep; ' . $body . 'return Step::Next; }'
@@ -964,12 +971,12 @@ trait ForeachTrait
             . $this->parseIdentifier($test->right) . '; })) ';
     }
 
-    private function referenceUpdateGuard(Foreach_ $node, string $source): string
+    private function referenceUpdateGuard(Foreach_ $node, string $source, ?string $property = null): string
     {
         if ($node->keyVar || $this->context->inClosure || $this->functionDef?->generator
             || !$this->canOptimizeRowBuiltins() || $this->noLiteralStrings
             || !$node->stmts || count($node->stmts) > 2 || !$node->stmts[0] instanceof Expression
-            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || ($property === null && (!$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)))
             || $this->getTypedArrayDefinition($node->expr) !== null
             || !$node->valueVar instanceof Expr\Variable || !is_string($node->valueVar->name)
             || $this->isSuperGlobal($node->valueVar->name)
@@ -1049,8 +1056,9 @@ trait ForeachTrait
             $field = ', nullptr, -1, [](php::Int n) { return n ' . $test->getOperatorSigil() . ' '
                 . $this->parseIdentifier($test->right) . '; }';
         }
+        $args = $property === null ? $source . ', ' . $target : 'typephp_array_field(' . $property . '), &' . $target;
         return 'if (!typephp_try_update_references<' . $this->escapeBool($subtract)
-            . '>(' . $source . ', ' . $target . ', ' . $this->parseExpr($amount) . $field . ')) ';
+            . '>(' . $args . ', ' . $this->parseExpr($amount) . $field . ')) ';
     }
 
     protected function parseForeachIterable(
@@ -1344,6 +1352,11 @@ trait ForeachTrait
 
         $loop = $iterableVar . ' = ' . $expr . ';' . PHP_EOL
             . $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY ? Type::ARRAY : null);
+        if ($node->byRef && $node->expr instanceof Expr\PropertyFetch
+            && ($site = $this->arrayPropertySite($node->expr)) !== null
+            && ($guard = $this->referenceUpdateGuard($node, $iterableVar, $site)) !== '') {
+            return $code . $guard . '{ ' . $loop . ' }';
+        }
         if (!$node->byRef && $node->keyVar && $node->expr instanceof Expr\StaticPropertyFetch
             && ($site = $this->staticArrayPropertySite($node->expr)) !== null
             && ($guard = $this->weightedSumGuard($node, 'php::Array(' . $site . ')')) !== '') {

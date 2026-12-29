@@ -327,11 +327,11 @@ trait FunctionCallTrait
         return true;
     }
 
-    private function inlineIndexReferenceUpdate(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
+    private function inlinePropertyReferenceUpdate(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file
             || !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION) || $call->getAttribute('typephpAsync')
-            || count($call->args) !== 3) {
+            || count($call->args) !== count($function->argInfoList)) {
             return null;
         }
         foreach ($call->args as $arg) {
@@ -340,19 +340,39 @@ trait FunctionCallTrait
                 return null;
             }
         }
-        [$subtract, $default] = $function->indexReferenceUpdate;
-        $key = $call->args[1]->value;
-        $amount = $call->args[2]->value;
-        if (!$call->args[0]->value instanceof Expr\PropertyFetch || !$this->isStableLocalIndex($key)
-            || $this->detectTypeOfExpr($key) !== $function->argInfoList[1]->type
-            || !$this->isPureNativeIntegerExpression($amount)
-            || ($site = $this->arrayPropertySite($call->args[0]->value)) === null) {
+        $property = $call->args[0]->value;
+        if (!$property instanceof Expr\PropertyFetch) {
             return null;
         }
+        if ($function->integerParameterUpdate !== null) {
+            $amount = $call->args[1]->value;
+            if (!$this->isPureNativeIntegerExpression($amount)
+                || ($site = $this->plainLoopPropertySite($property, Type::INT)) === null) {
+                return null;
+            }
+            $guard = 'typephp_try_update_integer_property<php::detail::' . $function->integerParameterUpdate
+                . '>(' . $site . ', ' . $this->parseExpr($amount) . ')';
+        } else {
+            [$subtract, $default, $literal] = $function->indexReferenceUpdate;
+            $key = $call->args[1]->value;
+            if (!$this->isStableLocalIndex($key) || $this->detectTypeOfExpr($key) !== $function->argInfoList[1]->type
+                || ($literal === null && !$this->isPureNativeIntegerExpression($call->args[2]->value))) {
+                return null;
+            }
+            $site = $this->arrayPropertySite($property);
+            if ($site === null) {
+                if (!$property->var instanceof Expr\PropertyFetch
+                    || ($chain = $this->chainedPropertySite($property, Type::ARRAY)) === null) {
+                    return null;
+                }
+                $site = 'php::detail::probeChildProperty<true>(' . $chain . ')';
+            }
+            $amount = $literal === null ? $this->parseExpr($call->args[2]->value) : $this->genIntegerLiteral($literal);
+            $guard = 'typephp_try_update_property_index<' . $this->escapeBool($subtract) . '>(' . $site . ', '
+                . $this->parseIdentifier($key) . ', ' . $this->genIntegerLiteral($default) . ', ' . $amount . ')';
+        }
         [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
-        return 'if (!typephp_try_update_property_index<' . $this->escapeBool($subtract) . '>(' . $site . ', '
-            . $this->parseIdentifier($key) . ', ' . $this->genIntegerLiteral($default) . ', ' . $this->parseExpr($amount)
-            . ')) { ' . $this->formatCapturedStmtLines($before) . self::PREFIX . $native . '(' . $args . '); '
+        return 'if (!' . $guard . ') { ' . $this->formatCapturedStmtLines($before) . self::PREFIX . $native . '(' . $args . '); '
             . $this->formatCapturedStmtLines($after) . '}';
     }
 
@@ -811,8 +831,8 @@ trait FunctionCallTrait
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
                         return $update;
                     }
-                    if ($functionDef->indexReferenceUpdate !== null
-                        && ($update = $this->inlineIndexReferenceUpdate($expr, $functionDef, $nativeFn)) !== null) {
+                    if (($functionDef->indexReferenceUpdate !== null || $functionDef->integerParameterUpdate !== null)
+                        && ($update = $this->inlinePropertyReferenceUpdate($expr, $functionDef, $nativeFn)) !== null) {
                         return $update;
                     }
                     if (($functionDef->integerLookupLeaf || $functionDef->staticIntegerLookup !== null)

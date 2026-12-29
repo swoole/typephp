@@ -1874,6 +1874,11 @@ abstract class Preprocessor extends CompilerBase
                 }
                 if ($plain) {
                     $functionDef->walkReferenceUpdate = IntegerReferenceUpdate::detect($v->stmts, $v->params[0]);
+                    if (isset($v->params[1])) {
+                        $functionDef->integerParameterUpdate = IntegerReferenceUpdate::operation(
+                            $v->stmts, $v->params[0], $v->params[1]
+                        );
+                    }
                 }
             }
             $functionDef->staticIntegerLookup = $this->staticIntegerLookup($v, $functionDef);

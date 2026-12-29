@@ -1055,12 +1055,7 @@ trait PropertyAccessTrait
             }
 
             if ($resolution->nativeProperty && $class !== null) {
-                $classPtr = $this->getClassEntryPtr($class);
-                $property = $this->parseIdentifier($expr->name);
-                $slot = $this->context->registerStaticPropertySlot(
-                    $class . '::$' . $property,
-                    'typephp_get_static_property_slot(' . $classPtr . ', ' . $nativeProp . ')',
-                );
+                $slot = $this->nativeStaticSlot($expr, $class, $nativeProp);
                 $this->setNativePropertyValueSource($expr, self::NATIVE_PROPERTY_VALUE_DYNAMIC);
                 return $slot;
             } elseif ($resolution->expression !== null && $this->isIdExpr($expr->name)) {
@@ -1083,6 +1078,27 @@ trait PropertyAccessTrait
         return null;
     }
 
+    private function staticIntegerCounterSlot(Expr\StaticPropertyFetch $expr): ?string
+    {
+        if (!$expr->class instanceof Node\Name || $expr->class->isSpecialClassName()
+            || !$expr->name instanceof Node\VarLikeIdentifier
+            || !($resolution = $this->resolveNativeStaticPropertyFetch($expr)) || !$resolution->nativeProperty
+            || $resolution->class === null || !($def = $this->getNativePropertyDef($expr))
+            || !$def->isStatic() || !$def->isPublic() || $def->type !== Type::INT || $def->nullable
+            || $def->isReadonly() || $def->isPrivateSet() || $def->isProtectedSet()) {
+            return null;
+        }
+        return $this->nativeStaticSlot($expr, $resolution->class, $resolution->expression) . '.direct_ptr()';
+    }
+
+    private function nativeStaticSlot(Expr\StaticPropertyFetch $expr, string $class, string $nativeProp): string
+    {
+        return $this->context->registerStaticPropertySlot(
+            $class . '::$' . $this->parseIdentifier($expr->name),
+            'typephp_get_static_property_slot(' . $this->getClassEntryPtr($class) . ', ' . $nativeProp . ')',
+        );
+    }
+
     private function emitNativeStaticPropertyTypedFetch(
         Expr\StaticPropertyFetch $expr,
         string $class,
@@ -1090,12 +1106,7 @@ trait PropertyAccessTrait
         string $nativeProp,
     ): string {
         $info = $this->getHoistedObjectPropInfo($def->type);
-        $propName = $this->parseIdentifier($expr->name);
-        $classPtr = $this->getClassEntryPtr($class);
-        $slot = $this->context->registerStaticPropertySlot(
-            $class . '::$' . $propName,
-            'typephp_get_static_property_slot(' . $classPtr . ', ' . $nativeProp . ')',
-        );
+        $slot = $this->nativeStaticSlot($expr, $class, $nativeProp);
 
         if ($info['kind'] === 'zval') {
             $helper = $def->type === Type::FLOAT ? 'typephp_static_float_ref' : 'typephp_static_int_ref';

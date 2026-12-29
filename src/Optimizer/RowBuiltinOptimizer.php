@@ -367,6 +367,14 @@ trait RowBuiltinOptimizer
             }
             $source = $call->args[0]->value;
             $body = 'return n / ' . $this->parseIdentifier($divisor) . ';';
+            if ($source instanceof Expr\BinaryOp\Coalesce && $source->right instanceof Node\Scalar\Int_
+                && $this->isNativeIntegerValue($source->right) && $this->context->getMaterializedExpression($source) === null
+                && ($probe = $this->integerDimensionTerm($source)) !== null) {
+                $term = $probe[1] . '(' . $probe[0] . $probe[2] . ')';
+                $fallback = $this->rowBuiltinFallback($call, Type::INT, true);
+                return '[](TypePhpIntegerTerm input, auto fallback) -> php::Int { if (!input.valid) return fallback(); '
+                    . 'php::Int n = input.value; ' . $body . ' }(' . $term . ', ' . $fallback . ')';
+            }
             if (($local = $this->rowLocal($source)) !== null) {
                 return $this->guardedRowResult($call, Type::INT, $local, $body, Type::INT);
             }

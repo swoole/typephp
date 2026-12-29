@@ -444,11 +444,17 @@ trait FuncCallOptimizer
             if (($chain = $this->stringAssignmentChain($name, $expr)) !== null) {
                 // Keep all intermediate temporaries in the slow branch. Creating
                 // one early can make an otherwise exclusive buffer shared.
-                $fallback = $this->rowBuiltinFallback($expr, Type::VAR, false);
+                $fallback = $this->stringChainFallback($expr, Type::VAR);
                 $expr->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, $chain);
                 return '(' . $fallback . ')()';
             }
             $this->markStringAssignmentProbe($name, $expr);
+        }
+        if (!$this->inStringChainFallback && !$expr->getAttribute('rowBuiltinFallback')
+            && in_array($name, ['str_replace', 'str_ireplace', 'strtr', 'strtolower', 'strtoupper',
+                'substr', 'trim', 'ltrim', 'rtrim'], true)
+            && ($value = $this->stringValueChain($name, $expr)) !== null) {
+            return $value;
         }
         if ($name === 'usort' || $name === 'uasort') {
             return $this->genRowSort($name, $expr);

@@ -1,6 +1,7 @@
 <?php
 
 use TypePhp\CompilerTest;
+use TypePhp\Generator\StringLiteralGenerator;
 
 final class StringSearchOperandsTest extends BaseTest
 {
@@ -92,5 +93,29 @@ final class StringSearchOperandsTest extends BaseTest
         self::assertStringContainsString('TypePhpMapSpan{', $replacements);
         self::assertStringContainsString('TypePhpReplaceSpan<2, true>{', $replacements);
         self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'replacechainordinary'));
+
+        $arrays = $this->body($code, 'arrayreplaceself');
+        self::assertSame(7, substr_count($arrays, 'typephp_try_string_chain_in_place(text, '));
+        self::assertSame(7, substr_count($arrays, 'static constexpr TypePhpByteMap '));
+        $bytes = pack('C*', ...range(0, 255));
+        $cascade = str_replace(['a', 'b', 'a'], ['b', 'c', 'd'], $bytes);
+        self::assertStringContainsString(StringLiteralGenerator::escape($cascade), $arrays);
+        self::assertStringContainsString(StringLiteralGenerator::escape(str_ireplace(['X', 'y'], ['y', 'z'], $bytes)), $arrays);
+        self::assertSame(2, substr_count($arrays, 'TypePhpReplaceSpan<2>{'));
+        self::assertStringContainsString('TypePhpMapSpan{', $arrays);
+        self::assertStringContainsString('TypePhpTrimSpan{3, &', $arrays);
+        self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'arrayreplaceordinary'));
+
+        $values = $this->body($code, 'stringchainvalues');
+        self::assertSame(5, substr_count($values, 'typephp_string_chain(text, '));
+        self::assertStringContainsString('TypePhpReplaceSpan<0>{search, replacement}', $values);
+        self::assertStringContainsString('TypePhpTrimSpan{3}', $values);
+        self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $values);
+        $returned = $this->body($code, 'stringchainreturn');
+        self::assertSame(1, substr_count($returned, 'typephp_string_chain(text, nullptr, '));
+        self::assertStringContainsString('TypePhpMapSpan{', $returned);
+        self::assertStringContainsString('TypePhpReplaceSpan<3>{', $returned);
+        self::assertStringContainsString('TypePhpReplaceSpan<2, true>{', $returned);
+        self::assertStringNotContainsString('typephp_string_chain(', $this->body($code, 'stringchainfallback'));
     }
 }

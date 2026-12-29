@@ -97,7 +97,7 @@ function editOrdinary(string $text, string $other, int $offset): string
     $count = 0;
     $text = str_ireplace('a', 'bc', $text);
     $text = $text->iReplace('a', 'b', $count);
-    $text = str_ireplace(['x'], ['y'], $text);
+    $text = str_ireplace(['x'], ['yy'], $text);
     $text = trim($text, $other);
     $text = rtrim($text, 'z..a');
     $text = substr($text, $offset++);
@@ -162,6 +162,58 @@ function replaceChainOrdinary(string $text, string $search, string $replacement)
     $text = $text->substr($offset++)->replace($search, $replacement);
     $text = str_ireplace($search, $replacement, str_replace('aa', 'bb', $text, $count));
     $text = str_replace($search, $replacement, trim($text, 'z..a'));
-    $text = str_replace(['aa'], ['bb'], trim($text));
+    $text = str_replace(['aa'], ['b'], trim($text));
     return $text = str_replace('aa', 'bbb', str_replace($search, $replacement, $text));
+}
+
+function arrayReplaceSelf(string $text): string
+{
+    $text = str_replace(['-', ':', '<', '>', '"', '|', '?', '*'], '_', $text);
+    $text = $text->replace(['a', 'b', 'a'], ['b', 'c', 'd']);
+    $text = str_ireplace(['x'], ['y'], $text);
+    $text = $text->trim()->iReplace(['X', 'y'], ['y', 'z'])->substr(1);
+    $text = trim(str_replace(['a', 'b'], ' ', $text));
+    $text = str_replace(['aa'], ['bb'], trim($text));
+    return $text = str_replace(['a', 'bb', 'X'], ['b', 'XY', 'Z'], $text);
+}
+
+function arrayReplaceOrdinary(string $text, string $other, string $value): string
+{
+    $count = 0;
+    $text = str_replace(['a', 'b'], '_', $other);
+    $text = str_replace(['a', 'b'], '_', $text, $count);
+    $text = str_replace(['a', 'b'], ['c'], $text);
+    $text = str_replace(['a', 'b'], ['b', 'cc'], $text);
+    $text = str_replace(['a', ''], ['b', ''], $text);
+    $text = str_replace(['a', $value], '_', $text);
+    $text = $text->replace(['a', 'b'], ['x', $value]);
+    $text = str_replace(['k' => 'a'], 'b', $text);
+    return $text = str_replace(['a', 'b'], '', $text);
+}
+
+function stringChainValues(string $text, string $search, string $replacement): array
+{
+    $name = $text->trim()->lower()->replace('-', '_');
+    $copy = strtolower(trim(str_replace('-', '_', $text)));
+    $slice = substr(substr($text, 1), 0, -1);
+    $dynamic = $text->trim()->replace($search, $replacement)->substr(1);
+    $array = $text->replace(['a', 'b'], ['b', 'c']);
+    return [$name, $copy, $slice, $dynamic, $array, $text];
+}
+
+function stringChainReturn(string $text): string
+{
+    return $text->trim()->lower()->replace('old', 'new')->iReplace('ab', 'XY');
+}
+
+function stringChainFallback(string $text, int $offset, string $mask): array
+{
+    $count = 0;
+    return [
+        str_replace('aa', 'b', trim($text)),
+        str_replace('a', 'b', trim($text), $count),
+        str_replace('a', 'b', trim($text, $mask)),
+        $text->substr($offset++)->replace('a', 'b'),
+        trim(str_replace(['a', 'b'], ['X', 'YY'], $text)),
+    ];
 }

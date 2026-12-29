@@ -1153,9 +1153,8 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
-    private function normalizeBuiltinSyntax(Expr $expr, ?string $stringTarget = null): Expr
+    private function normalizeBuiltinSyntax(Expr $expr): Expr
     {
-        $stringTarget ??= $expr->getAttribute(self::ATTR_STRING_ASSIGN_TARGET);
         if ($expr instanceof Expr\MethodCall) {
             if (!$expr->name instanceof Node\Identifier || $this->containsNullsafeChain($expr->var)) {
                 return $expr;
@@ -1172,21 +1171,28 @@ trait BuiltinContextOptimizer
                     && !$this->isPureCompositionValue($expr->var, $type))) {
                 return $expr;
             }
+            $replacementMethod = $type === Type::STR && count($expr->args) === 2
+                && in_array($definition['fn'], ['str_replace', 'str_ireplace'], true);
+            $checkReceiver = false;
             foreach ($expr->args as $arg) {
-                if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef
-                    || !$this->isPureSyntaxOperand($arg->value)) {
+                if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef) {
+                    return $expr;
+                }
+                if ($replacementMethod && $arg->value instanceof Expr\Array_) {
+                    // stringChainSteps must prove every element is a literal
+                    // before this method may be normalized.
+                    $checkReceiver = true;
+                } elseif (!$this->isPureSyntaxOperand($arg->value)) {
                     return $expr;
                 }
             }
             $position = max(0, ($definition['receiver_pos'] ?? 0) - 1);
-            $checkReceiver = false;
             // A later receiver slot must not move an effectful receiver behind
             // local argument reads. First-slot consumers preserve that order.
             if ($position !== 0 && !$this->isPureSyntaxOperand($expr->var)) {
                 foreach ($expr->args as $arg) {
                     if (!$arg->value instanceof Node\Scalar) {
-                        if ($stringTarget === null || $type !== Type::STR || count($expr->args) !== 2
-                            || !in_array($definition['fn'], ['str_replace', 'str_ireplace'], true)) {
+                        if (!$replacementMethod) {
                             return $expr;
                         }
                         $checkReceiver = true;
@@ -1199,7 +1205,7 @@ trait BuiltinContextOptimizer
             $this->validateUniversalMethodArgs($expr, $method, $definition, $expr->var instanceof Expr\Variable);
             $args = $this->normalizeUniversalNamedArgs($expr, $method, $definition);
             $this->assertUniversalArgumentTypes($method, $definition, $args);
-            array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var, $stringTarget))]);
+            array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var))]);
             // Let the ordinary function call bind local outputs such as str_replace's
             // count. Never turn a value receiver into a mutating argument.
             $parameters = \TypePhp\Resolver\Reflection::getFunction($definition['fn'])?->getParameters() ?? [];
@@ -1216,8 +1222,8 @@ trait BuiltinContextOptimizer
             }
             // A typed string local and a chain of pure byte operations cannot
             // call user code that changes search or replacement before the read.
-            if ($stringTarget === null || $type !== Type::STR || ($chain = $this->stringChainSteps($call)) === null
-                || $chain[0]->name !== $stringTarget || !$this->isPureCompositionValue($chain[0], Type::STR)) {
+            if ($type !== Type::STR || ($chain = $this->stringChainSteps($call)) === null
+                || !$this->isPureCompositionValue($chain[0], Type::STR)) {
                 return $expr;
             }
             if ($safe) {
@@ -1244,7 +1250,7 @@ trait BuiltinContextOptimizer
             if (!$arg instanceof Node\Arg || $arg->unpack) {
                 return $expr;
             }
-            $value = $this->normalizeBuiltinSyntax($arg->value, $stringTarget);
+            $value = $this->normalizeBuiltinSyntax($arg->value);
             if ($value !== $arg->value) {
                 if ($result === $expr) {
                     $result = clone $expr;

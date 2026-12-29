@@ -30,6 +30,13 @@ function changeTarget(array &$out): array
     return [3];
 }
 
+function checkChunkReference(mixed $v): void
+{
+    $result = collectChunks([[1], [2], [3], [&$v], [4]]);
+    $v = 9;
+    echo json_encode($result), "\n";
+}
+
 function main(): void
 {
     $source = new ChunkSource();
@@ -43,10 +50,7 @@ function main(): void
     echo json_encode(collectChunks([$first, [3], [4], [], [5]])), "\n";
     echo json_encode($first), "\n";
     echo json_encode(collectChunks([[], [3 => 11], [-2 => 22], ['x' => 1], ['x' => 4, '08' => 8]])), "\n";
-    $v = 7;
-    $result = collectChunks([[1], [2], [3], [&$v], [4]]);
-    $v = 9;
-    echo json_encode($result), "\n";
+    checkChunkReference(7);
 
     $out = [1];
     for ($i = 0; $i < 2; ++$i) {

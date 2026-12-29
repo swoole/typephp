@@ -25,6 +25,14 @@ function numbers(array $items): void
     echo is_float($sum) ? "float\n" : "int\n";
 }
 
+function convertedValues(mixed $v): void
+{
+    $items = [&$v, true, false];
+    numbers($items);
+    echo json_encode(array_keys(array_filter($items, static fn(string $s): bool => $s === '1'))), "\n";
+    echo json_encode($items), "\n";
+}
+
 function effects(array $rows): void
 {
     $calls = 0;
@@ -55,6 +63,7 @@ function main(): void
     numbers([PHP_INT_MIN]);
     numbers([intdiv(PHP_INT_MIN, 2), -1]);
     numbers([1, 2, '3']);
+    convertedValues('4');
     try {
         numbers([1, 2, 'bad']);
     } catch (TypeError $e) {
@@ -76,6 +85,10 @@ float
 float
 [1,2,"3"]
 int
+["4",true]
+int
+[1]
+["4",true,false]
 type error
 [3,[0,2]]
 203

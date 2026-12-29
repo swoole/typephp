@@ -26,7 +26,7 @@ trait LocalStringConstantOptimizer
         }
         $this->context->localStrings = (new LocalStringConstantAnalyzer(
             fn (Expr\CallLike $call, Node\Arg $argument, int $index): bool =>
-                $this->constantStringArgumentIsReadOnly($call, $argument, $index),
+                $this->isReadOnlyCallArgument($call, $argument, $index),
             fn (Expr\FuncCall $call): ?string => $this->constantStringFoldableCall($call),
         ))->analyze($statements, $references, $stringParameters);
     }
@@ -132,7 +132,7 @@ trait LocalStringConstantOptimizer
             && $this->findNativeFunction($target['nativeLookup']) === false ? 'strlen' : null;
     }
 
-    private function constantStringArgumentIsReadOnly(Expr\CallLike $call, Node\Arg $argument, int $index): bool
+    private function isReadOnlyCallArgument(Expr\CallLike $call, Node\Arg $argument, int $index): bool
     {
         if (!$call instanceof Expr\FuncCall || !$call->name instanceof Node\Name) {
             return false;

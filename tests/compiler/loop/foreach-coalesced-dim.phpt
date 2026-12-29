@@ -47,6 +47,17 @@ function optionalSum(array $row): void
     echo $sum, '/', $k, '/', $v, "\n";
 }
 
+function checkDimensionReference(mixed $a): void
+{
+    unset($a[1]);
+    $row = ['items' => &$a];
+    foreach ($row['items'] ?? [] as $k => $value) {
+        echo $k, '=', $value, '|';
+        $a = [42];
+    }
+    echo "\n";
+}
+
 function main(): void
 {
     foreach ([[], ['items' => null], ['items' => []], ['items' => [4, 5]]] as $row) {
@@ -60,14 +71,7 @@ function main(): void
     sameTarget(['data' => ['items' => [10, 11]]]);
     optionalSum(['items' => [2, 3, 4]]);
     optionalSum(['items' => [2, 3, 'last' => 5]]);
-    $a = [1, 2, 3];
-    unset($a[1]);
-    $row = ['items' => &$a];
-    foreach ($row['items'] ?? [] as $k => $value) {
-        echo $k, '=', $value, '|';
-        $a = [42];
-    }
-    echo "\n";
+    checkDimensionReference([1, 2, 3]);
     $source = new OptionalOffsets();
     foreach (['missing', 'null', 'found', 'error'] as $field) {
         try {

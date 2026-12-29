@@ -1048,6 +1048,14 @@ trait ClosureGenerator
                             . $this->parseParamDefaultValue($param->default) . '))';
                     $code .= $this->getIndent() . Type::REF . ' ' . $var . ' = ' . $argExpr . ';' . PHP_EOL;
                     $this->addArgument($var, Type::REF);
+                } elseif ($expr->getAttribute('arrayCallbackFallback') && $param->type instanceof Node\Identifier
+                    && in_array($param->type->toLowerString(), ['int', 'string'], true)) {
+                    // Internal callers coerce scalar arguments even in strict files.
+                    // Keep arithmetic boxed so an overflowing operation can promote to float.
+                    $mask = $param->type->toLowerString() === 'int' ? 'MAY_BE_LONG' : 'MAY_BE_STRING';
+                    $this->addArgument($var, Type::VAR);
+                    $code .= $this->getIndent() . "php::Var {$var} = php::detail::arrayCallbackArgument<{$mask}>({$i});" . PHP_EOL;
+                    $code .= $this->genNativeLocalClosureParamTypeCheck($param, $var, $i);
                 } else {
                     $argExpr = 'php::getCallArg(' . $i . ')';
                     if ($param->default !== null) {

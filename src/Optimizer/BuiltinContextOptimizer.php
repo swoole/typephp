@@ -1161,18 +1161,26 @@ trait BuiltinContextOptimizer
                 . ', ' . $this->parseExpr($item->value) . ')';
         }
         $merge = $name === 'array_merge';
-        if ($merge && $expr->getAttribute('aotListMergeLoop') === true
+        $listLoop = $expr->getAttribute('aotListMergeLoop') === true;
+        if ($merge && ($listLoop || (!$this->isWasiTarget() && $this->rowCall($expr, $name, 2, 2)
+            && $expr->args[1]->value instanceof Expr\CallLike))
+            && $expr->args[0]->value instanceof Expr\Variable
             && $this->isPureCompositionValue($expr->args[0]->value, Type::ARRAY)
+            && $this->getTypedArrayDefinition($expr->args[0]->value) === null
             && $this->getTypedArrayDefinition($chunk = $expr->args[1]->value) === null
             && $this->getStdContainerExprInfo($chunk) === null
             && in_array($this->detectTypeOfExpr($chunk), [Type::ARRAY, Type::VAR], true)) {
-            $flag = $this->addTmpVar(Type::BOOL);
-            $expr->setAttribute('aotListMergeLoop', $flag);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
-            $target = $this->parseIdentifier($expr->args[0]->value);
             // Capture the first value before even the chunk's preparatory statements.
             $prefix = $this->binaryArgument($expr->args[0], Type::VAR);
             $source = $this->binaryArgument($expr->args[1], Type::VAR);
+            if (!$listLoop) {
+                $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+                return 'typephp_array_merge(' . $this->builtinResolver($name) . ', {' . $prefix . ', ' . $source . '})';
+            }
+            $flag = $this->addTmpVar(Type::BOOL);
+            $expr->setAttribute('aotListMergeLoop', $flag);
+            $target = $this->parseIdentifier($expr->args[0]->value);
             return 'typephp_merge_list_chunk(' . $this->builtinResolver($name) . ', ' . $target . ', '
                 . $flag . ', std::move(' . $prefix . '), ' . $source . ')';
         }
@@ -3453,8 +3461,17 @@ trait BuiltinContextOptimizer
     {
         $ordinary = clone $consumer;
         $ordinary->args[0] = clone $ordinary->args[0];
-        $ordinary->args[0]->value = clone $ordinary->args[0]->value;
-        $ordinary->args[0]->value->setAttribute('rowBuiltinFallback', true);
+        $inner = $ordinary->args[0]->value = clone $ordinary->args[0]->value;
+        $inner->setAttribute('rowBuiltinFallback', true);
+        $map = $this->rowCall($inner, 'array_map', 2, 2);
+        $index = $map ? 0 : 1;
+        $inner->args[$index] = clone $inner->args[$index];
+        $callback = $inner->args[$index]->value = clone $inner->args[$index]->value;
+        $callback->setAttribute('arrayCallbackFallback', true);
+        if ($map) {
+            // An overflowing integer expression can return a float.
+            $callback->returnType ??= new Node\Identifier('mixed');
+        }
         $consumer->setAttribute(self::ATTR_LOWERED_TYPE, $type);
         return $this->rowBuiltinFallback($ordinary, $type, $type === Type::INT);
     }

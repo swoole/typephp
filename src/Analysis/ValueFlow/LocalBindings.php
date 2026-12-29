@@ -19,13 +19,28 @@ final class LocalBindings
         $this->argumentIsReadOnly = Closure::fromCallable($argumentIsReadOnly);
     }
 
-    /** @return array<string, true>|null Names whose stores preserve exact strings. */
-    public function analyze(array $statements, array $excluded, array $stringParameters): ?array
+    /** A key cursor must not keep deleted values alive through an alias. */
+    public function canIterateKeys(array $statements, Stmt\Foreach_ $loop, string $name): bool
+    {
+        if (isset($this->writes($loop->stmts)[$name])) {
+            return false;
+        }
+        $this->collectHazards($statements, [], true);
+        return $this->supported && !isset($this->unsafe[$name]);
+    }
+
+    private function collectHazards(array $statements, array $excluded, bool $checkArrayReferences): void
     {
         // HTTP streams can populate this local without an explicit AST store.
         $this->unsafe = array_fill_keys([...$excluded, 'GLOBALS', 'this', 'http_response_header'], true);
         $this->supported = true;
-        $this->scanHazards($statements);
+        $this->scanHazards($statements, $checkArrayReferences);
+    }
+
+    /** @return array<string, true>|null Names whose stores preserve exact strings. */
+    public function analyze(array $statements, array $excluded, array $stringParameters): ?array
+    {
+        $this->collectHazards($statements, $excluded, false);
         if (!$this->supported) {
             return null;
         }
@@ -72,7 +87,7 @@ final class LocalBindings
         }
     }
 
-    private function scanHazards(mixed $value): void
+    private function scanHazards(mixed $value, bool $checkArrayReferences): void
     {
         foreach (is_array($value) ? $value : [$value] as $node) {
             if (!$node instanceof Node || $node instanceof Stmt\ClassLike || $node instanceof Stmt\Function_) {
@@ -99,6 +114,9 @@ final class LocalBindings
                 // Fetches may establish non-string storage before the first
                 // explicit assignment. Keep their definitions opaque.
                 $this->unsafe += $this->variables([$node->keyVar, $node->valueVar]);
+                if ($checkArrayReferences && $node->byRef) {
+                    $this->unsafe += $this->variables($node->expr);
+                }
             }
             if ($node instanceof Expr\AssignRef || $node instanceof Stmt\Global_ || $node instanceof Stmt\Static_
                 || ($node instanceof Node\ArrayItem && $node->byRef)) {
@@ -116,7 +134,7 @@ final class LocalBindings
                 }
             }
             foreach ($node->getSubNodeNames() as $field) {
-                $this->scanHazards($node->{$field});
+                $this->scanHazards($node->{$field}, $checkArrayReferences);
             }
         }
     }

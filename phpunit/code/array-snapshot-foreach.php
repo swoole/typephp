@@ -36,6 +36,58 @@ function snapshotOptionalLookup(mixed $row, mixed $key): mixed
     return $v;
 }
 function snapshotKey(): string {return 'items';}
+function snapshotOnlyKeys(array $rows): array
+{
+    $out = [];
+    foreach (array_keys($rows) as $key) {
+        $out[] = [$key, $rows[$key]];
+        if (count($out) === 4) break;
+    }
+    return $out;
+}
+function snapshotIndexedKeys(array $rows): array
+{
+    $out = [];
+    foreach (array_keys($rows) as $i => $key) {
+        $out[] = [$i, $key];
+    }
+    return $out;
+}
+function snapshotTypedIndex(array $rows): int
+{
+    $i = -1;
+    foreach (array_keys($rows) as $i => $key) {}
+    return $i;
+}
+function snapshotModifiedKeys(array $rows): array
+{
+    foreach (array_keys($rows) as $key) {
+        unset($rows[$key]);
+    }
+    return $rows;
+}
+function snapshotSortedKeys(array $rows): array
+{
+    foreach (array_keys($rows) as $key) {
+        sort($rows);
+    }
+    return $rows;
+}
+function snapshotAliasedKeys(array &$rows, array &$alias): array
+{
+    foreach (array_keys($rows) as $key) {
+        unset($alias[$key]);
+    }
+    return $rows;
+}
+function snapshotFilteredKeys(array $rows): array
+{
+    $out = [];
+    foreach (array_keys($rows, true, true) as $key) {
+        $out[] = $key;
+    }
+    return $out;
+}
 function snapshotOtherDefaults(array $row): int
 {
     $sum = 0;

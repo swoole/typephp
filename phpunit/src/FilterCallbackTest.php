@@ -29,6 +29,7 @@ final class FilterCallbackTest extends BaseTest
             self::assertStringContainsString('filterRows<php::detail::FilterResult::' . $mode . '>', $collected[1]);
         }
         self::assertStringContainsString('php::detail::sumMappedIntegers(', $collected[1]);
+        self::assertStringContainsString('php::detail::arrayCallbackArgument<MAY_BE_LONG>', $collected[1]);
         self::assertStringContainsString('_capture = limit', $collected[1]);
         self::assertSame(1, preg_match('/php_ordinaryconsumers\([^\n]*\) \{(.*?)\n\}/s', $code, $ordinary));
         self::assertStringNotContainsString('php::detail::filterRows<', $ordinary[1]);

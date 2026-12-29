@@ -17,6 +17,7 @@ use PhpParser\Node\Scalar\Int_;
 use PhpParser\Node\Stmt\Expression;
 use PhpParser\Node\Stmt\Foreach_;
 use PhpParser\Node\Stmt\If_;
+use TypePhp\Analysis\ValueFlow\LocalBindings;
 use TypePhp\Type;
 
 trait ForeachTrait
@@ -1005,6 +1006,7 @@ trait ForeachTrait
         Foreach_ $node,
         string $iterable,
         ?string $sourceType = null,
+        bool $keysOnly = false,
     ): string {
         $iterator = $this->genTmpVarName();
         $byRef = $node->byRef ? 'true' : 'false';
@@ -1012,7 +1014,9 @@ trait ForeachTrait
         $snapshotType = $node->byRef ? null : $sourceType;
         $declaration = match ($snapshotType) {
             Type::ARRAY => "php::ArraySnapshotIterator {$iterator}{{$iterable}, {$scope}};",
-            Type::VAR => "auto {$iterator} = php::ForeachIterator::byValue({$iterable}, {$scope});",
+            Type::VAR => $keysOnly
+                ? "php::detail::ArrayKeysIterator {$iterator}{{$iterable}};"
+                : "auto {$iterator} = php::ForeachIterator::byValue({$iterable}, {$scope});",
             default => "php::ForeachIterator {$iterator}{{$iterable}, {$byRef}, {$scope}};",
         };
         $guard = '';
@@ -1106,6 +1110,50 @@ trait ForeachTrait
             . $this->parseBlockStmts($node->stmts)
             . $this->getIndent() . '}' . PHP_EOL
             . $this->getIndent() . $cursor . '.reset();';
+    }
+
+    /** array_keys snapshots keys only. Pinning a writable source could delay destructors. */
+    private function foreachKeysSource(Foreach_ $node): ?string
+    {
+        $call = $node->expr;
+        if ($node->byRef || !$call instanceof Expr\FuncCall || !$this->rowCall($call, 'array_keys', 1, 1)
+            || !$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->inGeneratorBody
+            || $this->functionDef?->generator || !($ssa = $this->context->ssaBuilder)
+            || !($source = $call->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->isSuperGlobal($source->name)
+            || $this->context->getMaterializedExpression($source) !== null
+            || $this->getTypedArrayDefinition($source) !== null) {
+            return null;
+        }
+        $local = $this->escapeVarName($source->name);
+        if (isset($this->context->typedRefAliases[$local]) || !$this->isLoopSsaVarStable($ssa, $source->name)) {
+            return null;
+        }
+        // Another argument or a call in the body may modify the caller's array.
+        foreach ($this->functionDef?->argInfoList ?? [] as $param) {
+            if ($param->byRef && ($param->phpName ?: $param->name) === $source->name) {
+                return null;
+            }
+        }
+        $used = [$source->name => true];
+        foreach ([$node->valueVar, $node->keyVar] as $target) {
+            if ($target === null) {
+                continue;
+            }
+            if (!$target instanceof Expr\Variable || !is_string($target->name)
+                || isset($used[$target->name]) || $this->isSuperGlobal($target->name)) {
+                return null;
+            }
+            $name = $this->escapeVarName($target->name);
+            if ($this->hasVar($name) && (!$this->hasLocalVar($name)
+                || !in_array($this->getRawVarType($name), [Type::VAR, Type::INT, Type::STR, Type::BOOL, Type::FLOAT], true))) {
+                return null;
+            }
+            $used[$target->name] = true;
+        }
+        $bindings = new LocalBindings(fn(Expr\CallLike $fn, Node\Arg $arg, int $i): bool =>
+            !$this->loopExprUsesAny($arg->value, [$source->name => true]) || $this->isReadOnlyCallArgument($fn, $arg, $i));
+        return $bindings->canIterateKeys($ssa->getStmts(), $node, $source->name) ? $local : null;
     }
 
     /** A silent read can skip the loop only when its default is exactly []. */
@@ -1207,6 +1255,9 @@ trait ForeachTrait
             }
         }
 
+        if (($source = $this->foreachKeysSource($node)) !== null) {
+            return $this->parseBeforeStmtLines() . $this->parseForeachIterable($node, $source, Type::VAR, keysOnly: true);
+        }
         if (($args = $this->foreachDimensionArguments($node)) !== null) {
             $source = $this->genTmpVarName();
             // ArraySnapshotIterator also delegates objects and invalid scalars

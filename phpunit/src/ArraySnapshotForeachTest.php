@@ -73,6 +73,22 @@ final class ArraySnapshotForeachTest extends BaseTest
         self::assertStringNotContainsString('typephp_foreach_dim(', $this->body($code, 'snapshotOtherDefaults'));
     }
 
+    public function testOnlyUnfilteredKeysOfStableArraysStreamDirectly(): void
+    {
+        $code = $this->generate();
+        foreach (['snapshotOnlyKeys', 'snapshotIndexedKeys', 'snapshotTypedIndex'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertStringContainsString('php::detail::ArrayKeysIterator ', $body);
+            self::assertStringNotContainsString('php::fn::array_keys(', $body);
+        }
+        self::assertStringContainsString('.nextPackedValue(key)', $this->body($code, 'snapshotOnlyKeys'));
+        self::assertStringContainsString('.nextKeyValue(i, key)', $this->body($code, 'snapshotIndexedKeys'));
+        self::assertStringContainsString('.assignCurrentValue(key)', $this->body($code, 'snapshotTypedIndex'));
+        foreach (['snapshotModifiedKeys', 'snapshotSortedKeys', 'snapshotAliasedKeys', 'snapshotFilteredKeys'] as $name) {
+            self::assertStringNotContainsString('ArrayKeysIterator ', $this->body($code, $name));
+        }
+    }
+
     public function testTargetBindingAndScalarConversionsRemainExplicit(): void
     {
         $code = $this->generate();

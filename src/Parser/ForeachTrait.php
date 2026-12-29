@@ -1110,7 +1110,8 @@ trait ForeachTrait
                 $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction . ')) ';
             } elseif ($snapshotType === Type::ARRAY && $reduction !== '' && $node->expr instanceof Expr\Variable
                 && $this->isPureCompositionValue($node->expr, Type::ARRAY)) {
-                $guard = 'if (!typephp_try_sum_associative(' . $iterable . ', ' . $reduction . ')) ';
+                $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction
+                    . ') && !typephp_try_sum_associative(' . $iterable . ', ' . $reduction . ')) ';
             } elseif ($guard === '' && $snapshotType === Type::ARRAY && $assignments === '') {
                 $guard = count($node->stmts) > 1 ? $this->filteredSumGuard($node, $iterable)
                     : $this->packedCountGuard($node, $iterable);

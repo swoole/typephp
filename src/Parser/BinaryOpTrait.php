@@ -2484,6 +2484,18 @@ trait BinaryOpTrait
     /** Consume checked integer expressions without boxing comparison operands. */
     private function integerFieldCondition(BinaryOp $cond): ?string
     {
+        if (in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>=', '==', '!='], true)
+            && ($this->isArithmeticValue($cond->left) || $this->isArithmeticValue($cond->right))) {
+            $lookup = false;
+            $lhs = $this->checkedIntegerTree($cond->left, 0, $lookup);
+            $rhs = $this->checkedIntegerTree($cond->right, 0, $lookup);
+            if ($lookup && $lhs !== null && $rhs !== null) {
+                $left = $this->genTmpVarName();
+                $right = $this->genTmpVarName();
+                return "const auto $left = $lhs; const auto $right = $rhs; "
+                    . "if ($left.valid && $right.valid) return $left.value " . $cond->getOperatorSigil() . " $right.value;";
+            }
+        }
         // Simple field comparisons already have dedicated helpers.
         if (!$cond->left instanceof BinaryOp && !$cond->right instanceof BinaryOp
             && !$cond->left instanceof Expr\Ternary && !$cond->right instanceof Expr\Ternary

@@ -261,6 +261,8 @@ trait LoopControlTrait
         // The guard itself only accepts pure array bounds.
         $guard = count($stmts) === 2 && $stmts[0] instanceof Node\Stmt\Expression && $stmts[1] instanceof Node\Stmt\Expression
             ? $this->indexedLoopGuard($v->cond, $stmts[1]->expr, $stmts[0]->expr) : '';
+        $test = $guard === '' && $v->cond instanceof Expr\BinaryOp
+            ? $this->dimensionConditionGuard($v->cond) : null;
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
         // The assignment in the condition may declare the iteration variable.
         if (count($stmts) === 1 && $stmts[0] instanceof Node\Stmt\Expression) {
@@ -268,7 +270,14 @@ trait LoopControlTrait
         }
 
         $code = $this->parseBeforeStmtLines() . PHP_EOL . $guard;
-        if ($beforeStmts || $afterStmts) {
+        if ($test !== null) {
+            // Repeat both the probe and the original fallback at every loop test.
+            $result = $this->genTmpVarName();
+            $code .= 'while ([&]() -> bool { ' . $test . PHP_EOL
+                . $this->formatCapturedStmtLines($beforeStmts)
+                . 'const bool ' . $result . ' = ' . $this->convertConditionExpr($v->cond, $cond) . ';' . PHP_EOL
+                . $this->formatCapturedStmtLines($afterStmts) . 'return ' . $result . '; }()) {' . PHP_EOL;
+        } elseif ($beforeStmts || $afterStmts) {
             $code .= 'while (true) {' . PHP_EOL;
             $code .= $this->formatCapturedStmtLines($beforeStmts);
             if ($afterStmts) {

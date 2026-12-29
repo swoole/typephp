@@ -379,6 +379,18 @@ trait StringChainOptimizer
         if ($this->context->getMaterializedExpression($part) !== null) {
             return null;
         }
+        if ($part instanceof Expr\BinaryOp\Coalesce && $part->right instanceof Node\Scalar\String_
+            && $part->left instanceof Expr\ArrayDimFetch && $part->left->var instanceof Expr\Variable
+            && $this->isPureCompositionValue($part->left->var, Type::ARRAY)
+            && !$this->noLiteralStrings && $this->context->getMaterializedExpression($part->right) === null
+            && ($args = $this->mixedDimensionReadArguments($part->left, exactStringKey: true, allowArray: true)) !== null) {
+            $slot = $this->genTmpVarName();
+            $checks .= 'const auto *' . $slot . ' = typephp_probe_integer_dim(' . $args . '); '
+                . 'if (!' . $slot . ' || (Z_TYPE_P(' . $slot . ') > IS_NULL && Z_TYPE_P(' . $slot
+                . ') != IS_STRING)) return ' . $fallback . '(); ';
+            return '(Z_TYPE_P(' . $slot . ') == IS_STRING ? Z_STR_P(' . $slot . ') : '
+                . $this->literalStringPointer($this->parseIdentifier($part->right)) . ')';
+        }
         if (($part instanceof Node\Scalar\String_ || $part instanceof Expr\Variable)
             && $this->isPureCompositionValue($part, Type::STR)) {
             return '(' . $this->parseExprAsValue($part) . ').str()';

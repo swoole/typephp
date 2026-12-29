@@ -79,8 +79,8 @@ trait AssignOpTrait
         $arrayType = $this->getVarType($array);
 
         if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $right instanceof Expr
-            && $left->dim instanceof Variable && $left->var instanceof Variable
-            && !$this->isWasiTarget() && !$this->debug
+            && ($left->dim instanceof Variable || ($left->dim && $this->isExactStringKey($left->dim)))
+            && $left->var instanceof Variable && !$this->isWasiTarget() && !$this->debug
             && !$this->bigintTypes && !$this->decimalTypes && !$this->isNanoMode()
             && $this->getTypedArrayAccessDefinition($left) === null
             && $this->context->getMaterializedExpression($left) === null
@@ -100,13 +100,20 @@ trait AssignOpTrait
             // A by-reference array parameter can still own an exclusive table.
             // Require the very same local and key on both sides of the update.
             if ($arrayType === Type::ARRAY && is_string($left->var->name)
-                && $this->isStableLocalIndex($left->dim)
+                && ($this->isStableLocalIndex($left->dim) || $this->isExactStringKey($left->dim)
+                    || ($left->dim instanceof Variable && is_string($left->dim->name)
+                        && $this->isPlainMixedLocal($left->dim, $this->parseIdentifier($left->dim))
+                        && !$this->isDimArithmetic($right)))
                 && ($right instanceof Expr\BinaryOp\Plus || $right instanceof Expr\BinaryOp\Minus)
                 && $right->left instanceof Expr\BinaryOp\Coalesce && $right->left->right instanceof Node\Scalar\Int_
-                && $this->isNativeIntegerValue($right->left->right) && $this->isNativeIntegerValue($right->right)
+                && $this->isNativeIntegerValue($right->left->right)
+                && ($this->isNativeIntegerValue($right->right) || $this->isNativeBitwiseExpression($right->right))
                 && ($read = $right->left->left) instanceof Expr\ArrayDimFetch && $read->var instanceof Variable
-                && $read->var->name === $left->var->name && $read->dim instanceof Variable
-                && $read->dim->name === $left->dim->name && $this->context->getMaterializedExpression($read) === null
+                && $read->var->name === $left->var->name
+                && (($read->dim instanceof Variable && $left->dim instanceof Variable && $read->dim->name === $left->dim->name)
+                    || ($read->dim instanceof Node\Scalar\String_ && $left->dim instanceof Node\Scalar\String_
+                        && $read->dim->value === $left->dim->value))
+                && $this->context->getMaterializedExpression($read) === null
                 && $this->context->getMaterializedExpression($right->left) === null
                 && $this->context->getMaterializedExpression($right) === null
                 && $this->hasLocalVar($array) && !$this->hasStaticVar($array) && !$this->hasScopeGlobalVar($array)
@@ -115,11 +122,14 @@ trait AssignOpTrait
                 // Materialize the RHS before the helper snapshots the late CV key.
                 $assignHelper = $this->isNativeIntegerValue($left->dim) ? 'typephp_assign_index' : 'typephp_assign_dim';
                 [$capturedRhs, $pre, $post] = $this->captureStmtLines(fn() => $this->parseExprAsValue($right));
-                $ordinary = $assignHelper . '(' . $array . ', {php::copyValue(' . $capturedRhs . ')}, '
-                    . $this->parseIdentifier($left->dim) . ')';
+                $ordinary = $left->dim instanceof Node\Scalar\String_
+                    ? 'typephp_assign_string_dim(' . $array . ', {{php::copyValue(' . $this->parseIdentifier($left->dim)
+                        . ')}, {php::copyValue(' . $capturedRhs . ')}})'
+                    : $assignHelper . '(' . $array . ', {php::copyValue(' . $capturedRhs . ')}, '
+                        . $this->parseIdentifier($left->dim) . ')';
                 return 'if (!typephp_try_update_index<' . $this->escapeBool($right instanceof Expr\BinaryOp\Minus)
                     . '>(' . $array . ', ' . $this->parseIdentifier($left->dim) . ', '
-                    . $this->parseIdentifier($right->left->right) . ', ' . $this->parseIdentifier($right->right)
+                    . $this->parseIdentifier($right->left->right) . ', ' . $this->parseExpr($right->right)
                     . ')) { ' . $this->formatCapturedStmtLines($pre) . $ordinary . '; '
                     . $this->formatCapturedStmtLines($post) . '}';
             }
@@ -355,6 +365,11 @@ trait AssignOpTrait
             }
             return 'typephp_assign_string_dim(' . $array . ', {{php::copyValue(' . $key
                 . ')}, {php::copyValue(' . $value . ')}})';
+        }
+        if ($this->getRawVarType($array) === Type::ARRAY && $this->isPlainMixedLocal($dim, $key)
+            && $this->isPureNativeIntegerExpression($right) && $this->canOptimizeRowBuiltins()) {
+            $this->context->statements->integerStore = $target;
+            return 'typephp_store_mixed_index(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . ')';
         }
         // The helper snapshots a CV key only after the RHS has been captured.
         return 'typephp_assign_dim(' . $array . ', {php::copyValue(' . $value . ')}, ' . $key . ')';
@@ -2802,7 +2817,8 @@ trait AssignOpTrait
     {
         return $target->var instanceof Expr\ArrayDimFetch && $this->canOptimizeRowBuiltins()
             && $this->isRowFieldKey($target->dim) && $this->canConsumeNestedArrayWrite($target)
-            && ($this->isRowCounterKey($target->var->dim) || $this->rowLocal($target->var->dim) !== null);
+            && ($this->isRowFieldKey($target->var->dim) || $this->isRowCounterKey($target->var->dim)
+                || $this->rowLocal($target->var->dim) !== null);
     }
 
     /** A discarded result allows both prefix and postfix forms to update the same bucket. */
@@ -3178,8 +3194,10 @@ trait AssignOpTrait
         }
         if ($store->dim instanceof Variable) {
             if ($store->var instanceof Variable && $consumer->expr->var instanceof Variable) {
-                if ($store->dim->name !== $consumer->expr->dim->name || !$this->isNativeIntegerValue($store->dim)
-                    || !$this->isNativeIntegerValue($consumer->expr->dim)) {
+                if ($store->dim->name !== $consumer->expr->dim->name
+                    || !(($this->isNativeIntegerValue($store->dim) && $this->isNativeIntegerValue($consumer->expr->dim))
+                        || ($this->isPlainMixedLocal($store->dim, $this->parseIdentifier($store->dim))
+                            && $this->isPlainMixedLocal($consumer->expr->dim, $this->parseIdentifier($consumer->expr->dim))))) {
                     return $read;
                 }
             } elseif ($this->repeatedPropertyIndex($store, $consumer->expr) === null) {
@@ -3306,6 +3324,10 @@ trait AssignOpTrait
         if ($this->context->getMaterializedExpression($expr) !== null) {
             return null;
         }
+        if ($expr instanceof Expr\FuncCall && $this->rowCall($expr, 'abs', 1, 1)
+            && ($input = $this->integerDimensionTerm($expr->args[0]->value)) !== null) {
+            return 'typephp_integer_abs(' . $input[1] . '(' . $input[0] . $input[2] . '))';
+        }
         if ($expr instanceof Expr\BinaryOp\Coalesce && $expr->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($expr->right) && ($miss = $this->nullsafeGetterMiss($expr->left)) !== null) {
             return 'TypePhpIntegerTerm{' . $this->parseIdentifier($expr->right) . ', ' . $miss . '}';
@@ -3376,6 +3398,12 @@ trait AssignOpTrait
             && $this->context->getMaterializedExpression($test) === null) {
             return 'typephp_elvis_integer(' . $local . '.unwrap_ptr(), ' . $this->parseIdentifier($expr->if) . ')';
         }
+        if ($test instanceof Expr\Empty_ && $test->expr instanceof Expr\ArrayDimFetch
+            && $expr->else instanceof Expr\ArrayDimFetch && $this->isNativeIntegerValue($expr->if)
+            && ($slot = $this->propertyDimensionProbe($test->expr)) !== null
+            && $slot === $this->propertyDimensionProbe($expr->else)) {
+            return 'typephp_empty_integer(' . $slot . ', ' . $this->parseIdentifier($expr->if) . ')';
+        }
         if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $test->vars[0] instanceof Expr\ArrayDimFetch
             && $expr->if instanceof Expr\ArrayDimFetch && ($slot = $this->propertyDimensionProbe($expr->if)) !== null
             && $slot === $this->propertyDimensionProbe($test->vars[0])) {
@@ -3445,6 +3473,9 @@ trait AssignOpTrait
         if ($read instanceof Expr\PropertyFetch && ($site = $this->nullableIntegerSite($read)) !== null) {
             return 'typephp_nullable_integer_slot(' . $site . ')';
         }
+        if ($read instanceof Expr\NullsafePropertyFetch) {
+            return $this->integerPropertyProbe($read);
+        }
         return $read instanceof Expr\ArrayDimFetch ? ($this->integerDimensionTerm($read)[0] ?? null) : null;
     }
 
@@ -3482,6 +3513,7 @@ trait AssignOpTrait
                 && !$expr->expr instanceof Expr\Cast\Int_ && !$expr->expr instanceof Expr\Match_
                 && !$expr->expr instanceof Expr\BinaryOp\BitwiseAnd && !$expr->expr instanceof Expr\BinaryOp\BitwiseOr
                 && !$expr->expr instanceof Expr\BinaryOp\BitwiseXor
+                && !$this->rowCall($expr->expr, 'abs', 1, 1)
                 && !$this->rowCall($expr->expr, 'strlen', 1, 1) && !$this->rowCall($expr->expr, 'count', 1, 1))
             || !$expr->var instanceof Variable
             || !is_string($expr->var->name) || $this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes
@@ -3947,37 +3979,6 @@ trait AssignOpTrait
     }
 
     /**
-     * Both keys and the step already own their values. Change only an existing
-     * plain integer in two exclusive arrays. Leave separation, missing keys,
-     * references and arithmetic promotion to the normal writable lookup.
-     */
-    private function tryGroupedIntegerUpdate(
-        string $base,
-        string $index,
-        string $key,
-        string $step,
-        string $operator,
-        bool $stringField,
-    ): string {
-        $overflow = $operator === '+' ? 'intAddOverflow' : 'intSubOverflow';
-        $field = $stringField ? 'Z_STR_P(key)' : 'Z_LVAL_P(key)';
-        $type = $stringField ? 'IS_STRING' : 'IS_LONG';
-        return 'if ([](const zval *root, const zval *index, const zval *key, const zval *step) { '
-            . 'auto writable = [](const zval *v) { return v && Z_TYPE_P(v) == IS_ARRAY '
-            . '&& GC_REFCOUNT(Z_ARRVAL_P(v)) == 1 && !(GC_FLAGS(Z_ARRVAL_P(v)) & IS_ARRAY_IMMUTABLE); }; '
-            . 'if (EG(exception) || Z_TYPE_P(step) != IS_LONG || Z_TYPE_P(key) != ' . $type
-            . ' || !writable(root)) return false; '
-            . 'auto *table = Z_ARRVAL_P(root); auto *group = Z_TYPE_P(index) == IS_LONG '
-            . '? php::detail::findDim(table, Z_LVAL_P(index)) : Z_TYPE_P(index) == IS_STRING '
-            . '? zend_symtable_find(table, Z_STR_P(index)) : nullptr; if (!writable(group)) return false; '
-            . 'auto *slot = php::detail::findDim(Z_ARRVAL_P(group), ' . $field . '); php::Int result; '
-            . 'if (!slot || Z_TYPE_P(slot) != IS_LONG || php::detail::' . $overflow
-            . '(Z_LVAL_P(slot), Z_LVAL_P(step), &result)) return false; Z_LVAL_P(slot) = result; return true; '
-            . '}(' . $base . '.const_ptr(), ' . $index . '.get().const_ptr(), ' . $key . '.get().const_ptr(), '
-            . $step . '.get().const_ptr())) return;';
-    }
-
-    /**
      * Keep receiver, key and RHS evaluation inside the expression. Objects
      * use distinct get/set operations; arrays keep their original writable
      * storage so copying a container cannot detach a write or break references.
@@ -4061,9 +4062,9 @@ trait AssignOpTrait
         }
         if ($nested !== null && ($operator === '+' || $operator === '-') && $this->isRowFieldKey($target->dim)) {
             [$base, $index] = $nested;
-            $code .= $this->getIndent() . $this->tryGroupedIntegerUpdate(
-                $base, $index, $stableKey, $stableValue, $operator, $this->isExactStringKey($target->dim),
-            ) . PHP_EOL;
+            $operation = $operator === '+' ? 'intAddOverflow' : 'intSubOverflow';
+            $code .= $this->getIndent() . 'if (typephp_try_update_nested<php::detail::' . $operation . '>('
+                . $base . ', ' . $index . '.get(), ' . $stableKey . '.get(), ' . $stableValue . '.get())) return;' . PHP_EOL;
         }
         if ($consume && $operator === null && $nested !== null && $target->dim
             && ($target->var->dim instanceof Node\Scalar\Int_ || $this->isExactStringKey($target->var->dim))

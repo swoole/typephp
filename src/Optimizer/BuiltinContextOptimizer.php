@@ -4383,9 +4383,59 @@ trait BuiltinContextOptimizer
         return null;
     }
 
+    // A nonempty literal pad and a valid mode cannot throw. Keep very
+    // large allocations and all conversions with side effects in PHP.
+    private function paddedStringLength(Expr\FuncCall $call, Expr\FuncCall $pad): ?string
+    {
+        $width = $pad->args[1]->value;
+        $fill = $pad->args[2]->value ?? null;
+        $mode = $pad->args[3]->value ?? null;
+        if (!$width instanceof Node\Scalar\Int_ || $width->value < 0 || $width->value > 1048576
+            || ($fill !== null && (!$fill instanceof Node\Scalar\String_ || $fill->value === ''))
+            || ($mode !== null && (!$mode instanceof Expr\ConstFetch || !in_array(
+                $this->resolveGlobalFoldableConstantName($mode), ['STR_PAD_LEFT', 'STR_PAD_RIGHT', 'STR_PAD_BOTH'], true,
+            )))) {
+            return null;
+        }
+        $input = $pad->args[0]->value;
+        if ($input instanceof Expr\Variable && $this->isPureCompositionValue($input, Type::STR)
+            && $this->context->getMaterializedExpression($input) === null) {
+            $length = 'typephp_cast_length(' . $this->parseIdentifier($input) . '.unwrap_ptr())';
+        } elseif ($input instanceof Expr\Cast\String_ && $this->context->getMaterializedExpression($input) === null
+            && $this->context->getMaterializedExpression($input->expr) === null) {
+            $read = $input->expr;
+            $suffix = '';
+            if ($read instanceof Expr\BinaryOp\Coalesce && ($read->right instanceof Node\Scalar\String_
+                || ($read->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($read->right)))) {
+                $suffix = ', {' . strlen((string) $read->right->value) . ', true}';
+                $read = $read->left;
+            }
+            if (!$read instanceof Expr\ArrayDimFetch || ($term = $this->integerDimensionTerm($read)) === null) {
+                return null;
+            }
+            $length = 'typephp_cast_length(' . $term[0] . $suffix . ')';
+        } else {
+            return null;
+        }
+        return 'typephp_padded_length(' . $length . ', ' . $this->genIntegerLiteral($width->value)
+            . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+    }
+
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+            && $this->rowCall($expr, 'strlen', 1, 1)) {
+            if ($value instanceof Expr\Cast\String_ && $this->context->getMaterializedExpression($value) === null
+                && ($local = $this->rowLocal($value->expr)) !== null) {
+                return 'typephp_padded_length(typephp_cast_length(' . $local . '.unwrap_ptr()), 0, '
+                    . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
+            }
+            if ($value instanceof Expr\FuncCall && $this->rowCall($value, 'str_pad', 2, 4)
+                && ($length = $this->paddedStringLength($expr, $value)) !== null) {
+                return $length;
+            }
+        }
         if ($value instanceof Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
             && $this->rowCall($expr, 'strlen', 1, 1) && $this->canOptimizeRowBuiltins()
             && ($site = $this->plainLoopPropertySite($value, Type::STR)) !== null) {

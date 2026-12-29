@@ -504,7 +504,7 @@ trait FuncCallOptimizer
             if ($name === 'array_first' || $name === 'array_last') {
                 return $this->rowBoundaryValue($name, $expr) ?? false;
             }
-            if ($name === 'strspn' || $name === 'strcspn' || $name === 'strripos') {
+            if ($name === 'strspn' || $name === 'strcspn' || $name === 'strripos' || $name === 'strrchr') {
                 return $this->rowBuiltin($name, $expr) ?? false;
             }
             return false;
@@ -610,7 +610,7 @@ trait FuncCallOptimizer
             $name = $targetName;
         }
 
-        if (in_array($name, ['count', 'array_is_list', 'strlen', 'strpos', 'strrpos', 'stripos', 'substr_count',
+        if (in_array($name, ['count', 'array_is_list', 'strlen', 'strpos', 'strrpos', 'stripos', 'strstr', 'substr_count',
             'min', 'max', 'abs', 'array_sum', 'array_product', 'in_array', 'intdiv',
             'array_search', 'array_key_exists', 'array_key_first', 'array_key_last',
             'floor', 'ceil', 'sqrt', 'log', 'round', 'is_finite', 'strcmp', 'strcasecmp'], true)
@@ -1589,15 +1589,17 @@ trait FuncCallOptimizer
             return false;
         }
         $cnt = count($e->args);
-        if ($cnt === 3 && !$this->isWasiTarget() && !$this->isNanoMode()
-            && $this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 3, 3)
-            && $this->nativeBoolLiteral($e->args[2]->value) === 'true'
+        if (($cnt === 2 || $cnt === 3) && !$this->isWasiTarget() && !$this->isNanoMode()
+            && $this->usesNativeScalarStorage(Type::INT) && $this->isContextBuiltinCall($e, $n, 2, 3)
+            && ($cnt === 2 || $this->nativeBoolLiteral($e->args[2]->value) !== null)
             && ($input = $e->args[0]->value) instanceof Node\Expr\Variable
             && $this->isPureCompositionValue($input, Type::ARRAY) && $this->getTypedArrayDefinition($input) === null
             && $this->context->getMaterializedExpression($input) === null
             && $this->isPureNativeIntegerExpression($e->args[1]->value)) {
             $e->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
-            return 'php::detail::keysForIntegerValue(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1) . ')';
+            $loose = $cnt === 2 || $this->nativeBoolLiteral($e->args[2]->value) === 'false';
+            return 'php::detail::keysForIntegerValue(' . $this->getArg($e, 0) . ', ' . $this->getArg($e, 1)
+                . ($loose ? ', false)' : ')');
         }
         if ($cnt >= 3) {
             if ($this->detectTypeOfExpr($e->args[2]->value) !== Type::BOOL) {

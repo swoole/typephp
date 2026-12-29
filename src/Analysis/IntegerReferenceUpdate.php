@@ -49,15 +49,19 @@ final class IntegerReferenceUpdate
             // Both literals are non-negative, so their difference fits in an integer.
             return [false, $initial->value - $delta->value, $delta->value];
         }
-        if (count($args) !== 3 || !$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign
+        if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign
             || !self::matchesIndex($stmt->expr->var, $array, $key)
             || !(($op = $stmt->expr->expr) instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)
             || !$op->left instanceof Expr\BinaryOp\Coalesce || !self::matchesIndex($op->left->left, $array, $key)
-            || !$op->left->right instanceof Node\Scalar\Int_ || !$op->right instanceof Expr\Variable
-            || $op->right->name !== $args[2]->phpName) {
+            || !$op->left->right instanceof Node\Scalar\Int_) {
             return null;
         }
-        return [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null];
+        if (count($args) === 2) {
+            return $op->right instanceof Node\Scalar\Int_
+                ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, $op->right->value] : null;
+        }
+        return $op->right instanceof Expr\Variable && $op->right->name === $args[2]->phpName
+            ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null] : null;
     }
 
     /** Only existing integer slots use the transfer. Default values are evaluated on the ordinary path. */

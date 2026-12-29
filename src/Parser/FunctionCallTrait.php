@@ -356,9 +356,17 @@ trait FunctionCallTrait
         }
         if ($function->returnType === Type::INT && count($args) === 1 && $stmt instanceof Node\Stmt\Return_
             && $stmt->expr instanceof Expr\Cast\Int_ && ($call = $stmt->expr->expr) instanceof Expr\FuncCall
-            && !$call->getAttribute('typephpAsync') && $this->isContextBuiltinCall($call, 'array_pop', 1, 1)
+            && !$call->getAttribute('typephpAsync')
+            && ($this->isContextBuiltinCall($call, 'array_pop', 1, 1)
+                || $this->isContextBuiltinCall($call, 'array_shift', 1, 1))
             && $call->args[0]->value instanceof Variable && $call->args[0]->value->name === $array) {
-            return 'pop';
+            return $this->isContextBuiltinCall($call, 'array_pop', 1, 1) ? 'pop' : 'shift';
+        }
+        if ($function->returnType === Type::VOID && count($args) === 1 && $stmt instanceof Node\Stmt\Expression
+            && ($call = $stmt->expr) instanceof Expr\FuncCall && !$call->getAttribute('typephpAsync')
+            && $this->isContextBuiltinCall($call, 'sort', 1, 1)
+            && $call->args[0]->value instanceof Variable && $call->args[0]->value->name === $array) {
+            return 'sort';
         }
         if ($function->returnType !== Type::VOID || count($args) !== 2) {
             return null;
@@ -426,7 +434,7 @@ trait FunctionCallTrait
     {
         $operation = $function->arrayReferenceOperation;
         if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file
-            || ($operation !== 'pop' && !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION)) || $call->getAttribute('typephpAsync')
+            || (!in_array($operation, ['pop', 'shift'], true) && !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION)) || $call->getAttribute('typephpAsync')
             || count($call->args) !== count($function->argInfoList)) {
             return null;
         }
@@ -478,7 +486,7 @@ trait FunctionCallTrait
                 . $key . ', ' . $this->genIntegerLiteral($default) . ', ' . $amount . ')';
         }
         [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
-        if ($operation === 'pop') {
+        if (in_array($operation, ['pop', 'shift'], true)) {
             $tmp = $this->genTmpVarName();
             return '[&]() -> php::Int { auto ' . $tmp . ' = ' . $guard . '; if (' . $tmp . '.valid) return '
                 . $tmp . '.value; ' . $this->formatCapturedStmtLines($before) . $tmp . '.value = '

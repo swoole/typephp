@@ -254,7 +254,7 @@ trait RowBuiltinOptimizer
         if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
             return $this->propertyConcatLength($call, $call->args[0]->value);
         }
-        if (in_array($name, ['substr_count', 'strpos', 'strrpos', 'stripos', 'strripos'], true)
+        if (in_array($name, ['substr_count', 'strpos', 'strrpos', 'stripos', 'strripos', 'strstr', 'strrchr'], true)
             && (count($call->args) === 2 || ($name === 'strpos' && count($call->args) === 3
                 && $this->isPureNativeIntegerExpression($call->args[2]->value))) && !$this->noLiteralStrings
             && $call->args[1]->value instanceof Expr\ArrayDimFetch) {
@@ -268,6 +268,11 @@ trait RowBuiltinOptimizer
                         . 'return typephp_find_string_at(' . $source . ', ' . $needle . ', '
                         . $this->parseExpr($call->args[2]->value) . ', ' . $miss . '); }('
                         . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+                }
+                if ($name === 'strstr' || $name === 'strrchr') {
+                    return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
+                        . 'return typephp_search_suffix<' . $this->escapeBool($name === 'strrchr') . '>('
+                        . $source . ', ' . $needle . '); }(' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
                 }
                 if ($name === 'stripos' || $name === 'strripos') {
                     return '[&](auto ' . $miss . ') -> php::Var { ' . $checks

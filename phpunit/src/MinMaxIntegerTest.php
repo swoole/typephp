@@ -22,11 +22,14 @@ final class MinMaxIntegerTest extends BaseTest
         self::assertNotFalse($end);
         $integerBody = substr($code, $start, $end - $start);
         self::assertStringNotContainsString('php::call(', $integerBody);
-        self::assertSame(13, substr_count($code, 'php::call('));
+        self::assertSame(2, substr_count($integerBody, 'php::fn::cappedAbs(x, '));
+        self::assertStringNotContainsString('php::fn::abs(', $integerBody);
+        $unboundedStart = strpos($code, 'php::Array php_minmaxunbounded(');
+        self::assertNotFalse($unboundedStart);
+        self::assertSame(13, substr_count(substr($code, 0, $unboundedStart), 'php::call('));
+        self::assertStringNotContainsString('php::fn::cappedAbs(', substr($code, $unboundedStart));
         $castStart = strpos($code, 'php::Array php_minmaxcasts(');
         self::assertNotFalse($castStart);
-        $castEnd = strpos($code, 'void php_main(', $castStart);
-        self::assertNotFalse($castEnd);
-        self::assertSame(2, substr_count(substr($code, $castStart, $castEnd - $castStart), 'php::toInt(a)'));
+        self::assertSame(2, substr_count(substr($code, $castStart, $unboundedStart - $castStart), 'php::toInt(a)'));
     }
 }

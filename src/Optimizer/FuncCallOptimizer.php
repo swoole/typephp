@@ -1817,6 +1817,10 @@ trait FuncCallOptimizer
         if (count($expr->args) !== 2) {
             return false;
         }
+        if ($name === 'min' && ($pair = $this->cappedAbsOperands($expr)) !== null) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return 'php::fn::cappedAbs(' . $this->parseIdentifier($pair[0]) . ', ' . $this->parseIdentifier($pair[1]) . ')';
+        }
         foreach ($expr->args as $arg) {
             if (!$this->isExactIntegerMinMaxOperand($arg->value)) {
                 return false;
@@ -1836,6 +1840,27 @@ trait FuncCallOptimizer
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
         $operator = $name === 'min' ? '<' : '>';
         return '(' . $left . ' ' . $operator . ' ' . $right . ' ? ' . $left . ' : ' . $right . ')';
+    }
+
+    /** @return array{Node\Expr, Node\Scalar\Int_}|null */
+    private function cappedAbsOperands(Node\Expr\FuncCall $call): ?array
+    {
+        if (!$this->usesNativeScalarStorage(Type::INT) || $this->isWasiTarget()
+            || !$this->rowCall($call, 'min', 2, 2)) {
+            return null;
+        }
+        [$abs, $limit] = [$call->args[0]->value, $call->args[1]->value];
+        if ($abs instanceof Node\Scalar\Int_) {
+            [$abs, $limit] = [$limit, $abs];
+        }
+        // abs(PHP_INT_MIN) is a double. A cap rounding to that same double
+        // can tie and make the result type depend on operand order.
+        if (!$limit instanceof Node\Scalar\Int_ || (float) $limit->value >= -(float) PHP_INT_MIN
+            || !$this->isNativeIntegerValue($limit) || !$this->rowCall($abs, 'abs', 1, 1)
+            || !$this->isNativeIntegerValue($value = $abs->args[0]->value)) {
+            return null;
+        }
+        return [$value, $limit];
     }
 
     protected function isExactIntegerMinMaxOperand(Node\Expr $expr): bool
@@ -1867,6 +1892,16 @@ trait FuncCallOptimizer
         }
         if ($expr instanceof Node\Expr\FuncCall && $expr->name instanceof Node\Name) {
             $target = $this->resolveStaticFunctionCallTarget($expr->name);
+            $name = $target['lower'];
+            if ($name === 'min' && $this->cappedAbsOperands($expr) !== null) {
+                return true;
+            }
+            if (($name === 'strlen' || $name === 'count') && $this->rowCall($expr, $name, 1, 1)
+                && ($input = $expr->args[0]->value) instanceof Node\Expr\Variable
+                && $this->context->getMaterializedExpression($input) === null) {
+                return $this->isPureCompositionValue($input, $name === 'strlen' ? Type::STR : Type::ARRAY)
+                    && ($name !== 'count' || $this->getTypedArrayDefinition($input) === null);
+            }
             if (!$target['definitelyGlobal'] || !in_array($target['lower'], ['min', 'max'], true)
                 || $this->findNativeFunction($target['nativeLookup']) !== false
                 || count($expr->args) !== 2) {

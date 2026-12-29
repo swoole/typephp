@@ -2617,11 +2617,7 @@ abstract class CompilerBase implements PropertyAccessContext
                             && $v->expr->expr instanceof Expr\Variable && $this->canOptimizeRowBuiltins()) {
                             $following = $stmts[$i + 1] ?? null;
                             $write = $following instanceof Node\Stmt\Expression ? $following->expr : null;
-                            $v->expr->var->setAttribute('copiedForWrite', $write instanceof Expr\Assign
-                                && $write->var instanceof Expr\ArrayDimFetch && $write->var->var instanceof Expr\Variable
-                                && $write->var->var->name === $v->expr->var->name
-                                && (!$write->var->dim || $this->isPureNativeIntegerExpression($write->var->dim))
-                                && $this->isPureNativeIntegerExpression($write->expr));
+                            $v->expr->var->setAttribute('copiedForWrite', $this->immediateArrayWrite($v->expr->var, $write));
                         }
                         $expression = $this->parseExpr($v->expr);
                         $result = $expression === '' ? '' : $expression . ';';

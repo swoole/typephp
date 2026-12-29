@@ -44,13 +44,20 @@ trait LoopControlTrait
             return '';
         }
         $index = $this->parseIdentifier($cursor);
+        $term = $body instanceof Expr\AssignOp\Plus ? $body->expr : null;
+        $mask = '';
+        if (!$isset && $term instanceof Expr\BinaryOp\BitwiseAnd && $term->right instanceof Node\Scalar\Int_
+            && $this->isNativeIntegerValue($term->right) && $this->context->getMaterializedExpression($term) === null) {
+            $mask = '<' . $this->parseIdentifier($term->right) . '>';
+            $term = $term->left;
+        }
         if ($body instanceof Expr\AssignOp\Plus && $body->var instanceof Expr\Variable
             && $this->isNativeIntegerValue($body->var)
             && $body->var->name !== $cursor->name && (!$end instanceof Expr\Variable || $end->name !== $body->var->name)
-            && $body->expr instanceof Expr\ArrayDimFetch
-            && $body->expr->dim instanceof Expr\Variable && $body->expr->dim->name === $cursor->name
-            && $this->getTypedArrayAccessDefinition($body->expr) === null) {
-            $base = $body->expr->var;
+            && $term instanceof Expr\ArrayDimFetch && $this->context->getMaterializedExpression($term) === null
+            && $term->dim instanceof Expr\Variable && $term->dim->name === $cursor->name
+            && $this->getTypedArrayAccessDefinition($term) === null) {
+            $base = $term->var;
             if ($isset && $base instanceof Expr\Variable && $base->name === $end->name
                 && $this->isPureCompositionValue($base, Type::ARRAY)
                 && $this->context->getMaterializedExpression($condition->vars[0]) === null) {
@@ -74,7 +81,7 @@ trait LoopControlTrait
                 if ($limit === null) {
                     return '';
                 }
-                return 'if (!typephp_try_sum_range(' . $this->parseIdentifier($base) . ', ' . $index
+                return 'if (!typephp_try_sum_range' . $mask . '(' . $this->parseIdentifier($base) . ', ' . $index
                     . ', ' . $limit . ', ' . $this->parseIdentifier($body->var) . $row . ')) ';
             }
         }

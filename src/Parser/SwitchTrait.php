@@ -44,6 +44,8 @@ trait SwitchTrait
         if ($this->isVarExpr($cond)) {
             $this->requireVar($v, $this->parseIdentifier($cond));
         }
+        // Lowering ?? materializes its result. Only borrow if this switch owns the evaluation.
+        $fresh = $this->context->getMaterializedExpression($cond) === null;
         [$condExpr, $condBeforeStmts, $condAfterStmts] = $this->parseExprWithCapturedStmts($cond);
         if (($type === Type::INT || $type === Type::BOOL)
             && $this->getLoweredExpressionType($cond) !== $type) {
@@ -58,8 +60,14 @@ trait SwitchTrait
 
         $code = $this->parseBeforeStmtLines() . PHP_EOL;
 
-        if ($type === Type::VAR && !$condBeforeStmts && !$condAfterStmts && $this->canOptimizeRowBuiltins()
-            && ($plan = $this->literalSwitchTarget($v, $condExpr, $tmp_var)) !== null) {
+        $dispatch = $condExpr;
+        $captured = $condBeforeStmts || $condAfterStmts;
+        if ($captured && $cond instanceof Node\Expr\BinaryOp\Coalesce && $type === Type::VAR) {
+            $dispatch = '[&]() -> php::Var { ' . $var_def . 'return ' . $tmp_var . '; }()';
+            $captured = false;
+        }
+        if ($type === Type::VAR && $fresh && !$captured && $this->canOptimizeRowBuiltins()
+            && ($plan = $this->literalSwitchTarget($v, $dispatch, $tmp_var)) !== null) {
             [$definition, $labels] = $plan;
             return $code . '{' . PHP_EOL . $definition . $this->formatSwitchCases($v, $tmp_var, $labels)
                 . $this->getIndent() . '}' . PHP_EOL;
@@ -133,7 +141,12 @@ trait SwitchTrait
     private function literalSwitchTarget(Node\Stmt\Switch_ $stmt, string $read, string $target): ?array
     {
         $source = $stmt->cond;
-        if ($source instanceof Node\Expr\ArrayDimFetch) {
+        $default = null;
+        if ($source instanceof Node\Expr\BinaryOp\Coalesce && $source->left instanceof Node\Expr\ArrayDimFetch
+            && $source->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($source->right)
+            && ($probe = $this->propertyDimensionProbe($source->left)) !== null) {
+            $default = $this->parseIdentifier($source->right);
+        } elseif ($source instanceof Node\Expr\ArrayDimFetch) {
             $input = null;
             if (($path = $this->rowFieldPath($source, $input)) !== null) {
                 $probe = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
@@ -161,7 +174,11 @@ trait SwitchTrait
         $owned = $this->genTmpVarName();
         $slot = $this->genTmpVarName();
         $code = 'const auto *' . $slot . ' = ' . $probe . ';' . PHP_EOL;
-        $code .= 'php::Var ' . $owned . ';' . PHP_EOL;
+        $code .= 'php::Var ' . $owned . ($default === null ? '' : '{' . $default . '}') . ';' . PHP_EOL;
+        if ($default !== null) {
+            $code .= 'if (' . $slot . ' && Z_TYPE_P(' . $slot . ') <= IS_NULL) { '
+                . $slot . ' = ' . $owned . '.unwrap_ptr(); }' . PHP_EOL;
+        }
         $code .= 'int ' . $target . ' = ';
         if ($direct !== '') {
             // -1 selects default. Only a type mismatch (-2) needs loose comparison.

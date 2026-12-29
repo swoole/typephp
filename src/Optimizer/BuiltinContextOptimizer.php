@@ -1003,7 +1003,15 @@ trait BuiltinContextOptimizer
             $callArgs = $this->parseCallArgs($expr->args, $name);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $splice ? Type::ARRAY : Type::INT);
             $expr->setAttribute(self::ATTR_OWNED_RESULT, $splice);
-            return 'php::fn::' . $name . '(' . $this->getFuncPtr($name) . ', ' . $callArgs . ')';
+            $ordinary = 'php::fn::' . $name . '(' . $this->getFuncPtr($name) . ', ' . $callArgs . ')';
+            if ($splice && count($expr->args) <= 3 && $this->canOptimizeRowBuiltins()
+                && $expr->args[1]->value instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->args[1]->value)
+                && (!isset($expr->args[2]) || ($expr->args[2]->value instanceof Node\Scalar\Int_
+                    && $this->isNativeIntegerValue($expr->args[2]->value)))) {
+                return '(typephp_splice_past_end(' . $local . ', ' . $this->parseIdentifier($expr->args[1]->value)
+                    . ') ? php::Array::emptyValue() : ' . $ordinary . ')';
+            }
+            return $ordinary;
         }
         if ($name === 'array_push') {
             if (!$this->usesNativeScalarStorage(Type::INT)) {
@@ -1184,8 +1192,8 @@ trait BuiltinContextOptimizer
             return 'typephp_merge_list_chunk(' . $this->builtinResolver($name) . ', ' . $target . ', '
                 . $flag . ', std::move(' . $prefix . '), ' . $source . ')';
         }
-        $target = $expr->getAttribute('aotMergeTarget');
-        if ($merge && !$this->isWasiTarget() && is_string($target)) {
+        $mergeTarget = $expr->getAttribute('aotMergeTarget');
+        if ($merge && !$this->isWasiTarget() && is_string($mergeTarget)) {
             $other = $this->parseExpr($expr->args[1]->value);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
@@ -1193,11 +1201,22 @@ trait BuiltinContextOptimizer
         if ($merge && !$expr->getAttribute('rowBuiltinFallback') && $this->rowCall($expr, 'array_merge', 2, 2)
             && ($right = $expr->args[1]->value) instanceof Expr\Variable && $this->isPureCompositionValue($right, Type::ARRAY)
             && $this->getTypedArrayDefinition($right) === null && $this->context->getMaterializedExpression($right) === null
-            && ($site = $this->arrayPropertySite($expr->args[0]->value)) !== null) {
-            return '[](const zval *first, const php::Array &second, auto fallback) { return first '
-                . '? php::fn::detail::mergeArrayPair(first, second.const_ptr()) : fallback(); }('
-                . 'php::detail::propertyArray<false>(' . $site . '), ' . $this->parseIdentifier($right)
-                . ', ' . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
+        ) {
+            $firstOperand = $this->arrayWithEmptyDefault($expr->args[0]->value);
+            if ($firstOperand instanceof Expr\StaticPropertyFetch && ($site = $this->staticArrayPropertySite($firstOperand)) !== null) {
+                $input = $site . '.unwrap_ptr()';
+            } elseif (($site = $this->arrayPropertySite($firstOperand)) !== null) {
+                $input = 'php::detail::propertyArray<false>(' . $site . ')';
+            } else {
+                $input = '';
+            }
+            if ($input !== '') {
+                return '[](const zval *first, const php::Array &second, auto fallback) { '
+                    . 'return first && Z_TYPE_P(first) == IS_ARRAY && second.isArray() '
+                    . '? php::fn::detail::mergeArrayPair(first, second.const_ptr()) : fallback(); }('
+                    . $input . ', ' . $this->parseIdentifier($right)
+                    . ', ' . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
+            }
         }
         if (($projection = $this->rowArrayPairResult($expr)) !== null) {
             return $projection;
@@ -3378,10 +3397,43 @@ trait BuiltinContextOptimizer
             . ($map ? 'ZVAL_BOOL(result, ' . $test . '); ' : 'match = ' . $test . '; ');
     }
 
+    private function objectFieldMap(
+        Expr\FuncCall $call, Expr\Closure|Expr\ArrowFunction $callback, Expr $result, Expr\Variable $source,
+    ): ?string {
+        $param = $callback->params[0];
+        if (!$this->allowLocalClassEntryHoisting || !$this->canOptimizeRowBuiltins() || $this->class
+            || $this->context->inClosure || $this->functionDef?->generator
+            || !$param->type instanceof Node\Name || $param->byRef || $param->variadic || $param->default || $param->attrGroups
+            || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
+            || $callback->returnType?->toLowerString() !== 'int'
+            || !$result instanceof Expr\BinaryOp\Coalesce || !$result->right instanceof Node\Scalar\Int_
+            || !$this->isNativeIntegerValue($result->right) || !($read = $result->left) instanceof Expr\ArrayDimFetch
+            || !($property = $read->var) instanceof Expr\PropertyFetch || !$property->name instanceof Node\Identifier
+            || !$property->var instanceof Expr\Variable || $property->var->name !== $param->var->name
+            || !($key = $read->dim) instanceof Expr\Variable || !is_string($key->name) || $key->name === $param->var->name
+            || (!$this->isNativeIntegerValue($key) && !$this->isPureCompositionValue($key, Type::STR))
+            || !$this->callbackUsesMatch($callback, [$this->escapeVarName($key->name) => true])
+            || !($owner = $this->resolveCompileTimeInstanceofClass($param->type)) || !$this->hasClass($owner)
+            || $this->isNativeObjectClass($owner) || !$this->getClass($owner)->hasProperty($property->name->name)) {
+            return null;
+        }
+        $field = $this->getClass($owner)->getProperty($property->name->name);
+        if (!$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter || $field->setter
+            || $field->type !== Type::ARRAY || $field->typedArray || $field->nullable) {
+            return null;
+        }
+        return 'typephp_map_property_index(' . $this->parseIdentifier($source) . ', '
+            . $this->loopPropertySite($owner, $property) . ', ' . $this->parseIdentifier($key) . ', '
+            . $this->parseIdentifier($result->right) . ', ' . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
+    }
+
     private function integerPropertyCallback(
         Expr\FuncCall $call, Expr\Closure|Expr\ArrowFunction $callback, Expr $result, Expr\Variable $source, bool $map,
     ): ?string {
         $param = $callback->params[0];
+        if ($map && $param->type instanceof Node\Name) {
+            return $this->objectFieldMap($call, $callback, $result, $source);
+        }
         if (!$param->type instanceof Node\Identifier || $param->type->toLowerString() !== 'int'
             || $param->byRef || $param->variadic || $param->default || $param->attrGroups
             || !$param->var instanceof Expr\Variable || !is_string($param->var->name)

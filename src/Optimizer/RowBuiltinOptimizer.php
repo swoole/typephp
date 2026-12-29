@@ -5,6 +5,7 @@ namespace TypePhp\Optimizer;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use TypePhp\Analysis\CharacterMask;
+use TypePhp\Analysis\PrintfFormat;
 use TypePhp\Type;
 
 /** Consume short arrays in loops without constructing intermediate arrays. */
@@ -132,12 +133,21 @@ trait RowBuiltinOptimizer
     }
 
     /** Read the slot afresh. A getter, subclass or reference must run the entire original call. */
+    private function arrayWithEmptyDefault(Expr $value): Expr
+    {
+        if ($value instanceof Expr\BinaryOp\Coalesce && $value->right instanceof Expr\Array_ && !$value->right->items
+            && $this->context->getMaterializedExpression($value) === null) {
+            return $value->left;
+        }
+        return $value;
+    }
+
     private function propertyArrayBuiltin(string $name, Expr\FuncCall $call): ?string
     {
         $slice = $name === 'array_slice';
         if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
             || !$this->rowCall($call, $name, $slice ? 2 : 1, $slice ? 3 : 1)
-            || ($site = $this->arrayPropertySite($call->args[0]->value)) === null) {
+            || ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[0]->value))) === null) {
             return null;
         }
         $bounds = '';
@@ -222,13 +232,19 @@ trait RowBuiltinOptimizer
         if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
             return $this->propertyConcatLength($call, $call->args[0]->value);
         }
-        if ($name === 'substr_count' && count($call->args) === 2 && !$this->noLiteralStrings
+        if (in_array($name, ['substr_count', 'strpos', 'strrpos'], true)
+            && count($call->args) === 2 && !$this->noLiteralStrings
             && $call->args[1]->value instanceof Expr\ArrayDimFetch) {
             $miss = $this->genTmpVarName();
             $checks = '';
             $source = $this->borrowedStringOperand($call->args[0]->value, $checks, $miss);
             $needle = $this->borrowedStringOperand($call->args[1]->value, $checks, $miss);
             if ($source !== null && $needle !== null) {
+                if ($name !== 'substr_count') {
+                    return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
+                        . 'return typephp_find_string<' . $this->escapeBool($name === 'strrpos') . '>('
+                        . $source . ', ' . $needle . '); }(' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+                }
                 return '[&](auto ' . $miss . ') -> php::Int { ' . $checks
                     . 'if (!ZSTR_LEN(' . $needle . ')) return ' . $miss . '(); '
                     . 'return php::detail::countSubstring(' . $source . ', php::Str(' . $needle . ')); }('
@@ -240,6 +256,24 @@ trait RowBuiltinOptimizer
             return $this->propertyArrayBuiltin($name, $call);
         }
         if ($name === 'in_array' || $name === 'array_search' || $name === 'array_key_exists') {
+            if ($name === 'array_key_exists' && count($call->args) === 2
+                && ($field = $call->args[1]->value) instanceof Expr\StaticPropertyFetch
+                && ($key = $call->args[0]->value) instanceof Expr\Variable
+                && ($this->isPureCompositionValue($key, Type::STR) || $this->isNativeIntegerValue($key))
+                && ($site = $this->staticArrayPropertySite($field)) !== null) {
+                return 'typephp_array_key_exists(' . $this->builtinResolver($name) . ', '
+                    . $this->parseIdentifier($key) . ', ' . $site . ')';
+            }
+            if ($name === 'in_array' && count($call->args) === 3
+                && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
+                && ($values = $call->args[1]->value) instanceof Expr\ClassConstFetch
+                && $this->context->getMaterializedExpression($values) === null
+                && $this->isHoistSafeClassConstFetch($values)
+                && ($table = $values->getAttribute('nativeArrayConstant')) !== null
+                && $this->isPureNativeIntegerExpression($call->args[0]->value)) {
+                return 'typephp_array_contains_int(' . $table . '.const_ptr(), '
+                    . $this->parseExpr($call->args[0]->value) . ')';
+            }
             if ($name === 'array_search' && count($call->args) === 3
                 && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
                 && $this->isPureNativeIntegerExpression($call->args[0]->value)
@@ -420,8 +454,75 @@ trait RowBuiltinOptimizer
         return true;
     }
 
+    /** Only decimal integers and literal bytes have a known, conversion-free width. */
+    private function decimalFormatLength(Expr\FuncCall $call, Expr\FuncCall $format): ?string
+    {
+        $literal = $format->args[0]->value;
+        if (!$literal instanceof Node\Scalar\String_ || $this->context->getMaterializedExpression($literal) !== null
+            || ($parts = PrintfFormat::parse($literal->value, count($format->args) - 1)) === null) {
+            return null;
+        }
+        $bytes = 0;
+        $lengths = [];
+        foreach ($parts as $part) {
+            if (is_string($part)) {
+                $bytes += strlen($part);
+                continue;
+            }
+            $value = $format->args[1 + $part['index']]->value;
+            if ($part['code'] !== 'd' || $part['width'] || !$this->isPureNativeIntegerExpression($value)) {
+                return null;
+            }
+            $lengths[] = 'typephp_integer_length(' . $this->parseExpr($value) . ')';
+        }
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+        return '(' . $this->genIntegerLiteral($bytes) . ' + ' . implode(' + ', $lengths) . ')';
+    }
+
+    private function implodeLength(Expr\FuncCall $call, Expr\FuncCall $join): ?string
+    {
+        $separator = $join->args[0]->value;
+        if (!$separator instanceof Node\Scalar\String_ || $this->context->getMaterializedExpression($separator) !== null) {
+            return null;
+        }
+        $width = strlen($separator->value);
+        $values = $join->args[1]->value;
+        if (($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($values))) !== null) {
+            $input = 'php::detail::propertyArray<false>(' . $site . ')';
+        } elseif ($values instanceof Expr\Array_ && $values->items && count($values->items) <= 16
+            && $this->context->getMaterializedExpression($values) === null) {
+            $terms = [];
+            foreach ($values->items as $item) {
+                if (!$item || $item->key || $item->unpack || $item->byRef) {
+                    return null;
+                }
+                $value = $item->value;
+                if ($this->isNativeIntegerValue($value)) {
+                    $terms[] = '{typephp_integer_length(' . $this->parseIdentifier($value) . '), true}';
+                } elseif ($value instanceof Expr\BinaryOp\Coalesce && $value->left instanceof Expr\ArrayDimFetch
+                    && $this->context->getMaterializedExpression($value) === null && $this->isRowFieldKey($value->right)
+                    && ($slot = $this->integerDimensionTerm($value->left)) !== null) {
+                    $terms[] = 'typephp_cast_length(' . $slot[0] . ', {' . strlen((string) $value->right->value) . ', true})';
+                } else {
+                    return null;
+                }
+            }
+            $input = '{' . implode(', ', $terms) . '}';
+        } else {
+            return null;
+        }
+        return 'typephp_implode_length(' . $width . ', ' . $input . ', '
+            . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+    }
+
     private function rowTransformLength(Expr\FuncCall $call, Expr\FuncCall $transform): ?string
     {
+        if ($this->rowCall($transform, 'sprintf', 2, PrintfFormat::MAX_PARTS + 1)) {
+            return $this->decimalFormatLength($call, $transform);
+        }
+        if ($this->rowCall($transform, 'implode', 2, 2)) {
+            return $this->implodeLength($call, $transform);
+        }
         if (($length = $this->consumeStringChain($call, $transform, 'strlen')) !== null) {
             return $length;
         }
@@ -1018,7 +1119,8 @@ trait RowBuiltinOptimizer
 
     private function rowArrayViewResult(string $name, Expr\FuncCall $call): ?string
     {
-        if (($call->args[0]->value ?? null) instanceof Expr\PropertyFetch && $name !== 'array_values') {
+        if (isset($call->args[0]) && $name !== 'array_values'
+            && $this->arrayWithEmptyDefault($call->args[0]->value) instanceof Expr\PropertyFetch) {
             return $this->propertyArrayBuiltin($name, $call);
         }
         // Keep the existing helpers for local arrays and simple reversals.

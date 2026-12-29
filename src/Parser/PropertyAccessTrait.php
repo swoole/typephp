@@ -128,7 +128,7 @@ trait PropertyAccessTrait
         return $this->plainLoopPropertySite($property, Type::ARRAY);
     }
 
-    private function nullableIntegerWriteSite(Expr\PropertyFetch $field): ?string
+    private function nullableIntegerSite(Expr\PropertyFetch $field): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || ($site = $this->integerCoalesceSite($field)) === null
             || !($def = $this->findReadablePropertyDefinition($field))
@@ -234,8 +234,11 @@ trait PropertyAccessTrait
     }
 
     /** The caller must guard the exact receiver class before bypassing dispatch. */
-    private function simplePropertyGetter(Expr\MethodCall $base, string $owner, string $type): ?Expr\PropertyFetch
+    private function simpleGetterResult(Expr\MethodCall|Expr\NullsafeMethodCall $base, string $owner, string $type): ?Expr
     {
+        if (!$base->name instanceof Node\Identifier || $this->context->getMaterializedExpression($base) !== null) {
+            return null;
+        }
         $class = $this->getClass($owner);
         $name = $base->name->toString();
         if ($base->args || $base->getAttribute('typephpAsync') || $class->extends !== '' || $class->usedTraits
@@ -247,9 +250,7 @@ trait PropertyAccessTrait
         if (!$node || !$node->isPublic() || $node->isStatic() || $node->byRef || $node->attrGroups
             || $node->params || !$node->stmts || count($node->stmts) !== 1
             || !$node->stmts[0] instanceof Node\Stmt\Return_
-            || !($read = $node->stmts[0]->expr) instanceof Expr\PropertyFetch
-            || !$read->name instanceof Node\Identifier || !$read->var instanceof Expr\Variable
-            || $read->var->name !== 'this' || !$method->functionDef || $method->functionDef->stub) {
+            || !$method->functionDef || $method->functionDef->stub) {
             return null;
         }
         // chainedPropertySite verifies the declared return class against the
@@ -261,7 +262,45 @@ trait PropertyAccessTrait
             || $method->functionDef->containerReturn || $method->functionDef->hasMultiReturn()) {
             return null;
         }
+        return $node->stmts[0]->expr;
+    }
+
+    private function simplePropertyGetter(Expr\MethodCall $base, string $owner, string $type): ?Expr\PropertyFetch
+    {
+        $read = $this->simpleGetterResult($base, $owner, $type);
+        if (!$read instanceof Expr\PropertyFetch || !$read->name instanceof Node\Identifier
+            || !$read->var instanceof Expr\Variable || $read->var->name !== 'this') {
+            return null;
+        }
         return new Expr\PropertyFetch($base->var, $read->name);
+    }
+
+    /** A literal null return short-circuits the rest of a nullsafe chain. */
+    private function nullsafeGetterMiss(Expr $read): ?string
+    {
+        if ($read instanceof Expr\NullsafePropertyFetch && $read->name instanceof Node\Identifier
+            && $this->context->getMaterializedExpression($read) === null) {
+            return $this->nullsafeGetterMiss($read->var);
+        }
+        if (!$read instanceof Expr\NullsafeMethodCall || !($base = $read->var) instanceof Expr\MethodCall
+            || !$base->var instanceof Expr\Variable || $this->class || !$this->allowLocalClassEntryHoisting
+            || $this->context->inClosure || $this->functionDef?->generator
+            || !$this->isPureCompositionValue($base->var, Type::OBJECT)) {
+            return null;
+        }
+        $owner = $this->detectDeclaredClassOfExpr($base->var);
+        if (!$this->hasClass($owner) || $this->isNativeObjectClass($owner)
+            || !($property = $this->simplePropertyGetter($base, $owner, Type::OBJECT))
+            || !($link = $this->findReadablePropertyDefinition($property)) || !$link->class
+            || !$this->hasClass($link->class) || $this->isNativeObjectClass($link->class)
+            || $this->getClass($owner)->getMethod($base->name->name)->functionDef->returnClass !== $link->class
+            || !($result = $this->simpleGetterResult($read, $link->class, Type::OBJECT))
+            || !$result instanceof Expr\ConstFetch || !$this->isNullExpr($result)
+            || !$this->getClass($link->class)->getMethod($read->name->name)->node->returnType instanceof Node\NullableType
+            || ($site = $this->plainLoopPropertySite($property, Type::OBJECT)) === null) {
+            return null;
+        }
+        return 'typephp_exact_child(' . $site . ', ' . $this->getLocalClassEntryPtr($link->class) . ')';
     }
 
     private function integerGetterChain(Expr\NullsafeMethodCall $call): ?string

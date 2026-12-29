@@ -7,6 +7,7 @@ namespace {
             $sum += count(array_filter($row));
             $sum += count(array_slice($row, 1, -1));
             $sum += count($row + ['extra' => 1]);
+            $sum += (int)array_is_list($row);
             $sum += array_product($row);
             $sum += array_sum(array_map('abs', $row));
             $sum += (int)in_array(3, $row, true);

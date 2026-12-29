@@ -453,7 +453,8 @@ trait RowBuiltinOptimizer
             }
             return $this->rowKeyLength($call, $arg);
         }
-        return $this->rowReduction($call, $name, $arg);
+        return in_array($name, ['array_sum', 'array_product', 'min', 'max'], true)
+            ? $this->rowReduction($call, $name, $arg) : null;
     }
 
     /** Borrow a string only while its consumer cannot re-enter PHP. */

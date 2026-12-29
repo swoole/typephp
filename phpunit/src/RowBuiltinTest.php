@@ -22,6 +22,7 @@ final class RowBuiltinTest extends BaseTest
         $fast = $this->body($code, 'rowprobes');
         $ordinary = $this->body($code, 'normalrowcalls');
         $shadow = $this->body($code, 'rowoverride__check');
+        self::assertStringContainsString('typephp_mixed_array_is_list(', $fast);
         foreach (['php::fn::countFilteredValues', 'typephp_detail::sliceRange', 'zend_hash_exists(table', 'intMulOverflow', 'intAddOverflow',
                   'zend_string_equals', 'HT_IS_WITHOUT_HOLES', 'typephp_integer_dim(', 'intSubOverflow'] as $op) {
             self::assertStringContainsString($op, $fast);

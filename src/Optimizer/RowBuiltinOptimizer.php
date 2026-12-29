@@ -181,15 +181,33 @@ trait RowBuiltinOptimizer
         $this->flattenConcatExpr($concat, $parts);
         $bytes = 0;
         $fields = [];
+        $lengths = [];
+        $repeat = false;
         foreach ($parts as $part) {
             if ($part instanceof Node\Scalar\String_) {
                 $bytes += strlen($part->value);
+            } elseif ($this->rowCall($part, 'str_repeat', 2, 2) && !$repeat
+                && $part->args[0]->value instanceof Node\Scalar\String_
+                && $this->isPureNativeIntegerExpression($part->args[1]->value)) {
+                $repeat = true;
+                $lengths[] = 'typephp_repeat_length(' . $this->parseIdentifier($part->args[0]->value)
+                    . ', ' . $this->parseExpr($part->args[1]->value) . ')';
+            } elseif ($this->isPureNativeIntegerExpression($part)) {
+                $lengths[] = 'typephp_integer_length(' . $this->parseExpr($part) . ')';
             } elseif ($part instanceof Expr\PropertyFetch
                 && ($site = $this->plainLoopPropertySite($part, Type::STR) ?? $this->plainLoopPropertySite($part, Type::INT)) !== null) {
                 $fields[] = 'php::detail::probeScalarProperty(' . $site . ')';
             } else {
                 return null;
             }
+        }
+        if ($lengths) {
+            // Only one repeat may throw. The remaining parts have no side effects.
+            if ($fields || !$repeat) {
+                return null;
+            }
+            $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+            return '(' . $bytes . ' + ' . implode(' + ', $lengths) . ')';
         }
         return !$fields ? null : 'typephp_property_concat_length(' . $bytes . ', {'
             . implode(', ', $fields) . '}, ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
@@ -203,6 +221,19 @@ trait RowBuiltinOptimizer
         }
         if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
             return $this->propertyConcatLength($call, $call->args[0]->value);
+        }
+        if ($name === 'substr_count' && count($call->args) === 2 && !$this->noLiteralStrings
+            && $call->args[1]->value instanceof Expr\ArrayDimFetch) {
+            $miss = $this->genTmpVarName();
+            $checks = '';
+            $source = $this->borrowedStringOperand($call->args[0]->value, $checks, $miss);
+            $needle = $this->borrowedStringOperand($call->args[1]->value, $checks, $miss);
+            if ($source !== null && $needle !== null) {
+                return '[&](auto ' . $miss . ') -> php::Int { ' . $checks
+                    . 'if (!ZSTR_LEN(' . $needle . ')) return ' . $miss . '(); '
+                    . 'return php::detail::countSubstring(' . $source . ', php::Str(' . $needle . ')); }('
+                    . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+            }
         }
         if (in_array($name, ['array_sum', 'array_product', 'array_key_first', 'array_key_last'], true)
             && $call->args[0]->value instanceof Expr\PropertyFetch) {
@@ -373,6 +404,22 @@ trait RowBuiltinOptimizer
             'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $read . $body);
     }
 
+    /** Sequential replacements preserve length if every pair preserves byte width. */
+    private function equalWidthReplacementList(Expr\Array_ $search, Expr\Array_ $replace): bool
+    {
+        $needles = $this->literalReplacementList($search);
+        $replacements = $this->literalReplacementList($replace);
+        if ($needles === null || $replacements === null || count($needles) !== count($replacements)) {
+            return false;
+        }
+        foreach ($needles as $index => $needle) {
+            if (strlen($needle->value) !== strlen($replacements[$index]->value)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private function rowTransformLength(Expr\FuncCall $call, Expr\FuncCall $transform): ?string
     {
         if (($length = $this->consumeStringChain($call, $transform, 'strlen')) !== null) {
@@ -380,6 +427,13 @@ trait RowBuiltinOptimizer
         }
         if ($this->rowCall($transform, 'str_replace', 3, 3)) {
             [$search, $replace, $source] = $transform->args;
+            if ($search->value instanceof Expr\Array_ && $replace->value instanceof Expr\Array_
+                && $source->value instanceof Expr\Variable && $this->isPureCompositionValue($source->value, Type::STR)
+                && $this->context->getMaterializedExpression($source->value) === null
+                && $this->equalWidthReplacementList($search->value, $replace->value)) {
+                $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'static_cast<php::Int>(' . $this->parseIdentifier($source->value) . '.length())';
+            }
             if (!$search->value instanceof Node\Scalar\String_ || !$replace->value instanceof Node\Scalar\String_
                 || $this->context->getMaterializedExpression($search->value) !== null
                 || $this->context->getMaterializedExpression($replace->value) !== null) {
@@ -860,10 +914,18 @@ trait RowBuiltinOptimizer
         }
         $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
         $call->setAttribute(self::ATTR_OWNED_RESULT, true);
+        $objects = '';
+        if (!$this->class && !$this->noLiteralStrings && count($call->args) === 2
+            && ($member = $call->args[1]->value) instanceof Node\Scalar\String_ && $this->isExactStringKey($member)
+            && ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
+            $objects = 'if (HT_IS_PACKED(rows) && rows->nNumUsed && HT_IS_WITHOUT_HOLES(rows)'
+                . ' && Z_TYPE(rows->arPacked[0]) == IS_OBJECT) return ' . $cache . '.integerColumn(rows, '
+                . $this->parseIdentifier($member) . ', ' . $fallback . '); ';
+        }
         // Destroy any partial copies before invoking getters or handling errors.
         return '[&](auto ' . $fallback . ') -> php::Array { ' . $reads
             . ($optional ? 'if (Z_TYPE_P(' . $slot . ') <= IS_NULL) return php::Array::emptyValue(); ' : '')
-            . 'auto *rows = Z_ARRVAL_P(' . $slot . '); auto *table = zend_new_array(zend_hash_num_elements(rows)); '
+            . 'auto *rows = Z_ARRVAL_P(' . $slot . '); ' . $objects . 'auto *table = zend_new_array(zend_hash_num_elements(rows)); '
             . 'auto result = php::Array::adoptArray(table); auto miss = [&] { result.unset(); return ' . $fallback . '(); }; '
             . $loop . $insert
             . '} ZEND_HASH_FOREACH_END(); return result; }(' . $binding[2] . ')';

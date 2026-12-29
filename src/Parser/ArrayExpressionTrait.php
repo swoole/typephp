@@ -652,7 +652,7 @@ trait ArrayExpressionTrait
         }
         [$array, $key, $exactStringKey] = $operands;
         if (!$getValue && $this->canOptimizeRowBuiltins() && $expr instanceof Expr\ArrayDimFetch
-            && $expr->dim && $this->isNativeIntegerValue($expr->dim)) {
+            && $expr->dim && ($this->isNativeIntegerValue($expr->dim) || $this->isStableLocalIndex($expr->dim))) {
             return 'typephp_isset_dim(' . $array . ', ' . $key . ')';
         }
         $method = $exactStringKey ? 'issetStringKey' : 'issetValue';

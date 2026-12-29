@@ -251,7 +251,12 @@ trait PropertyAccessTrait
             || $read->var->name !== 'this' || !$method->functionDef || $method->functionDef->stub) {
             return null;
         }
-        if ($method->functionDef->returnType !== $type || $method->functionDef->returnTypeCheck
+        // chainedPropertySite verifies the declared return class against the
+        // backing property. The runtime probe only succeeds for an actual
+        // object of that exact class. A null link still evaluates the call.
+        $nullableObject = $type === Type::OBJECT && $node->returnType instanceof Node\NullableType
+            && $node->returnType->type instanceof Node\Name && $method->functionDef->returnClass !== '';
+        if ($method->functionDef->returnType !== $type || ($method->functionDef->returnTypeCheck && !$nullableObject)
             || $method->functionDef->containerReturn || $method->functionDef->hasMultiReturn()) {
             return null;
         }

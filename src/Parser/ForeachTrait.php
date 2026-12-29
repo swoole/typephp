@@ -358,7 +358,7 @@ trait ForeachTrait
         if ($term instanceof Expr\Variable && $term->name === $target) {
             return 'value';
         }
-        if ($term instanceof Expr\Variable && $this->isNativeIntegerValue($term)) {
+        if ($term instanceof Expr\Variable && ($this->isNativeIntegerValue($term) || $this->rowLocal($term) !== null)) {
             $name = $this->parseIdentifier($term);
             return $captures[$name] ??= $this->genTmpVarName();
         }
@@ -395,15 +395,19 @@ trait ForeachTrait
         $body = '';
         $sum = null;
         $captures = [];
+        $propagateBreak = false;
         foreach ($node->stmts as $stmt) {
             if ($stmt instanceof Expression && $stmt->expr instanceof Expr\AssignOp\Plus && $sum === null) {
                 $add = $stmt->expr;
-                if (!$add->expr instanceof Expr\Variable || $add->expr->name !== $node->valueVar->name
-                    || !$add->var instanceof Expr\Variable || !is_string($add->var->name)
+                if (!$add->var instanceof Expr\Variable || !is_string($add->var->name)
                     || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
                     return '';
                 }
-                $body .= 'if (php::detail::intAddOverflow(total, value, &total)) return Step::Retry; ';
+                $amount = $this->foreachIntegerTerm($add->expr, $node->valueVar->name, $captures, $body);
+                if ($amount === null) {
+                    return '';
+                }
+                $body .= "if (php::detail::intAddOverflow(total, $amount, &total)) return Step::Retry; ";
                 continue;
             }
             if (!$stmt instanceof If_ || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 1
@@ -411,7 +415,8 @@ trait ForeachTrait
                 return '';
             }
             $exit = $stmt->stmts[0];
-            if (!($exit instanceof Node\Stmt\Break_ || $exit instanceof Node\Stmt\Continue_) || $exit->num !== null) {
+            if (!($exit instanceof Node\Stmt\Break_ || $exit instanceof Node\Stmt\Continue_)
+                || ($exit->num !== null && (!$exit instanceof Node\Stmt\Break_ || !$exit->num instanceof Int_))) {
                 return '';
             }
             $op = match ($stmt->cond->getOperatorSigil()) {
@@ -425,17 +430,29 @@ trait ForeachTrait
             if ($op === null || $left === null || $right === null) {
                 return '';
             }
-            $action = $exit instanceof Node\Stmt\Break_ ? 'Stop' : 'Next';
-            $body .= "if ($left $op $right) return Step::$action; ";
+            if ($exit->num && $exit->num->value > 1) {
+                // Stop commits the fold immediately. No subsequent step can retry.
+                $propagateBreak = true;
+                $body .= "if ($left $op $right) { _brk_flag = " . ($exit->num->value - 1) . '; return Step::Stop; } ';
+            } else {
+                $action = $exit instanceof Node\Stmt\Break_ ? 'Stop' : 'Next';
+                $body .= "if ($left $op $right) return Step::$action; ";
+            }
         }
         if ($sum === null || isset($captures[$sum])) {
             return '';
         }
-        $bindings = [];
+        $bindings = $propagateBreak ? ['&_brk_flag'] : [];
+        $guards = '';
         foreach ($captures as $name => $alias) {
-            $bindings[] = $alias . ' = ' . $name;
+            if ($this->getRawVarType($name) === Type::VAR) {
+                $guards .= 'Z_TYPE_P(' . $name . '.const_ptr()) != IS_LONG || ';
+                $bindings[] = $alias . ' = Z_LVAL_P(' . $name . '.const_ptr())';
+            } else {
+                $bindings[] = $alias . ' = ' . $name;
+            }
         }
-        return 'if (!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
+        return 'if (' . $guards . '!typephp_try_fold_integers(' . $source . ', ' . $sum . ', ' . $target
             . ', [' . implode(', ', $bindings) . '](php::Int &total, php::Int value) { using Step = php::detail::IntegerStep; '
             . $body . 'return Step::Next; })) ';
     }
@@ -938,8 +955,16 @@ trait ForeachTrait
                 $mask = $op->right;
                 $op = $op->left;
             }
-            if (!($op instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)
-                || !$op->left instanceof Expr\Variable || $op->left->name !== $update->var->name) {
+            if (!($op instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)) {
+                return '';
+            }
+            // The runtime guard proves that every element is already an integer.
+            // Keep the original loop (and the lazy default) on any miss.
+            $read = $op->left;
+            if ($read instanceof Expr\BinaryOp\Coalesce && $read->right instanceof Int_) {
+                $read = $read->left;
+            }
+            if (!$read instanceof Expr\Variable || $read->name !== $update->var->name) {
                 return '';
             }
             $amount = $op->right;

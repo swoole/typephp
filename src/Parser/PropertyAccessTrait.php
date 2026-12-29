@@ -84,7 +84,8 @@ trait PropertyAccessTrait
         if (!$current instanceof Expr\PropertyFetch && !$current instanceof Expr\NullsafePropertyFetch) {
             return null;
         }
-        $child = $current->var instanceof Expr\PropertyFetch || $current->var instanceof Expr\NullsafePropertyFetch;
+        $child = $current->var instanceof Expr\PropertyFetch || $current->var instanceof Expr\NullsafePropertyFetch
+            || $current->var instanceof Expr\MethodCall;
         $site = $child ? $this->chainedPropertySite($current, Type::ARRAY) : $this->arrayPropertySite($current);
         if ($site === null) {
             return null;

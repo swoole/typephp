@@ -567,6 +567,15 @@ trait BuiltinContextOptimizer
 
     protected function genStringSearch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($name === 'strpos' && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 3, 3)
+            && ($source = $expr->args[0]->value) instanceof Expr\Variable && $this->isPureCompositionValue($source, Type::STR)
+            && ($needle = $expr->args[1]->value) instanceof Node\Scalar\String_ && strlen($needle->value) === 1
+            && $this->canBorrowStringArgument($needle) && $this->context->getMaterializedExpression($source) === null
+            && $this->isPureNativeIntegerExpression($offset = $expr->args[2]->value)) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+            return 'typephp_strpos_byte(' . $this->parseIdentifier($source) . ', ' . $this->parseIdentifier($needle)
+                . ', ' . $this->parseExpr($offset) . ')';
+        }
         if ($name === 'substr_count' && $this->rowCall($expr, $name, 2, 2)
             && ($count = $this->consumeStringChain($expr, $expr->args[0]->value, $name, $expr->args[1]->value)) !== null) {
             return $count;
@@ -1040,6 +1049,26 @@ trait BuiltinContextOptimizer
 
     protected function genArrayPad(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 3, 3)
+            && ($input = $expr->args[0]->value) instanceof Expr\Array_ && $input->items
+            && $this->context->getMaterializedExpression($input) === null
+            && ($size = $expr->args[1]->value) instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($size)
+            && $size->value > count($input->items) && $size->value <= 32
+            && ($pad = $expr->args[2]->value) instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($pad)) {
+            foreach ($input->items as $item) {
+                if (!$item || $item->key || $item->unpack || $item->byRef || !$this->isPureNativeIntegerExpression($item->value)) {
+                    return false;
+                }
+            }
+            // Let the ordinary packed literal lowering construct the final list once.
+            $items = $input->items;
+            while (count($items) < $size->value) {
+                $items[] = new Node\ArrayItem(clone $pad);
+            }
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return $this->parseArray(new Expr\Array_($items));
+        }
         if (!$this->isContextBuiltinCall($expr, $name, 3, 3)
             || !$this->canCallBuiltinDirectly($name, $expr->args)
             || !$this->isPureCompositionValue($expr->args[0]->value, Type::ARRAY)) {

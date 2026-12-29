@@ -25,13 +25,22 @@ trait LoopControlTrait
     }
 
     /** Probe side-effect-free unit-stride loops. The ordinary loop remains intact on a miss. */
-    private function indexedLoopGuard(Expr $condition, Expr $step, Expr $body): string
+    private function indexedLoopGuard(Expr $test, Expr $step, Expr $body): string
     {
         if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
             || !($step instanceof Expr\PreInc || $step instanceof Expr\PostInc)
             || !$step->var instanceof Expr\Variable) {
             return '';
         }
+        $predicate = null;
+        if ($test instanceof Expr\BinaryOp\BooleanAnd && $test->left instanceof Expr\BinaryOp\Smaller
+            && $test->right instanceof Expr\BinaryOp
+            && in_array($test->right->getOperatorSigil(), ['>', '>=', '<', '<=', '==', '!='], true)
+            && $this->isNativeIntegerValue($test->right->right)
+            && $this->context->getMaterializedExpression($test->right) === null) {
+            $predicate = $test->right;
+        }
+        $condition = $predicate === null ? $test : $test->left;
         $isset = $condition instanceof Expr\Isset_ && count($condition->vars) === 1
             && $condition->vars[0] instanceof Expr\ArrayDimFetch && $condition->vars[0]->var instanceof Expr\Variable;
         if (!$isset && !$condition instanceof Expr\BinaryOp\Smaller) {
@@ -71,6 +80,22 @@ trait LoopControlTrait
             && $term->dim instanceof Expr\Variable && $term->dim->name === $cursor->name
             && $this->getTypedArrayAccessDefinition($term) === null) {
             $base = $term->var;
+            if ($predicate !== null) {
+                $read = $predicate->left;
+                $bound = $predicate->right;
+                if (!$base instanceof Expr\Variable || $invariant !== '' || $mask !== ''
+                    || !$read instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\Variable
+                    || $read->var->name !== $base->name || !$read->dim instanceof Expr\Variable
+                    || $read->dim->name !== $cursor->name || $this->getTypedArrayAccessDefinition($read) !== null
+                    || $this->context->getMaterializedExpression($read) !== null
+                    || ($bound instanceof Expr\Variable && in_array($bound->name, [$body->var->name, $cursor->name], true))
+                    || ($table = $this->countedLocalArray($end)) === null || $table !== $this->parseIdentifier($base)) {
+                    return '';
+                }
+                return 'if (!typephp_try_sum_prefix(' . $table . ', ' . $index . ', ' . $this->parseIdentifier($body->var)
+                    . ', ' . $this->parseIdentifier($bound) . ', [](php::Int x, php::Int y) { return x '
+                    . $predicate->getOperatorSigil() . ' y; })) ';
+            }
             if ($isset && $base instanceof Expr\Variable && $base->name === $end->name
                 && $this->isPureCompositionValue($base, Type::ARRAY)
                 && $this->context->getMaterializedExpression($condition->vars[0]) === null) {
@@ -99,7 +124,7 @@ trait LoopControlTrait
                     . ', ' . $limit . ', ' . $this->parseIdentifier($body->var) . $invariant . $row . ')) ';
             }
         }
-        if (!$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch
+        if ($predicate !== null || !$body instanceof Expr\Assign || !$body->var instanceof Expr\ArrayDimFetch
             || !$body->var->var instanceof Expr\Variable || !$this->isPureCompositionValue($body->var->var, Type::ARRAY)
             || !$this->rowCall($end, 'count', 1, 1) || $this->noLiteralStrings
             || !($source = $end->args[0]->value) instanceof Expr\Variable
@@ -227,20 +252,13 @@ trait LoopControlTrait
         return $code;
     }
 
-    /**
-     * Generate C++ code for dynamic property ++/-- operations.
-     *
-     * Returns null if $var is not a dynamic property fetch, so callers can
-     * fall through to their normal codegen path.
-     */
-
-    /** Drain only when every shift, assignment and addition is known to be unobservable. */
-    private function shiftSumGuard(Expr $condition, Expr $body): string
+    /** Drain only when every removal, assignment and addition is known to be unobservable. */
+    private function drainSumGuard(Expr $condition, Expr $body): string
     {
         if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
             || !$condition instanceof Expr\BinaryOp\NotIdentical || !$this->isNullExpr($condition->right)
             || !($assign = $condition->left) instanceof Expr\Assign
-            || !$this->rowCall($assign->expr, 'array_shift', 1, 1)
+            || (!($pop = $this->rowCall($assign->expr, 'array_pop', 1, 1)) && !$this->rowCall($assign->expr, 'array_shift', 1, 1))
             || !($array = $assign->expr->args[0]->value) instanceof Expr\Variable
             || !$this->isPureCompositionValue($array, Type::ARRAY) || $this->getTypedArrayDefinition($array)
             || $this->context->getMaterializedExpression($array) !== null
@@ -249,7 +267,7 @@ trait LoopControlTrait
             || $target !== $this->rowLocal($body->expr)) {
             return '';
         }
-        return 'if (!typephp_try_shift_sum(' . $this->parseIdentifier($array) . ', ' . $target . ', '
+        return 'if (!typephp_try_drain_sum<' . $this->escapeBool($pop) . '>(' . $this->parseIdentifier($array) . ', ' . $target . ', '
             . $this->parseIdentifier($body->var) . ')) ';
     }
 
@@ -266,7 +284,7 @@ trait LoopControlTrait
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
         // The assignment in the condition may declare the iteration variable.
         if (count($stmts) === 1 && $stmts[0] instanceof Node\Stmt\Expression) {
-            $guard = $this->shiftSumGuard($v->cond, $stmts[0]->expr);
+            $guard = $this->drainSumGuard($v->cond, $stmts[0]->expr);
         }
 
         $code = $this->parseBeforeStmtLines() . PHP_EOL . $guard;

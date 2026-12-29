@@ -373,16 +373,16 @@ trait PropertyAccessTrait
             }
             $site .= ', ' . $this->loopPropertySite($link->class, $outer);
             $link = $next;
-            $child = $this->getClass($link->class);
         }
         if ($getterOwner !== '' && $getterOwner !== $link->class) {
             return null;
         }
-        if (!$child->hasProperty($expr->name->toString())) {
-            return null;
-        }
-        $field = $child->getProperty($expr->name->toString());
-        if (!$field->isPublic() || $field->isStatic() || $field->isReadonly() || $field->isPrivateSet()
+        // The slot can be declared on a parent. Keep the exact receiver
+        // guard and resolve overrides against the child's effective property.
+        $field = $this->createPropertyAccessResolver()->findReadableProperty(
+            $link->class, $expr->name->toString(), '', false,
+        );
+        if (!$field || !$field->isPublic() || $field->isStatic() || $field->isReadonly() || $field->isPrivateSet()
             || $field->isProtectedSet() || $field->virtual || $field->getter !== null || $field->setter !== null
             || $field->nullable || $field->type !== $type || $field->typedArray) {
             return null;

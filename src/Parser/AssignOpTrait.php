@@ -2993,6 +2993,12 @@ trait AssignOpTrait
             $property = $this->integerPropertyProbe($read);
             return $property === null ? null : [$property, $helper, $suffix];
         }
+        if ($term instanceof Expr\BinaryOp\Coalesce && $read instanceof Expr\ArrayDimFetch
+            && $read->var instanceof Expr\PropertyFetch && $read->var->var instanceof Expr\ArrayDimFetch
+            && $this->context->getMaterializedExpression($read) === null && $this->isStableLocalIndex($read->dim)
+            && ($site = $this->integerPropertyArraySite($read->var)) !== null) {
+            return [$site[0] . '.probeIndexAt(' . $site[1] . ', ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
+        }
         if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
             && $read->dim instanceof Expr\BinaryOp\Minus && $read->dim->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($read->dim->right) && $read->dim->right->value >= 0
@@ -3251,8 +3257,11 @@ trait AssignOpTrait
         return 'typephp_coalesce_dims(' . $this->parseIdentifier($next) . ', ' . implode(', ', $probes) . ')';
     }
 
-    /** Preserve every intermediate overflow boundary. Only side-effect-free leaves may be replayed. */
-    private function checkedIntegerTree(Expr $node, int $depth, bool &$lookup): ?string
+    /**
+     * Preserve every intermediate overflow boundary. Only side-effect-free leaves may be replayed.
+     * @param array<string, string> $slots Stable probes already evaluated by the enclosing condition.
+     */
+    private function checkedIntegerTree(Expr $node, int $depth, bool &$lookup, array $slots = []): ?string
     {
         if ($depth > 3 || $this->context->getMaterializedExpression($node) !== null) {
             return null;
@@ -3264,8 +3273,8 @@ trait AssignOpTrait
             default => null,
         };
         if ($operation !== null) {
-            $left = $this->checkedIntegerTree($node->left, $depth + 1, $lookup);
-            $right = $this->checkedIntegerTree($node->right, $depth + 1, $lookup);
+            $left = $this->checkedIntegerTree($node->left, $depth + 1, $lookup, $slots);
+            $right = $this->checkedIntegerTree($node->right, $depth + 1, $lookup, $slots);
             return $left === null || $right === null ? null
                 : 'typephp_integer_binary<php::detail::' . $operation . '>(' . $left . ', ' . $right . ')';
         }
@@ -3281,7 +3290,7 @@ trait AssignOpTrait
             return null;
         }
         $lookup = true;
-        return $term[1] . '(' . $term[0] . $term[2] . ')';
+        return $term[1] . '(' . ($slots[$term[0]] ?? $term[0]) . $term[2] . ')';
     }
 
     /** The default of a short ternary must stay lazy, even in a chain. */
@@ -3403,6 +3412,19 @@ trait AssignOpTrait
             && ($slot = $this->propertyDimensionProbe($test->expr)) !== null
             && $slot === $this->propertyDimensionProbe($expr->else)) {
             return 'typephp_empty_integer(' . $slot . ', ' . $this->parseIdentifier($expr->if) . ')';
+        }
+        if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $test->vars[0] instanceof Expr\ArrayDimFetch
+            && $test->vars[0]->var instanceof Expr\Variable && $this->isStableLocalIndex($test->vars[0]->dim)
+            && ($probe = $this->integerDimensionTerm($test->vars[0], truthTest: true)) !== null) {
+            $lookup = false;
+            $slot = $this->genTmpVarName();
+            $slots = [$probe[0] => $slot];
+            $present = $this->checkedIntegerTree($expr->if, 0, $lookup, $slots);
+            $missing = $this->checkedIntegerTree($expr->else, 0, $lookup, $slots);
+            if ($lookup && $present !== null && $missing !== null) {
+                return '[&](const zval *' . $slot . ') -> TypePhpIntegerTerm { if (!' . $slot . ') return {0, false}; '
+                    . 'return Z_TYPE_P(' . $slot . ') > IS_NULL ? ' . $present . ' : ' . $missing . '; }(' . $probe[0] . ')';
+            }
         }
         if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $test->vars[0] instanceof Expr\ArrayDimFetch
             && $expr->if instanceof Expr\ArrayDimFetch && ($slot = $this->propertyDimensionProbe($expr->if)) !== null

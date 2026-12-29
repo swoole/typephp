@@ -48,7 +48,7 @@ class FunctionDef
     public bool $generator = false;
     /** @var array{string, int}|null Sole operation of a non-escaping integer reference update. */
     public ?array $integerReferenceUpdate = null;
-    /** @var array{bool, int, ?int}|null Subtract, fallback and optional literal delta. */
+    /** @var array{bool, int, ?int, ?int}|null Subtract, fallback, literal delta and literal index. */
     public ?array $indexReferenceUpdate = null;
     /** A non-escaping array reference with exactly one recognized mutation. */
     public ?string $arrayReferenceOperation = null;

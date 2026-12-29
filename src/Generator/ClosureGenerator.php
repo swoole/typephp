@@ -255,9 +255,7 @@ trait ClosureGenerator
             return null;
         }
         $uses = $this->collectClosureUses($expr);
-        if ($expr instanceof Expr\ArrowFunction && $uses
-            && ($this->context->inContinuableLoop || $expr->expr instanceof Expr\ArrowFunction)) {
-            // A loop-local C++ lambda must not shorten the lifetime of captures.
+        if ($expr instanceof Expr\ArrowFunction && $uses && $expr->expr instanceof Expr\ArrowFunction) {
             return null;
         }
         $capturePlan = $recursive ? ['cpp' => [], 'bindings' => [], 'self' => $name]
@@ -275,9 +273,27 @@ trait ClosureGenerator
             }
         }
 
+        $initialize = '';
+        if ($this->context->inContinuableLoop && !$recursive) {
+            foreach ($capturePlan['bindings'] as $binding) {
+                if ($binding['snapshot'] === null) {
+                    continue;
+                }
+                if (count($uses) !== 1 || $binding['type'] !== Type::OBJECT || $this->functionDef?->generator
+                    || $this->getRawVarType($binding['name']) !== Type::OBJECT) {
+                    return null;
+                }
+                // The PHP closure survives the iteration until reassignment
+                // or function exit. Keep its private snapshot alive for that
+                // duration, even when the source variable is reassigned.
+                $slot = $this->addTmpVar(Type::OBJECT);
+                $initialize = $slot . ' = ' . $binding['name'] . ';' . PHP_EOL . $this->getIndent();
+                $capturePlan['cpp'] = ['&' . $binding['snapshot'] . ' = ' . $slot];
+            }
+        }
         $lambda = $this->genLocalLambda($expr, $capturePlan);
         $this->context->registerNativeLocalClosure($name, $assign, $this->getClosureDeclaredStorage($expr->returnType));
-        return 'auto ' . $name . ' = ' . ($recursive ? 'TypePhpRecursiveClosure{' . $lambda . '}' : $lambda);
+        return $initialize . 'auto ' . $name . ' = ' . ($recursive ? 'TypePhpRecursiveClosure{' . $lambda . '}' : $lambda);
     }
 
     private function assertNoNativeThisCapture(Expr\Closure|Expr\ArrowFunction $expr): void

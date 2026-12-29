@@ -412,6 +412,9 @@ trait FunctionCallTrait
         if (!$property instanceof Expr\PropertyFetch) {
             return null;
         }
+        if ($property->var instanceof Expr\ArrayDimFetch && ($site = $this->integerPropertyArraySite($property)) !== null) {
+            return $site[0] . '.writableArrayAt(' . $site[1] . ')';
+        }
         if (($site = $this->arrayPropertySite($property)) !== null) {
             return 'typephp_array_field(' . $site . ')';
         }
@@ -475,13 +478,21 @@ trait FunctionCallTrait
             }
             $guard = 'typephp_try_array_' . $operation . '(' . implode(', ', $inputs) . ')';
         } else {
-            [$subtract, $default, $literal] = $function->indexReferenceUpdate;
-            $key = $this->referenceKey($call->args[1]->value, $function->argInfoList[1]->type);
-            if ($key === null
-                || ($literal === null && !$this->isPureNativeIntegerExpression($call->args[2]->value))) {
+            [$subtract, $default, $literal, $index] = $function->indexReferenceUpdate;
+            $key = $index === null ? $this->referenceKey($call->args[1]->value, $function->argInfoList[1]->type)
+                : $this->genIntegerLiteral($index);
+            if ($key === null) {
                 return null;
             }
-            $amount = $literal === null ? $this->parseExpr($call->args[2]->value) : $this->genIntegerLiteral($literal);
+            if ($literal === null) {
+                $delta = $call->args[$index === null ? 2 : 1]->value;
+                if (!$this->isPureNativeIntegerExpression($delta)) {
+                    return null;
+                }
+                $amount = $this->parseExpr($delta);
+            } else {
+                $amount = $this->genIntegerLiteral($literal);
+            }
             $guard = 'typephp_try_update_property_index<' . $this->escapeBool($subtract) . '>(' . $site . ', '
                 . $key . ', ' . $this->genIntegerLiteral($default) . ', ' . $amount . ')';
         }

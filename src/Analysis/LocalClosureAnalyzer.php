@@ -92,8 +92,9 @@ final class LocalClosureAnalyzer
             if (isset($this->loopOwners[$name]) && $closure instanceof Expr\Closure
                 && !self::capturesSelf($closure, $name)) {
                 foreach ($closure->uses as $use) {
-                    // Value captures can release an object too early at the end of an iteration.
-                    if (!$use->byRef || !is_string($use->var->name) || isset($this->rebound[$use->var->name])
+                    // A single value capture can live in a function-scoped
+                    // slot. The generator checks its storage before lowering.
+                    if ((!$use->byRef && count($closure->uses) !== 1) || !is_string($use->var->name) || isset($this->rebound[$use->var->name])
                         || isset($excluded[$use->var->name])) {
                         unset($this->candidates[$name]);
                         break;

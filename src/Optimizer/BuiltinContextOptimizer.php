@@ -2106,9 +2106,11 @@ trait BuiltinContextOptimizer
         }
         $args = $this->parseExprAsValue($rows) . ', ' . $this->parseExprAsValue($key);
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
+        $cache = !$this->class && $this->isPureCompositionValue($key, Type::STR)
+            ? $this->localLoopCallCache('php::IntegerPropertyCache') : null;
         return 'php::detail::sumColumn(' . $args . ', [&] { return php::call(' . $this->getFuncPtr($name)
             . ', php::VarList{php::callArray(' . $this->getFuncPtr('array_column')
-            . ', php::BuiltinArgs{{}, php::VarList{' . $args . '}})}); })';
+            . ', php::BuiltinArgs{{}, php::VarList{' . $args . '}})}); }' . ($cache ? ', &' . $cache : '') . ')';
     }
 
     /** @param list<string> $params */
@@ -4182,8 +4184,9 @@ trait BuiltinContextOptimizer
         $source = $call->args[0]->value;
         $replacement = $call->args[1]->value;
         if (!$this->isPureCompositionValue($source, Type::STR)
-            || !$this->isSimpleIntegerOperand($call->args[2]->value)
-            || (isset($call->args[3]) && !$this->isSimpleIntegerOperand($call->args[3]->value))) {
+            || (!$this->isSimpleIntegerOperand($call->args[2]->value) && !$this->isComputedNativeInteger($call->args[2]->value))
+            || (isset($call->args[3]) && !$this->isSimpleIntegerOperand($call->args[3]->value)
+                && !$this->isComputedNativeInteger($call->args[3]->value))) {
             return null;
         }
         // An effectful replacement could rebind the source before it is read.
@@ -4268,16 +4271,12 @@ trait BuiltinContextOptimizer
             . $length . ' : ' . $fallback . '; }(' . implode(', ', [$input, ...$args]) . ')';
     }
 
-    /** Fold a literal digit prefix while keeping the original calls for overflow. */
+    /** Fold a base round trip, optionally with a literal digit prefix. */
     private function prefixedBaseConversion(string $name, Expr\FuncCall $call): ?string
     {
         if ($this->isNanoMode() || $this->isWasiTarget() || $this->noLiteralStrings
             || $this->bigintTypes || $this->decimalTypes || !$this->usesNativeScalarStorage(Type::INT)
-            || !$this->isContextBuiltinCall($call, $name, 1, 1)
-            || !($concat = $call->args[0]->value) instanceof Expr\BinaryOp\Concat
-            || !$concat->left instanceof Node\Scalar\String_
-            || $this->context->getMaterializedExpression($concat) !== null
-            || $this->context->getMaterializedExpression($concat->left) !== null) {
+            || !$this->rowCall($call, $name, 1, 1)) {
             return null;
         }
         [$encoder, $bits, $digits] = match ($name) {
@@ -4285,6 +4284,18 @@ trait BuiltinContextOptimizer
             'octdec' => ['decoct', 3, '/^[0-7]+$/D'],
             'bindec' => ['decbin', 1, '/^[01]+$/D'],
         };
+        $concat = $call->args[0]->value;
+        if ($this->rowCall($concat, $encoder, 1, 1)
+            && $this->isPureNativeIntegerExpression($number = $concat->args[0]->value)) {
+            // Negative inputs encode the full unsigned word. The decoder can
+            // promote it to double, so keep Zend's conversion on that path.
+            return 'php::fn::base_round_trip<' . $bits . '>(' . $this->parseExpr($number) . ')';
+        }
+        if (!$concat instanceof Expr\BinaryOp\Concat || !$concat->left instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($concat) !== null
+            || $this->context->getMaterializedExpression($concat->left) !== null) {
+            return null;
+        }
         $prefix = $concat->left->value;
         $inner = $concat->right;
         if (strlen($prefix) * $bits > 31 || !preg_match($digits, $prefix)
@@ -4421,11 +4432,39 @@ trait BuiltinContextOptimizer
             . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
     }
 
+    private function integerStringLength(Expr $value): ?string
+    {
+        if ($this->context->getMaterializedExpression($value) !== null) {
+            return null;
+        }
+        if ($value instanceof Expr\Cast\String_) {
+            $number = $value->expr;
+        } elseif ($this->rowCall($value, 'strval', 1, 1)) {
+            $number = $value->args[0]->value;
+        } else {
+            return null;
+        }
+        return $this->isPureNativeIntegerExpression($number)
+            ? 'typephp_integer_length(' . $this->parseExpr($number) . ')' : null;
+    }
+
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
         if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
             && $this->rowCall($expr, 'strlen', 1, 1)) {
+            if (($length = $this->integerStringLength($value)) !== null) {
+                return $length;
+            }
+            if ($value instanceof Expr\BinaryOp\Concat && $this->context->getMaterializedExpression($value) === null) {
+                foreach ([[$value->left, $value->right], [$value->right, $value->left]] as [$part, $literal]) {
+                    if ($literal instanceof Node\Scalar\String_
+                        && $this->context->getMaterializedExpression($literal) === null
+                        && ($length = $this->integerStringLength($part)) !== null) {
+                        return '(' . $length . ' + ' . $this->genIntegerLiteral(strlen($literal->value)) . ')';
+                    }
+                }
+            }
             if ($value instanceof Expr\Cast\String_ && $this->context->getMaterializedExpression($value) === null
                 && ($local = $this->rowLocal($value->expr)) !== null) {
                 return 'typephp_padded_length(typephp_cast_length(' . $local . '.unwrap_ptr()), 0, '

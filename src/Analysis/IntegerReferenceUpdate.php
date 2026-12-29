@@ -10,7 +10,7 @@ use TypePhp\Type;
 /** A single, side-effect-free integer operand updating a reference parameter. */
 final class IntegerReferenceUpdate
 {
-    /** @return array{bool, int, ?int}|null Subtract, fallback and constant delta (null for a parameter). */
+    /** @return array{bool, int, ?int, ?int}|null Subtract, fallback, literal delta and literal index. */
     public static function detectIndex(Node\Stmt\Function_ $node, FunctionDef $function): ?array
     {
         $args = $function->argInfoList;
@@ -47,21 +47,30 @@ final class IntegerReferenceUpdate
                 return null;
             }
             // Both literals are non-negative, so their difference fits in an integer.
-            return [false, $initial->value - $delta->value, $delta->value];
+            return [false, $initial->value - $delta->value, $delta->value, null];
         }
         if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign
-            || !self::matchesIndex($stmt->expr->var, $array, $key)
             || !(($op = $stmt->expr->expr) instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)
-            || !$op->left instanceof Expr\BinaryOp\Coalesce || !self::matchesIndex($op->left->left, $array, $key)
-            || !$op->left->right instanceof Node\Scalar\Int_) {
+            || !$op->left instanceof Expr\BinaryOp\Coalesce || !$op->left->right instanceof Node\Scalar\Int_) {
+            return null;
+        }
+        $write = $stmt->expr->var;
+        $read = $op->left->left;
+        if (count($args) === 2 && $args[1]->type === Type::INT && $write instanceof Expr\ArrayDimFetch
+            && $write->dim instanceof Node\Scalar\Int_ && $op->right instanceof Expr\Variable && $op->right->name === $key
+            && self::matchesIndex($write, $array, $write->dim->value)
+            && self::matchesIndex($read, $array, $write->dim->value)) {
+            return [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null, $write->dim->value];
+        }
+        if (!self::matchesIndex($write, $array, $key) || !self::matchesIndex($read, $array, $key)) {
             return null;
         }
         if (count($args) === 2) {
             return $op->right instanceof Node\Scalar\Int_
-                ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, $op->right->value] : null;
+                ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, $op->right->value, null] : null;
         }
         return $op->right instanceof Expr\Variable && $op->right->name === $args[2]->phpName
-            ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null] : null;
+            ? [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null, null] : null;
     }
 
     /** Only existing integer slots use the transfer. Default values are evaluated on the ordinary path. */
@@ -90,10 +99,12 @@ final class IntegerReferenceUpdate
             && self::matchesIndex($right instanceof Expr\BinaryOp\Coalesce ? $right->left : $right, $array, $second);
     }
 
-    private static function matchesIndex(Expr $expr, string $array, string $key): bool
+    private static function matchesIndex(Expr $expr, string $array, string|int $key): bool
     {
         return $expr instanceof Expr\ArrayDimFetch && $expr->var instanceof Expr\Variable
-            && $expr->var->name === $array && $expr->dim instanceof Expr\Variable && $expr->dim->name === $key;
+            && $expr->var->name === $array && (is_int($key)
+                ? $expr->dim instanceof Node\Scalar\Int_ && $expr->dim->value === $key
+                : $expr->dim instanceof Expr\Variable && $expr->dim->name === $key);
     }
 
     /** @return array{string, int}|null */

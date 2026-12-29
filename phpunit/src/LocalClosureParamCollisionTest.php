@@ -52,7 +52,10 @@ final class LocalClosureParamCollisionTest extends BaseTest
         foreach (['unset($a);', '$a = &$other;', 'foreach ($rows as &$a) {}', 'return $f;'] as $tail) {
             self::assertSame([], $analyzer->analyze($parser->parse($loop . $tail)), $tail);
         }
-        self::assertSame([], $analyzer->analyze($parser->parse(str_replace('&$a', '$a', $loop))));
+        $value = str_replace('&$a', '$a', $loop);
+        self::assertSame(['f'], array_keys($analyzer->analyze($parser->parse($value))));
+        self::assertSame([], $analyzer->analyze($parser->parse($value . 'return $f;')));
+        self::assertSame([], $analyzer->analyze($parser->parse(str_replace('use ($a)', 'use ($a, $b)', $value))));
     }
 
     public function testAnalyzerRejectsExcludedNamesAndNameReaders(): void

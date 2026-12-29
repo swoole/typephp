@@ -81,10 +81,10 @@ trait PropertyAccessTrait
             $keys[] = $key;
             $current = $current->var;
         } while ($current instanceof Expr\ArrayDimFetch);
-        if (!$current instanceof Expr\PropertyFetch) {
+        if (!$current instanceof Expr\PropertyFetch && !$current instanceof Expr\NullsafePropertyFetch) {
             return null;
         }
-        $child = $current->var instanceof Expr\PropertyFetch;
+        $child = $current->var instanceof Expr\PropertyFetch || $current->var instanceof Expr\NullsafePropertyFetch;
         $site = $child ? $this->chainedPropertySite($current, Type::ARRAY) : $this->arrayPropertySite($current);
         if ($site === null) {
             return null;
@@ -311,7 +311,8 @@ trait PropertyAccessTrait
             || $this->context->getMaterializedExpression($read) !== null
             || $this->context->getMaterializedExpression($read->var) !== null
             || !($field = $this->findReadablePropertyDefinition($read))
-            || !$field->isPublic() || $field->isStatic() || $field->type !== Type::INT || $field->virtual
+            || !$field->isPublic() || $field->isStatic() || !in_array($field->type, [Type::INT, Type::VAR], true)
+            || $field->virtual || $field->typedArray
             || $field->getter !== null || $field->setter !== null) {
             return null;
         }

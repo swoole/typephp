@@ -131,6 +131,7 @@ trait FuncCallOptimizer
             'ltrim' => ['handler' => 'genSubstringConsumer'],
             'rtrim' => ['handler' => 'genSubstringConsumer'],
             'str_replace' => ['handler' => 'genSubstringConsumer'],
+            'substr_replace' => ['handler' => 'genSubstrReplace'],
             'md5' => ['handler' => 'genDigestComposition'],
             'sha1' => ['handler' => 'genDigestComposition'],
             'hash' => ['handler' => 'genDigestComposition'],
@@ -1599,6 +1600,13 @@ trait FuncCallOptimizer
             return $this->dispatchFuncCall($name, $expr, $config);
         }
         $haystack = $expr->args[1]->value;
+        if ($strict && $haystack instanceof Node\Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 3, 3)
+            && $this->isPureNativeIntegerExpression($expr->args[0]->value)
+            && ($site = $this->arrayPropertySite($haystack)) !== null) {
+            return 'typephp_property_contains_int(' . $site . ', ' . $this->parseExpr($expr->args[0]->value)
+                . ', ' . $this->rowBuiltinFallback($expr, Type::BOOL, true) . ')';
+        }
         $haystack = $this->membershipConstantLiteral($haystack) ?? $haystack;
         if (!$haystack instanceof Node\Expr\Array_ || !$haystack->items || count($haystack->items) > 8) {
             return $this->dispatchFuncCall($name, $expr, $config);
@@ -1731,6 +1739,14 @@ trait FuncCallOptimizer
             return false;
         }
         [$index, $base] = [$e->args[0]->value, $e->args[1]->value];
+        if ($base instanceof Node\Expr\PropertyFetch && !$e->getAttribute('rowBuiltinFallback')
+            && $this->canOptimizeRowBuiltins() && $this->rowCall($e, $n, 2, 2)
+            && ($this->isStableLocalIndex($index) || $this->isRowFieldKey($index))
+            && $this->context->getMaterializedExpression($index) === null
+            && ($site = $this->arrayPropertySite($base)) !== null) {
+            return 'typephp_property_key_exists(' . $site . ', ' . $this->parseIdentifier($index)
+                . ', ' . $this->rowBuiltinFallback($e, Type::BOOL, true) . ')';
+        }
         if (!$this->isWasiTarget() && $base instanceof Node\Expr\Variable && is_string($base->name)
             && !$this->isSuperGlobal($base->name) && $this->isContextBuiltinCall($e, $n, 2, 2)) {
             $array = $this->parseIdentifier($base);

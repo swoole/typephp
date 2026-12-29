@@ -339,7 +339,8 @@ trait SelectionExpressionTrait
         $class = $this->detectDeclaredClassOfExpr($read->var);
         $field = $this->findReadablePropertyDefinition($read);
         if (!$field || !$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter !== null
-            || $field->setter !== null || $field->type !== Type::INT || !$this->hasClass($class)
+            || $field->setter !== null || !in_array($field->type, [Type::INT, Type::VAR], true)
+            || $field->typedArray || !$this->hasClass($class)
             || $this->isNativeObjectClass($class)) {
             return null;
         }
@@ -445,6 +446,13 @@ trait SelectionExpressionTrait
                 . $this->getIndent() . $result . ' = ' . $format($right) . ';' . PHP_EOL
                 . $this->formatCapturedStmtLines($rightAfter));
             $code .= $this->getIndent() . '}';
+            if ($expr->left instanceof Expr\ArrayDimFetch && $expr->left->var instanceof Expr\Variable
+                && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+                && $this->canOptimizeRowBuiltins() && $before === [] && $after === []
+                && ($args = $this->getDirectArrayDimOperands($expr->left)) !== null) {
+                $code = 'if (!typephp_try_snapshot_integer(' . $result . ', ' . $args[0] . ', ' . $args[1]
+                    . ', ' . $right . ')) { ' . $code . ' }';
+            }
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);
             $this->context->registerMaterializedExpression($expr, $result, $code);
             return $result;
@@ -474,7 +482,9 @@ trait SelectionExpressionTrait
             . $this->formatCapturedStmtLines($rightAfter));
         $code .= $this->getIndent() . '}';
         if ($site !== null) {
-            $code = 'if (!typephp_try_read_integer(' . $result . ', ' . $site . ')) {' . PHP_EOL
+            $fallback = $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+                ? ', ' . $right : '';
+            $code = 'if (!typephp_try_read_integer(' . $result . ', ' . $site . $fallback . ')) {' . PHP_EOL
                 . $this->getIndent(2) . $code . PHP_EOL . $this->getIndent() . '}';
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $type);

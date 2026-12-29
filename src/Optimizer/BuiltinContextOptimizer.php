@@ -333,11 +333,17 @@ trait BuiltinContextOptimizer
                 return false;
             }
             $local = $this->parseIdentifier($matches);
-            if ($this->hasVar($local) && (!$this->hasLocalVar($local) || $this->getRawVarType($local) !== Type::REF
+            if ($this->hasVar($local) && (!$this->hasLocalVar($local)
+                || !in_array($this->getRawVarType($local), [Type::REF, Type::ARRAY], true)
+                || $this->getTypedArrayDefinition($matches) !== null
                 || $this->hasScopeGlobalVar($local) || $this->hasStaticVar($local))) {
                 return false;
             }
             if (!$concat && !$this->isPureCompositionValue($source, Type::STR)) {
+                // The subject might borrow from the array being overwritten.
+                if ($this->hasVar($local) && $this->getRawVarType($local) === Type::ARRAY) {
+                    return false;
+                }
                 $subject = $this->rowRegexSubject($source);
                 if ($subject === null) {
                     return false;
@@ -348,7 +354,8 @@ trait BuiltinContextOptimizer
         if ($subject === null) {
             return false;
         }
-        $output = $local === null ? '' : ', ' . $this->parseArgRefVar($expr->args[2], $local);
+        $output = $local === null ? '' : ', ' . ($this->hasVar($local) && $this->getRawVarType($local) === Type::ARRAY
+            ? $local : $this->parseArgRefVar($expr->args[2], $local));
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::VAR);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
         return 'typephp_preg_match(' . $this->getFuncPtr($name) . ', '
@@ -453,7 +460,8 @@ trait BuiltinContextOptimizer
     {
         $needle = $call->args[1]->value;
         $source = $call->args[0]->value;
-        if ($needle instanceof Expr\ArrayDimFetch && $source instanceof Expr\Variable
+        if (!$call->getAttribute('rowBuiltinFallback')
+            && $needle instanceof Expr\ArrayDimFetch && $source instanceof Expr\Variable
             && $this->canOptimizeRowBuiltins() && $this->isPureCompositionValue($source, Type::STR)
             && $this->context->getMaterializedExpression($source) === null
             && ($probe = $this->integerDimensionTerm($needle)) !== null) {
@@ -1407,6 +1415,16 @@ trait BuiltinContextOptimizer
             }
         }
         $replace = $name === 'str_replace';
+        if ($replace && !$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+            && $this->rowCall($expr, $name, 3, 3) && $expr->args[0]->value instanceof Expr\ArrayDimFetch
+            && $this->isPureCompositionValue($expr->args[1]->value, Type::STR)
+            && $this->isPureCompositionValue($expr->args[2]->value, Type::STR)
+            && ($probe = $this->integerDimensionTerm($expr->args[0]->value)) !== null) {
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_replace_needle(' . $this->builtinResolver($name) . ', ' . $probe[0] . ', '
+                . $this->parseIdentifier($expr->args[1]->value) . ', ' . $this->parseIdentifier($expr->args[2]->value)
+                . ', ' . $this->rowBuiltinFallback($expr, Type::VAR, true) . ')';
+        }
         $case = $name === 'strtolower' || $name === 'strtoupper';
         $first = $name === 'ucfirst' || $name === 'lcfirst';
         if ($replace && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 3, 3)
@@ -3633,6 +3651,29 @@ trait BuiltinContextOptimizer
             $config['target'] = 'number_format_integer';
         }
         return $this->dispatchFuncCall($name, $expr, $config);
+    }
+
+    protected function genSubstrReplace(string $name, Expr\FuncCall $expr, array $config): string|false
+    {
+        if (!$this->canOptimizeRowBuiltins() || !$this->rowCall($expr, $name, 3, 4)
+            || !$this->isPureCompositionValue($expr->args[0]->value, Type::STR)
+            || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR)) {
+            return false;
+        }
+        foreach ($expr->args as $i => $arg) {
+            if ($this->context->getMaterializedExpression($arg->value) !== null
+                || ($i >= 2 && !$this->isSimpleIntegerOperand($arg->value)
+                    && !$this->isPureNativeIntegerExpression($arg->value))) {
+                return false;
+            }
+        }
+        $args = [];
+        foreach ($expr->args as $arg) {
+            $args[] = $this->parseExprAsValue($arg->value);
+        }
+        $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        return 'typephp_substr_replace(' . implode(', ', $args) . ')';
     }
 
     private function substringReplacementLength(Expr\FuncCall $call): ?string

@@ -1039,6 +1039,14 @@ trait BinaryOpTrait
             if ($inlineValue && $type === Type::VAR && $afterStmts === []) {
                 return $value;
             }
+            // The selection already captured an owned value before the next
+            // operand. Preserve its lifetime without a second Variant copy.
+            if (!$preserveReference && $expr instanceof Expr\BinaryOp\Coalesce && $type === Type::VAR
+                && $afterStmts === [] && $this->context->getMaterializedExpression($expr) === $value
+                && $this->getRawVarType($value) === Type::VAR) {
+                $this->scheduleTemporaryCleanup($value);
+                return $value;
+            }
             $tmpVar = $type === Type::ARRAY ? $this->addArrayValueTmpVar() : $this->addTmpVar($type);
         }
         if ($this->usesNativeScalarStorage($type)) {

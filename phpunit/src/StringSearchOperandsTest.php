@@ -82,5 +82,15 @@ final class StringSearchOperandsTest extends BaseTest
         self::assertStringContainsString('TypePhpTrimSpan{3}, TypePhpSubstrSpan{offset, length}, TypePhpTrimSpan{2}', $spans);
         self::assertStringContainsString('TypePhpTrimSpan{3, &', $spans);
         self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'spanchainordinary'));
+
+        $replacements = $this->body($code, 'replacechainself');
+        self::assertSame(6, substr_count($replacements, 'typephp_try_string_chain_in_place(text, '));
+        self::assertStringContainsString('TypePhpTrimSpan{3}, TypePhpReplaceSpan<0>{search, replacement}', $replacements);
+        self::assertStringContainsString('TypePhpReplaceSpan<0>{search, replacement}, TypePhpSubstrSpan{', $replacements);
+        self::assertStringContainsString('TypePhpReplaceSpan<3>{', $replacements);
+        self::assertStringContainsString('TypePhpReplaceSpan<0, true>{search, replacement}', $replacements);
+        self::assertStringContainsString('TypePhpMapSpan{', $replacements);
+        self::assertStringContainsString('TypePhpReplaceSpan<2, true>{', $replacements);
+        self::assertStringNotContainsString('typephp_try_string_chain_in_place(', $this->body($code, 'replacechainordinary'));
     }
 }

@@ -31,13 +31,9 @@ trait StringChainOptimizer
             ? $target : null;
     }
 
-    /** @return array{string, string}|null The local and its guarded byte transformation. */
-    private function stringAssignmentChain(string $name, Expr\FuncCall $call): ?array
+    /** Validate the entire chain before emitting any code or reordering a receiver. */
+    private function stringChainSteps(Expr\FuncCall $call): ?array
     {
-        $index = $name === 'str_replace' || $name === 'str_ireplace' ? 2 : 0;
-        if (!(($call->args[$index]->value ?? null) instanceof Expr\FuncCall) || $this->isWasiTarget()) {
-            return null;
-        }
         $steps = [];
         $hasReplacement = false;
         $hasSlice = false;
@@ -54,12 +50,24 @@ trait StringChainOptimizer
                 $index = $translate ? 0 : 2;
                 $from = $source->args[$translate ? 1 : 0]->value;
                 $to = $source->args[$translate ? 2 : 1]->value;
-                if (!$from instanceof Node\Scalar\String_ || !$to instanceof Node\Scalar\String_
-                    || !$this->canBorrowStringArgument($from) || !$this->canBorrowStringArgument($to)
-                    || (!$translate && (strlen($from->value) !== 1 || strlen($to->value) !== 1))) {
-                    return null;
+                if ($translate) {
+                    if (!$from instanceof Node\Scalar\String_ || !$to instanceof Node\Scalar\String_
+                        || !$this->canBorrowStringArgument($from) || !$this->canBorrowStringArgument($to)) {
+                        return null;
+                    }
+                    $steps[] = [$name, $from->value, $to->value];
+                } else {
+                    $width = $this->stringReplacementWidth($from, $to);
+                    if ($width === null) {
+                        return null;
+                    }
+                    if ($width === 1) {
+                        $steps[] = [$name, $from->value, $to->value];
+                    } else {
+                        $template = '<' . $width . ($name === 'str_ireplace' ? ', true' : '') . '>';
+                        $steps[] = ['replace', $template, [$from, $to]];
+                    }
                 }
-                $steps[] = [$name, $from->value, $to->value];
                 $hasReplacement = true;
             } elseif ($name === 'strtolower' || $name === 'strtoupper') {
                 if (!$this->rowCall($source, $name, 1, 1)) {
@@ -84,15 +92,38 @@ trait StringChainOptimizer
             $source = $source->args[$index]->value;
         }
         // Leave simple trim + case calls to the existing trimCase lowering.
-        if ((!$hasReplacement && !$hasSlice && $trims < 2)
-            || ($target = $this->stringAssignmentLocal($call, $source)) === null) {
+        if ((!$hasReplacement && !$hasSlice && $trims < 2) || !$source instanceof Expr\Variable
+            || $this->context->getMaterializedExpression($source) !== null) {
+            return null;
+        }
+        return [$source, array_reverse($steps)];
+    }
+
+    /** @return array{string, string}|null The local and its guarded byte transformation. */
+    private function stringAssignmentChain(string $name, Expr\FuncCall $call): ?array
+    {
+        $index = $name === 'str_replace' || $name === 'str_ireplace' ? 2 : 0;
+        if (!(($call->args[$index]->value ?? null) instanceof Expr\FuncCall) || $this->isWasiTarget()
+            || ($chain = $this->stringChainSteps($call)) === null
+            || ($target = $this->stringAssignmentLocal($call, $chain[0])) === null) {
             return null;
         }
 
         $identity = pack('C*', ...range(0, 255));
         $bytes = $identity;
         $spans = [];
-        foreach (array_reverse($steps) as [$operation, $from, $to]) {
+        foreach ($chain[1] as [$operation, $from, $to]) {
+            if ($operation === 'replace') {
+                // A multi-byte match depends on neighbouring bytes. Apply all
+                // pending mappings before searching the current subrange.
+                if ($bytes !== $identity) {
+                    $spans[] = 'TypePhpMapSpan{' . $this->stringChainMap($bytes) . '}';
+                    $bytes = $identity;
+                }
+                $spans[] = 'TypePhpReplaceSpan' . $from . '{' . $this->parseExpr($to[0])
+                    . ', ' . $this->parseExpr($to[1]) . '}';
+                continue;
+            }
             // Slices preserve byte positions. A trim sees only the mappings
             // preceding it, even when later mappings undo their effects.
             if ($operation === 'substr') {
@@ -112,14 +143,16 @@ trait StringChainOptimizer
                 'strtr' => strtr($bytes, $from, $to),
             };
         }
-        $mapping = 'nullptr';
-        if ($bytes !== $identity) {
-            $table = $this->genTmpVarName();
-            $this->addBeforeStmtLine('static constexpr TypePhpByteMap ' . $table . '("' . StringLiteralGenerator::escape($bytes) . '");');
-            $mapping = '&' . $table;
-        }
+        $mapping = $bytes === $identity ? 'nullptr' : '&' . $this->stringChainMap($bytes);
         $args = implode(', ', [$target, $mapping, ...$spans]);
         return [$target, 'typephp_try_string_chain_in_place(' . $args . ')'];
+    }
+
+    private function stringChainMap(string $bytes): string
+    {
+        $table = $this->genTmpVarName();
+        $this->addBeforeStmtLine('static constexpr TypePhpByteMap ' . $table . '("' . StringLiteralGenerator::escape($bytes) . '");');
+        return $table;
     }
 
     /** @return array{Expr, ?Expr}|null */
@@ -164,21 +197,27 @@ trait StringChainOptimizer
                 && !$this->noLiteralStrings && !$value->hasAttribute('noLiteralString')));
     }
 
+    /** Zero means a runtime width check. Null keeps the ordinary call. */
+    private function stringReplacementWidth(Expr $search, Expr $replacement): ?int
+    {
+        if (!$this->canBorrowStringArgument($search) || !$this->canBorrowStringArgument($replacement)
+            || !$this->isPureCompositionValue($search, Type::STR) || !$this->isPureCompositionValue($replacement, Type::STR)) {
+            return null;
+        }
+        if (!$search instanceof Node\Scalar\String_ || !$replacement instanceof Node\Scalar\String_) {
+            return 0;
+        }
+        $width = strlen($search->value);
+        return $width > 0 && $width === strlen($replacement->value) ? $width : null;
+    }
+
     private function inPlaceReplaceProbe(
         Expr\FuncCall $call, string $target, string $from, string $to, bool $ignoreCase = false,
     ): ?string
     {
-        $search = $call->args[0]->value;
-        $replacement = $call->args[1]->value;
-        if (!$this->canBorrowStringArgument($search) || !$this->canBorrowStringArgument($replacement)) {
+        $width = $this->stringReplacementWidth($call->args[0]->value, $call->args[1]->value);
+        if ($width === null) {
             return null;
-        }
-        $width = 0;
-        if ($search instanceof Node\Scalar\String_ && $replacement instanceof Node\Scalar\String_) {
-            $width = strlen($search->value);
-            if ($width === 0 || $width !== strlen($replacement->value)) {
-                return null;
-            }
         }
         $helper = 'typephp_try_replace_in_place';
         if ($width || $ignoreCase) {

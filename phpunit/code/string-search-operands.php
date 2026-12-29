@@ -118,10 +118,10 @@ function chainOrdinary(string $text, string $other, string $replacement): string
 {
     $count = 0;
     $text = $other->trim()->lower()->replace('-', '_');
-    $text = str_replace('aa', 'bb', trim($text));
+    $text = str_replace('', '', trim($text));
     $text = str_replace('a', 'bc', trim($text));
     $text = str_replace('a', 'b', trim($text), $count);
-    $text = str_replace('a', $replacement, trim($text));
+    $text = str_replace('a', strtolower($replacement), trim($text));
     $text = str_replace('a', 'b', trim($text, 'z..a'));
     return $text = strtr(strtolower($text), ['x' => 'y']);
 }
@@ -143,4 +143,25 @@ function spanChainOrdinary(string $text, string $other, int $offset, string $mas
     $text = substr(trim($text, 'z..a'), 1);
     $text = trim(substr($other, 1));
     return $text = substr(str_replace('a', 'bb', $text), 1);
+}
+
+function replaceChainSelf(string $text, string $search, string $replacement): string
+{
+    $text = $text->trim()->replace($search, $replacement);
+    $text = $text->replace('old', 'new')->iReplace($search, $replacement);
+    $text = $text->trim()->replace($search, $replacement)->substr(1, -1);
+    $text = str_replace('ab', 'cd', strtolower(trim($text)));
+    $text = str_replace('a', $replacement, trim($text));
+    return $text = trim(str_ireplace('aa', '  ', $text));
+}
+
+function replaceChainOrdinary(string $text, string $search, string $replacement): string
+{
+    $count = 0;
+    $offset = 0;
+    $text = $text->substr($offset++)->replace($search, $replacement);
+    $text = str_ireplace($search, $replacement, str_replace('aa', 'bb', $text, $count));
+    $text = str_replace($search, $replacement, trim($text, 'z..a'));
+    $text = str_replace(['aa'], ['bb'], trim($text));
+    return $text = str_replace('aa', 'bbb', str_replace($search, $replacement, $text));
 }

@@ -1142,8 +1142,9 @@ trait BuiltinContextOptimizer
         return $code;
     }
 
-    private function normalizeBuiltinSyntax(Expr $expr): Expr
+    private function normalizeBuiltinSyntax(Expr $expr, ?string $stringTarget = null): Expr
     {
+        $stringTarget ??= $expr->getAttribute(self::ATTR_STRING_ASSIGN_TARGET);
         if ($expr instanceof Expr\MethodCall) {
             if (!$expr->name instanceof Node\Identifier || $this->containsNullsafeChain($expr->var)) {
                 return $expr;
@@ -1167,12 +1168,17 @@ trait BuiltinContextOptimizer
                 }
             }
             $position = max(0, ($definition['receiver_pos'] ?? 0) - 1);
+            $checkReceiver = false;
             // A later receiver slot must not move an effectful receiver behind
             // local argument reads. First-slot consumers preserve that order.
             if ($position !== 0 && !$this->isPureSyntaxOperand($expr->var)) {
                 foreach ($expr->args as $arg) {
                     if (!$arg->value instanceof Node\Scalar) {
-                        return $expr;
+                        if ($stringTarget === null || $type !== Type::STR || count($expr->args) !== 2
+                            || !in_array($definition['fn'], ['str_replace', 'str_ireplace'], true)) {
+                            return $expr;
+                        }
+                        $checkReceiver = true;
                     }
                 }
             }
@@ -1182,7 +1188,7 @@ trait BuiltinContextOptimizer
             $this->validateUniversalMethodArgs($expr, $method, $definition, $expr->var instanceof Expr\Variable);
             $args = $this->normalizeUniversalNamedArgs($expr, $method, $definition);
             $this->assertUniversalArgumentTypes($method, $definition, $args);
-            array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var))]);
+            array_splice($args, $position, 0, [new Node\Arg($this->normalizeBuiltinSyntax($expr->var, $stringTarget))]);
             // Let the ordinary function call bind local outputs such as str_replace's
             // count. Never turn a value receiver into a mutating argument.
             $parameters = \TypePhp\Resolver\Reflection::getFunction($definition['fn'])?->getParameters() ?? [];
@@ -1193,7 +1199,31 @@ trait BuiltinContextOptimizer
                 }
             }
             $call = new Expr\FuncCall(new Node\Name\FullyQualified($definition['fn']), $args, $expr->getAttributes());
-            return $this->hasOptimizerSafeReflectedArguments($definition['fn'], $call, []) ? $call : $expr;
+            $safe = $this->hasOptimizerSafeReflectedArguments($definition['fn'], $call, []);
+            if ($safe && !$checkReceiver) {
+                return $call;
+            }
+            // A typed string local and a chain of pure byte operations cannot
+            // call user code that changes search or replacement before the read.
+            if ($stringTarget === null || $type !== Type::STR || ($chain = $this->stringChainSteps($call)) === null
+                || $chain[0]->name !== $stringTarget || !$this->isPureCompositionValue($chain[0], Type::STR)) {
+                return $expr;
+            }
+            if ($safe) {
+                return $call;
+            }
+            // A string replace method returns string, but the normalized PHP
+            // function also accepts arrays. Keep the original receiver type
+            // for argument checks only when the whole chain proves it.
+            $receiver = $args[$position]->value;
+            if (!$expr->var instanceof Expr\MethodCall || !$receiver instanceof Expr\FuncCall
+                || !$receiver->name instanceof Node\Name
+                || !in_array($receiver->name->toString(), ['str_replace', 'str_ireplace'], true)) {
+                return $expr;
+            }
+            $typed = clone $call;
+            $typed->args[$position] = new Node\Arg($expr->var);
+            return $this->hasOptimizerSafeReflectedArguments($definition['fn'], $typed, []) ? $call : $expr;
         }
         if (!$expr instanceof Expr\FuncCall || !$expr->name instanceof Node\Name || $expr->isFirstClassCallable()) {
             return $expr;
@@ -1203,7 +1233,7 @@ trait BuiltinContextOptimizer
             if (!$arg instanceof Node\Arg || $arg->unpack) {
                 return $expr;
             }
-            $value = $this->normalizeBuiltinSyntax($arg->value);
+            $value = $this->normalizeBuiltinSyntax($arg->value, $stringTarget);
             if ($value !== $arg->value) {
                 if ($result === $expr) {
                     $result = clone $expr;

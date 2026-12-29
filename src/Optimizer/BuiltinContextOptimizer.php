@@ -872,7 +872,7 @@ trait BuiltinContextOptimizer
     protected function markMergeAssignment(Expr\Assign $assignment): void
     {
         $call = $assignment->expr;
-        if ($call instanceof Expr\FuncCall) { $call->setAttribute('aotMergeTarget', null); }
+        if ($call instanceof Expr\FuncCall) { $call->setAttribute('aotMergeAssignment', false); }
         if (!$assignment->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) || $this->context->inClosure
             || !$assignment->var instanceof Expr\Variable || !is_string($assignment->var->name)
             || !$this->isContextBuiltinCall($call, 'array_merge', 2, 2)
@@ -894,7 +894,7 @@ trait BuiltinContextOptimizer
                 }
             }
         }
-        if ($pure) { $call->setAttribute('aotMergeTarget', $name); }
+        if ($pure) { $call->setAttribute('aotMergeAssignment', true); }
     }
 
     private function isPureMergeKey(Expr $key): bool
@@ -1192,8 +1192,10 @@ trait BuiltinContextOptimizer
             return 'typephp_merge_list_chunk(' . $this->builtinResolver($name) . ', ' . $target . ', '
                 . $flag . ', std::move(' . $prefix . '), ' . $source . ')';
         }
-        $mergeTarget = $expr->getAttribute('aotMergeTarget');
-        if ($merge && !$this->isWasiTarget() && is_string($mergeTarget)) {
+        // Only markMergeAssignment can authorize an in-place write. A missing
+        // attribute must stay false even in the statically typed bootstrap.
+        if ($merge && !$this->isWasiTarget() && $expr->getAttribute('aotMergeAssignment', false) === true
+            && count($expr->args) === 2 && $expr->args[0]->value instanceof Expr\Variable) {
             $other = $this->parseExpr($expr->args[1]->value);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';

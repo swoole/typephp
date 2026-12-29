@@ -130,6 +130,11 @@ function main(): void
     if ($pending->items !== [17 => $context, 18 => [17, $context]]) {
         throw new RuntimeException('Bootstrapped array property writes lost a key or value');
     }
+    // An ordinary merge must keep every operand and leave its source untouched.
+    $merged = array_merge($pending->items, [1], [2]);
+    if ($merged !== [$context, [17, $context], 1, 2] || count($pending->items) !== 2) {
+        throw new RuntimeException('Bootstrapped array_merge lost an operand or modified its source');
+    }
     $returnType = (string) (new ReflectionMethod(BootstrapPropertyAccessContext::class, 'copy'))->getReturnType();
     if ($context->copy() !== $context || $returnType !== BootstrapPropertyAccessContext::class) {
         throw new RuntimeException('Trait self type was not bound to the consuming class');

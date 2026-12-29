@@ -60,6 +60,32 @@ final class IntegerReferenceUpdate
         return [$op instanceof Expr\BinaryOp\Minus, $op->left->right->value, null];
     }
 
+    /** Only existing integer slots use the transfer. Default values are evaluated on the ordinary path. */
+    public static function exchangesKeys(array $body, string $array, string $first, string $second): bool
+    {
+        if (count($body) !== 3) {
+            return false;
+        }
+        foreach ($body as $stmt) {
+            if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign) {
+                return false;
+            }
+        }
+        $save = $body[0]->expr;
+        $move = $body[1]->expr;
+        $restore = $body[2]->expr;
+        if (!$save->var instanceof Expr\Variable || !is_string($save->var->name)
+            || in_array($save->var->name, [$array, $first, $second, 'this'], true)
+            || !$restore->expr instanceof Expr\Variable || $restore->expr->name !== $save->var->name) {
+            return false;
+        }
+        $left = $save->expr;
+        $right = $move->expr;
+        return self::matchesIndex($move->var, $array, $first) && self::matchesIndex($restore->var, $array, $second)
+            && self::matchesIndex($left instanceof Expr\BinaryOp\Coalesce ? $left->left : $left, $array, $first)
+            && self::matchesIndex($right instanceof Expr\BinaryOp\Coalesce ? $right->left : $right, $array, $second);
+    }
+
     private static function matchesIndex(Expr $expr, string $array, string $key): bool
     {
         return $expr instanceof Expr\ArrayDimFetch && $expr->var instanceof Expr\Variable

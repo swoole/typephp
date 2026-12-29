@@ -42,6 +42,19 @@ final class LocalClosureParamCollisionTest extends BaseTest
         self::assertStringContainsString('php::Var(_php__var__class)', $selective);
     }
 
+    public function testLoopReferenceCapturesRequireStableBindings(): void
+    {
+        $parser = (new ParserFactory())->createForHostVersion();
+        $analyzer = new LocalClosureAnalyzer();
+        $loop = '<?php for ($i = 0; $i < 3; ++$i) { $a = [3]; '
+            . '$f = function () use (&$a): int { return $a[0]; }; $f(); }';
+        self::assertSame(['f'], array_keys($analyzer->analyze($parser->parse($loop))));
+        foreach (['unset($a);', '$a = &$other;', 'foreach ($rows as &$a) {}', 'return $f;'] as $tail) {
+            self::assertSame([], $analyzer->analyze($parser->parse($loop . $tail)), $tail);
+        }
+        self::assertSame([], $analyzer->analyze($parser->parse(str_replace('&$a', '$a', $loop))));
+    }
+
     public function testAnalyzerRejectsExcludedNamesAndNameReaders(): void
     {
         $parser = (new ParserFactory())->createForHostVersion();

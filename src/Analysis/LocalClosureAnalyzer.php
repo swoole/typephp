@@ -31,6 +31,8 @@ final class LocalClosureAnalyzer
 
     /** @var array<string, Stmt> Block containing a loop-local lambda declaration. */
     private array $loopOwners = [];
+    /** A reference capture can borrow a local only while that binding is stable. */
+    private array $rebound = [];
     private array $activeBodies = [];
 
     /** @var list<string> */
@@ -63,6 +65,7 @@ final class LocalClosureAnalyzer
         $this->invalid = [];
         $this->defined = [];
         $this->loopOwners = [];
+        $this->rebound = [];
         $this->activeBodies = [];
         $this->nameReaders = array_map('strtolower', $nameReaders);
         $excluded = array_fill_keys($excludedNames, true);
@@ -83,6 +86,19 @@ final class LocalClosureAnalyzer
         foreach ($this->candidates as $name => $candidate) {
             if (isset($this->invalid[$name]) || $candidate['calls'] === 0) {
                 unset($this->candidates[$name]);
+                continue;
+            }
+            $closure = $candidate['closure'];
+            if (isset($this->loopOwners[$name]) && $closure instanceof Expr\Closure
+                && !self::capturesSelf($closure, $name)) {
+                foreach ($closure->uses as $use) {
+                    // Value captures can release an object too early at the end of an iteration.
+                    if (!$use->byRef || !is_string($use->var->name) || isset($this->rebound[$use->var->name])
+                        || isset($excluded[$use->var->name])) {
+                        unset($this->candidates[$name]);
+                        break;
+                    }
+                }
             }
         }
         return $this->candidates;
@@ -106,12 +122,6 @@ final class LocalClosureAnalyzer
 
             $name = $statement->expr->var->name;
             $value = $statement->expr->expr;
-            if ($owner !== null && !$value instanceof Expr\CallLike && !$value instanceof Expr\ArrowFunction
-                && (!$value instanceof Expr\Closure || ($value->uses !== [] && !self::capturesSelf($value, $name)))) {
-                // Captured objects could otherwise be released at the loop
-                // boundary instead of the PHP variable's next assignment.
-                continue;
-            }
             if (isset($excluded[$name])) {
                 continue;
             }
@@ -252,6 +262,12 @@ final class LocalClosureAnalyzer
                 if (!is_string($node->name)) {
                     $this->invalidateAll();
                     return;
+                }
+                if ($parent instanceof Stmt\Unset_ || $parent instanceof Expr\AssignRef
+                    || $parent instanceof Stmt\Global_ || $parent instanceof Node\StaticVar
+                    || ($parent instanceof Stmt\Foreach_ && $parent->byRef && $parentField === 'valueVar')
+                    || ($parent instanceof Node\ArrayItem && $parent->byRef)) {
+                    $this->rebound[$node->name] = true;
                 }
                 $this->classifyVariableUse($node->name, $parent, $parentField, $functionDepth);
             }

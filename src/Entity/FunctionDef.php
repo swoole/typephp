@@ -50,6 +50,8 @@ class FunctionDef
     public ?array $integerReferenceUpdate = null;
     /** @var array{bool, int, ?int}|null Subtract, fallback and optional literal delta. */
     public ?array $indexReferenceUpdate = null;
+    /** A non-escaping array reference with exactly one recognized mutation. */
+    public ?string $arrayReferenceOperation = null;
     /** Checked arithmetic operation on an int reference and a by-value int parameter. */
     public ?string $integerParameterUpdate = null;
     /** @var array{string, int}|null Non-escaping integer update, with an optional unused integer key. */

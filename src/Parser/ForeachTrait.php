@@ -1048,13 +1048,24 @@ trait ForeachTrait
             if ($key || $mask || !$stop instanceof If_ || $stop->else || $stop->elseifs || count($stop->stmts) !== 1
                 || !$stop->stmts[0] instanceof Node\Stmt\Break_ || $stop->stmts[0]->num !== null
                 || !($test = $stop->cond) instanceof Expr\BinaryOp || !$test->left instanceof Expr\Variable
-                || $test->left->name !== $slot->name || !$test->right instanceof Int_
-                || !$this->isNativeIntegerValue($test->right) || $this->context->getMaterializedExpression($test) !== null
+                || $test->left->name !== $slot->name || $this->context->getMaterializedExpression($test) !== null
                 || !in_array($test->getOperatorSigil(), ['>', '>=', '<', '<=', '==', '!='], true)) {
                 return '';
             }
-            $field = ', nullptr, -1, [](php::Int n) { return n ' . $test->getOperatorSigil() . ' '
-                . $this->parseIdentifier($test->right) . '; }';
+            $bound = $test->right;
+            if ($this->isNativeIntegerValue($bound) || $this->isNativeBitwiseExpression($bound)) {
+                $limit = $this->parseExpr($bound);
+            } elseif ($bound instanceof Expr\BinaryOp\Plus && $bound->left instanceof Expr\BinaryOp\BitwiseAnd
+                && $this->isNativeBitwiseExpression($bound->left) && $bound->left->right instanceof Int_
+                && $bound->right instanceof Int_ && $bound->left->right->value >= 0 && $bound->right->value >= 0
+                && $bound->right->value <= PHP_INT_MAX - $bound->left->right->value
+                && $this->context->getMaterializedExpression($bound) === null) {
+                $limit = $this->parseExpr($bound->left) . ' + ' . $this->parseIdentifier($bound->right);
+            } else {
+                return '';
+            }
+            $field = ', nullptr, -1, [limit = ' . $limit . '](php::Int n) { return n '
+                . $test->getOperatorSigil() . ' limit; }';
         }
         $args = $property === null ? $source . ', ' . $target : 'typephp_array_field(' . $property . '), &' . $target;
         return 'if (!typephp_try_update_references<' . $this->escapeBool($subtract)

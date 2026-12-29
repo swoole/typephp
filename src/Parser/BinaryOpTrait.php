@@ -1687,6 +1687,13 @@ trait BinaryOpTrait
             && $this->isPureNativeIntegerExpression($expr);
     }
 
+    private function isNativeBitwiseExpression(Expr $expr): bool
+    {
+        return ($expr instanceof BinaryOp\BitwiseAnd || $expr instanceof BinaryOp\BitwiseOr
+            || $expr instanceof BinaryOp\BitwiseXor) && $this->isNativeIntegerValue($expr->left)
+            && $this->isNativeIntegerValue($expr->right) && $this->isPureNativeIntegerExpression($expr);
+    }
+
     protected function isPureNativeIntegerExpression(Expr $expr): bool
     {
         if ($this->context->getMaterializedExpression($expr) !== null) {

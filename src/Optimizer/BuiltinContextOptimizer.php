@@ -384,8 +384,8 @@ trait BuiltinContextOptimizer
             $value = $expr->args[$i + 1]->value;
             $input = $this->stringBuiltinOperand($value, $count === 1);
             if ($input === null && $this->usesNativeScalarStorage(Type::INT)) {
-                if (($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_)
-                    && $this->isSimpleIntegerOperand($value)) {
+                if ((($value instanceof Expr\Variable || $value instanceof Node\Scalar\Int_)
+                    && $this->isSimpleIntegerOperand($value)) || $this->isNativeBitwiseExpression($value)) {
                     $input = $this->parseExpr($value);
                 } elseif (($value instanceof Expr\BinaryOp\Plus || $value instanceof Expr\BinaryOp\Minus
                         || $value instanceof Expr\BinaryOp\Mul)
@@ -4117,9 +4117,28 @@ trait BuiltinContextOptimizer
     protected function genSubstrReplace(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if (!$this->rowCall($expr, $name, 3, 4)
-            || !$this->isPureCompositionValue($expr->args[0]->value, Type::STR)
-            || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR)) {
+            || !$this->isPureCompositionValue($expr->args[0]->value, Type::STR)) {
             return false;
+        }
+        $replacement = $expr->args[1]->value;
+        if (!$this->isPureCompositionValue($replacement, Type::STR)) {
+            if (!$replacement instanceof Expr\ArrayDimFetch || !$this->canOptimizeRowBuiltins()
+                || $expr->getAttribute('rowBuiltinFallback') || $this->noLiteralStrings
+                || !$this->isPureNativeIntegerExpression($expr->args[2]->value)
+                || (isset($expr->args[3]) && !$this->isPureNativeIntegerExpression($expr->args[3]->value))) {
+                return false;
+            }
+            $miss = $this->genTmpVarName();
+            $checks = '';
+            $text = $this->borrowedStringOperand($replacement, $checks, $miss);
+            if ($text === null) {
+                return false;
+            }
+            $length = isset($expr->args[3]) ? ', ' . $this->parseExpr($expr->args[3]->value) : '';
+            return '[&](auto ' . $miss . ') -> php::Str { ' . $checks . 'return typephp_substr_replace('
+                . $this->parseExprAsValue($expr->args[0]->value) . ', php::Str(' . $text . ', php::Ctor::Copy), '
+                . $this->parseExpr($expr->args[2]->value) . $length . '); }('
+                . $this->rowBuiltinFallback($expr, Type::STR, true) . ')';
         }
         $target = $this->stringAssignmentTarget($expr);
         $self = $target !== null && !$this->isNanoMode() && !$this->debug && $this->usesNativeScalarStorage(Type::INT)

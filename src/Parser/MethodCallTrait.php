@@ -422,6 +422,96 @@ trait MethodCallTrait
             . $object . ', ' . $method . ', std::move(' . $arguments . '))';
     }
 
+    /** Probe only after normal method resolution and argument validation. */
+    private function guardedArrayMethod(Expr\MethodCall $call, string $class, FunctionDef $function, string $ordinary): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || !$call->var instanceof Expr\Variable
+            || !$call->name instanceof Node\Identifier || $call->getAttribute('typephpAsync')
+            || !$this->isPureCompositionValue($call->var, Type::OBJECT)
+            || $this->context->getMaterializedExpression($call) !== null
+            || !$this->hasClass($class) || $this->isNativeObjectClass($class)
+            || $this->detectDeclaredClassOfExpr($call->var) !== $class
+            || $function->stub || $function->returnTypeCheck || $function->generator || $function->hasMultiReturn()
+            || !in_array(count($call->args), [1, 2], true) || count($call->args) !== count($function->argInfoList)) {
+            return null;
+        }
+        $owner = $this->getClass($class);
+        $name = $call->name->toString();
+        if ($owner->extends !== '' || $owner->usedTraits || $owner->trait || !$owner->hasMethod($name)
+            || ($method = $owner->getMethod($name))->functionDef !== $function
+            || !($node = $method->node) || !$node->isPublic() || $node->isStatic() || $node->byRef
+            || $node->attrGroups || !$node->stmts || count($node->stmts) !== 1) {
+            return null;
+        }
+        foreach ($call->args as $i => $arg) {
+            $param = $function->argInfoList[$i];
+            if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack || $arg->name || $param->byRef
+                || $param->variadic || $param->typeCheck || $node->params[$i]->attrGroups
+                || $this->context->getMaterializedExpression($arg->value) !== null) {
+                return null;
+            }
+        }
+        $index = $function->argInfoList[0];
+        if (!in_array($index->type, [Type::INT, Type::STR], true)
+            || ($key = $this->referenceKey($call->args[0]->value, $index->type)) === null) {
+            return null;
+        }
+        $stmt = $node->stmts[0];
+        if (count($call->args) === 1 && $function->returnType === Type::INT && $stmt instanceof Node\Stmt\Return_
+            && $stmt->expr instanceof Expr\BinaryOp\Coalesce && $stmt->expr->right instanceof Node\Scalar\Int_) {
+            $field = $this->methodArrayField($stmt->expr->left, $index->phpName, $call->var);
+            if (!$field) {
+                return null;
+            }
+            $probe = $this->propertyDimensionProbe(new Expr\ArrayDimFetch($field, $call->args[0]->value));
+            return $probe === null ? null : '[](TypePhpIntegerTerm term, auto fallback) -> php::Int { '
+                . 'return term.valid ? term.value : fallback(); }(typephp_integer_dim(' . $probe . ', {'
+                . $this->genIntegerLiteral($stmt->expr->right->value) . ', true}), [&]() { return ' . $ordinary . '; })';
+        }
+        if (count($call->args) !== 2 || $function->returnType !== Type::VOID
+            || !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION) || !$stmt instanceof Node\Stmt\Expression
+            || !$stmt->expr instanceof Expr\Assign || $function->argInfoList[1]->type !== Type::INT
+            || !$this->isPureNativeIntegerExpression($call->args[1]->value)) {
+            return null;
+        }
+        $op = $stmt->expr->expr;
+        if (!($op instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)
+            || !$op->left instanceof Expr\BinaryOp\Coalesce || !$op->left->right instanceof Node\Scalar\Int_
+            || !$op->right instanceof Expr\Variable || $op->right->name !== $function->argInfoList[1]->phpName) {
+            return null;
+        }
+        $dest = $this->methodArrayField($stmt->expr->var, $index->phpName, $call->var);
+        $source = $this->methodArrayField($op->left->left, $index->phpName, $call->var);
+        if (!$dest instanceof Expr\PropertyFetch || !$source instanceof Expr\PropertyFetch
+            || !$source->var instanceof Expr\Variable || $dest->name->name !== $source->name->name
+            || ($site = $this->arrayPropertySite($dest)) === null) {
+            return null;
+        }
+        return 'if (!typephp_try_update_property_index<' . $this->escapeBool($op instanceof Expr\BinaryOp\Minus)
+            . '>(' . $site . ', ' . $key . ', ' . $this->genIntegerLiteral($op->left->right->value) . ', '
+            . $this->parseExpr($call->args[1]->value) . ')) { ' . $ordinary . '; }';
+    }
+
+    /** Substitute only the receiver of a plain $this field path indexed by the key parameter. */
+    private function methodArrayField(Expr $read, string $key, Expr\Variable $receiver): ?Expr
+    {
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->dim instanceof Expr\Variable || $read->dim->name !== $key
+            || !($read->var instanceof Expr\PropertyFetch || $read->var instanceof Expr\NullsafePropertyFetch)
+            || !$read->var->name instanceof Node\Identifier) {
+            return null;
+        }
+        $base = $read->var->var;
+        $link = $base instanceof Expr\PropertyFetch ? $base : null;
+        $root = $link ? $link->var : $base;
+        if (!$root instanceof Expr\Variable || $root->name !== 'this' || ($link && !$link->name instanceof Node\Identifier)) {
+            return null;
+        }
+        $object = $link ? new Expr\PropertyFetch($receiver, $link->name) : $receiver;
+        return $read->var instanceof Expr\NullsafePropertyFetch
+            ? new Expr\NullsafePropertyFetch($object, $read->var->name)
+            : new Expr\PropertyFetch($object, $read->var->name);
+    }
+
     protected function parseNativeMethodCall(string $object, string $nativeFunc, array $args): string
     {
         if ($this->getVarType($object) != Type::OBJECT) {
@@ -1320,7 +1410,7 @@ trait MethodCallTrait
                         }
                         $call = $this->parseNativeMethodCall($object, $nativeFunc, $expr->args);
                         $expr->setAttribute(self::ATTR_LOWERED_TYPE, $this->getNativeCallResultStorageType($this->getFunction($nativeFunc)));
-                        return $call;
+                        return $this->guardedArrayMethod($expr, $class, $this->getFunction($nativeFunc), $call) ?? $call;
                     } catch (PlaceHolder) {
                         return $this->genPlaceHolder($this->genArray([$object, $method]));
                     }

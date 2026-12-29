@@ -3254,8 +3254,12 @@ trait AssignOpTrait
         if ($this->isNativeIntegerValue($node)) {
             return 'TypePhpIntegerTerm{' . $this->parseIdentifier($node) . ', true}';
         }
+        if ($this->isNativeBitwiseExpression($node)) {
+            return 'TypePhpIntegerTerm{' . $this->parseExpr($node) . ', true}';
+        }
         if (!($node instanceof Expr\ArrayDimFetch || $node instanceof Expr\PropertyFetch
-            || $node instanceof Expr\BinaryOp\Coalesce) || ($term = $this->integerDimensionTerm($node)) === null) {
+            || $node instanceof Expr\BinaryOp\Coalesce)
+            || ($term = $this->integerDimensionTerm($node, truthTest: $node instanceof Expr\BinaryOp\Coalesce)) === null) {
             return null;
         }
         $lookup = true;
@@ -3279,6 +3283,10 @@ trait AssignOpTrait
         }
         if (!$truthOnly && $this->isNativeIntegerValue($expr)) {
             return 'TypePhpIntegerTerm{' . $this->parseIdentifier($expr) . ', true}';
+        }
+        if ($expr instanceof Expr\BinaryOp\Plus || $expr instanceof Expr\BinaryOp\Minus || $expr instanceof Expr\BinaryOp\Mul) {
+            $lookup = false;
+            return $this->checkedIntegerTree($expr, 0, $lookup);
         }
         // Only a truth test may treat a missing or null value as integer zero.
         if ($truthOnly && $expr instanceof Expr\BinaryOp\Coalesce && $this->isNullExpr($expr->right)
@@ -4697,6 +4705,21 @@ trait AssignOpTrait
 
     protected function parseAssignStaticPropertyArrayDim(Expr\ArrayDimFetch $left, Expr $right, bool $unused): string
     {
+        if ($unused && $this->isStableLocalIndex($left->dim)
+            && ($right instanceof Expr\BinaryOp\Plus || $right instanceof Expr\BinaryOp\Minus)
+            && $right->left instanceof Expr\BinaryOp\Coalesce && $this->isNativeIntegerValue($right->left->right)
+            && $this->isPureNativeIntegerExpression($right->right)
+            && ($read = $right->left->left) instanceof Expr\ArrayDimFetch && $read->dim instanceof Variable
+            && $read->dim->name === $left->dim->name && $this->context->getMaterializedExpression($right) === null
+            && $this->context->getMaterializedExpression($right->left) === null
+            && ($site = $this->staticArraySite($left)) !== null && $this->staticArraySite($read) === $site) {
+            [$ordinary, $before, $after] = $this->captureStmtLines(fn() => $this->parseArrayDimAssignment($left, $right));
+            return 'if (!typephp_try_update_property_index<' . $this->escapeBool($right instanceof Expr\BinaryOp\Minus)
+                . '>(' . $site . '.direct_ptr(), ' . $this->parseIdentifier($left->dim) . ', '
+                . $this->parseIdentifier($right->left->right) . ', ' . $this->parseExpr($right->right)
+                . ')) { ' . $this->formatCapturedStmtLines($before) . $ordinary . '; '
+                . $this->formatCapturedStmtLines($after) . '}';
+        }
         if ($unused && !$left->dim && $this->isPureNativeIntegerExpression($right)
             && ($site = $this->staticArraySite($left)) !== null) {
             return '[&](php::Var value) { auto &&target = ' . $site . '; typephp_append_dim(target, value); }'

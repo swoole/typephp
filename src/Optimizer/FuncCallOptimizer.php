@@ -1625,10 +1625,11 @@ trait FuncCallOptimizer
             return $this->dispatchFuncCall($name, $expr, $config);
         }
         $haystack = $expr->args[1]->value;
-        if ($strict && $haystack instanceof Node\Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
+        if ($strict && !$expr->getAttribute('rowBuiltinFallback')
             && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 3, 3)
             && $this->isPureNativeIntegerExpression($expr->args[0]->value)
-            && ($site = $this->arrayPropertySite($haystack)) !== null) {
+            && ($arrayField = $this->arrayWithEmptyDefault($haystack)) instanceof Node\Expr\PropertyFetch
+            && ($site = $this->arrayPropertySite($arrayField)) !== null) {
             return 'typephp_property_contains_int(' . $site . ', ' . $this->parseExpr($expr->args[0]->value)
                 . ', ' . $this->rowBuiltinFallback($expr, Type::BOOL, true) . ')';
         }
@@ -1764,11 +1765,12 @@ trait FuncCallOptimizer
             return false;
         }
         [$index, $base] = [$e->args[0]->value, $e->args[1]->value];
-        if ($base instanceof Node\Expr\PropertyFetch && !$e->getAttribute('rowBuiltinFallback')
+        if (!$e->getAttribute('rowBuiltinFallback')
             && $this->canOptimizeRowBuiltins() && $this->rowCall($e, $n, 2, 2)
             && ($this->isStableLocalIndex($index) || $this->isRowFieldKey($index))
             && $this->context->getMaterializedExpression($index) === null
-            && ($site = $this->arrayPropertySite($base)) !== null) {
+            && ($arrayField = $this->arrayWithEmptyDefault($base)) instanceof Node\Expr\PropertyFetch
+            && ($site = $this->arrayPropertySite($arrayField)) !== null) {
             return 'typephp_property_key_exists(' . $site . ', ' . $this->parseIdentifier($index)
                 . ', ' . $this->rowBuiltinFallback($e, Type::BOOL, true) . ')';
         }

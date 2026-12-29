@@ -255,13 +255,20 @@ trait RowBuiltinOptimizer
             return $this->propertyConcatLength($call, $call->args[0]->value);
         }
         if (in_array($name, ['substr_count', 'strpos', 'strrpos', 'stripos', 'strripos'], true)
-            && count($call->args) === 2 && !$this->noLiteralStrings
+            && (count($call->args) === 2 || ($name === 'strpos' && count($call->args) === 3
+                && $this->isPureNativeIntegerExpression($call->args[2]->value))) && !$this->noLiteralStrings
             && $call->args[1]->value instanceof Expr\ArrayDimFetch) {
             $miss = $this->genTmpVarName();
             $checks = '';
             $source = $this->borrowedStringOperand($call->args[0]->value, $checks, $miss);
             $needle = $this->borrowedStringOperand($call->args[1]->value, $checks, $miss);
             if ($source !== null && $needle !== null) {
+                if (isset($call->args[2])) {
+                    return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
+                        . 'return typephp_find_string_at(' . $source . ', ' . $needle . ', '
+                        . $this->parseExpr($call->args[2]->value) . ', ' . $miss . '); }('
+                        . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+                }
                 if ($name === 'stripos' || $name === 'strripos') {
                     return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
                         . 'if (ZSTR_LEN(' . $needle . ') != 1 || static_cast<unsigned char>(ZSTR_VAL('

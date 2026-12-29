@@ -8,6 +8,7 @@
 namespace TypePhp\Parser;
 
 use TypePhp\Analysis\CompilationStatistics;
+use TypePhp\Analysis\IntegerReferenceUpdate;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Type;
 
@@ -327,10 +328,105 @@ trait FunctionCallTrait
         return true;
     }
 
+    protected function detectArrayReferenceOperation(Node\Stmt\Function_ $node, FunctionDef $function): ?string
+    {
+        $args = $function->argInfoList;
+        if ($node->attrGroups || !$args || count($args) > 3 || $args[0]->type !== Type::ARRAY_REF
+            || !$node->stmts || $function->returnTypeCheck || $function->hasMultiReturn()) {
+            return null;
+        }
+        foreach ($args as $i => $arg) {
+            if ($arg->byRef !== ($i === 0) || $arg->variadic || $arg->typedArray || $arg->stdContainer
+                || $arg->typeCheck || $node->params[$i]->attrGroups || $node->params[$i]->default) {
+                return null;
+            }
+        }
+        $array = $args[0]->phpName;
+        $stmt = $node->stmts[0];
+        if (count($args) === 3 && $function->returnType === Type::VOID
+            && in_array($args[1]->type, [Type::STR, Type::INT], true) && $args[2]->type === $args[1]->type
+            && $stmt instanceof Node\Stmt\Expression && $stmt->expr instanceof Expr\Assign
+            && $stmt->expr->var instanceof Variable && is_string($stmt->expr->var->name)
+            && !$this->isSuperGlobal($stmt->expr->var->name)
+            && IntegerReferenceUpdate::exchangesKeys($node->stmts, $array, $args[1]->phpName, $args[2]->phpName)) {
+            return 'exchange';
+        }
+        if (count($node->stmts) !== 1) {
+            return null;
+        }
+        if ($function->returnType === Type::INT && count($args) === 1 && $stmt instanceof Node\Stmt\Return_
+            && $stmt->expr instanceof Expr\Cast\Int_ && ($call = $stmt->expr->expr) instanceof Expr\FuncCall
+            && !$call->getAttribute('typephpAsync') && $this->isContextBuiltinCall($call, 'array_pop', 1, 1)
+            && $call->args[0]->value instanceof Variable && $call->args[0]->value->name === $array) {
+            return 'pop';
+        }
+        if ($function->returnType !== Type::VOID || count($args) !== 2) {
+            return null;
+        }
+        $input = $args[1]->phpName;
+        if ($stmt instanceof Node\Stmt\Unset_ && count($stmt->vars) === 1
+            && ($slot = $stmt->vars[0]) instanceof Expr\ArrayDimFetch
+            && $slot->var instanceof Variable && $slot->var->name === $array
+            && $slot->dim instanceof Variable && $slot->dim->name === $input
+            && in_array($args[1]->type, [Type::STR, Type::INT], true)) {
+            return 'erase';
+        }
+        if (!$stmt instanceof Node\Stmt\Expression || !$stmt->expr instanceof Expr\Assign) {
+            return null;
+        }
+        $dest = $stmt->expr->var;
+        $source = $stmt->expr->expr;
+        if ($args[1]->type === Type::INT && $dest instanceof Expr\ArrayDimFetch && !$dest->dim
+            && $dest->var instanceof Variable && $dest->var->name === $array
+            && $source instanceof Variable && $source->name === $input) {
+            return 'append';
+        }
+        if ($args[1]->type === Type::ARRAY && $dest instanceof Variable && $dest->name === $array
+            && $source instanceof Expr\FuncCall && !$source->getAttribute('typephpAsync')
+            && $this->isContextBuiltinCall($source, 'array_merge', 2, 2)
+            && $source->args[0]->value instanceof Variable && $source->args[0]->value->name === $array
+            && $source->args[1]->value instanceof Variable && $source->args[1]->value->name === $input) {
+            return 'merge';
+        }
+        return null;
+    }
+
+    private function referenceArraySite(Expr $property): ?string
+    {
+        if ($property instanceof Expr\StaticPropertyFetch && ($slot = $this->staticArrayPropertySite($property)) !== null) {
+            return $slot . '.direct_ptr()';
+        }
+        if ($property instanceof Expr\ArrayDimFetch && $property->var instanceof Expr\PropertyFetch
+            && $this->isStableLocalIndex($property->dim) && ($site = $this->arrayPropertySite($property->var)) !== null) {
+            return 'typephp_writable_array_row(typephp_array_field(' . $site . '), '
+                . $this->parseIdentifier($property->dim) . ')';
+        }
+        if (!$property instanceof Expr\PropertyFetch) {
+            return null;
+        }
+        if (($site = $this->arrayPropertySite($property)) !== null) {
+            return 'typephp_array_field(' . $site . ')';
+        }
+        if ($property->var instanceof Expr\PropertyFetch && ($chain = $this->chainedPropertySite($property, Type::ARRAY)) !== null) {
+            return 'php::detail::probeChildProperty<true>(' . $chain . ')';
+        }
+        return null;
+    }
+
+    private function referenceKey(Expr $key, string $type): ?string
+    {
+        if (($this->isStableLocalIndex($key) || $key instanceof Node\Scalar\Int_
+            || (!$this->noLiteralStrings && $key instanceof Node\Scalar\String_)) && $this->detectTypeOfExpr($key) === $type) {
+            return $this->parseIdentifier($key);
+        }
+        return null;
+    }
+
     private function inlinePropertyReferenceUpdate(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
     {
+        $operation = $function->arrayReferenceOperation;
         if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file
-            || !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION) || $call->getAttribute('typephpAsync')
+            || ($operation !== 'pop' && !$call->getAttribute(self::ATTR_STATEMENT_EXPRESSION)) || $call->getAttribute('typephpAsync')
             || count($call->args) !== count($function->argInfoList)) {
             return null;
         }
@@ -341,37 +437,54 @@ trait FunctionCallTrait
             }
         }
         $property = $call->args[0]->value;
-        if (!$property instanceof Expr\PropertyFetch) {
-            return null;
-        }
         if ($function->integerParameterUpdate !== null) {
-            $amount = $call->args[1]->value;
-            if (!$this->isPureNativeIntegerExpression($amount)
+            $operand = $call->args[1]->value;
+            if (!$property instanceof Expr\PropertyFetch || !$this->isPureNativeIntegerExpression($operand)
                 || ($site = $this->plainLoopPropertySite($property, Type::INT)) === null) {
                 return null;
             }
             $guard = 'typephp_try_update_integer_property<php::detail::' . $function->integerParameterUpdate
-                . '>(' . $site . ', ' . $this->parseExpr($amount) . ')';
+                . '>(' . $site . ', ' . $this->parseExpr($operand) . ')';
+        } elseif (($site = $this->referenceArraySite($property)) === null) {
+            return null;
+        } elseif ($operation !== null) {
+            $inputs = [$site];
+            foreach ($call->args as $i => $arg) {
+                if (!$i) {
+                    continue;
+                }
+                $input = $arg->value;
+                $value = match ($operation) {
+                    'append' => $this->isPureNativeIntegerExpression($input) ? $this->parseExpr($input) : null,
+                    'merge' => $input instanceof Variable && $this->isPureCompositionValue($input, Type::ARRAY)
+                        && !$this->getTypedArrayDefinition($input) ? $this->parseIdentifier($input) : null,
+                    default => $this->referenceKey($input, $function->argInfoList[$i]->type),
+                };
+                if ($value === null) {
+                    return null;
+                }
+                $inputs[] = $value;
+            }
+            $guard = 'typephp_try_array_' . $operation . '(' . implode(', ', $inputs) . ')';
         } else {
             [$subtract, $default, $literal] = $function->indexReferenceUpdate;
-            $key = $call->args[1]->value;
-            if (!$this->isStableLocalIndex($key) || $this->detectTypeOfExpr($key) !== $function->argInfoList[1]->type
+            $key = $this->referenceKey($call->args[1]->value, $function->argInfoList[1]->type);
+            if ($key === null
                 || ($literal === null && !$this->isPureNativeIntegerExpression($call->args[2]->value))) {
                 return null;
             }
-            $site = $this->arrayPropertySite($property);
-            if ($site === null) {
-                if (!$property->var instanceof Expr\PropertyFetch
-                    || ($chain = $this->chainedPropertySite($property, Type::ARRAY)) === null) {
-                    return null;
-                }
-                $site = 'php::detail::probeChildProperty<true>(' . $chain . ')';
-            }
             $amount = $literal === null ? $this->parseExpr($call->args[2]->value) : $this->genIntegerLiteral($literal);
             $guard = 'typephp_try_update_property_index<' . $this->escapeBool($subtract) . '>(' . $site . ', '
-                . $this->parseIdentifier($key) . ', ' . $this->genIntegerLiteral($default) . ', ' . $amount . ')';
+                . $key . ', ' . $this->genIntegerLiteral($default) . ', ' . $amount . ')';
         }
         [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
+        if ($operation === 'pop') {
+            $tmp = $this->genTmpVarName();
+            return '[&]() -> php::Int { auto ' . $tmp . ' = ' . $guard . '; if (' . $tmp . '.valid) return '
+                . $tmp . '.value; ' . $this->formatCapturedStmtLines($before) . $tmp . '.value = '
+                . self::PREFIX . $native . '(' . $args . '); ' . $this->formatCapturedStmtLines($after)
+                . 'return ' . $tmp . '.value; }()';
+        }
         return 'if (!' . $guard . ') { ' . $this->formatCapturedStmtLines($before) . self::PREFIX . $native . '(' . $args . '); '
             . $this->formatCapturedStmtLines($after) . '}';
     }
@@ -831,7 +944,8 @@ trait FunctionCallTrait
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
                         return $update;
                     }
-                    if (($functionDef->indexReferenceUpdate !== null || $functionDef->integerParameterUpdate !== null)
+                    if (($functionDef->indexReferenceUpdate !== null || $functionDef->integerParameterUpdate !== null
+                        || $functionDef->arrayReferenceOperation !== null)
                         && ($update = $this->inlinePropertyReferenceUpdate($expr, $functionDef, $nativeFn)) !== null) {
                         return $update;
                     }

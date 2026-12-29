@@ -1862,6 +1862,7 @@ abstract class Preprocessor extends CompilerBase
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);
             $functionDef->integerLookupLeaf = $this->isIntegerLookupLeaf($v, $functionDef);
             $functionDef->indexReferenceUpdate = IntegerReferenceUpdate::detectIndex($v, $functionDef);
+            $functionDef->arrayReferenceOperation = $this->detectArrayReferenceOperation($v, $functionDef);
             if (!$v->attrGroups && $functionDef->returnType === Type::VOID && in_array(count($v->params), [1, 2], true)
                 && $v->params[0]->byRef && !($v->params[1]->byRef ?? false)) {
                 $plain = true;

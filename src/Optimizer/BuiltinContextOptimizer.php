@@ -1119,7 +1119,7 @@ trait BuiltinContextOptimizer
             return false;
         }
         $code = $this->parseExpr($normalized);
-        foreach ([self::ATTR_LOWERED_TYPE, self::ATTR_KNOWN_RESULT_KINDS, self::ATTR_REPLACE_OPERANDS] as $attribute) {
+        foreach ([self::ATTR_LOWERED_TYPE, self::ATTR_KNOWN_RESULT_KINDS, self::ATTR_STRING_ASSIGN_PROBE] as $attribute) {
             $expr->setAttribute($attribute, $normalized->getAttribute($attribute));
         }
         return $code;
@@ -1307,7 +1307,7 @@ trait BuiltinContextOptimizer
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
                 return $this->getLiteralString($literal);
             }
-            $call = $this->stringOperation($name, $expr->args[0]->value, array_slice($expr->args, 1), $config);
+            $call = $this->stringOperation($name, $expr->args[0]->value, array_slice($expr->args, 1), $config, call: $expr);
             if ($call !== null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
                 $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
@@ -1335,7 +1335,9 @@ trait BuiltinContextOptimizer
     }
 
     /** @param list<Node\Arg> $options */
-    private function stringOperation(string $name, Expr $source, array $options, array $config, ?string $receiver = null): ?string
+    private function stringOperation(
+        string $name, Expr $source, array $options, array $config, ?string $receiver = null, ?Expr\FuncCall $call = null,
+    ): ?string
     {
         $types = $config['stringOptions'];
         if ($this->isWasiTarget() || !$this->usesNativeScalarStorage(Type::INT)
@@ -1371,6 +1373,12 @@ trait BuiltinContextOptimizer
         $args = [$this->builtinResolver($name), $input];
         foreach ($options as $arg) {
             $args[] = $this->parseExpr($arg->value);
+        }
+        if ($name === 'strtr' && $call !== null && $this->stringAssignmentTarget($call) === $input
+            && $this->canBorrowStringArgument($options[0]->value) && $this->canBorrowStringArgument($options[1]->value)) {
+            $call->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, [
+                $input, 'typephp_try_strtr_in_place(' . implode(', ', array_slice($args, 1)) . ')',
+            ]);
         }
         return 'typephp_mixed_' . $name . '(' . implode(', ', $args) . ')';
     }
@@ -1440,15 +1448,13 @@ trait BuiltinContextOptimizer
             $replacement = $this->parseExpr($expr->args[1]->value);
             // Only the resolved three-argument builtin can supply an in-place
             // assignment. Normalized string methods pass through here too.
-            if ($expr->args[2]->value instanceof Expr\Variable && !$expr->getAttribute('typephpAsync')) {
-                $expr->setAttribute(self::ATTR_REPLACE_OPERANDS, [
-                    $subject, $expr->args[0]->value, $expr->args[1]->value, $search, $replacement,
-                ]);
+            if ($this->stringAssignmentTarget($expr, 2) === $subject
+                && ($probe = $this->inPlaceReplaceProbe($expr, $subject, $search, $replacement)) !== null) {
+                $expr->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, [$subject, $probe]);
             }
             return 'typephp_mixed_replace(' . $resolver . ', ' . $search . ', ' . $replacement . ', ' . $subject . ')';
         }
-        if (($case || $first || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)
-            && ($value = $this->unaryStringOperand($expr->args[0]->value)) !== null) {
+        if (($case || $first || $name === 'trim') && !$this->isWasiTarget() && $this->isContextBuiltinCall($expr, $name, 1, 1)) {
             $op = match ($name) {
                 'trim' => 'Trim',
                 'strtolower' => 'Lower',
@@ -1456,9 +1462,16 @@ trait BuiltinContextOptimizer
                 'ucfirst' => 'UpperFirst',
                 'lcfirst' => 'LowerFirst',
             };
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
-            return 'typephp_transform_string<TypePhpStringTransform::' . $op . '>('
-                . $this->builtinResolver($name) . ', ' . $value . ')';
+            if (($case || $first) && ($target = $this->stringAssignmentTarget($expr)) !== null) {
+                $expr->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, [
+                    $target, 'typephp_try_case_in_place<TypePhpStringTransform::' . $op . '>(' . $target . ')',
+                ]);
+            }
+            if (($value = $this->unaryStringOperand($expr->args[0]->value)) !== null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+                return 'typephp_transform_string<TypePhpStringTransform::' . $op . '>('
+                    . $this->builtinResolver($name) . ', ' . $value . ')';
+            }
         }
         if ($first) {
             return $this->dispatchFuncCall($name, $expr, $config);
@@ -3655,9 +3668,17 @@ trait BuiltinContextOptimizer
 
     protected function genSubstrReplace(string $name, Expr\FuncCall $expr, array $config): string|false
     {
-        if (!$this->canOptimizeRowBuiltins() || !$this->rowCall($expr, $name, 3, 4)
+        if (!$this->rowCall($expr, $name, 3, 4)
             || !$this->isPureCompositionValue($expr->args[0]->value, Type::STR)
             || !$this->isPureCompositionValue($expr->args[1]->value, Type::STR)) {
+            return false;
+        }
+        $target = $this->stringAssignmentTarget($expr);
+        $self = $target !== null && !$this->isNanoMode() && !$this->debug && $this->usesNativeScalarStorage(Type::INT)
+            && $this->canBorrowStringArgument($expr->args[1]->value)
+            && $this->isSimpleIntegerOperand($expr->args[2]->value)
+            && (!isset($expr->args[3]) || $this->isSimpleIntegerOperand($expr->args[3]->value));
+        if (!$self && !$this->canOptimizeRowBuiltins()) {
             return false;
         }
         foreach ($expr->args as $i => $arg) {
@@ -3673,6 +3694,11 @@ trait BuiltinContextOptimizer
         }
         $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
         $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+        if ($self && $args[0] === $target) {
+            $expr->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, [
+                $target, 'typephp_try_substr_replace_in_place(' . implode(', ', $args) . ')',
+            ]);
+        }
         return 'typephp_substr_replace(' . implode(', ', $args) . ')';
     }
 

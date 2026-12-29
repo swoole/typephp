@@ -55,3 +55,53 @@ function replaceOrdinary(string $text, string $other): string
     $text = str_replace('x', 'y', $other);
     return $text;
 }
+
+function transformSelf(string $text, string $from, string $to, int $offset, int $length): string
+{
+    $text = ucfirst($text);
+    $text = $text->lowerFirst();
+    $text = strtoupper($text);
+    $text = $text->lower();
+    $text = substr_replace($text, $from, $offset, $length);
+    $text = $text->substrReplace('ab', -2);
+    return $text = strtr($text, $from, $to);
+}
+
+function transformOrdinary(string $text, string $other, int $offset): string
+{
+    $text = $other->upper();
+    $text = lcfirst($other);
+    $text = strtr($other, 'ab', 'xy');
+    $text = strtr($text, ['a' => 'X']);
+    $text = substr_replace($text, 'X', $offset++, 1);
+    $text = substr_replace($other, 'X', 0, 1);
+    return $text;
+}
+
+function editSelf(string $text, string $search, string $replacement, int $offset, int $length): string
+{
+    $text = $text->iReplace('ABC', 'xyz');
+    $text = str_ireplace($search, $replacement, $text);
+    $text = rtrim($text);
+    $text = $text->lTrim('0..9');
+    $text = $text->trim();
+    $text = substr($text, $offset, $length);
+    $text = $text->substr(-3);
+    $text = $text->urlDecode();
+    $text = stripslashes($text);
+    return $text = $text->reverse();
+}
+
+function editOrdinary(string $text, string $other, int $offset): string
+{
+    $count = 0;
+    $text = str_ireplace('a', 'bc', $text);
+    $text = $text->iReplace('a', 'b', $count);
+    $text = str_ireplace(['x'], ['y'], $text);
+    $text = trim($text, $other);
+    $text = rtrim($text, 'z..a');
+    $text = substr($text, $offset++);
+    $text = $other->urlDecode();
+    $text = stripslashes($other);
+    return $text = strrev($other);
+}

@@ -1241,13 +1241,21 @@ trait AssignOpTrait
                 return 'typephp_read_dim_into(' . $var . ', ' . $args . ')';
             }
         }
+        $stringProbe = null;
         if ($right instanceof Expr\BinaryOp\Concat) {
             // An AST can be lowered repeatedly, or already be materialized.
             $right->setAttribute(self::ATTR_CONCAT_STRING_PAIR, null);
         } elseif ($right instanceof Expr\FuncCall || $right instanceof Expr\MethodCall) {
-            $right->setAttribute(self::ATTR_REPLACE_OPERANDS, null);
+            $right->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, null);
+            $right->setAttribute(self::ATTR_STRING_ASSIGN_TARGET,
+                !$foldIntoDeclaration && $left instanceof Variable && is_string($left->name) ? $left->name : null);
         }
         $rightExpr = $this->parseAssignRightExpr($right);
+        if ($right instanceof Expr\FuncCall || $right instanceof Expr\MethodCall) {
+            $stringProbe = $right->getAttribute(self::ATTR_STRING_ASSIGN_PROBE);
+            $right->setAttribute(self::ATTR_STRING_ASSIGN_TARGET, null);
+            $right->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, null);
+        }
         if ($propertyWriteTarget !== null) {
             $rightExpr = $this->wrapPropertyWriteTypeCheck($propertyWriteTarget, $right, $rightExpr);
         }
@@ -1392,12 +1400,8 @@ trait AssignOpTrait
             $this->context->localVarInitializers[$var] = $assignedExpr;
             return '';
         }
-        if ($left instanceof Variable && ($right instanceof Expr\FuncCall || $right instanceof Expr\MethodCall)
-            && ($operands = $right->getAttribute(self::ATTR_REPLACE_OPERANDS)) !== null
-            && $operands[0] === $var
-            && ($this->isPlainMixedLocal($left, $var) || $this->isPureCompositionValue($left, Type::STR))
-            && ($probe = $this->inPlaceReplaceProbe($operands)) !== null) {
-            return '(' . $probe . ' ? ' . $var . ' : (' . $var . ' = ' . $assignedExpr . '))';
+        if ($stringProbe !== null && $stringProbe[0] === $var) {
+            return '(' . $stringProbe[1] . ' ? ' . $var . ' : (' . $var . ' = ' . $assignedExpr . '))';
         }
         return $var . ' = ' . $assignedExpr;
     }

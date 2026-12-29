@@ -4,37 +4,113 @@ namespace TypePhp\Optimizer;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\CharacterMask;
 use TypePhp\Generator\StringLiteralGenerator;
 use TypePhp\Type;
 
 /** Optimize byte-oriented string operations on row fields. */
 trait StringChainOptimizer
 {
-    /**
-     * A failed probe must leave the ordinary assignment completely intact.
-     * Only borrow direct locals and literals, so a miss never repeats a conversion.
-     *
-     * @param array{string, Expr, Expr, string, string} $operands
-     */
-    private function inPlaceReplaceProbe(array $operands): ?string
+    /** Only a resolved builtin may borrow the original local for its own assignment. */
+    private function stringAssignmentTarget(Expr\FuncCall $call, int $index = 0): ?string
     {
-        [$target, $search, $replacement, $from, $to] = $operands;
-        foreach ([$search, $replacement] as $value) {
-            if ($this->context->getMaterializedExpression($value) !== null
-                || ($value instanceof Node\Scalar\String_ && ($this->noLiteralStrings || $value->hasAttribute('noLiteralString')))
-                || (!$value instanceof Expr\Variable && !$value instanceof Node\Scalar\String_)) {
-                return null;
-            }
+        $name = $call->getAttribute(self::ATTR_STRING_ASSIGN_TARGET);
+        if ($name === null || $call->getAttribute('typephpAsync') || $this->isWasiTarget()
+            || $this->context->getMaterializedExpression($call) !== null
+            || !($source = $call->args[$index]->value ?? null) instanceof Expr\Variable
+            || $source->name !== $name || $this->context->getMaterializedExpression($source) !== null) {
+            return null;
         }
-        $helper = 'typephp_try_replace_in_place';
+        $target = $this->parseIdentifier($source);
+        return $this->isPlainMixedLocal($source, $target) || $this->isPureCompositionValue($source, Type::STR)
+            ? $target : null;
+    }
+
+    /** A failed probe must not repeat a conversion or evaluate an effect twice. */
+    private function canBorrowStringArgument(Expr $value): bool
+    {
+        return $this->context->getMaterializedExpression($value) === null
+            && ($value instanceof Expr\Variable || ($value instanceof Node\Scalar\String_
+                && !$this->noLiteralStrings && !$value->hasAttribute('noLiteralString')));
+    }
+
+    private function inPlaceReplaceProbe(
+        Expr\FuncCall $call, string $target, string $from, string $to, bool $ignoreCase = false,
+    ): ?string
+    {
+        $search = $call->args[0]->value;
+        $replacement = $call->args[1]->value;
+        if (!$this->canBorrowStringArgument($search) || !$this->canBorrowStringArgument($replacement)) {
+            return null;
+        }
+        $width = 0;
         if ($search instanceof Node\Scalar\String_ && $replacement instanceof Node\Scalar\String_) {
             $width = strlen($search->value);
             if ($width === 0 || $width !== strlen($replacement->value)) {
                 return null;
             }
-            $helper .= '<' . $width . '>';
+        }
+        $helper = 'typephp_try_replace_in_place';
+        if ($width || $ignoreCase) {
+            $helper .= '<' . $width . ($ignoreCase ? ', true' : '') . '>';
         }
         return $helper . '(' . $target . ', ' . $from . ', ' . $to . ')';
+    }
+
+    /** Keep the existing builtin lowering as the fallback for every rejected write. */
+    private function markStringAssignmentProbe(string $name, Expr\FuncCall $call): void
+    {
+        $arity = match ($name) {
+            'str_ireplace' => [3, 3],
+            'substr' => [2, 3],
+            'ltrim', 'rtrim', 'trim' => [1, 2],
+            'urldecode', 'stripslashes', 'strrev' => [1, 1],
+            default => null,
+        };
+        if (!$arity || !$this->isContextBuiltinCall($call, $name, ...$arity)
+            || ($target = $this->stringAssignmentTarget($call, $name === 'str_ireplace' ? 2 : 0)) === null) {
+            return;
+        }
+        if ($name === 'str_ireplace') {
+            $from = $call->args[0]->value;
+            $to = $call->args[1]->value;
+            if (!$this->isPureCompositionValue($from, Type::STR) || !$this->isPureCompositionValue($to, Type::STR)
+                || !$this->canBorrowStringArgument($from) || !$this->canBorrowStringArgument($to)) {
+                return;
+            }
+            $probe = $this->inPlaceReplaceProbe($call, $target, $this->parseExpr($from), $this->parseExpr($to), true);
+            if ($probe === null) {
+                return;
+            }
+        } elseif ($name === 'substr') {
+            $offset = $call->args[1]->value;
+            $length = $call->args[2]->value ?? null;
+            if ($length && $this->isNull($length)) {
+                $length = null;
+            }
+            if (!$this->usesNativeScalarStorage(Type::INT) || !$this->isSimpleIntegerOperand($offset)
+                || ($length && !$this->isSimpleIntegerOperand($length))) {
+                return;
+            }
+            $probe = 'typephp_try_substr_in_place(' . $target . ', ' . $this->parseExpr($offset)
+                . ($length ? ', ' . $this->parseExpr($length) : '') . ')';
+        } elseif (in_array($name, ['ltrim', 'rtrim', 'trim'], true)) {
+            $mode = match ($name) {
+                'ltrim' => 1, 'rtrim' => 2, default => 3,
+            };
+            $mask = '';
+            if (isset($call->args[1])) {
+                $characters = $call->args[1]->value;
+                if (!$characters instanceof Node\Scalar\String_ || ($bits = CharacterMask::parse($characters->value)) === null) {
+                    return;
+                }
+                $mask = ', &' . $this->compositionMask($bits);
+            }
+            $probe = 'typephp_try_trim_in_place(' . $target . ', ' . $mode . $mask . ')';
+        } else {
+            $probe = 'typephp_try_' . $name . '_in_place(' . $target . ')';
+        }
+        $call->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, [$target, $probe]);
     }
 
     /** All operands must remain stable until the last borrowed byte is consumed. */

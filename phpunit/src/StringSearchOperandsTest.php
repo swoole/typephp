@@ -47,5 +47,27 @@ final class StringSearchOperandsTest extends BaseTest
         $mixed = $this->body($code, 'replacemixed');
         self::assertStringContainsString('typephp_try_replace_in_place<2>(text, ', $mixed);
         self::assertStringNotContainsString('typephp_try_replace_in_place', $this->body($code, 'replaceordinary'));
+
+        $transforms = $this->body($code, 'transformself');
+        foreach (['UpperFirst', 'LowerFirst', 'Upper', 'Lower'] as $op) {
+            self::assertStringContainsString("typephp_try_case_in_place<TypePhpStringTransform::$op>(text)", $transforms);
+        }
+        self::assertSame(2, substr_count($transforms, 'typephp_try_substr_replace_in_place(text, '));
+        self::assertSame(2, substr_count($transforms, 'typephp_substr_replace(text, '));
+        self::assertStringContainsString('typephp_try_strtr_in_place(text, ', $transforms);
+        self::assertStringContainsString('typephp_mixed_strtr(', $transforms);
+        self::assertStringNotContainsString('_in_place', $this->body($code, 'transformordinary'));
+
+        $edits = $this->body($code, 'editself');
+        self::assertStringContainsString('typephp_try_replace_in_place<3, true>(text, ', $edits);
+        self::assertStringContainsString('typephp_try_replace_in_place<0, true>(text, search, replacement)', $edits);
+        self::assertStringContainsString('typephp_try_trim_in_place(text, 1, &', $edits);
+        self::assertStringContainsString('typephp_try_trim_in_place(text, 2)', $edits);
+        self::assertStringContainsString('typephp_try_trim_in_place(text, 3)', $edits);
+        self::assertSame(2, substr_count($edits, 'typephp_try_substr_in_place(text, '));
+        foreach (['urldecode', 'stripslashes', 'strrev'] as $function) {
+            self::assertStringContainsString('typephp_try_' . $function . '_in_place(text)', $edits);
+        }
+        self::assertStringNotContainsString('_in_place', $this->body($code, 'editordinary'));
     }
 }

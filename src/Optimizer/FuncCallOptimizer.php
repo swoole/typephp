@@ -440,6 +440,9 @@ trait FuncCallOptimizer
 
     protected function parseFuncCallWithOptimizer(string $name, Node\Expr\FuncCall $expr): string|false
     {
+        if ($expr->getAttribute(self::ATTR_STRING_ASSIGN_TARGET) !== null) {
+            $this->markStringAssignmentProbe($name, $expr);
+        }
         if ($name === 'usort' || $name === 'uasort') {
             return $this->genRowSort($name, $expr);
         }

@@ -24,6 +24,37 @@ function contextMergeArgument(array $out,array $chunk):array{$out=array_merge($o
 function contextMergeEffect(array $out):array{return $out;}
 function contextMergeCall(array $chunk):array{$out=[];$out=array_merge($out,contextMergeEffect($chunk));return $out;}
 function contextMergeExpression(array $chunk):array{$out=[];return $out=array_merge($out,$chunk);}
+function contextMergeBatches(array $groups): array
+{
+    $out = [];
+    foreach ($groups as $part) {
+        $out = array_merge($out, $part);
+    }
+    return $out;
+}
+function contextMergeLoopCall(array $chunk, int $n): array
+{
+    $out = [];
+    for ($i = 0; $i < $n; ++$i) {
+        $out = array_merge($out, contextMergeEffect($chunk));
+    }
+    return $out;
+}
+function contextMergeOtherWrites(array $groups, array $out): array
+{
+    $list = [];
+    foreach ($groups as $part) {
+        $list = array_merge($list, $part);
+        $list[] = 1;
+    }
+    foreach ($groups as $part) {
+        $out = array_merge($out, $part);
+    }
+    foreach ($groups as $part) {
+        $list = array_merge($list, contextMergeEffect($list));
+    }
+    return [$out, $list];
+}
 class ContextMembership {
  private const SHORT=['a','b',1];
  public static function small(mixed $v):bool{return in_array($v,self::SHORT,true);}

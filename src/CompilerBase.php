@@ -2657,13 +2657,13 @@ abstract class CompilerBase implements PropertyAccessContext
                 case 'Stmt_Do':
                     $result = $this->context->withBreakableContext(
                         $class === 'Stmt_Switch',
-                        fn() => match ($class) {
+                        fn() => $this->withListMergeLoop($v, fn() => match ($class) {
                             'Stmt_For' => $this->parseFor($v),
                             'Stmt_Foreach' => $this->parseForeach($v),
                             'Stmt_Switch' => $this->parseSwitch($v),
                             'Stmt_While' => $this->parseWhile($v),
                             default => $this->parseDo($v),
-                        },
+                        }),
                     );
                     // A multi-level break/continue exits the nested construct
                     // with its countdown flag still set. The propagation check

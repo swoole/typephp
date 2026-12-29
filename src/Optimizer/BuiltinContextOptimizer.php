@@ -801,6 +801,65 @@ trait BuiltinContextOptimizer
         return true;
     }
 
+    /** Only this assignment may change the prefix between two iterations. */
+    private function listMergeLoopCall(Node\Stmt $loop): ?Expr\FuncCall
+    {
+        if ($loop instanceof Node\Stmt\Switch_ || count($loop->stmts) !== 1
+            || !($stmt = $loop->stmts[array_key_first($loop->stmts)]) instanceof Node\Stmt\Expression
+            || !($assign = $stmt->expr) instanceof Expr\Assign
+            || !$assign->var instanceof Expr\Variable || !is_string($name = $assign->var->name)
+            || !$this->rowCall($call = $assign->expr, 'array_merge', 2, 2)
+            || !($first = $call->args[0]->value) instanceof Expr\Variable || $first->name !== $name
+            || !$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->inGeneratorBody
+            || !$this->isPureCompositionValue($first, Type::ARRAY)
+            || $this->hasArgument($local = $this->escapeVarName($name))
+            || isset($this->context->typedRefAliases[$local])
+            || $this->getTypedArrayDefinition($first) !== null
+            || $this->context->getMaterializedExpression($first) !== null
+            || !$this->context->ssaBuilder || !$this->isLoopSsaVarStable($this->context->ssaBuilder, $name)) {
+            return null;
+        }
+        $chunk = $call->args[1]->value;
+        if (!($chunk instanceof Expr\Variable || $chunk instanceof Expr\Array_ || $chunk instanceof Expr\FuncCall
+            || $chunk instanceof Expr\MethodCall || $chunk instanceof Expr\StaticCall)
+            || $chunk->getAttribute('typephpAsync') || $this->context->getMaterializedExpression($chunk) !== null
+            || $this->loopExprUsesAny($chunk, [$name => true])) {
+            return null;
+        }
+        // A loop counter, foreach binding or condition can also write the target.
+        foreach ($loop->getSubNodeNames() as $field) {
+            if ($field === 'stmts') {
+                continue;
+            }
+            $part = $loop->$field;
+            foreach (is_array($part) ? $part : [$part] as $node) {
+                if ($this->loopExprUsesAny($node, [$name => true])) {
+                    return null;
+                }
+            }
+        }
+        return $call;
+    }
+
+    protected function withListMergeLoop(Node\Stmt $loop, callable $emit): string
+    {
+        $call = $this->listMergeLoopCall($loop);
+        if ($call === null) {
+            return $emit();
+        }
+        $previous = $call->getAttribute('aotListMergeLoop');
+        $call->setAttribute('aotListMergeLoop', true);
+        try {
+            $code = $emit();
+            $flag = $call->getAttribute('aotListMergeLoop');
+            // Reset on every entry, including nested loops. Allocate no state
+            // if the final operand types required the ordinary call.
+            return is_string($flag) ? $flag . ' = false;' . PHP_EOL . $code : $code;
+        } finally {
+            $call->setAttribute('aotListMergeLoop', $previous);
+        }
+    }
+
     protected function markMergeAssignment(Expr\Assign $assignment): void
     {
         $call = $assignment->expr;
@@ -1073,6 +1132,21 @@ trait BuiltinContextOptimizer
                 . ', ' . $this->parseExpr($item->value) . ')';
         }
         $merge = $name === 'array_merge';
+        if ($merge && $expr->getAttribute('aotListMergeLoop') === true
+            && $this->isPureCompositionValue($expr->args[0]->value, Type::ARRAY)
+            && $this->getTypedArrayDefinition($chunk = $expr->args[1]->value) === null
+            && $this->getStdContainerExprInfo($chunk) === null
+            && in_array($this->detectTypeOfExpr($chunk), [Type::ARRAY, Type::VAR], true)) {
+            $flag = $this->addTmpVar(Type::BOOL);
+            $expr->setAttribute('aotListMergeLoop', $flag);
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $target = $this->parseIdentifier($expr->args[0]->value);
+            // Capture the first value before even the chunk's preparatory statements.
+            $prefix = $this->binaryArgument($expr->args[0], Type::VAR);
+            $source = $this->binaryArgument($expr->args[1], Type::VAR);
+            return 'typephp_merge_list_chunk(' . $this->builtinResolver($name) . ', ' . $target . ', '
+                . $flag . ', std::move(' . $prefix . '), ' . $source . ')';
+        }
         $target = $expr->getAttribute('aotMergeTarget');
         if ($merge && !$this->isWasiTarget() && is_string($target)) {
             $other = $this->parseExpr($expr->args[1]->value);

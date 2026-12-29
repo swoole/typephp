@@ -75,5 +75,12 @@ final class ContextConsumersTest extends BaseTest
         foreach (['contextMergeArgument', 'contextMergeCall', 'contextMergeExpression'] as $name) {
             self::assertStringNotContainsString('php::fn::arrayMergeAssign(', $this->body($code, $name));
         }
+        self::assertStringContainsString('typephp_merge_list_chunk(', $this->body($code, 'contextMergeBatches'));
+        $loop = $this->body($code, 'contextMergeLoopCall');
+        self::assertSame(1, substr_count($loop, 'typephp_merge_list_chunk('));
+        self::assertSame(1, substr_count($loop, 'php_contextmergeeffect('));
+        self::assertStringContainsString('php::copyValue(out)', $loop);
+        self::assertLessThan(strpos($loop, 'php_contextmergeeffect('), strpos($loop, 'php::copyValue(out)'));
+        self::assertStringNotContainsString('typephp_merge_list_chunk(', $this->body($code, 'contextMergeOtherWrites'));
     }
 }

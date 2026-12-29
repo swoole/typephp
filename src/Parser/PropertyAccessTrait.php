@@ -47,6 +47,46 @@ trait PropertyAccessTrait
         return !$read && $base instanceof Expr\NullsafePropertyFetch ? null : $this->arrayPropertySite($base);
     }
 
+    /** Probe only stable keys. A null pointer requests the original expression. */
+    private function propertyDimensionProbe(Expr\ArrayDimFetch $read): ?string
+    {
+        if ($this->noLiteralStrings || !$this->canOptimizeRowBuiltins()) {
+            return null;
+        }
+        $keys = [];
+        $current = $read;
+        do {
+            $key = $current->dim;
+            if (!$key || count($keys) >= 4 || $this->context->getMaterializedExpression($current) !== null
+                || $this->context->getMaterializedExpression($key) !== null
+                || $this->getTypedArrayAccessDefinition($current) !== null) {
+                return null;
+            }
+            if (!$this->isExactStringKey($key) && !$this->isNativeIntegerValue($key)
+                && !($key instanceof Expr\Variable && $this->isPureCompositionValue($key, Type::STR))) {
+                return null;
+            }
+            $keys[] = $key;
+            $current = $current->var;
+        } while ($current instanceof Expr\ArrayDimFetch);
+        if (!$current instanceof Expr\PropertyFetch) {
+            return null;
+        }
+        $child = $current->var instanceof Expr\PropertyFetch;
+        $site = $child ? $this->chainedPropertySite($current, Type::ARRAY) : $this->arrayPropertySite($current);
+        if ($site === null) {
+            return null;
+        }
+        // Hoisting a literal allocates a local, so wait until the entire path is eligible.
+        $args = [$site];
+        foreach (array_reverse($keys) as $part) {
+            $value = $this->parseIdentifier($part);
+            $args[] = $this->isExactStringKey($part) ? $this->literalStringPointer($value) : $value;
+        }
+        $probe = $child ? 'probeChildIndex' : 'probePropertyIndex';
+        return 'php::detail::' . $probe . '(' . implode(', ', $args) . ')';
+    }
+
     /** Both offsets must refer to the same stable CV on the same local object. */
     private function repeatedPropertyIndex(Expr\ArrayDimFetch $target, Expr $read): ?string
     {
@@ -72,6 +112,11 @@ trait PropertyAccessTrait
 
     private function arrayPropertySite(Expr $property): ?string
     {
+        return $this->plainLoopPropertySite($property, Type::ARRAY);
+    }
+
+    private function plainLoopPropertySite(Expr $property, string $type): ?string
+    {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
             || $this->context->inClosure || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting
             || !($property instanceof Expr\PropertyFetch || $property instanceof Expr\NullsafePropertyFetch)
@@ -87,8 +132,8 @@ trait PropertyAccessTrait
         }
         $field = $this->findReadablePropertyDefinition($property);
         if (!$field || !$field->isPublic() || $field->isStatic() || $field->isReadonly()
-            || $field->isPrivateSet() || $field->isProtectedSet() || $field->virtual || $field->nullable
-            || $field->getter !== null || $field->setter !== null || $field->typedArray || $field->type !== Type::ARRAY) {
+            || $field->isPrivateSet() || $field->isProtectedSet() || $field->virtual || ($field->nullable && $type !== Type::OBJECT)
+            || $field->getter !== null || $field->setter !== null || $field->typedArray || $field->type !== $type) {
             return null;
         }
         return $this->parseIdentifier($property->var) . ', ' . $this->loopPropertySite($class, $property);
@@ -191,7 +236,10 @@ trait PropertyAccessTrait
     }
 
     /** Borrow the intermediate object only when both declaring classes can be checked. */
-    private function chainedIntegerProperty(Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr): ?string
+    private function chainedPropertySite(
+        Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr,
+        string $type = Type::INT,
+    ): ?string
     {
         $base = $expr->var;
         if ($this->class || !$this->canOptimizeRowBuiltins() || !$this->allowLocalClassEntryHoisting
@@ -219,7 +267,7 @@ trait PropertyAccessTrait
         }
         $link = $this->findReadablePropertyDefinition($property);
         if (!$link || !$link->isPublic() || $link->isStatic() || $link->virtual || $link->getter !== null
-            || $link->setter !== null || $link->type !== Type::OBJECT || $link->nullable || !$link->class
+            || $link->setter !== null || $link->type !== Type::OBJECT || !$link->class
             || !$this->hasClass($link->class) || $this->isNativeObjectClass($link->class)
             || ($base instanceof Expr\MethodCall && $method->functionDef->returnClass !== $link->class)) {
             return null;
@@ -231,7 +279,7 @@ trait PropertyAccessTrait
         $field = $child->getProperty($expr->name->toString());
         if (!$field->isPublic() || $field->isStatic() || $field->isReadonly() || $field->isPrivateSet()
             || $field->isProtectedSet() || $field->virtual || $field->getter !== null || $field->setter !== null
-            || $field->nullable || $field->type !== Type::INT) {
+            || $field->nullable || $field->type !== $type || $field->typedArray) {
             return null;
         }
         return $this->parseIdentifier($base->var) . ', ' . $this->loopPropertySite($owner, $property)
@@ -242,7 +290,7 @@ trait PropertyAccessTrait
     private function integerPropertyProbe(Expr\PropertyFetch|Expr\NullsafePropertyFetch $read): ?string
     {
         if (!$read->var instanceof Expr\Variable) {
-            $chain = $this->chainedIntegerProperty($read);
+            $chain = $this->chainedPropertySite($read);
             return $chain === null ? null : 'php::detail::probeChildProperty<false>(' . $chain . ')';
         }
         if (!$this->canOptimizeRowBuiltins() || !$this->allowLocalClassEntryHoisting || $this->class

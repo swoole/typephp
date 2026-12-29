@@ -3642,7 +3642,20 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($returnObjectCheckClass !== '' && !$nullableObjectReturn) {
             $exprCode = $this->convertObjectExpr($exprCode, $this->getClassEntryPtr($returnObjectCheckClass));
         }
-        // Union/nullable return type: always use tmpVar for runtime check
+        // An owning null/integer selection needs no temporary or conversion
+        // when both alternatives are explicitly admitted by the return type.
+        if ($returnType === Type::VAR && !$this->context->inClosure && $this->functionDef->returnTypeCheck
+            && $this->context->statements->afterCount() === 0 && $this->usesNativeScalarStorage(Type::INT)
+            && !$this->bigintTypes && !$this->decimalTypes && $v->expr instanceof Expr\Ternary && $v->expr->if !== null
+            && (($this->isNullExpr($v->expr->if) && $this->isPureNativeIntegerExpression($v->expr->else))
+                || ($this->isNullExpr($v->expr->else) && $this->isPureNativeIntegerExpression($v->expr->if)))) {
+            $kinds = array_column($this->functionDef->returnTypeCheck, 'kind');
+            if (in_array('isNull', $kinds, true) && in_array('isInt', $kinds, true)) {
+                return 'return ' . $exprCode . ';';
+            }
+        }
+
+        // Other union/nullable returns need a temporary for runtime checks.
         if ($this->shouldCheckClosureReturnType()) {
             [$code, $tmpVar] = $this->genClosureCheckedReturnAssignment($exprCode);
             $this->addAfterStmtLine($this->getIndent() . 'return ' . $this->genClosureReturnResult($tmpVar) . ';');
@@ -5564,6 +5577,19 @@ abstract class CompilerBase implements PropertyAccessContext
     }
 
     protected function parseChainedExpr(NodeAbstract $node, string $op, bool $getValue = false): string
+    {
+        if (!$getValue && ($op === self::OP_ISSET || $op === self::OP_EMPTY)
+            && $node instanceof Expr\ArrayDimFetch && ($probe = $this->propertyDimensionProbe($node)) !== null) {
+            [$value, $pre, $post] = $this->captureStmtLines(fn() => $this->parseChainedExprFallback($node, $op, false));
+            $result = $this->genTmpVarName();
+            return 'typephp_test_dim<' . $this->escapeBool($op === self::OP_EMPTY) . '>(' . $probe
+                . ', [&]() { ' . $this->formatCapturedStmtLines($pre) . 'bool ' . $result . ' = ' . $value
+                . '; ' . $this->formatCapturedStmtLines($post) . 'return ' . $result . '; })';
+        }
+        return $this->parseChainedExprFallback($node, $op, $getValue);
+    }
+
+    private function parseChainedExprFallback(NodeAbstract $node, string $op, bool $getValue): string
     {
         if ($op === self::OP_REFVAL) {
             $this->assertStringOffsetWritable($node);

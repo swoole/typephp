@@ -636,6 +636,10 @@ trait ArrayExpressionTrait
             return 'typephp_fetch_dim(' . $result . ', ' . $args . ')';
         }
         [$array, $key, $exactStringKey] = $operands;
+        if (!$getValue && $this->canOptimizeRowBuiltins() && $expr instanceof Expr\ArrayDimFetch
+            && $expr->dim && $this->isNativeIntegerValue($expr->dim)) {
+            return 'typephp_isset_dim(' . $array . ', ' . $key . ')';
+        }
         $method = $exactStringKey ? 'issetStringKey' : 'issetValue';
         if ($exactStringKey) {
             $key = $this->literalStringPointer($key);

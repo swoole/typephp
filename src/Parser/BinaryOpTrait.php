@@ -2498,6 +2498,15 @@ trait BinaryOpTrait
             return !$this->noLiteralStrings && $call instanceof Expr\FuncCall
                 ? $this->filterMembership($call, $negated) : null;
         }
+        if (($cond instanceof BinaryOp\Identical || $cond instanceof BinaryOp\NotIdentical)
+            && $cond->left instanceof Expr\ArrayDimFetch && $this->isNativeIntegerValue($cond->right)
+            && ($probe = $this->integerDimensionTerm($cond->left)) !== null) {
+            $slot = $this->genTmpVarName();
+            $negate = $cond instanceof BinaryOp\NotIdentical ? '!' : '';
+            return 'if (const auto *' . $slot . ' = ' . $probe[0] . '; ' . $slot . ' && !Z_ISUNDEF_P(' . $slot
+                . ')) return ' . $negate . '(Z_TYPE_P(' . $slot . ') == IS_LONG && Z_LVAL_P(' . $slot
+                . ') == ' . $this->parseIdentifier($cond->right) . ');';
+        }
         if (($guard = $this->integerFieldCondition($cond)) !== null) {
             return $guard;
         }

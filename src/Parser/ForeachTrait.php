@@ -809,6 +809,49 @@ trait ForeachTrait
             . 'sum = result; return true; }(' . $source . ', ' . $target . ', ' . $sum . $args . ')) ';
     }
 
+    /** A single independent integer update can bind the final reference after the loop. */
+    private function referenceUpdateGuard(Foreach_ $node, string $source): string
+    {
+        if ($node->keyVar || $this->context->inClosure || $this->functionDef?->generator
+            || !$this->canOptimizeRowBuiltins() || $this->noLiteralStrings
+            || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Expression
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || $this->getTypedArrayDefinition($node->expr) !== null
+            || !$node->valueVar instanceof Expr\Variable || !is_string($node->valueVar->name)
+            || $this->isSuperGlobal($node->valueVar->name)
+            || !$this->hasLocalVar($target = $this->parseIdentifier($node->valueVar))
+            || $this->getRawVarType($target) !== Type::REF || $target === $source) {
+            return '';
+        }
+        $update = $node->stmts[0]->expr;
+        if (!($update instanceof Expr\AssignOp\Plus || $update instanceof Expr\AssignOp\Minus)
+            || !$this->isPureNativeIntegerExpression($update->expr)) {
+            return '';
+        }
+        $slot = $update->var;
+        // The amount is evaluated even for an empty array. Do not speculate
+        // on arithmetic that could overflow or change the result type.
+        $amount = $update->expr;
+        if (!$this->isNativeIntegerValue($amount)
+            && !(($amount instanceof Expr\BinaryOp\BitwiseAnd || $amount instanceof Expr\BinaryOp\BitwiseOr
+                    || $amount instanceof Expr\BinaryOp\BitwiseXor || $amount instanceof Expr\BinaryOp\Mod)
+                && $this->isNativeIntegerValue($amount->left) && $this->isNativeIntegerValue($amount->right))) {
+            return '';
+        }
+        $key = null;
+        if ($slot instanceof Expr\ArrayDimFetch && $slot->dim && $this->isExactStringKey($slot->dim)
+            && $this->context->getMaterializedExpression($slot) === null) {
+            $key = $slot->dim;
+            $slot = $slot->var;
+        }
+        if (!$slot instanceof Expr\Variable || $slot->name !== $node->valueVar->name) {
+            return '';
+        }
+        $field = $key ? ', ' . $this->literalStringPointer($this->parseIdentifier($key)) : '';
+        return 'if (!typephp_try_update_references<' . $this->escapeBool($update instanceof Expr\AssignOp\Minus)
+            . '>(' . $source . ', ' . $target . ', ' . $this->parseExpr($amount) . $field . ')) ';
+    }
+
     protected function parseForeachIterable(
         Foreach_ $node,
         string $iterable,
@@ -832,7 +875,9 @@ trait ForeachTrait
 
             $reduction = in_array($snapshotType, [Type::VAR, Type::ARRAY], true) && $assignments === ''
                 ? $this->packedIntegerReductionArgs($node) : '';
-            if ($reduction !== '' && $snapshotType === Type::VAR && $this->isPlainMixedLocal($node->expr, $iterable)) {
+            if ($node->byRef && $assignments === '') {
+                $guard = $this->referenceUpdateGuard($node, $iterable);
+            } elseif ($reduction !== '' && $snapshotType === Type::VAR && $this->isPlainMixedLocal($node->expr, $iterable)) {
                 $guard = 'if (!typephp_try_sum_packed(' . $iterable . ', ' . $reduction . ')) ';
             } elseif ($snapshotType === Type::ARRAY && $reduction !== '' && $node->expr instanceof Expr\Variable
                 && $this->isPureCompositionValue($node->expr, Type::ARRAY)) {

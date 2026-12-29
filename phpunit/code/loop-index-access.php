@@ -34,3 +34,31 @@ function indexAccess(array $rows, array $options): void
         $text = "value:{$rows[0]}!";
     }
 }
+
+class IndexGroup
+{
+    public ?IndexOwner $owner = null;
+}
+
+function updateIndexes(array $rows, string $key, IndexGroup $group, IndexOwner $owner): void
+{
+    for ($i = 0; $i < 4; ++$i) {
+        if (isset($group->owner->items[$key])) {
+            $owner->items[$key] += $i;
+        }
+        $owner->items[$key] ??= $i;
+        $owner->items[] = $i;
+        array_pop($owner->items);
+        foreach ($rows as &$row) {
+            $row['count'] -= $i;
+        }
+        unset($row);
+
+        // Both calls may have side effects. Neither may be evaluated speculatively.
+        $owner->items[$key] += random_int(1, 3);
+        foreach ($rows as &$value) {
+            $value['count'] -= random_int(1, 3);
+        }
+        unset($value);
+    }
+}

@@ -44,4 +44,19 @@ final class LoopIndexAccessTest extends BaseTest
         self::assertStringContainsString('typephp_mixed_strlen(', $code);
         self::assertStringContainsString('php::callStaticMethod(', $code);
     }
+
+    public function testPropertyAndReferenceUpdatesRequireStableOperands(): void
+    {
+        global $translator;
+        $this->compile('loop-index-access.php');
+        $code = file_get_contents($translator->getCppFile(TYPEPHP_ROOT_PATH . '/phpunit/code/loop-index-access.php'));
+        self::assertStringContainsString('probeChildIndex(group, ', $code);
+        self::assertStringContainsString('typephp_dim_present(php::detail::probePropertyIndex(owner, ', $code);
+        self::assertStringContainsString('typephp_try_append_property(owner, ', $code);
+        self::assertStringContainsString('typephp_take_property<false>(owner, ', $code);
+        self::assertSame(1, substr_count($code, 'typephp_try_adjust_property_index<'));
+        self::assertSame(1, substr_count($code, 'typephp_try_update_references<'));
+        self::assertStringContainsString('typephp_try_update_references<true>(rows, row, i, ', $code);
+        self::assertStringContainsString('.nextValueRef(value)', $code);
+    }
 }

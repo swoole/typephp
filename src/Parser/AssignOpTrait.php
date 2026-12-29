@@ -313,7 +313,7 @@ trait AssignOpTrait
 
         if ($resultUnused && $left instanceof Expr\PropertyFetch && $this->isPureNativeIntegerExpression($right)
             && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
-            && ($chain = $this->chainedIntegerProperty($left)) !== null) {
+            && ($chain = $this->chainedPropertySite($left)) !== null) {
             $value = $this->parseExprAsValue($right);
             [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignPropertyFetch($left, $right, $target));
             return 'if (!php::detail::tryChildInteger<true>(' . $chain . ', ' . $value . ')) { '
@@ -1141,14 +1141,16 @@ trait AssignOpTrait
             return $this->parseAssignPropertyArrayDim($left, $right, $resultUnused);
         } elseif ($this->isArrayDimFetch($left) and $this->isStaticPropertyFetch($left->var)) {
             $this->preparePropertyWriteTarget($left->var);
-            return $this->parseAssignStaticPropertyArrayDim($left, $right);
+            return $this->parseAssignStaticPropertyArrayDim($left, $right, $resultUnused);
         } elseif ($left instanceof Expr\ArrayDimFetch) {
             if ($resultUnused && !$this->noLiteralStrings && $left->var instanceof Expr\ArrayDimFetch
                 && $left->var->var instanceof Expr\PropertyFetch && $this->isRowFieldKey($left->dim)
                 && $this->isRowFieldKey($left->var->dim) && $this->context->getMaterializedExpression($left->dim) === null
-                && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
+                && ($right instanceof Node\Scalar\String_ || $this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
                 && ($site = $this->arrayPropertyIndexSite($left->var)) !== null) {
-                $this->context->statements->integerStore = $left;
+                if (!$right instanceof Node\Scalar\String_) {
+                    $this->context->statements->integerStore = $left;
+                }
                 return 'typephp_store_nested_property_index(' . $site . ', {{php::copyValue('
                     . $this->parseIdentifier($left->var->dim) . ')}, {php::copyValue('
                     . $this->parseIdentifier($left->dim) . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
@@ -1888,6 +1890,17 @@ trait AssignOpTrait
             && !$this->canUpdateKnownArraySlotInPlace($node, $op)
         ) {
             $base = $node->var->var;
+            if (($op === '+=' || $op === '-=') && $node->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                && $this->canOptimizeRowBuiltins() && $this->isPureNativeIntegerExpression($node->expr)
+                && ($site = $this->arrayPropertyIndexSite($node->var)) !== null) {
+                $key = $this->parseIdentifier($node->var->dim);
+                $amount = $this->parseExpr($node->expr);
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() =>
+                    $this->parseArrayDimAssignment($node->var, $node->expr, $this->removeAssignOp($op)));
+                return 'if (!typephp_try_adjust_property_index<' . $this->escapeBool($op === '-=') . '>('
+                    . $site . ', ' . $key . ', ' . $amount . ')) { ' . $this->formatCapturedStmtLines($pre)
+                    . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
             $isCounterUpdate = ($op === '+=' || $op === '-=') && $this->usesNativeScalarStorage(Type::INT)
                 && !$this->bigintTypes && !$this->decimalTypes
                 && ($node->var->dim instanceof Expr\ArrayDimFetch || $node->expr instanceof Expr\ArrayDimFetch
@@ -1917,7 +1930,7 @@ trait AssignOpTrait
         }
         if ($addType === Type::INT && $node->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
             && $node->expr instanceof Expr\PropertyFetch
-            && ($chain = $this->chainedIntegerProperty($node->expr)) !== null) {
+            && ($chain = $this->chainedPropertySite($node->expr)) !== null) {
             $node->expr->setAttribute('ordinaryChildAccess', true);
             $result = $this->guardedAccumulation($node, 'php::detail::tryChildInteger<false>(' . $chain . ', ' . $var . ')');
             $node->expr->setAttribute('ordinaryChildAccess', false);
@@ -2759,7 +2772,12 @@ trait AssignOpTrait
         $read = $term;
         $helper = 'typephp_integer_dim';
         $suffix = '';
-        if ($term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Node\Scalar\Int_) {
+        if ($term instanceof Expr\Ternary && $term->if === null && $term->cond instanceof Expr\ArrayDimFetch
+            && $term->else instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($term->else)) {
+            $read = $term->cond;
+            $helper = 'typephp_elvis_integer';
+            $suffix = ', ' . $this->parseIdentifier($term->else);
+        } elseif ($term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Node\Scalar\Int_) {
             $read = $term->left;
             $suffix = ', {' . $this->parseIdentifier($term->right) . ', true}';
         } elseif ($term instanceof Expr\Ternary && $term->cond instanceof Expr\Isset_
@@ -2815,7 +2833,9 @@ trait AssignOpTrait
             || $this->noLiteralStrings || !$read->dim || !($read->dim instanceof Node\Scalar\Int_
                 || $this->isExactStringKey($read->dim) || $read->dim instanceof Expr\Ternary
                 || $this->isComputedNativeInteger($read->dim)
-                || ($read->dim instanceof Variable && $this->isNativeIntegerValue($read->dim)))
+                || ($read->dim instanceof Variable && ($this->isNativeIntegerValue($read->dim)
+                    || ($this->isPureCompositionValue($read->dim, Type::STR)
+                        && $this->isPureCompositionValue($read->var, Type::ARRAY)))))
             || $this->context->getMaterializedExpression($read) !== null
             || $this->context->getMaterializedExpression($read->var) !== null
             || $this->getLiteralArrayElement($read) !== null
@@ -3035,6 +3055,17 @@ trait AssignOpTrait
                 continue;
             }
             $hasDimension = true;
+            if (count($terms) === 1 && ($input = $term instanceof Expr\BinaryOp\Coalesce ? $term->left : $term)
+                instanceof Expr\ArrayDimFetch && $input->var instanceof Expr\StaticPropertyFetch
+                && $input->dim instanceof Variable && ($this->isNativeIntegerValue($input->dim)
+                    || $this->isPureCompositionValue($input->dim, Type::STR))
+                && ($term === $input || ($term->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($term->right)))
+                && ($site = $this->staticArraySite($input)) !== null) {
+                $args[] = 'typephp_integer_dim(php::detail::probeDim(' . $site . '.unwrap_ptr(), '
+                    . $this->parseIdentifier($input->dim) . ')' . ($term === $input ? '' :
+                        ', {' . $this->parseIdentifier($term->right) . ', true}') . ')';
+                continue;
+            }
             if ($term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Expr\BinaryOp\Coalesce) {
                 $chain = $this->integerCoalesceChain($term);
                 if ($chain === null) {
@@ -3125,8 +3156,32 @@ trait AssignOpTrait
         return $length ? 'static_cast<php::Int>(Z_STRLEN_P(' . $slot . '))' : 'Z_LVAL_P(' . $slot . ')';
     }
 
+    private function adjustedProperty(Expr\AssignOp $expr): ?string
+    {
+        $field = $expr->var;
+        if (!$field instanceof Expr\PropertyFetch || !$field->name instanceof Node\Identifier
+            || !$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) || !$this->canOptimizeRowBuiltins()
+            || $this->class || $this->noLiteralStrings || !$this->isPureNativeIntegerExpression($expr->expr)
+            || !$field->var instanceof Variable || !is_string($field->var->name)
+            || !$this->hasLocalVar($object = $this->parseIdentifier($field->var))
+            || !in_array($this->getRawVarType($object), [Type::VAR, Type::REF], true)
+            || $this->context->getMaterializedExpression($field) !== null
+            || $this->context->getMaterializedExpression($field->var) !== null
+            || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
+            return null;
+        }
+        $subtract = $expr instanceof Expr\AssignOp\Minus;
+        [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignOp($expr, $subtract ? '-=' : '+='));
+        return 'if (!' . $cache . '.tryAdjust<' . $this->escapeBool($subtract) . '>(' . $object . ', '
+            . $this->getLiteralString($field->name->name) . ', ' . $this->parseExpr($expr->expr) . ')) { '
+            . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+    }
+
     protected function parseAssignOpPlus(Expr\AssignOp\Plus $expr): string
     {
+        if (($update = $this->adjustedProperty($expr)) !== null) {
+            return $update;
+        }
         if (($sum = $this->tryAccumulateDimensions($expr)) !== null) {
             return $sum;
         }
@@ -3175,7 +3230,7 @@ trait AssignOpTrait
 
     protected function parseAssignOpMinus(Expr\AssignOp\Minus $expr): string
     {
-        return $this->parseAssignOp($expr, '-=');
+        return $this->adjustedProperty($expr) ?? $this->parseAssignOp($expr, '-=');
     }
 
     protected function parseAssignOpMod(Expr\AssignOp\Mod $expr): string
@@ -3900,6 +3955,13 @@ trait AssignOpTrait
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
+            if ($resultUnused && $left->dim === null && $this->canOptimizeRowBuiltins()
+                && $this->isPureNativeIntegerExpression($right) && ($site = $this->arrayPropertySite($left->var)) !== null) {
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseArrayDimAssignment($left, $right));
+                return 'if (!typephp_try_append_property(' . $site . ', {php::copyValue(' . $this->parseExpr($right)
+                    . ')})) { ' . $this->formatCapturedStmtLines($pre) . $ordinary . '; '
+                    . $this->formatCapturedStmtLines($post) . '}';
+            }
             if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isDimArithmetic($right)
                 && $this->isNativeIntegerValue($right->left->right) && $this->isNativeIntegerValue($right->right)
                 && ($index = $this->repeatedPropertyIndex($left, $right->left->left)) !== null) {
@@ -3946,8 +4008,29 @@ trait AssignOpTrait
         return $code . '((' . $tmp . ' = ' . $value . ', ' . $this->emitDynamicPropertyFetchUpdateArray($left->var, $dim, $tmp, $propertyWriteTarget) . '), ' . $tmp . ')';
     }
 
-    protected function parseAssignStaticPropertyArrayDim(Expr\ArrayDimFetch $left, Expr $right): string
+    private function staticArraySite(Expr\ArrayDimFetch $read): ?string
     {
+        $field = $read->var;
+        if (!$this->canOptimizeRowBuiltins() || !$field instanceof Expr\StaticPropertyFetch
+            || !$field->class instanceof Node\Name || !$field->name instanceof Node\VarLikeIdentifier
+            || $this->context->getMaterializedExpression($read) !== null
+            || $this->context->getMaterializedExpression($field) !== null
+            || $this->context->getMaterializedExpression($read->dim) !== null
+            || !$this->resolveNativeStaticPropertyFetch($field)?->nativeProperty
+            || !($def = $this->getNativePropertyDef($field))
+            || !$def->isStatic() || !$def->isPublic() || $def->type !== Type::ARRAY || $def->nullable || $def->typedArray) {
+            return null;
+        }
+        return $this->parseNativeStaticPropertyFetch($field);
+    }
+
+    protected function parseAssignStaticPropertyArrayDim(Expr\ArrayDimFetch $left, Expr $right, bool $unused): string
+    {
+        if ($unused && $left->dim instanceof Variable && $this->isPureCompositionValue($left->dim, Type::STR)
+            && $this->isPureNativeIntegerExpression($right) && ($site = $this->staticArraySite($left)) !== null) {
+            return 'typephp_store_static_index(' . $site . ', {php::copyValue(' . $this->parseExpr($right)
+                . ')}, ' . $this->parseIdentifier($left->dim) . ')';
+        }
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
             return $this->parseArrayDimAssignment($left, $right);
         }
@@ -3979,6 +4062,7 @@ trait AssignOpTrait
         if ($expr->var instanceof Expr\ArrayDimFetch) {
             $this->declareArrayWriteRoot($expr->var);
             if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                && !$this->canOptimizeRowBuiltins()
                 && $expr->expr instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->expr)
                 && ($site = $this->arrayPropertyIndexSite($expr->var)) !== null) {
                 $key = $this->parseIdentifier($expr->var->dim);
@@ -3986,6 +4070,12 @@ trait AssignOpTrait
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseCoalesceAssignment($expr));
                 return 'if (!typephp_try_coalesce_property_index(' . $site . ', {{php::copyValue(' . $key
                     . ')}, {php::copyValue(' . $rhs . ')}})) { ' . $this->formatCapturedStmtLines($pre)
+                    . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
+            if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
+                && ($probe = $this->propertyDimensionProbe($expr->var)) !== null) {
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseCoalesceAssignment($expr));
+                return 'if (!typephp_dim_present(' . $probe . ')) { ' . $this->formatCapturedStmtLines($pre)
                     . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
             }
             if ($expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && !$this->isWasiTarget()

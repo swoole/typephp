@@ -452,10 +452,18 @@ trait BuiltinContextOptimizer
     private function mixedStringTest(Expr\FuncCall $call, string $name, string $test): ?string
     {
         $needle = $call->args[1]->value;
+        $source = $call->args[0]->value;
+        if ($needle instanceof Expr\ArrayDimFetch && $source instanceof Expr\Variable
+            && $this->canOptimizeRowBuiltins() && $this->isPureCompositionValue($source, Type::STR)
+            && $this->context->getMaterializedExpression($source) === null
+            && ($probe = $this->integerDimensionTerm($needle)) !== null) {
+            return 'typephp_test_needle<TypePhpStringTest::' . $test . '>(' . $this->builtinResolver($name)
+                . ', ' . $this->parseIdentifier($source) . ', ' . $probe[0] . ', '
+                . $this->rowBuiltinFallback($call, Type::VAR, true) . ')';
+        }
         if (!$needle instanceof Node\Scalar\String_) {
             return null;
         }
-        $source = $call->args[0]->value;
         $value = $name === 'stripos' ? $this->stringBuiltinOperand($source, true) : $this->mixedStringOperand($source);
         if ($value === null) {
             return null;
@@ -866,6 +874,22 @@ trait BuiltinContextOptimizer
             default => [1, 1],
         };
         $input = $expr->args[0]->value ?? null;
+        if ($input instanceof Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->canOptimizeRowBuiltins() && in_array($name, ['array_pop', 'array_shift', 'array_push'], true)
+            && $this->rowCall($expr, $name, $name === 'array_push' ? 2 : 1, $name === 'array_push' ? 2 : 1)
+            && ($site = $this->arrayPropertySite($input)) !== null) {
+            if ($name === 'array_push') {
+                $value = $expr->args[1]->value;
+                if (!$this->isPureNativeIntegerExpression($value)) {
+                    return false;
+                }
+                return 'typephp_push_property(' . $site . ', ' . $this->parseExpr($value) . ', '
+                    . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
+            }
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_take_property<' . $this->escapeBool($name === 'array_shift') . '>(' . $site . ', '
+                . $this->rowBuiltinFallback($expr, Type::VAR, true) . ')';
+        }
         if ($this->isWasiTarget() || !$this->isContextBuiltinCall($expr, $name, $min, $max)
             || !$input instanceof Expr\Variable || !is_string($input->name) || $this->isSuperGlobal($input->name)
             || $this->getTypedArrayDefinition($input) !== null
@@ -3814,6 +3838,11 @@ trait BuiltinContextOptimizer
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
+        if ($value instanceof Expr\PropertyFetch && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->rowCall($expr, 'strlen', 1, 1) && $this->canOptimizeRowBuiltins()
+            && ($site = $this->plainLoopPropertySite($value, Type::STR)) !== null) {
+            return 'typephp_strlen_property(' . $site . ', ' . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
+        }
         if ($value instanceof Expr\FuncCall && $this->rowCall($expr, 'strlen', 1, 1)) {
             if (($length = $this->borrowedRepeatLength($expr, $value)) !== null) {
                 return $length;

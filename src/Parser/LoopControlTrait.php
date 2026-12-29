@@ -28,14 +28,21 @@ trait LoopControlTrait
     private function indexedLoopGuard(Expr $condition, Expr $step, Expr $body): string
     {
         if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
-            || !$condition instanceof Expr\BinaryOp\Smaller || !$condition->left instanceof Expr\Variable
-            || !$this->isNativeIntegerValue($condition->left)
             || !($step instanceof Expr\PreInc || $step instanceof Expr\PostInc)
-            || !$step->var instanceof Expr\Variable || $step->var->name !== $condition->left->name) {
+            || !$step->var instanceof Expr\Variable) {
             return '';
         }
-        $cursor = $condition->left;
-        $end = $condition->right;
+        $isset = $condition instanceof Expr\Isset_ && count($condition->vars) === 1
+            && $condition->vars[0] instanceof Expr\ArrayDimFetch && $condition->vars[0]->var instanceof Expr\Variable;
+        if (!$isset && !$condition instanceof Expr\BinaryOp\Smaller) {
+            return '';
+        }
+        $cursor = $isset ? $condition->vars[0]->dim : $condition->left;
+        $end = $isset ? $condition->vars[0]->var : $condition->right;
+        if (!$cursor instanceof Expr\Variable || !$this->isNativeIntegerValue($cursor)
+            || $cursor->name !== $step->var->name) {
+            return '';
+        }
         $index = $this->parseIdentifier($cursor);
         if ($body instanceof Expr\AssignOp\Plus && $body->var instanceof Expr\Variable
             && $this->isNativeIntegerValue($body->var)
@@ -44,6 +51,16 @@ trait LoopControlTrait
             && $body->expr->dim instanceof Expr\Variable && $body->expr->dim->name === $cursor->name
             && $this->getTypedArrayAccessDefinition($body->expr) === null) {
             $base = $body->expr->var;
+            if ($isset && $base instanceof Expr\Variable && $base->name === $end->name
+                && $this->isPureCompositionValue($base, Type::ARRAY)
+                && $this->context->getMaterializedExpression($condition->vars[0]) === null) {
+                $table = $this->parseIdentifier($base);
+                return 'if (!typephp_try_sum_isset(' . $table . ', ' . $index . ', '
+                    . $this->parseIdentifier($body->var) . ')) ';
+            }
+            if ($isset) {
+                return '';
+            }
             $row = '';
             if ($base instanceof Expr\ArrayDimFetch && $base->dim instanceof Expr\Variable
                 && $this->isNativeIntegerValue($base->dim) && $base->dim->name !== $cursor->name

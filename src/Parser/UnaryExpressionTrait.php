@@ -145,6 +145,30 @@ trait UnaryExpressionTrait
             && $this->context->getMaterializedExpression($node->expr) === null
             && ($this->isVarExpr($node->expr->right) || $node->expr->right instanceof Node\Scalar\Int_)) {
             $fallback = $this->parseIdentifier($node->expr->right);
+            $read = $node->expr->left;
+            if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
+                && $read->var->var instanceof Expr\Variable && $read->var->var->name === 'this'
+                && $read->var->name instanceof Node\Identifier && $this->classDef && !$this->classDef->trait
+                && !$this->classDef->nativeObject && !$this->context->inClosure && !$this->functionDef?->generator
+                && !$this->debug && !$this->isWasiTarget() && !$this->noLiteralStrings && !$this->isNanoMode()
+                && $this->isRowFieldKey($read->dim) && $node->expr->right instanceof Node\Scalar\Int_
+                && $this->isNativeIntegerValue($node->expr->right)
+                && $this->context->getMaterializedExpression($read) === null
+                && $this->context->getMaterializedExpression($read->var) === null
+                && ($field = $this->findReadablePropertyDefinition($read->var)) !== null
+                && $field->type === Type::ARRAY && !$field->nullable && !$field->typedArray && !$field->virtual
+                && $field->isPublic() && !$field->isStatic() && !$field->getter && !$field->setter) {
+                $class = $this->getFullClassName();
+                $key = $this->parseIdentifier($read->dim);
+                $memberProbe = 'php::detail::probePropertyIndex(this_, ' . $this->getClassEntryPtr($class) . ', '
+                    . $this->getPropertyOffset($class, $read->var->name->name) . ', '
+                    . ($this->isExactStringKey($read->dim) ? $this->literalStringPointer($key) : $key) . ')';
+                [$value, $pre, $post] = $this->parseExprWithCapturedStmts($node->expr);
+                $temp = $this->genTmpVarName();
+                return 'typephp_cast_dim_int(' . $memberProbe . ', [&]() { ' . $this->formatCapturedStmtLines($pre)
+                    . 'php::Int ' . $temp . ' = php::toInt(' . $value . '); ' . $this->formatCapturedStmtLines($post)
+                    . 'return ' . $temp . '; }, {' . $fallback . ', true})';
+            }
             if ($this->getDirectArrayOperandType($node->expr->right, $fallback) === Type::INT
                 && ($operands = $this->getDirectArrayDimOperands($node->expr->left)) !== null) {
                 [$array, $key, $exactStringKey] = $operands;
@@ -170,6 +194,11 @@ trait UnaryExpressionTrait
                     return $helper . '(' . $fallback . ', ' . $args . ')';
                 }
             }
+        }
+        if ($this->usesNativeScalarStorage(Type::INT) && $node->expr instanceof Expr\ArrayDimFetch
+            && ($probe = $this->propertyDimensionProbe($node->expr)) !== null) {
+            return 'typephp_cast_dim_int(' . $probe . ', [&]() { return php::toInt('
+                . $this->parseExprAsValue($node->expr) . '); })';
         }
         if (($cast = $this->tryFieldCast($node->expr, Type::INT, $node)) !== null) {
             return $cast;

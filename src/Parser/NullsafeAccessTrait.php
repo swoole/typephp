@@ -51,6 +51,7 @@ trait NullsafeAccessTrait
     protected function parseNullsafeExpr(
         Expr\PropertyFetch|Expr\MethodCall|Expr\NullsafePropertyFetch|Expr\NullsafeMethodCall $expr,
         bool $probeProperty = false,
+        ?string $integerFallback = null,
     ): string
     {
         $native = $this->parseNativeNullsafeAccess($expr);
@@ -65,7 +66,7 @@ trait NullsafeAccessTrait
 
         $resultExpr = $expr;
         $resultClass = $this->detectClassOfExpr($expr);
-        $resultType = $resultClass !== '' ? Type::OBJECT : Type::VAR;
+        $resultType = $integerFallback !== null ? Type::INT : ($resultClass !== '' ? Type::OBJECT : Type::VAR);
         $list = [];
         $ownedTmpVars = [];
         $comment = $this->debug
@@ -108,7 +109,7 @@ trait NullsafeAccessTrait
         $tmpFn = $this->genTmpVarName();
         $code = $comment . 'auto ' . $tmpFn . ' = [&]() -> ' . $resultType . ' {' . PHP_EOL;
         [$body, $ownedTmpVars] = $this->withIndentedBlock(function () use (
-            $list, $last, $object, $receiver, $receiverClass, $ownedTmpVars, $resultType, $borrowedReceiver, $probeFrom,
+            $list, $last, $object, $receiver, $receiverClass, $ownedTmpVars, $resultType, $borrowedReceiver, $probeFrom, $integerFallback,
         ): array {
             $code = '';
             $receiverNonNull = false;
@@ -122,7 +123,7 @@ trait NullsafeAccessTrait
                     }
                     $code .= $this->getIndent() . 'if (' . $guard . ') {' . PHP_EOL;
                     $code .= $this->withIndentedBlock(fn() => $this->getIndent() . 'return '
-                        . ($resultType === Type::OBJECT ? 'php::Object{}' : self::VALUE_NULL) . ';' . PHP_EOL);
+                        . ($integerFallback ?? ($resultType === Type::OBJECT ? 'php::Object{}' : self::VALUE_NULL)) . ';' . PHP_EOL);
                     $code .= $this->getIndent() . '}' . PHP_EOL;
                     $receiverNonNull = true;
                 }
@@ -197,12 +198,23 @@ trait NullsafeAccessTrait
                 }
                 $hopType = $isProbe && $hopClass === '' ? Type::VAR : Type::OBJECT;
                 $tmpVar = $this->addTmpVar($key === $last ? $resultType : $hopType);
-                $ownedTmpVars[] = $tmpVar;
+                if ($integerFallback !== null && $key === $last) {
+                    $value = 'php::toInt(' . $value . ')';
+                } else {
+                    $ownedTmpVars[] = $tmpVar;
+                }
                 if ($hopClass !== '') {
                     $this->context->declareObjectClass($tmpVar, $hopClass);
                 }
                 $code .= $this->formatCapturedStmtLines($before);
-                $code .= $this->getIndent() . $tmpVar . ' = ' . $value . ';' . PHP_EOL;
+                if ($key !== $last && !$isProbe && $this->canOptimizeRowBuiltins()
+                    && ($node instanceof Expr\PropertyFetch || $node instanceof Expr\NullsafePropertyFetch)
+                    && ($site = $this->plainLoopPropertySite($node, Type::OBJECT)) !== null) {
+                    $code .= $this->getIndent() . 'typephp_read_object_link(' . $tmpVar . ', ' . $site
+                        . ', [&]() { return ' . $value . '; });' . PHP_EOL;
+                } else {
+                    $code .= $this->getIndent() . $tmpVar . ' = ' . $value . ';' . PHP_EOL;
+                }
                 $code .= $this->formatCapturedStmtLines($after);
                 $object = $tmpVar;
                 $receiver = new Expr\Variable($object);

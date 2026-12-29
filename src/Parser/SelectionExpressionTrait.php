@@ -348,6 +348,19 @@ trait SelectionExpressionTrait
 
     protected function parseCoalesceSelection(Expr\BinaryOp\Coalesce $expr, string $type): string
     {
+        if ($type === Type::INT && $expr->left instanceof Expr\NullsafeMethodCall
+            && $this->canOptimizeRowBuiltins() && $this->context->getMaterializedExpression($expr->left) === null
+            && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
+            && $expr->left->name instanceof Node\Identifier && !$expr->left->getAttribute('typephpAsync')
+            && !$this->hasUnpackCallArg($expr->left->getRawArgs())) {
+            $method = new Expr\MethodCall($expr->left->var, $expr->left->name, $expr->left->args);
+            $function = $this->resolveCalledFunctionDef($method);
+            if ($function && !$function->stub && !$function->returnsByRef && !$function->returnNullable
+                && $function->returnType === Type::INT && !$function->hasMultiReturn()
+                && !$this->isNativeObjectClass($this->detectClassOfExpr($method->var))) {
+                return $this->parseNullsafeExpr($expr->left, false, $this->parseIdentifier($expr->right));
+            }
+        }
         if ($type === Type::INT && $expr->left instanceof Expr\FuncCall && $this->canOptimizeRowBuiltins()
             && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
             && $this->getNonNullSelectionType($expr->left) === Type::INT
@@ -472,6 +485,34 @@ trait SelectionExpressionTrait
     {
         $read = $expr->if;
         $test = $expr->cond;
+        if ($integerTerm && $test instanceof Expr\BinaryOp\Identical && $test->left instanceof Expr\Variable
+            && $this->isNull($test->right) && $read instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($read)
+            && $expr->else instanceof Expr\Variable && $expr->else->name === $test->left->name
+            && $this->context->getMaterializedExpression($test) === null
+            && $this->context->getMaterializedExpression($expr->else) === null
+            && ($local = $this->rowLocal($test->left)) !== null) {
+            return 'typephp_integer_dim(' . $local . '.unwrap_ptr(), {' . $this->parseIdentifier($read) . ', true})';
+        }
+        if ($integerTerm && $read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\ConstFetch
+            && $read->dim instanceof Expr\Variable && $test instanceof Expr\Isset_ && count($test->vars) === 1
+            && ($check = $test->vars[0]) instanceof Expr\ArrayDimFetch && $check->var instanceof Expr\ConstFetch
+            && $check->var->name->getType() === $read->var->name->getType()
+            && $check->var->name->toString() === $read->var->name->toString()
+            && $check->dim instanceof Expr\Variable && $check->dim->name === $read->dim->name
+            && $this->isHoistSafeConstFetch($read->var)
+            && ($name = $this->resolveGlobalFoldableConstantName($read->var)) !== null && $this->hasConstant($name)
+            && $this->getConstantType($name) === Type::VAR
+            && $expr->else instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->else)
+            && ($this->isNativeIntegerValue($read->dim) || $this->isPureCompositionValue($read->dim, Type::STR))) {
+            foreach ([$test, $read, $read->var, $read->dim, $check, $check->var, $check->dim] as $node) {
+                if ($this->context->getMaterializedExpression($node) !== null) {
+                    return null;
+                }
+            }
+            return 'typephp_integer_dim(php::detail::probeDim(' . $this->parseIdentifier($read->var)
+                . '.unwrap_ptr(), ' . $this->parseIdentifier($read->dim) . '), {'
+                . $this->parseIdentifier($expr->else) . ', true})';
+        }
         if ($integerTerm && $read instanceof Expr\ArrayDimFetch && $test instanceof Expr\Isset_
             && count($test->vars) === 1 && $expr->else instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->else)
             && $this->context->getMaterializedExpression($test) === null

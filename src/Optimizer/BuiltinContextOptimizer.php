@@ -1061,6 +1061,17 @@ trait BuiltinContextOptimizer
 
     protected function genArrayMergeContext(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($name === 'array_replace' && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 2, 2)
+            && ($source = $expr->args[0]->value) instanceof Expr\Variable && $this->isPureCompositionValue($source, Type::ARRAY)
+            && ($patch = $expr->args[1]->value) instanceof Expr\Array_ && count($patch->items) === 1
+            && $this->context->getMaterializedExpression($patch) === null
+            && ($item = $patch->items[0]) && !$item->byRef && !$item->unpack && $item->key
+            && $this->isPureNativeIntegerExpression($item->key) && $this->isPureNativeIntegerExpression($item->value)) {
+            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
+            $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_replace_integer(' . $this->parseIdentifier($source) . ', ' . $this->parseExpr($item->key)
+                . ', ' . $this->parseExpr($item->value) . ')';
+        }
         $merge = $name === 'array_merge';
         $target = $expr->getAttribute('aotMergeTarget');
         if ($merge && !$this->isWasiTarget() && is_string($target)) {
@@ -3286,9 +3297,40 @@ trait BuiltinContextOptimizer
             . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
     }
 
+    private function mapStringKeys(Expr\FuncCall $call, Expr\FuncCall $keys): string|false
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->noLiteralStrings || $call->getAttribute('rowBuiltinFallback')
+            || !$this->rowCall($call, 'array_map', 2, 2) || !$this->rowCall($keys, 'array_keys', 1, 1)
+            || !$this->hasOptimizerSafeReflectedArguments('array_map', $call, [])
+            || !($source = $keys->args[0]->value) instanceof Expr\Variable
+            || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->getTypedArrayDefinition($source) !== null
+            || $this->context->getMaterializedExpression($source) !== null
+            || !($body = $this->rowCallbackExpression($callback = $call->args[0]->value)) instanceof Expr\BinaryOp\Concat
+            || count($callback->params) !== 1 || !$callback->returnType instanceof Node\Identifier
+            || $callback->returnType->toLowerString() !== 'string') {
+            return false;
+        }
+        $param = $callback->params[0];
+        $prefix = $body->left instanceof Node\Scalar\String_;
+        $literal = $prefix ? $body->left : $body->right;
+        $var = $prefix ? $body->right : $body->left;
+        if (!$literal instanceof Node\Scalar\String_ || !$var instanceof Expr\Variable
+            || !$param->type instanceof Node\Identifier || $param->type->toLowerString() !== 'string'
+            || $param->byRef || $param->variadic || $param->default || $param->attrGroups
+            || !$param->var instanceof Expr\Variable || !is_string($param->var->name) || $param->var->name !== $var->name) {
+            return false;
+        }
+        return 'typephp_collect_keys<' . $this->escapeBool($prefix) . '>(' . $this->parseIdentifier($source)
+            . '.array(), ' . $this->literalStringPointer($this->parseIdentifier($literal)) . ', '
+            . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
+    }
+
     private function genRowCallback(string $name, Expr\FuncCall $call): string|false
     {
         $map = $name === 'array_map';
+        if ($map && ($call->args[1]->value ?? null) instanceof Expr\FuncCall) {
+            return $this->mapStringKeys($call, $call->args[1]->value);
+        }
         $pair = $map && count($call->args) === 3;
         $query = !$map && $name !== 'array_filter';
         $keyed = $name === 'array_filter' && count($call->args) === 3;
@@ -4035,11 +4077,17 @@ trait BuiltinContextOptimizer
             && !$key->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
             && $this->context->getMaterializedExpression($key) === null && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
             && (($last = $this->isContextBuiltinCall($key, 'array_key_last', 1, 1))
-                || $this->isContextBuiltinCall($key, 'array_key_first', 1, 1))
-            && ($array = $key->args[0]->value) instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
-            && $this->context->getMaterializedExpression($array) === null && $this->getTypedArrayDefinition($array) === null) {
-            $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
-            return 'typephp_array_key_length<' . $this->escapeBool($last) . '>(' . $this->parseExpr($array) . ')';
+                || $this->isContextBuiltinCall($key, 'array_key_first', 1, 1))) {
+            $array = $key->args[0]->value;
+            if ($array instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
+                && $this->context->getMaterializedExpression($array) === null && $this->getTypedArrayDefinition($array) === null) {
+                $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
+                return 'typephp_array_key_length<' . $this->escapeBool($last) . '>(' . $this->parseExpr($array) . ')';
+            }
+            if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+                && ($site = $this->arrayPropertySite($array)) !== null) {
+                return $this->propertyBoundaryKey($expr, $site, $last, true);
+            }
         }
         if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)
             && !$value->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null

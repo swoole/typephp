@@ -1004,7 +1004,7 @@ trait SelectionExpressionTrait
     }
 
     /** @return array<int, list<int>>|null */
-    private function getNativeMatchCaseValues(Expr\Match_ $expr): ?array
+    private function getNativeMatchCaseValues(Expr\Match_ $expr, int $minimum = 3): ?array
     {
         $values = [];
         $seen = [];
@@ -1023,7 +1023,7 @@ trait SelectionExpressionTrait
         }
         // Tiny groups already inline into cheap comparisons. A switch can
         // inhibit their simplification when nested inside another match.
-        return count($seen) >= 3 ? $values : null;
+        return count($seen) >= $minimum ? $values : null;
     }
 
     /** @return array<int, list<string>>|null */

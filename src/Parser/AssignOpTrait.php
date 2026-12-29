@@ -128,7 +128,9 @@ trait AssignOpTrait
         // that same integer by Zend. Preserve computed-key capture before RHS.
         if ($consume && $left->dim instanceof Expr\Cast\String_
             && $this->context->getMaterializedExpression($left->dim) === null
-            && $this->isComputedNativeInteger($left->dim->expr)) {
+            && ($this->isComputedNativeInteger($left->dim->expr)
+                || ($this->canOptimizeRowBuiltins() && $left->dim->expr instanceof Variable
+                    && $this->isNativeIntegerValue($left->dim->expr) && $this->isPureNativeIntegerExpression($right)))) {
             $integerTarget = clone $left;
             $integerTarget->dim = $left->dim->expr;
             return $this->parseArrayDimAssignment($integerTarget, $right, consume: true);
@@ -345,6 +347,28 @@ trait AssignOpTrait
             && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
             && ($site = $this->integerPropertyArraySite($left)) !== null) {
             return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')';
+        }
+
+        if ($resultUnused && $left instanceof Expr\PropertyFetch && $right instanceof Expr\Ternary
+            && $right->if && $this->context->getMaterializedExpression($right) === null
+            && $this->isPureNativeIntegerExpression($right->cond) && $this->canOptimizeRowBuiltins()
+            && ($this->isPureNativeIntegerExpression($right->if) || $this->isNullExpr($right->if))
+            && ($this->isPureNativeIntegerExpression($right->else) || $this->isNullExpr($right->else))) {
+            $nullable = $this->isNullExpr($right->if) || $this->isNullExpr($right->else);
+            $site = $nullable ? $this->nullableIntegerWriteSite($left) : $this->chainedPropertySite($left);
+            if ($site !== null) {
+                $yes = $this->isNullExpr($right->if) ? 'std::nullopt' : $this->parseExpr($right->if);
+                $no = $this->isNullExpr($right->else) ? 'std::nullopt' : $this->parseExpr($right->else);
+                if ($nullable) {
+                    $yes = 'std::optional<php::Int>{' . $yes . '}';
+                    $no = 'std::optional<php::Int>{' . $no . '}';
+                }
+                $helper = $nullable ? 'typephp_try_write_nullable_integer' : 'php::detail::tryChildInteger<true>';
+                $value = '((' . $this->parseExpr($right->cond) . ') ? ' . $yes . ' : ' . $no . ')';
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignPropertyFetch($left, $right, $target));
+                return 'if (!' . $helper . '(' . $site . ', ' . $value . ')) { ' . $this->formatCapturedStmtLines($pre)
+                    . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
         }
 
         if ($resultUnused && $left instanceof Expr\PropertyFetch && $this->isPureNativeIntegerExpression($right)
@@ -2934,6 +2958,11 @@ trait AssignOpTrait
             && $this->getTypedArrayAccessDefinition($read) === null) {
             $dim = $read->dim;
             $arrayName = $this->parseIdentifier($read->var);
+            if ($dim instanceof Expr\Cast\String_ && $dim->expr instanceof Variable
+                && $this->context->getMaterializedExpression($dim) === null && $this->isNativeIntegerValue($dim->expr)) {
+                return ['typephp_probe_integer_dim(' . $arrayName . ', ' . $this->parseIdentifier($dim->expr) . ')',
+                    $helper, $suffix];
+            }
             if ($dim instanceof Expr\Ternary && ($index = $this->selectedIntegerIndex($dim)) !== null) {
                 return ["typephp_probe_integer_dim($arrayName, $index)", $helper, $suffix];
             }
@@ -3099,7 +3128,8 @@ trait AssignOpTrait
         $probes = [];
         $next = $expr;
         while ($next instanceof Expr\BinaryOp\Coalesce) {
-            if (!$next->left instanceof Expr\ArrayDimFetch || count($probes) >= 8
+            if (!($next->left instanceof Expr\ArrayDimFetch || $next->left instanceof Expr\PropertyFetch
+                || $next->left instanceof Expr\NullsafePropertyFetch) || count($probes) >= 8
                 || $this->context->getMaterializedExpression($next) !== null
                 || ($probe = $this->integerDimensionTerm($next->left)) === null) {
                 return null;
@@ -3142,12 +3172,71 @@ trait AssignOpTrait
         return $term[1] . '(' . $term[0] . $term[2] . ')';
     }
 
+    private function projectedIntegerTerm(Expr $expr): ?string
+    {
+        if ($this->context->getMaterializedExpression($expr) !== null) {
+            return null;
+        }
+        // An actual child with a plain integer field proves isset on its parent slot.
+        // On null, let the original ternary evaluate its (possibly effectful) else arm.
+        if ($expr instanceof Expr\Ternary && $expr->cond instanceof Expr\Isset_ && count($expr->cond->vars) === 1
+            && $this->context->getMaterializedExpression($expr->cond) === null
+            && $expr->if instanceof Expr\PropertyFetch && $expr->if->var instanceof Expr\PropertyFetch
+            && ($parent = $this->plainLoopPropertySite($expr->cond->vars[0], Type::OBJECT)) !== null
+            && $parent === $this->plainLoopPropertySite($expr->if->var, Type::OBJECT)
+            && ($probe = $this->integerPropertyProbe($expr->if)) !== null) {
+            return 'typephp_integer_dim(' . $probe . ')';
+        }
+        if ($expr instanceof Expr\Cast\Int_) {
+            $test = $expr->expr instanceof Expr\Cast\Bool_;
+            $value = $test ? $expr->expr->expr : $expr->expr;
+            if (!$value instanceof Expr\BinaryOp\Coalesce || $this->context->getMaterializedExpression($value) !== null
+                || ($probe = $this->integerDimensionTerm($value)) === null) {
+                return null;
+            }
+            $term = $probe[1] . '(' . $probe[0] . $probe[2] . ')';
+            return $test ? 'typephp_integer_truth(' . $term . ')' : $term;
+        }
+        if (($expr instanceof Expr\BinaryOp\BitwiseAnd || $expr instanceof Expr\BinaryOp\BitwiseOr
+            || $expr instanceof Expr\BinaryOp\BitwiseXor) && $expr->left instanceof Expr\ArrayDimFetch
+            && $this->isNativeIntegerValue($expr->right)
+            && ($probe = $this->integerDimensionTerm($expr->left)) !== null) {
+            return '[](TypePhpIntegerTerm n, php::Int mask) { n.value ' . $expr->getOperatorSigil()
+                . '= mask; return n; }(typephp_integer_dim(' . $probe[0] . '), ' . $this->parseIdentifier($expr->right) . ')';
+        }
+        if ($expr instanceof Expr\Match_ && $expr->cond instanceof Expr\BinaryOp\Coalesce
+            && $this->context->getMaterializedExpression($expr->cond) === null
+            && ($probe = $this->integerDimensionTerm($expr->cond)) !== null
+            && ($values = $this->getNativeMatchCaseValues($expr, 1)) !== null) {
+            $default = null;
+            foreach ($expr->arms as $arm) {
+                if (!$arm->body instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($arm->body)) {
+                    return null;
+                }
+                if ($arm->conds === null) {
+                    if ($default !== null) {
+                        return null;
+                    }
+                    $default = $arm->body;
+                }
+            }
+            $emit = fn(Expr $body) => $this->getIndent() . 'return {' . $this->parseIdentifier($body) . ', true};' . PHP_EOL;
+            return !$default ? null : '[](TypePhpIntegerTerm n) -> TypePhpIntegerTerm { if (!n.valid) return n; ' . PHP_EOL
+                . $this->formatNativeMatchArms($expr, 'n.value', $values, $emit) . $emit($default)
+                . '}(' . $probe[1] . '(' . $probe[0] . $probe[2] . '))';
+        }
+        return null;
+    }
+
     private function tryAccumulateDimensions(Expr\AssignOp\Plus $expr): ?string
     {
         if (!$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
             || (!$expr->expr instanceof Expr\BinaryOp\Plus && !$expr->expr instanceof Expr\BinaryOp\Mul
                 && !$expr->expr instanceof Expr\BinaryOp\Minus && !$expr->expr instanceof Expr\ArrayDimFetch
                 && !$expr->expr instanceof Expr\BinaryOp\Coalesce && !$expr->expr instanceof Expr\Ternary
+                && !$expr->expr instanceof Expr\Cast\Int_ && !$expr->expr instanceof Expr\Match_
+                && !$expr->expr instanceof Expr\BinaryOp\BitwiseAnd && !$expr->expr instanceof Expr\BinaryOp\BitwiseOr
+                && !$expr->expr instanceof Expr\BinaryOp\BitwiseXor
                 && !$this->rowCall($expr->expr, 'strlen', 1, 1))
             || !$expr->var instanceof Variable
             || !is_string($expr->var->name) || $this->isWasiTarget() || $this->bigintTypes || $this->decimalTypes
@@ -3227,6 +3316,9 @@ trait AssignOpTrait
             if (!$term instanceof Expr\ArrayDimFetch && !$term instanceof Expr\BinaryOp\Coalesce
                 && !$term instanceof Variable && !$term instanceof Expr\Ternary
                 && !$term instanceof Expr\PropertyFetch && !$term instanceof Expr\NullsafePropertyFetch
+                && !$term instanceof Expr\Cast\Int_ && !$term instanceof Expr\Match_
+                && !$term instanceof Expr\BinaryOp\BitwiseAnd && !$term instanceof Expr\BinaryOp\BitwiseOr
+                && !$term instanceof Expr\BinaryOp\BitwiseXor
                 && !$term instanceof Expr\FuncCall) {
                 return null;
             }
@@ -3262,6 +3354,10 @@ trait AssignOpTrait
                 continue;
             }
             $hasDimension = true;
+            if ($this->canOptimizeRowBuiltins() && ($projection = $this->projectedIntegerTerm($term)) !== null) {
+                $args[] = $projection;
+                continue;
+            }
             if (count($terms) === 1 && ($input = $term instanceof Expr\BinaryOp\Coalesce ? $term->left : $term)
                 instanceof Expr\ArrayDimFetch && $input->var instanceof Expr\StaticPropertyFetch
                 && $input->dim instanceof Variable && ($this->isNativeIntegerValue($input->dim)
@@ -3402,6 +3498,16 @@ trait AssignOpTrait
             && $expr->var instanceof Variable && is_string($expr->var->name)
             && !$expr->expr instanceof Expr\ArrayDimFetch) {
             $type = $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var));
+            if ($type === Type::INT && $expr->expr instanceof Expr\Assign
+                && $expr->expr->var instanceof Expr\PropertyFetch && $expr->expr->expr instanceof Expr\BinaryOp\Coalesce
+                && $this->context->getMaterializedExpression($expr->expr) === null
+                && $this->context->getMaterializedExpression($expr->expr->expr) === null
+                && $this->isPureNativeIntegerExpression($expr->expr->expr->right)
+                && ($site = $this->nullableIntegerWriteSite($expr->expr->var)) !== null
+                && $site === $this->integerCoalesceSite($expr->expr->expr->left)) {
+                return $this->guardedAccumulation($expr, 'typephp_try_fill_integer(' . $target . ', ' . $site . ', '
+                    . '[&]() -> php::Int { return ' . $this->parseExpr($expr->expr->expr->right) . '; })');
+            }
             if ($type === Type::INT && $expr->expr instanceof Expr\Ternary
                 && ($selected = $this->selectedLocalOffset($expr->expr, integerTerm: true)) !== null) {
                 return $this->guardedAccumulation($expr, 'typephp_accumulate_integers(' . $target . ', ' . $selected . ')');
@@ -4175,6 +4281,38 @@ trait AssignOpTrait
         $this->assertNativePropertyHookDirectWriteTarget($left);
         $propertyWriteTarget = $this->preparePropertyWriteTarget($left->var);
         if ($this->getNativePropertyDef($left->var)?->typedArray === null) {
+            if ($resultUnused && $this->canOptimizeRowBuiltins() && $left instanceof Expr\ArrayDimFetch
+                && $this->context->getMaterializedExpression($left) === null
+                && ($left->dim instanceof Node\Scalar\String_ || $left->dim instanceof Node\Scalar\Int_)
+                && $this->isPureNativeIntegerExpression($right) && $left->var instanceof Expr\PropertyFetch
+                && ($site = $this->integerPropertyArraySite($left->var)) !== null) {
+                [$ordinary, $pre, $post] = $this->captureStmtLines(
+                    fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
+                );
+                return 'if (!' . $site[0] . '.tryStoreIndex(' . $site[1] . ', {{php::copyValue('
+                    . $this->parseIdentifier($left->dim) . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})) { '
+                    . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
+            if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isStableLocalIndex($left->dim)
+                && $this->context->getMaterializedExpression($left) === null
+                && ($right instanceof Expr\BinaryOp\Plus || $right instanceof Expr\BinaryOp\Minus)
+                && $right->left instanceof Expr\BinaryOp\Coalesce
+                && ($read = $right->left->left) instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
+                && $read->dim instanceof Variable && $read->dim->name === $left->dim->name
+                && $this->context->getMaterializedExpression($right) === null
+                && $this->context->getMaterializedExpression($right->left) === null
+                && $this->context->getMaterializedExpression($read) === null && $this->isStableLocalIndex($read->dim)
+                && $this->isNativeIntegerValue($right->left->right) && $this->isPureNativeIntegerExpression($right->right)
+                && ($chain = $this->chainedPropertySite($left->var, Type::ARRAY)) !== null
+                && $chain === $this->chainedPropertySite($read->var, Type::ARRAY)) {
+                [$ordinary, $pre, $post] = $this->captureStmtLines(
+                    fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
+                );
+                return 'if (!php::detail::tryUpdateChildIndex<' . $this->escapeBool($right instanceof Expr\BinaryOp\Minus)
+                    . '>(' . $chain . ', ' . $this->parseIdentifier($left->dim) . ', '
+                    . $this->parseIdentifier($right->left->right) . ', ' . $this->parseExpr($right->right) . ')) { '
+                    . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
             if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isStableLocalIndex($left->dim)
                 && $this->context->getMaterializedExpression($left) === null
                 && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))

@@ -541,6 +541,65 @@ trait ForeachTrait
     }
 
     /** Only pure reads of literal offsets may be replayed after a failed row probe. */
+    /** Index by value, add a missing key, or append to an integer group. */
+    private function integerOutputGuard(Foreach_ $node, string $source): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $node->byRef || count($node->stmts) !== 1
+            || $this->context->inClosure || $this->functionDef?->generator
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || $this->getTypedArrayDefinition($node->expr) !== null
+            || ($value = $this->rowLocal($node->valueVar)) === null) {
+            return '';
+        }
+        $stmt = $node->stmts[0];
+        $test = null;
+        if ($stmt instanceof If_) {
+            if ($node->keyVar || $stmt->else || $stmt->elseifs || count($stmt->stmts) !== 1
+                || !$stmt->cond instanceof Expr\BooleanNot || !$stmt->cond->expr instanceof Expr\Isset_
+                || count($stmt->cond->expr->vars) !== 1
+                || !($test = $stmt->cond->expr->vars[0]) instanceof Expr\ArrayDimFetch) {
+                return '';
+            }
+            $stmt = $stmt->stmts[0];
+        }
+        if (!$stmt instanceof Expression || !$stmt->expr instanceof Expr\Assign
+            || !($write = $stmt->expr->var) instanceof Expr\ArrayDimFetch) {
+            return '';
+        }
+        $rhs = $stmt->expr->expr;
+        $append = $write->dim === null;
+        $entry = $append ? $write->var : $write;
+        if (!$entry instanceof Expr\ArrayDimFetch || !$entry->var instanceof Expr\Variable
+            || !$this->isPureCompositionValue($entry->var, Type::ARRAY)
+            || $this->getTypedArrayDefinition($entry->var) !== null
+            || in_array($dest = $this->parseIdentifier($entry->var), [$source, $value], true)) {
+            return '';
+        }
+        $args = "$source, $dest, $value";
+        $index = $entry->dim;
+        if ($append) {
+            if ($test || $node->keyVar || !$index instanceof Expr\BinaryOp\BitwiseAnd
+                || $this->rowLocal($index->left) !== $value || !$index->right instanceof Int_
+                || !$this->isNativeIntegerValue($index->right) || $this->rowLocal($rhs) !== $value) {
+                return '';
+            }
+            return 'if (!typephp_try_group_values(' . $args . ', ' . $this->parseIdentifier($index->right) . ')) ';
+        }
+        if ($this->rowLocal($index) !== $value) {
+            return '';
+        }
+        if ($test && $test->var instanceof Expr\Variable && $test->var->name === $entry->var->name
+            && $test->dim && $this->rowLocal($test->dim) === $value && $rhs instanceof Int_
+            && $this->isNativeIntegerValue($rhs)) {
+            return 'if (!typephp_try_index_values(' . $args . ', nullptr, ' . $this->parseIdentifier($rhs) . ')) ';
+        }
+        if ($node->keyVar && ($key = $this->rowLocal($node->keyVar)) !== null
+            && $key !== $value && $this->rowLocal($rhs) === $key) {
+            return 'if (!typephp_try_index_values(' . $args . ', &' . $key . ', 0)) ';
+        }
+        return '';
+    }
+
     private function rowLoopGuard(Foreach_ $node, string $source): string
     {
         if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || $this->context->inClosure
@@ -553,6 +612,18 @@ trait ForeachTrait
         $args = $source . ', ' . $row . ', ';
         if ($stmt instanceof Expression) {
             $op = $stmt->expr;
+            if (!$this->class && !$this->noLiteralStrings && $this->canOptimizeRowBuiltins()
+                && $op instanceof Expr\AssignOp\Plus && $op->var instanceof Expr\Variable && $this->isNativeIntegerValue($op->var)
+                && $op->expr instanceof Expr\BinaryOp\Coalesce && $this->isNativeIntegerValue($op->expr->right)
+                && (!$op->expr->right instanceof Expr\Variable || $op->expr->right->name !== $op->var->name)
+                && ($item = $op->expr->left) instanceof Expr\ArrayDimFetch && $this->isStableLocalIndex($item->dim)
+                && $item->dim->name !== $op->var->name && $item->var instanceof Expr\PropertyFetch
+                && $item->var->name instanceof Node\Identifier && $this->rowLocal($item->var->var) === $row
+                && ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
+                return 'if (!' . $cache . '.trySumIndex(' . $args . $this->parseIdentifier($op->var) . ', '
+                    . $this->getLiteralString($item->var->name->toString()) . ', ' . $this->parseIdentifier($item->dim)
+                    . ', ' . $this->parseIdentifier($op->expr->right) . ')) ';
+            }
             if ($op instanceof Expr\AssignOp\Plus && $op->var instanceof Expr\Variable && is_string($op->var->name)
                 && $this->getNativeScalarOperandType($op->var, $sum = $this->parseIdentifier($op->var)) === Type::INT
                 && ($key = $this->rowFieldKey($op->expr, $row)) !== null) {
@@ -940,6 +1011,9 @@ trait ForeachTrait
                     : $this->packedCountGuard($node, $iterable);
                 if ($guard === '' && $node->keyVar) {
                     $guard = $this->eraseCurrentGuard($node, $iterable);
+                }
+                if ($guard === '') {
+                    $guard = $this->integerOutputGuard($node, $iterable);
                 }
                 if ($guard === '') {
                     $guard = $this->lengthSumGuard($node, $iterable);

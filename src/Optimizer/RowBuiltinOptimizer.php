@@ -131,11 +131,82 @@ trait RowBuiltinOptimizer
             . $this->rowBuiltinFallback($call, Type::BOOL, true) . '); }()';
     }
 
+    /** Read the slot afresh. A getter, subclass or reference must run the entire original call. */
+    private function propertyArrayBuiltin(string $name, Expr\FuncCall $call): ?string
+    {
+        $slice = $name === 'array_slice';
+        if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
+            || !$this->rowCall($call, $name, $slice ? 2 : 1, $slice ? 3 : 1)
+            || ($site = $this->arrayPropertySite($call->args[0]->value)) === null) {
+            return null;
+        }
+        $bounds = '';
+        foreach (array_slice($call->args, 1) as $arg) {
+            if (!$this->isPureNativeIntegerExpression($arg->value)) {
+                return null;
+            }
+            $bounds .= ', ' . $this->parseExpr($arg->value);
+        }
+        if ($name === 'array_key_first' || $name === 'array_key_last') {
+            return $this->propertyBoundaryKey($call, $site, $name === 'array_key_last', false);
+        }
+        $type = $name === 'array_sum' || $name === 'array_product' ? Type::VAR : Type::ARRAY;
+        $body = match ($name) {
+            'array_keys' => 'typephp_collect_keys(Z_ARRVAL_P(field))',
+            'array_reverse', 'array_slice' => 'typephp_' . $name . '(' . $this->builtinResolver($name)
+                . ', php::Array(field)' . $bounds . ')',
+            default => 'typephp_array_reduce_int<' . $this->escapeBool($name === 'array_product')
+                . '>(' . $this->builtinResolver($name) . ', php::Array(field))',
+        };
+        return '[&](const zval *field, auto fallback) -> ' . $type . ' { return field ? ' . $body
+            . ' : fallback(); }(php::detail::propertyArray<false>(' . $site . '), '
+            . $this->rowBuiltinFallback($call, $type, false) . ')';
+    }
+
+    private function propertyBoundaryKey(Expr\FuncCall $call, string $site, bool $last, bool $length): string
+    {
+        $type = $length ? Type::INT : Type::VAR;
+        $select = $length
+            ? 'return key ? static_cast<php::Int>(ZSTR_LEN(key)) : typephp_integer_length(static_cast<php::Int>(index));'
+            : 'return key ? php::Var(key) : php::Var(static_cast<php::Int>(index));';
+        return '[](const zval *field, auto fallback) -> ' . $type . ' { if (!field) return fallback(); '
+            . $this->rowBoundaryScan('Z_ARRVAL_P(field)', $last, true, null, null, $select, 'fallback()')
+            . 'return ' . ($length ? '0' : 'php::Var(nullptr)') . '; }(php::detail::propertyArray<false>('
+            . $site . '), ' . $this->rowBuiltinFallback($call, $type, $length) . ')';
+    }
+
+    private function propertyConcatLength(Expr\FuncCall $call, Expr\BinaryOp\Concat $concat): ?string
+    {
+        $parts = [];
+        $this->flattenConcatExpr($concat, $parts);
+        $bytes = 0;
+        $fields = [];
+        foreach ($parts as $part) {
+            if ($part instanceof Node\Scalar\String_) {
+                $bytes += strlen($part->value);
+            } elseif ($part instanceof Expr\PropertyFetch
+                && ($site = $this->plainLoopPropertySite($part, Type::STR) ?? $this->plainLoopPropertySite($part, Type::INT)) !== null) {
+                $fields[] = 'php::detail::probeScalarProperty(' . $site . ')';
+            } else {
+                return null;
+            }
+        }
+        return !$fields ? null : 'typephp_property_concat_length(' . $bytes . ', {'
+            . implode(', ', $fields) . '}, ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+    }
+
     private function rowBuiltin(string $name, Expr\FuncCall $call): ?string
     {
         if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
             || !$this->rowCall($call, $name, 1, 3)) {
             return null;
+        }
+        if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
+            return $this->propertyConcatLength($call, $call->args[0]->value);
+        }
+        if (in_array($name, ['array_sum', 'array_product', 'array_key_first', 'array_key_last'], true)
+            && $call->args[0]->value instanceof Expr\PropertyFetch) {
+            return $this->propertyArrayBuiltin($name, $call);
         }
         if ($name === 'in_array' || $name === 'array_search' || $name === 'array_key_exists') {
             if ($name === 'array_search' && count($call->args) === 3
@@ -555,6 +626,13 @@ trait RowBuiltinOptimizer
         }
         $integer = $needle instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($needle);
         if ($name === 'array_key_exists') {
+            if (count($call->args) === 2 && ($integer || ($needle instanceof Expr\Variable
+                && $this->isPureCompositionValue($needle, Type::STR)))
+                && ($slot = $this->propertyDimensionProbe($source)) !== null) {
+                return '[](const zval *slot, const auto &key, auto fallback) { return slot && Z_TYPE_P(slot) == IS_ARRAY'
+                    . ' ? php::detail::findDim(Z_ARRVAL_P(slot), key) != nullptr : fallback(); }(' . $slot
+                    . ', ' . $this->parseIdentifier($needle) . ', ' . $this->rowBuiltinFallback($call, Type::BOOL, true) . ')';
+            }
             if (count($call->args) !== 2 || (!$integer && !$needle instanceof Node\Scalar\String_)) {
                 return null;
             }
@@ -878,6 +956,9 @@ trait RowBuiltinOptimizer
 
     private function rowArrayViewResult(string $name, Expr\FuncCall $call): ?string
     {
+        if (($call->args[0]->value ?? null) instanceof Expr\PropertyFetch && $name !== 'array_values') {
+            return $this->propertyArrayBuiltin($name, $call);
+        }
         // Keep the existing helpers for local arrays and simple reversals.
         $input = $call->args[0]->value ?? null;
         $optional = $input instanceof Expr\BinaryOp\Coalesce;

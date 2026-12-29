@@ -370,6 +370,11 @@ trait ArrayExpressionTrait
         if ($term->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($term->right)) {
             return 'typephp_integer_dim(' . $lookup . ', {' . $this->parseIdentifier($term->right) . ', true})';
         }
+        if ($term->right instanceof Expr\UnaryMinus && $term->right->expr instanceof Node\Scalar\Int_
+            && $term->right->expr->value >= 0 && $this->isNativeIntegerValue($term->right->expr)
+            && $this->context->getMaterializedExpression($term->right) === null) {
+            return 'typephp_integer_dim(' . $lookup . ', {-' . $this->parseIdentifier($term->right->expr) . ', true})';
+        }
         if ($term->right instanceof Expr\ArrayDimFetch
             && ($fallback = $this->integerDimensionTerm($term->right, true)) !== null) {
             return '[](const zval *slot, auto otherwise) { return slot && Z_TYPE_P(slot) <= IS_NULL '

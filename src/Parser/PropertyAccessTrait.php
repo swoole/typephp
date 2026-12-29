@@ -127,6 +127,17 @@ trait PropertyAccessTrait
         return $this->plainLoopPropertySite($property, Type::ARRAY);
     }
 
+    private function nullableIntegerWriteSite(Expr\PropertyFetch $field): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || ($site = $this->integerCoalesceSite($field)) === null
+            || !($def = $this->findReadablePropertyDefinition($field))
+            || $def->isReadonly() || $def->isPrivateSet() || $def->isProtectedSet()
+            || !in_array($def->typeStr, ['?int', 'int|null', 'null|int'], true)) {
+            return null;
+        }
+        return $site;
+    }
+
     private function plainLoopPropertySite(Expr $property, string $type): ?string
     {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()

@@ -154,6 +154,134 @@ PHP);
         self::assertStringContainsString('native source', $fallback->summary());
     }
 
+    public function testProvenCallbacksKeepTheirDependencies(): void
+    {
+        $this->source('main.php', <<<'PHP'
+use Closure as Handler;
+class Runner {
+    public function __construct(private Handler $handler) {}
+    public function run(): void { ($this->handler)(); }
+    public function stop(): void { stopped(); }
+    public function register(): void {
+        $cb = [$this, 'stop'];
+        register_shutdown_function($cb);
+        call_user_func([$this, 'stop']);
+    }
+}
+class Hook {
+    private Handler $fn;
+    public function __construct(Handler $fn) { $this->fn = $fn; }
+    public function run(): void { $local = $this->fn; $local(); }
+}
+function invoke(Handler $cb): void { $cb(); }
+function wrap(Handler $cb): Handler { return Handler::fromCallable($cb); }
+function arrow() { $cb = fn() => arrow_helper(); return $cb(); }
+function main(): void {
+    $local = static function () { helper(); };
+    $local();
+    invoke(wrap(static fn() => helper()));
+    (new Hook(static fn() => helper()))->run();
+    arrow();
+    $runner = new Runner(static fn() => helper());
+    $runner->run();
+    $runner->register();
+}
+PHP);
+        $this->source('helper.php', 'function helper() {}');
+        $this->source('arrow.php', 'function arrow_helper() {}');
+        $this->source('stopped.php', 'function stopped() {}');
+        $this->source('unused.php', 'function unused() {}');
+        self::assertSame(
+            ['arrow.php', 'helper.php', 'main.php', 'stopped.php'],
+            array_map('basename', $this->analyze()->files),
+        );
+    }
+
+    public function testSelfStringsKeepProvidersRegardlessOfDeclarationOrder(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class Decoder {
+    public static function available(): bool { return function_exists(self::NAME); }
+    private const string NAME = 'decode_image';
+}
+class Feature {
+    private const string NAME = 'ENABLED';
+    public static function available(): bool { return defined(self::NAME); }
+}
+function main() { return Decoder::available() && Feature::available(); }
+PHP);
+        $this->source('decode.php', 'function decode_image() {}');
+        $this->source('feature.php', 'const ENABLED = true;');
+        $this->source('unused.php', 'const OTHER = true;');
+        self::assertSame(['decode.php', 'feature.php', 'main.php'], array_map('basename', $this->analyze()->files));
+    }
+
+    public static function uncertainCallbacks(): array
+    {
+        return [
+            'callable string' => ['function run(callable $cb) { $cb(); }'],
+            'coalescing assignment' => ['function run($cb) { $cb ??= static fn() => 1; $cb(); }'],
+            'array slot' => ['function run($cb) { $table = [$cb]; $table[0](); }'],
+            'method result' => ['class Table { function get($name) { return $name; } }
+                function run($name) { (new Table())->get($name)(); }'],
+            'foreach' => ['function run($cb) { foreach ([$cb] as $f) { $f(); } }'],
+            'closure shadow' => ['function run($name) {
+                $cb = static fn() => 1;
+                (function ($cb) { $cb(); })($name);
+            }'],
+            'arrow shadow' => ['function run($name) {
+                $cb = static fn() => 1;
+                (fn($cb) => $cb())($name);
+            }'],
+            'conditional assignment' => ['function run($cb) { if (!$cb) { $cb = fn() => 1; } $cb(); }'],
+            'overwritten parameter' => ['function useIt(Closure $cb, $name) { $cb = $name; $cb(); }
+                function run($name) { useIt(fn() => 1, $name); }'],
+            'overwritten local' => ['function run($name) { $cb = fn() => 1; $cb(); $cb = $name; $cb(); }'],
+            'by-reference parameter' => ['function useIt(Closure &$cb) { $cb(); }
+                function run($name) { $cb = fn() => 1; useIt($cb); }'],
+            'by reference' => ['function run($name) { $cb = fn() => 1; $alias =& $cb; $alias = $name; $cb(); }'],
+            'string property' => ['class Runner { public string $fn; function run() { ($this->fn)(); } }
+                function run($name) { $r = new Runner(); $r->fn = $name; $r->run(); }'],
+            'fromCallable' => ['function run($name) { Closure::fromCallable($name); }', 'dynamic Closure'],
+            'array callback' => ['function run($name) { call_user_func([$name, "handle"]); }', 'dynamic callback'],
+        ];
+    }
+
+    #[DataProvider('uncertainCallbacks')]
+    public function testUnknownCallbackPreservesComputedTarget(string $body, string $reason = 'dynamic function'): void
+    {
+        $this->source('main.php', 'function main() { run(implode("", ["do", "work"])); }');
+        $this->source('run.php', $body);
+        $this->source('target.php', 'function dowork() {} class Dowork { static function handle() {} }');
+        $result = $this->analyze();
+        self::assertContains('target.php', array_map('basename', $result->files));
+        self::assertStringContainsString($reason, $result->summary());
+    }
+
+    public function testOnlyResolvedGlobalClosureTypeQualifies(): void
+    {
+        $this->source('main.php', 'function main() { App\run(new App\Closure()); }');
+        $this->source('app.php', 'namespace App; class Closure { function __invoke() {} }
+            function run(Closure $cb) { $cb(); }');
+        self::assertStringContainsString('dynamic function', $this->analyze()->summary());
+    }
+
+    public function testLateBoundConstantKeepsOverriddenLookup(): void
+    {
+        $this->source('main.php', <<<'PHP'
+class Base {
+    const KEY = 'OTHER';
+    static function test() { return defined(static::KEY); }
+}
+class Child extends Base { const KEY = 'ENABLED'; }
+function main() { return Child::test(); }
+PHP);
+        $this->source('target.php', 'const ENABLED = true;');
+        $result = $this->analyze();
+        self::assertCount(2, $result->files);
+        self::assertStringContainsString('defined', $result->summary());
+    }
+
     public static function uncertainInputs(): array
     {
         return [

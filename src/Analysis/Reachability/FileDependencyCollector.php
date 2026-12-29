@@ -21,6 +21,8 @@ final class FileDependencyCollector
     private array $functions = [];
     private string $dynamic = '';
     private string $root = '';
+    private ?Stmt\Class_ $currentClass = null;
+    private ?Expr\Variable $entryCallback = null;
 
     /** @param list<Stmt> $ast */
     public function collect(array $ast): array
@@ -30,6 +32,8 @@ final class FileDependencyCollector
         $this->functions = [];
         $this->dynamic = '';
         $this->root = '';
+        $this->currentClass = null;
+        $this->entryCallback = null;
         $traverser = new NodeTraverser();
         $traverser->addVisitor(new NameResolver(null, ['replaceNodes' => false]));
         $resolved = $traverser->traverse($ast);
@@ -127,6 +131,18 @@ final class FileDependencyCollector
             }
         }
 
+        $previousClass = $this->currentClass;
+        $previousCallback = $this->entryCallback;
+        if ($node instanceof Stmt\ClassLike) {
+            $this->currentClass = $node instanceof Stmt\Class_ ? $node : null;
+            $this->entryCallback = null;
+        } elseif ($node instanceof Node\FunctionLike) {
+            // Closures can be rebound to a different object and class scope.
+            if (!$node instanceof Stmt\ClassMethod) {
+                $this->currentClass = null;
+            }
+            $this->entryCallback = $this->findEntryCallback($node);
+        }
         foreach ($node->getSubNodeNames() as $key) {
             $child = $node->{$key};
             if ($child instanceof Node) {
@@ -139,6 +155,8 @@ final class FileDependencyCollector
                 }
             }
         }
+        $this->currentClass = $previousClass;
+        $this->entryCallback = $previousCallback;
     }
 
     private function reference(Node\Name $name, ?Node $parent): void
@@ -224,10 +242,14 @@ final class FileDependencyCollector
             'constant', 'defined', 'class_alias', 'class_parents', 'class_implements', 'class_uses',
             'method_exists', 'property_exists', 'get_class_methods', 'get_class_vars',
         ], true)) {
-            if (!$arg instanceof Node\Arg || !$this->literal($arg->value)) {
+            $value = $arg instanceof Node\Arg ? $arg->value : null;
+            if ($value instanceof Expr\ClassConstFetch) {
+                $value = $this->selfString($value) ?? $value;
+            }
+            if ($value === null || !$this->literal($value)) {
                 $this->unknown($node, $function);
-            } elseif ($arg->value instanceof Node\Scalar\String_) {
-                $this->uses['constant:' . ltrim($arg->value->value, '\\')] ??= $node->getStartLine();
+            } elseif ($value instanceof Node\Scalar\String_) {
+                $this->uses['constant:' . ltrim($value->value, '\\')] ??= $node->getStartLine();
             }
         }
         if ($function === 'is_a' || $function === 'is_subclass_of') {
@@ -252,9 +274,135 @@ final class FileDependencyCollector
         }
     }
 
+    private function selfString(Expr\ClassConstFetch $fetch): ?Node\Scalar\String_
+    {
+        if ($this->currentClass === null || !$fetch->class instanceof Node\Name
+            || $fetch->class->toLowerString() !== 'self' || !$fetch->name instanceof Node\Identifier) {
+            return null;
+        }
+        // The normal visit of the literal also retains matching class and function providers.
+        foreach ($this->currentClass->getConstants() as $declaration) {
+            foreach ($declaration->consts as $constant) {
+                if ($constant->name->name === $fetch->name->name && $constant->value instanceof Node\Scalar\String_) {
+                    return $constant->value;
+                }
+            }
+        }
+        return null;
+    }
+
+    private function isClosureType(?Node $type): bool
+    {
+        if (!$type instanceof Node\Name) {
+            return false;
+        }
+        $resolved = $type->getAttribute('resolvedName') ?? $type;
+        return $resolved->toLowerString() === 'closure';
+    }
+
+    private function isClosureProperty(Expr\PropertyFetch $fetch): bool
+    {
+        if ($this->currentClass === null || !$fetch->var instanceof Expr\Variable
+            || $fetch->var->name !== 'this' || !$fetch->name instanceof Node\Identifier) {
+            return false;
+        }
+        $name = $fetch->name->name;
+        $property = $this->currentClass->getProperty($name);
+        if ($property !== null) {
+            return !$property->isStatic() && $this->isClosureType($property->type);
+        }
+        foreach ($this->currentClass->getMethod('__construct')->params ?? [] as $param) {
+            if ($param->isPromoted() && $param->var instanceof Expr\Variable && $param->var->name === $name) {
+                return $this->isClosureType($param->type);
+            }
+        }
+        return false;
+    }
+
+    private function isThisMethodCallback(Expr\Array_ $value): bool
+    {
+        if (count($value->items) !== 2) {
+            return false;
+        }
+        foreach ($value->items as $item) {
+            if ($item->unpack || $item->byRef || $item->key !== null) {
+                return false;
+            }
+        }
+        $receiver = $value->items[0]->value;
+        return $receiver instanceof Expr\Variable && $receiver->name === 'this'
+            && $value->items[1]->value instanceof Node\Scalar\String_;
+    }
+
+    /**
+     * Only prove the exact use at entry, before any other statement can overwrite
+     * or alias the value. A type on a parameter is not an invariant of the local.
+     */
+    private function findEntryCallback(Node\FunctionLike $scope): ?Expr\Variable
+    {
+        if ($scope instanceof Node\PropertyHook) {
+            return null;
+        }
+        $body = $scope->getStmts() ?? [];
+        $first = $body[0] ?? null;
+        $assignment = $first instanceof Stmt\Expression && $first->expr instanceof Expr\Assign ? $first->expr : null;
+        $statement = $body[$assignment === null ? 0 : 1] ?? null;
+        if (!$statement instanceof Stmt\Expression && !$statement instanceof Stmt\Return_) {
+            return null;
+        }
+        $call = $statement->expr;
+        if ($call instanceof Expr\FuncCall && $call->name instanceof Expr\Variable) {
+            $use = $call->name;
+        } elseif (($call instanceof Expr\FuncCall && $call->name instanceof Node\Name)
+            || ($call instanceof Expr\StaticCall && $call->class instanceof Node\Name
+                && $call->name instanceof Node\Identifier)) {
+            $arg = $call->args[0] ?? null;
+            $use = $arg instanceof Node\Arg && !$arg->unpack ? $arg->value : null;
+        } else {
+            return null;
+        }
+        if (!$use instanceof Expr\Variable || !is_string($use->name)) {
+            return null;
+        }
+        foreach ($scope->getParams() as $param) {
+            if ($param->var instanceof Expr\Variable && $param->var->name === $use->name) {
+                return $assignment === null && !$param->byRef && !$param->variadic
+                    && $this->isClosureType($param->type) ? $use : null;
+            }
+        }
+        // Require a fresh local. Overwriting a capture or a global can run a
+        // destructor that writes through an alias before the next statement.
+        if ($assignment === null || !$assignment->var instanceof Expr\Variable
+            || $assignment->var->name !== $use->name || in_array($use->name, [
+                'GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV',
+            ], true)) {
+            return null;
+        }
+        if ($scope instanceof Expr\Closure) {
+            foreach ($scope->uses as $capture) {
+                if ($capture->var->name === $use->name) {
+                    return null;
+                }
+            }
+        }
+        $source = $assignment->expr;
+        if ($source instanceof Expr\Closure || $source instanceof Expr\ArrowFunction
+            || ($source instanceof Expr\Array_ && $this->isThisMethodCallback($source))
+            || ($source instanceof Expr\PropertyFetch && $this->isClosureProperty($source))) {
+            return $use;
+        }
+        return null;
+    }
+
     private function knownCallback(Expr $value): bool
     {
+        if ($value === $this->entryCallback || ($value instanceof Expr\PropertyFetch && $this->isClosureProperty($value))) {
+            return true;
+        }
         if ($value instanceof Expr\Array_) {
+            if ($this->isThisMethodCallback($value)) {
+                return true;
+            }
             $receiver = $value->items[0] ?? null;
             return $receiver !== null && $this->literal($receiver->value);
         }

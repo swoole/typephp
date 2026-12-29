@@ -57,6 +57,22 @@ final class ArraySnapshotForeachTest extends BaseTest
         $this->assertConvertedSlot($this->body($code, 'snapshotMixedTyped'));
     }
 
+    public function testOptionalDimensionsFeedTheSnapshotCursorOnce(): void
+    {
+        $code = $this->generate();
+        foreach (['snapshotOptionalItems', 'snapshotOptionalNested', 'snapshotOptionalLookup'] as $name) {
+            $body = $this->body($code, $name);
+            self::assertSame(1, substr_count($body, 'typephp_foreach_dim(row, '));
+            self::assertStringContainsString('php::ArraySnapshotIterator ', $body);
+            self::assertStringNotContainsString('typephp_field_or(', $body);
+        }
+        $pair = $this->body($code, 'snapshotOptionalItems');
+        self::assertStringContainsString('.nextPackedKeyValue(k, v)', $pair);
+        self::assertStringContainsString('.accumulatePackedIntegers(sum, v, &k)', $pair);
+        $this->assertConvertedSlot($this->body($code, 'snapshotOptionalNested'));
+        self::assertStringNotContainsString('typephp_foreach_dim(', $this->body($code, 'snapshotOtherDefaults'));
+    }
+
     public function testTargetBindingAndScalarConversionsRemainExplicit(): void
     {
         $code = $this->generate();

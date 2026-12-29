@@ -16,3 +16,31 @@ function snapshotTypedPair(mixed $rows): int {$k=0;$v=0;foreach($rows as $k=>$v)
 function snapshotValuePair(array $rows): int {$v=0;foreach($rows as $k=>$v){}return $v;}
 function snapshotList(array $rows): mixed {foreach($rows as [$a,$b]){}return $a;}
 function snapshotAssignment(mixed $row): mixed {$first=$row[0];$last=$row['last'];return [$first,$last];}
+function snapshotOptionalItems(array $row): int
+{
+    $sum = 0;
+    foreach ($row['items'] ?? [] as $k => $v) {
+        $sum += $v;
+    }
+    return $sum;
+}
+function snapshotOptionalNested(mixed $row, string $key): int
+{
+    $v = 0;
+    foreach ($row['data'][$key] ?? [] as $v) {}
+    return $v;
+}
+function snapshotOptionalLookup(mixed $row, mixed $key): mixed
+{
+    foreach ($row[$key] ?? [] as $v) {}
+    return $v;
+}
+function snapshotKey(): string {return 'items';}
+function snapshotOtherDefaults(array $row): int
+{
+    $sum = 0;
+    foreach ($row[snapshotKey()] ?? [] as $v) { $sum += $v; }
+    foreach ($row['items'] ?? [9] as $v) { $sum += $v; }
+    foreach ($row['items'] ?: [] as $v) { $sum += $v; }
+    return $sum;
+}

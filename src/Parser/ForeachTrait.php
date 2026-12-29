@@ -1083,6 +1083,35 @@ trait ForeachTrait
             . $this->getIndent() . $cursor . '.reset();';
     }
 
+    /** A silent read can skip the loop only when its default is exactly []. */
+    private function foreachDimensionArguments(Foreach_ $node): ?string
+    {
+        $expr = $node->expr;
+        if ($node->byRef || !$expr instanceof Expr\BinaryOp\Coalesce
+            || !$expr->left instanceof Expr\ArrayDimFetch
+            || !$expr->right instanceof Expr\Array_ || $expr->right->items
+            || $this->debug || $this->isWasiTarget() || $this->isNanoMode()
+            || $this->inGeneratorBody || $this->functionDef?->generator
+            || $this->context->getMaterializedExpression($expr) !== null
+            || $this->context->getMaterializedExpression($expr->right) !== null) {
+            return null;
+        }
+        // Do not move callback-producing key expressions across earlier reads.
+        $base = $expr->left;
+        while ($base instanceof Expr\ArrayDimFetch) {
+            if (!($base->dim instanceof Node\Scalar\String_ || $base->dim instanceof Int_
+                || $base->dim instanceof Expr\Variable)) {
+                return null;
+            }
+            $base = $base->var;
+        }
+        if (!$base instanceof Expr\Variable || $this->context->getMaterializedExpression($base) !== null
+            || $this->getTypedArrayDefinition($base) !== null) {
+            return null;
+        }
+        return $this->getArrayProbeArguments($expr->left);
+    }
+
     protected function parseForeach(Foreach_ $node): string
     {
         foreach ([$node->keyVar, $node->valueVar] as $target) {
@@ -1151,6 +1180,15 @@ trait ForeachTrait
                     return $this->parseForeachIterable($node, $name, $type);
                 }
             }
+        }
+
+        if (($args = $this->foreachDimensionArguments($node)) !== null) {
+            $source = $this->genTmpVarName();
+            // ArraySnapshotIterator also delegates objects and invalid scalars
+            // to the general cursor, preserving scope and diagnostics.
+            return $this->parseBeforeStmtLines()
+                . "if (auto {$source} = typephp_foreach_dim({$args}); !{$source}.isNull()) "
+                . $this->parseForeachIterable($node, $source, Type::ARRAY);
         }
 
         // The cursor takes its own snapshot before the first target write.

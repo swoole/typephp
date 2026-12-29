@@ -105,3 +105,24 @@ function editOrdinary(string $text, string $other, int $offset): string
     $text = stripslashes($other);
     return $text = strrev($other);
 }
+
+function chainSelf(string $text): string
+{
+    $text = $text->trim()->lower()->replace('-', '_');
+    $text = str_replace('b', 'c', str_replace('a', 'b', $text));
+    $text = str_ireplace('z', '!', strtoupper(rtrim($text)));
+    return $text = strtr(ltrim($text, '0..9'), 'aab', 'XYZ');
+}
+
+function chainOrdinary(string $text, string $other, string $replacement): string
+{
+    $count = 0;
+    $text = $other->trim()->lower()->replace('-', '_');
+    $text = str_replace('aa', 'bb', trim($text));
+    $text = str_replace('a', 'bc', trim($text));
+    $text = str_replace('a', 'b', trim($text), $count);
+    $text = str_replace('a', $replacement, trim($text));
+    $text = str_replace('a', 'b', trim($text, 'z..a'));
+    $text = trim(str_replace('a', ' ', $text));
+    return $text = strtr(strtolower($text), ['x' => 'y']);
+}

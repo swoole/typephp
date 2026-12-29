@@ -440,7 +440,14 @@ trait FuncCallOptimizer
 
     protected function parseFuncCallWithOptimizer(string $name, Node\Expr\FuncCall $expr): string|false
     {
-        if ($expr->getAttribute(self::ATTR_STRING_ASSIGN_TARGET) !== null) {
+        if ($expr->getAttribute(self::ATTR_STRING_ASSIGN_TARGET) !== null && !$expr->getAttribute('rowBuiltinFallback')) {
+            if (($chain = $this->stringAssignmentChain($name, $expr)) !== null) {
+                // Keep all intermediate temporaries in the slow branch. Creating
+                // one early can make an otherwise exclusive buffer shared.
+                $fallback = $this->rowBuiltinFallback($expr, Type::VAR, false);
+                $expr->setAttribute(self::ATTR_STRING_ASSIGN_PROBE, $chain);
+                return '(' . $fallback . ')()';
+            }
             $this->markStringAssignmentProbe($name, $expr);
         }
         if ($name === 'usort' || $name === 'uasort') {

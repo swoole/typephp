@@ -69,5 +69,11 @@ final class StringSearchOperandsTest extends BaseTest
             self::assertStringContainsString('typephp_try_' . $function . '_in_place(text)', $edits);
         }
         self::assertStringNotContainsString('_in_place', $this->body($code, 'editordinary'));
+
+        $chain = $this->body($code, 'chainself');
+        self::assertSame(4, substr_count($chain, 'static constexpr TypePhpByteMap '));
+        self::assertSame(4, substr_count($chain, 'typephp_try_map_in_place(text, '));
+        self::assertStringContainsString('static constexpr php::fn::TrimMask ', $chain);
+        self::assertStringNotContainsString('typephp_try_map_in_place(', $this->body($code, 'chainordinary'));
     }
 }

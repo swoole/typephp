@@ -14,16 +14,96 @@ trait StringChainOptimizer
     /** Only a resolved builtin may borrow the original local for its own assignment. */
     private function stringAssignmentTarget(Expr\FuncCall $call, int $index = 0): ?string
     {
+        return $this->stringAssignmentLocal($call, $call->args[$index]->value ?? null);
+    }
+
+    private function stringAssignmentLocal(Expr\FuncCall $call, ?Expr $source): ?string
+    {
         $name = $call->getAttribute(self::ATTR_STRING_ASSIGN_TARGET);
         if ($name === null || $call->getAttribute('typephpAsync') || $this->isWasiTarget()
             || $this->context->getMaterializedExpression($call) !== null
-            || !($source = $call->args[$index]->value ?? null) instanceof Expr\Variable
+            || !$source instanceof Expr\Variable
             || $source->name !== $name || $this->context->getMaterializedExpression($source) !== null) {
             return null;
         }
         $target = $this->parseIdentifier($source);
         return $this->isPlainMixedLocal($source, $target) || $this->isPureCompositionValue($source, Type::STR)
             ? $target : null;
+    }
+
+    /** @return array{string, string}|null The local and its guarded byte transformation. */
+    private function stringAssignmentChain(string $name, Expr\FuncCall $call): ?array
+    {
+        $index = $name === 'str_replace' || $name === 'str_ireplace' ? 2 : 0;
+        if (!(($call->args[$index]->value ?? null) instanceof Expr\FuncCall) || $this->isWasiTarget()) {
+            return null;
+        }
+        $steps = [];
+        $mode = 0;
+        $mask = null;
+        $hasMapping = false;
+        $source = $call;
+        while ($source instanceof Expr\FuncCall && $source->name instanceof Node\Name) {
+            $name = $this->resolveStaticFunctionCallTarget($source->name)['lower'];
+            $index = 0;
+            if (in_array($name, ['str_replace', 'str_ireplace', 'strtr'], true)) {
+                if (!$this->rowCall($source, $name, 3, 3)) {
+                    return null;
+                }
+                $translate = $name === 'strtr';
+                $index = $translate ? 0 : 2;
+                $from = $source->args[$translate ? 1 : 0]->value;
+                $to = $source->args[$translate ? 2 : 1]->value;
+                if (!$from instanceof Node\Scalar\String_ || !$to instanceof Node\Scalar\String_
+                    || !$this->canBorrowStringArgument($from) || !$this->canBorrowStringArgument($to)
+                    || (!$translate && (strlen($from->value) !== 1 || strlen($to->value) !== 1))) {
+                    return null;
+                }
+                $steps[] = [$name, $from->value, $to->value];
+                $hasMapping = true;
+            } elseif ($name === 'strtolower' || $name === 'strtoupper') {
+                if (!$this->rowCall($source, $name, 1, 1)) {
+                    return null;
+                }
+                $steps[] = [$name, '', ''];
+            } elseif (in_array($name, ['trim', 'ltrim', 'rtrim'], true) && $this->rowCall($source, $name, 1, 2)) {
+                // Only trim the original input. A later trim would see bytes
+                // written by earlier replacements, including new whitespace.
+                $mode = match ($name) { 'ltrim' => 1, 'rtrim' => 2, default => 3 };
+                if (isset($source->args[1])) {
+                    $characters = $source->args[1]->value;
+                    if (!$characters instanceof Node\Scalar\String_
+                        || ($mask = CharacterMask::parse($characters->value)) === null) {
+                        return null;
+                    }
+                }
+                $source = $source->args[0]->value;
+                break;
+            } else {
+                return null;
+            }
+            $source = $source->args[$index]->value;
+        }
+        if (!$hasMapping || ($target = $this->stringAssignmentLocal($call, $source)) === null) {
+            return null;
+        }
+
+        // Each step acts independently on one byte. Evaluate the complete
+        // domain once, in PHP evaluation order, including duplicate strtr keys.
+        $bytes = pack('C*', ...range(0, 255));
+        foreach (array_reverse($steps) as [$operation, $from, $to]) {
+            $bytes = match ($operation) {
+                'strtolower' => strtolower($bytes),
+                'strtoupper' => strtoupper($bytes),
+                'str_replace' => str_replace($from, $to, $bytes),
+                'str_ireplace' => str_ireplace($from, $to, $bytes),
+                'strtr' => strtr($bytes, $from, $to),
+            };
+        }
+        $table = $this->genTmpVarName();
+        $this->addBeforeStmtLine('static constexpr TypePhpByteMap ' . $table . '("' . StringLiteralGenerator::escape($bytes) . '");');
+        $args = $target . ', ' . $table . ', ' . $mode . ($mask === null ? '' : ', &' . $this->compositionMask($mask));
+        return [$target, 'typephp_try_map_in_place(' . $args . ')'];
     }
 
     /** A failed probe must not repeat a conversion or evaluate an effect twice. */

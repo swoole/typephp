@@ -810,6 +810,42 @@ trait ForeachTrait
     }
 
     /** A single independent integer update can bind the final reference after the loop. */
+    /** Erasing only the current key makes the foreach snapshot unnecessary for plain integer arrays. */
+    private function eraseCurrentGuard(Foreach_ $node, string $source): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)
+            || $this->getTypedArrayDefinition($node->expr) !== null || !$node->keyVar
+            || ($key = $this->rowLocal($node->keyVar)) === null || ($value = $this->rowLocal($node->valueVar)) === null
+            || $key === $value || count($node->stmts) !== 1 || !($branch = $node->stmts[0]) instanceof If_
+            || $branch->else || $branch->elseifs || count($branch->stmts) !== 1
+            || !($erase = $branch->stmts[0]) instanceof Node\Stmt\Unset_ || count($erase->vars) !== 1
+            || !($read = $erase->vars[0]) instanceof Expr\ArrayDimFetch || !$read->var instanceof Expr\Variable
+            || $read->var->name !== $node->expr->name || !$read->dim instanceof Expr\Variable
+            || $read->dim->name !== $node->keyVar->name || !($test = $branch->cond) instanceof Expr\BinaryOp
+            || !$this->isNativeIntegerValue($test->right)) {
+            return '';
+        }
+        $op = match ($test->getOperatorSigil()) {
+            '===', '==' => '==', '!==', '!=' => '!=',
+            '<', '<=', '>', '>=' => $test->getOperatorSigil(),
+            default => null,
+        };
+        $input = $test->left;
+        $mask = '';
+        if ($input instanceof Expr\BinaryOp\BitwiseAnd && $this->isNativeIntegerValue($input->right)) {
+            $mask = ' & ' . $this->parseIdentifier($input->right);
+            $input = $input->left;
+        }
+        if (!$op || !$input instanceof Expr\Variable || $input->name !== $node->valueVar->name) {
+            return '';
+        }
+        $arg = $this->genTmpVarName();
+        return 'if (!typephp_try_erase_current(' . $source . ', ' . $key . ', ' . $value . ', '
+            . '[&](php::Int ' . $arg . ') { return (' . $arg . $mask . ') ' . $op . ' '
+            . $this->parseIdentifier($test->right) . '; })) ';
+    }
+
     private function referenceUpdateGuard(Foreach_ $node, string $source): string
     {
         if ($node->keyVar || $this->context->inClosure || $this->functionDef?->generator
@@ -824,18 +860,32 @@ trait ForeachTrait
             return '';
         }
         $update = $node->stmts[0]->expr;
-        if (!($update instanceof Expr\AssignOp\Plus || $update instanceof Expr\AssignOp\Minus)
-            || !$this->isPureNativeIntegerExpression($update->expr)) {
+        $mask = null;
+        if ($update instanceof Expr\Assign && $update->var instanceof Expr\Variable) {
+            $op = $update->expr;
+            if ($op instanceof Expr\BinaryOp\BitwiseAnd && $this->isNativeIntegerValue($op->right)) {
+                $mask = $op->right;
+                $op = $op->left;
+            }
+            if (!($op instanceof Expr\BinaryOp\Plus || $op instanceof Expr\BinaryOp\Minus)
+                || !$op->left instanceof Expr\Variable || $op->left->name !== $update->var->name) {
+                return '';
+            }
+            $amount = $op->right;
+            $subtract = $op instanceof Expr\BinaryOp\Minus;
+        } elseif ($update instanceof Expr\AssignOp\Plus || $update instanceof Expr\AssignOp\Minus) {
+            $amount = $update->expr;
+            $subtract = $update instanceof Expr\AssignOp\Minus;
+        } else {
             return '';
         }
         $slot = $update->var;
         // The amount is evaluated even for an empty array. Do not speculate
         // on arithmetic that could overflow or change the result type.
-        $amount = $update->expr;
-        if (!$this->isNativeIntegerValue($amount)
+        if (!$this->isPureNativeIntegerExpression($amount) || (!$this->isNativeIntegerValue($amount)
             && !(($amount instanceof Expr\BinaryOp\BitwiseAnd || $amount instanceof Expr\BinaryOp\BitwiseOr
                     || $amount instanceof Expr\BinaryOp\BitwiseXor || $amount instanceof Expr\BinaryOp\Mod)
-                && $this->isNativeIntegerValue($amount->left) && $this->isNativeIntegerValue($amount->right))) {
+                && $this->isNativeIntegerValue($amount->left) && $this->isNativeIntegerValue($amount->right)))) {
             return '';
         }
         $key = null;
@@ -848,7 +898,10 @@ trait ForeachTrait
             return '';
         }
         $field = $key ? ', ' . $this->literalStringPointer($this->parseIdentifier($key)) : '';
-        return 'if (!typephp_try_update_references<' . $this->escapeBool($update instanceof Expr\AssignOp\Minus)
+        if ($mask !== null) {
+            $field = ', nullptr, ' . $this->parseIdentifier($mask);
+        }
+        return 'if (!typephp_try_update_references<' . $this->escapeBool($subtract)
             . '>(' . $source . ', ' . $target . ', ' . $this->parseExpr($amount) . $field . ')) ';
     }
 
@@ -885,6 +938,9 @@ trait ForeachTrait
             } elseif ($snapshotType === Type::ARRAY && $assignments === '') {
                 $guard = count($node->stmts) > 1 ? $this->filteredSumGuard($node, $iterable)
                     : $this->packedCountGuard($node, $iterable);
+                if ($guard === '' && $node->keyVar) {
+                    $guard = $this->eraseCurrentGuard($node, $iterable);
+                }
                 if ($guard === '') {
                     $guard = $this->lengthSumGuard($node, $iterable);
                 }

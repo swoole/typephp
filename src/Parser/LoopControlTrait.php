@@ -217,9 +217,13 @@ trait LoopControlTrait
     {
         $stmts = $v->stmts;
         $this->assertExprCanBeUsedAsCondition($v->cond, 'while condition');
+        // Recognize count($a) before the ordinary condition materializes it.
+        // The guard itself only accepts pure array bounds.
+        $guard = count($stmts) === 2 && $stmts[0] instanceof Node\Stmt\Expression && $stmts[1] instanceof Node\Stmt\Expression
+            ? $this->indexedLoopGuard($v->cond, $stmts[1]->expr, $stmts[0]->expr) : '';
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
 
-        $code = $this->parseBeforeStmtLines() . PHP_EOL;
+        $code = $this->parseBeforeStmtLines() . PHP_EOL . $guard;
         if ($beforeStmts || $afterStmts) {
             $code .= 'while (true) {' . PHP_EOL;
             $code .= $this->formatCapturedStmtLines($beforeStmts);
@@ -233,9 +237,6 @@ trait LoopControlTrait
             $code .= $this->getIndent() . 'if (!(' . $cond . ')) { break; }' . PHP_EOL;
         } else {
             $cond = $this->convertConditionExpr($v->cond, $cond);
-            if (count($stmts) === 2 && $stmts[0] instanceof Node\Stmt\Expression && $stmts[1] instanceof Node\Stmt\Expression) {
-                $code .= $this->indexedLoopGuard($v->cond, $stmts[1]->expr, $stmts[0]->expr);
-            }
             $code .= 'while (' . $cond . ') {' . PHP_EOL;
         }
         $code .= $this->parseBlockStmts($stmts);

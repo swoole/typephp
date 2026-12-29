@@ -54,6 +54,8 @@ class FunctionDef
     public bool $integerLeafCallback = false;
     /** Exact, side-effect-free return of an array element or an integer parameter. */
     public bool $integerLookupLeaf = false;
+    /** @var array{string, int}|null Request-local static table and literal fallback. */
+    public ?array $staticIntegerLookup = null;
     /** @var array{string, int, int}|null Binary operator and its two parameter positions. */
     public ?array $integerBinaryLeaf = null;
     /** The call result must not be discarded as a statement expression. */

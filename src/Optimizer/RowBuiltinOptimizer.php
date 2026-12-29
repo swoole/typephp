@@ -138,6 +138,13 @@ trait RowBuiltinOptimizer
             return null;
         }
         if ($name === 'in_array' || $name === 'array_search' || $name === 'array_key_exists') {
+            if ($name === 'array_search' && count($call->args) === 3
+                && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
+                && $this->isPureNativeIntegerExpression($call->args[0]->value)
+                && ($site = $this->arrayPropertySite($call->args[1]->value)) !== null) {
+                return 'typephp_property_search_int(' . $site . ', ' . $this->parseExpr($call->args[0]->value)
+                    . ', ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+            }
             if ($name !== 'array_key_exists' && count($call->args) === 3
                 && $this->rowCall($call->args[1]->value, 'array_column', 2, 2)) {
                 return $this->strictColumnLookup($call, $name);
@@ -239,6 +246,9 @@ trait RowBuiltinOptimizer
             }
             $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
             // Keep the direct byte-offset probe for strlen($row['text'][0] ?? '').
+            if ($token instanceof Expr\ArrayDimFetch && $token->dim instanceof Expr\ArrayDimFetch) {
+                return $this->rowStringResult($call, $arg, 'return ZSTR_LEN(s);');
+            }
             if ($token instanceof Expr\ArrayDimFetch && $token->var instanceof Expr\ArrayDimFetch
                 && !($token !== $arg && $token->dim instanceof Node\Scalar\Int_
                     && $token->var->var instanceof Expr\Variable)) {
@@ -273,7 +283,9 @@ trait RowBuiltinOptimizer
             $source = $source->left;
         }
         $input = null;
-        if (($key = $this->rowFieldPath($source, $input, allowArray: true)) === null) {
+        $key = $this->rowFieldPath($source, $input, allowArray: true);
+        if ($key === null && ($call->getAttribute('rowBuiltinFallback')
+            || ($lookup = $this->rowLookupRead($source)) === null)) {
             return null;
         }
         // A null probe needs the ordinary read (including ArrayAccess).
@@ -282,6 +294,10 @@ trait RowBuiltinOptimizer
             ? 'if (!field || Z_TYPE_P(field) != IS_STRING) return fallback(); auto *s = Z_STR_P(field); '
             : 'if (!field || (Z_TYPE_P(field) > IS_NULL && Z_TYPE_P(field) != IS_STRING)) return fallback(); '
                 . 'auto *s = Z_TYPE_P(field) <= IS_NULL ? (' . $this->parseIdentifier($default) . ').str() : Z_STR_P(field); ';
+        if ($key === null) {
+            return '[](const zval *field, auto fallback) -> ' . $type . ' { ' . $read . $body
+                . ' }(' . $lookup . ', ' . $this->rowBuiltinFallback($call, $type, true) . ')';
+        }
         return $this->guardedRowResult($call, $type, $input,
             'const auto *field = php::detail::probeDim(row.unwrap_ptr(), ' . $key . '); ' . $read . $body);
     }

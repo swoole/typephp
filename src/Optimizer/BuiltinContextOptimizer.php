@@ -425,9 +425,17 @@ trait BuiltinContextOptimizer
         foreach (array_slice($expr->args, 1) as $arg) {
             $value = $arg->value;
             $field = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
-            if (!$field instanceof Expr\ArrayDimFetch
-                || ($slot = $this->filterOperand($value, $reads, allowArray: true)) === null) {
-                return null;
+            if ($value instanceof Expr\PropertyFetch
+                && ($site = $this->plainLoopPropertySite($value, Type::STR)
+                    ?? $this->plainLoopPropertySite($value, Type::INT)) !== null) {
+                $slot = $this->genTmpVarName();
+                $reads .= 'const auto *' . $slot . ' = php::detail::probeScalarProperty(' . $site . '); ';
+            } else {
+                if (!$field instanceof Expr\ArrayDimFetch
+                    || ($operand = $this->filterOperand($value, $reads, allowArray: true)) === null) {
+                    return null;
+                }
+                $slot = (string) $operand;
             }
             $fallback ??= $this->genTmpVarName();
             $reads .= 'if (!' . $slot . ' || Z_ISUNDEF_P(' . $slot . ')) return ' . $fallback . '(); ';
@@ -1059,6 +1067,15 @@ trait BuiltinContextOptimizer
             $other = $this->parseExpr($expr->args[1]->value);
             $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::ARRAY);
             return 'php::fn::arrayMergeAssign(' . $this->parseExpr($expr->args[0]->value) . ', ' . $other . ')';
+        }
+        if ($merge && !$expr->getAttribute('rowBuiltinFallback') && $this->rowCall($expr, 'array_merge', 2, 2)
+            && ($right = $expr->args[1]->value) instanceof Expr\Variable && $this->isPureCompositionValue($right, Type::ARRAY)
+            && $this->getTypedArrayDefinition($right) === null && $this->context->getMaterializedExpression($right) === null
+            && ($site = $this->arrayPropertySite($expr->args[0]->value)) !== null) {
+            return '[](const zval *first, const php::Array &second, auto fallback) { return first '
+                . '? php::fn::detail::mergeArrayPair(first, second.const_ptr()) : fallback(); }('
+                . 'php::detail::propertyArray<false>(' . $site . '), ' . $this->parseIdentifier($right)
+                . ', ' . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
         }
         if (($projection = $this->rowArrayPairResult($expr)) !== null) {
             return $projection;
@@ -3202,6 +3219,43 @@ trait BuiltinContextOptimizer
             . ($map ? 'ZVAL_BOOL(result, ' . $test . '); ' : 'match = ' . $test . '; ');
     }
 
+    private function integerPropertyCallback(
+        Expr\FuncCall $call, Expr\Closure|Expr\ArrowFunction $callback, Expr $result, Expr\Variable $source, bool $map,
+    ): ?string {
+        $param = $callback->params[0];
+        if (!$param->type instanceof Node\Identifier || $param->type->toLowerString() !== 'int'
+            || $param->byRef || $param->variadic || $param->default || $param->attrGroups
+            || !$param->var instanceof Expr\Variable || !is_string($param->var->name)
+            || $callback->returnType?->toLowerString() !== ($map ? 'int' : 'bool')
+            || !$result instanceof Expr\BinaryOp || !$result->left instanceof Expr\Variable
+            || $result->left->name !== $param->var->name || !$result->right instanceof Expr\PropertyFetch
+            || !$result->right->var instanceof Expr\Variable || !is_string($result->right->var->name)
+            || $result->right->var->name === $param->var->name
+            || !$this->callbackUsesMatch($callback, [$this->escapeVarName($result->right->var->name) => true])
+            || ($site = $this->plainLoopPropertySite($result->right, Type::INT)) === null) {
+            return null;
+        }
+        $op = $map ? match (true) {
+            $result instanceof Expr\BinaryOp\Plus => 'intAddOverflow',
+            $result instanceof Expr\BinaryOp\Minus => 'intSubOverflow',
+            $result instanceof Expr\BinaryOp\Mul => 'intMulOverflow',
+            default => null,
+        } : match (true) {
+            $result instanceof Expr\BinaryOp\Greater => 'std::greater<>{}',
+            $result instanceof Expr\BinaryOp\Smaller => 'std::less<>{}',
+            $result instanceof Expr\BinaryOp\GreaterOrEqual => 'std::greater_equal<>{}',
+            $result instanceof Expr\BinaryOp\SmallerOrEqual => 'std::less_equal<>{}',
+            default => null,
+        };
+        if ($op === null) {
+            return null;
+        }
+        $operation = $map ? 'php::detail::' . $op : $op;
+        return 'typephp_integer_property_callback<' . $this->escapeBool($map) . '>('
+            . $this->parseIdentifier($source) . ', ' . $site . ', ' . $operation . ', '
+            . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
+    }
+
     private function genRowCallback(string $name, Expr\FuncCall $call): string|false
     {
         $map = $name === 'array_map';
@@ -3238,6 +3292,10 @@ trait BuiltinContextOptimizer
             || !$this->isPureCompositionValue($second, Type::ARRAY) || $this->getTypedArrayDefinition($second) !== null
             || $this->context->getMaterializedExpression($second) !== null)) {
             return false;
+        }
+        if (!$pair && !$keyed && !$query
+            && ($fast = $this->integerPropertyCallback($call, $callback, $result, $source, $map)) !== null) {
+            return $fast;
         }
         $inputs = [];
         $allowed = $map || $keyed ? ['array', 'mixed', 'int', 'string'] : ['array', 'mixed', 'string'];
@@ -3925,6 +3983,12 @@ trait BuiltinContextOptimizer
             return 'typephp_strlen_property(' . $site . ', ' . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
         }
         if ($value instanceof Expr\FuncCall && $this->rowCall($expr, 'strlen', 1, 1)) {
+            if (!$expr->getAttribute('rowBuiltinFallback') && $this->rowCall($value, 'implode', 2, 2)
+                && $value->args[0]->value instanceof Node\Scalar\String_
+                && ($site = $this->arrayPropertySite($value->args[1]->value)) !== null) {
+                return 'typephp_property_join_length(' . $site . ', ' . strlen($value->args[0]->value->value)
+                    . ', ' . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
+            }
             if (($length = $this->borrowedRepeatLength($expr, $value)) !== null) {
                 return $length;
             }

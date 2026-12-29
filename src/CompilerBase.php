@@ -4039,7 +4039,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 $this->file,
                 $this->getClassDependencySymbol($classDef->getNamespacedName(false)),
             );
-            return $this->getNativeClassConstName($constDef->name, $classDef->namespace, $classDef->name);
+            $slot = $this->getNativeClassConstName($constDef->name, $classDef->namespace, $classDef->name);
+            $expr->setAttribute('nativeArrayConstant', $slot);
+            return $slot;
         } else {
             // Forward constant references may be encountered while the
             // declaration-expression pass is still visiting another file.

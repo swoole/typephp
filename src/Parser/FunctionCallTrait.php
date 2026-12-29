@@ -372,10 +372,34 @@ trait FunctionCallTrait
         return true;
     }
 
+    /** Only the declaration and a single return are allowed, with no writes or escaping aliases. */
+    protected function staticIntegerLookup(Node\Stmt\Function_ $node, FunctionDef $function): ?array
+    {
+        if ($this->class || $node->attrGroups || count($node->stmts) !== 2 || count($function->argInfoList) !== 1
+            || $function->returnType !== Type::INT || $function->returnTypeCheck || $function->hasMultiReturn()
+            || !$node->stmts[0] instanceof Node\Stmt\Static_ || count($node->stmts[0]->vars) !== 1
+            || !$node->stmts[1] instanceof Node\Stmt\Return_
+            || !($body = $node->stmts[1]->expr) instanceof Expr\BinaryOp\Coalesce
+            || !$body->left instanceof Expr\ArrayDimFetch || !$body->right instanceof Node\Scalar\Int_
+            || !$body->left->var instanceof Variable || !$body->left->dim instanceof Variable) {
+            return null;
+        }
+        $table = $node->stmts[0]->vars[0];
+        $param = $function->argInfoList[0];
+        if (!$table->default instanceof Expr\Array_ || !is_string($table->var->name)
+            || $table->var->name !== $body->left->var->name || $body->left->dim->name !== $param->phpName
+            || $param->typeCheck || $param->byRef || $param->variadic || $param->stdContainer
+            || !in_array($param->type, [Type::INT, Type::STR], true)) {
+            return null;
+        }
+        return [$this->escapeStaticVar($this->escapeVarName($table->var->name)), $body->right->value];
+    }
+
     /** Keep argument binding and return-type errors in the ordinary call on a miss. */
     private function inlineIntegerLookup(Expr\FuncCall $call, FunctionDef $function, string $native): ?string
     {
-        if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file || count($call->args) !== 3
+        if (!$this->canOptimizeRowBuiltins() || $function->sourceFile !== $this->file
+            || count($call->args) !== count($function->argInfoList)
             || $call->getAttribute('typephpAsync') || $call->getAttribute(self::ATTR_MULTI_RETURN_IMPL)) {
             return null;
         }
@@ -385,26 +409,37 @@ trait FunctionCallTrait
                 return null;
             }
         }
-        $base = $call->args[0]->value;
-        $key = $call->args[1]->value;
-        $default = $call->args[2]->value;
-        if (!$this->isNativeIntegerValue($default)) {
-            return null;
-        }
-        if ($function->argInfoList[1]->type === Type::STR && $this->isSelectedStringKey($key)) {
+        $position = $function->staticIntegerLookup !== null ? 0 : 1;
+        $key = $call->args[$position]->value;
+        $type = $function->argInfoList[$position]->type;
+        if ($type === Type::STR && $this->isSelectedStringKey($key)) {
             $index = $this->selectedKeyPointer($key);
-        } elseif ($function->argInfoList[1]->type === Type::INT ? $this->isNativeIntegerValue($key)
+        } elseif ($type === Type::INT ? $this->isNativeIntegerValue($key)
             : $this->isPureCompositionValue($key, Type::STR)) {
             $index = $this->parseIdentifier($key);
         } else {
             return null;
         }
-        if ($base instanceof Variable && $this->isPureCompositionValue($base, Type::ARRAY)
-            && !$this->getTypedArrayDefinition($base)) {
-            $lookup = 'typephp_probe_integer_dim(' . $this->parseIdentifier($base) . ', ' . $index . ')';
-        } elseif ($base instanceof Expr\PropertyFetch && ($site = $this->arrayPropertySite($base)) !== null) {
-            $lookup = 'php::detail::probePropertyIndex(' . $site . ', ' . $index . ')';
+        if ($function->staticIntegerLookup !== null) {
+            $table = $function->staticIntegerLookup[0];
+            // The first call must run the initializer. The request slot holds
+            // a reference, so read its current referent on every invocation.
+            $lookup = '(' . $this->escapeGlobalVar($table . '__initialized') . ' ? php::detail::probeDim('
+                . $this->escapeGlobalVar($table) . '.unwrap_ptr(), ' . $index . ') : nullptr)';
         } else {
+            $base = $call->args[0]->value;
+            if ($base instanceof Variable && $this->isPureCompositionValue($base, Type::ARRAY)
+                && !$this->getTypedArrayDefinition($base)) {
+                $lookup = 'typephp_probe_integer_dim(' . $this->parseIdentifier($base) . ', ' . $index . ')';
+            } elseif ($base instanceof Expr\PropertyFetch && ($site = $this->arrayPropertySite($base)) !== null) {
+                $lookup = 'php::detail::probePropertyIndex(' . $site . ', ' . $index . ')';
+            } else {
+                return null;
+            }
+        }
+        $default = $function->staticIntegerLookup !== null
+            ? new Node\Scalar\Int_($function->staticIntegerLookup[1]) : $call->args[2]->value;
+        if (!$this->isNativeIntegerValue($default)) {
             return null;
         }
         [$args, $before, $after] = $this->captureStmtLines(fn() => $this->parseNativeCallArgs($call->args, $native));
@@ -569,6 +604,11 @@ trait FunctionCallTrait
         $native = $reference instanceof Expr\StaticCall
             ? $reference->getAttribute('literalClosureTarget')
             : $reference?->getAttribute('nativeCall');
+        if (!$reference && $expr->name instanceof Expr\Variable && !$expr->getAttribute('typephpAsync')
+            && !$expr->isFirstClassCallable() && $this->canOptimizeRowBuiltins()
+            && ($literal = $this->knownCallName($expr->name)) !== null) {
+            $native = $this->literalIntegerLeaf($literal);
+        }
         if (!$native || $this->debug || $this->isWasiTarget() || !$this->hasFunction($native)) {
             return null;
         }
@@ -579,7 +619,7 @@ trait FunctionCallTrait
         }
         foreach ($expr->args as $arg) {
             if (!$arg instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
-                || !$this->isNativeIntegerValue($arg->value)) {
+                || !($this->isNativeIntegerValue($arg->value) || $this->isComputedNativeInteger($arg->value))) {
                 return null;
             }
         }
@@ -720,7 +760,7 @@ trait FunctionCallTrait
                         && ($update = $this->inlineReferenceUpdate($expr, $nativeFn, $functionDef->integerReferenceUpdate)) !== null) {
                         return $update;
                     }
-                    if ($functionDef->integerLookupLeaf
+                    if (($functionDef->integerLookupLeaf || $functionDef->staticIntegerLookup !== null)
                         && ($lookup = $this->inlineIntegerLookup($expr, $functionDef, $nativeFn)) !== null) {
                         return $lookup;
                     }

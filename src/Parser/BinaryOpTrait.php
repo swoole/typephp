@@ -2496,6 +2496,46 @@ trait BinaryOpTrait
             . implode('', $steps) . 'return ' . $test . '; }(' . $input . ')) return *' . $result . ';';
     }
 
+    /** Stop at the first decisive test. A failed probe replays the pure prefix in PHP order. */
+    private function integerConditionChain(BinaryOp $condition): ?string
+    {
+        $and = $condition instanceof BinaryOp\BooleanAnd;
+        $parts = [];
+        $node = $condition;
+        while ($and ? $node instanceof BinaryOp\BooleanAnd : $node instanceof BinaryOp\BooleanOr) {
+            if (count($parts) >= 5 || $this->context->getMaterializedExpression($node) !== null) {
+                return null;
+            }
+            $parts[] = $node->right;
+            $node = $node->left;
+        }
+        $parts[] = $node;
+        $code = '';
+        foreach (array_reverse($parts) as $part) {
+            if (!$part instanceof BinaryOp || $this->context->getMaterializedExpression($part) !== null
+                || !($part->left instanceof Expr\PropertyFetch || $part->left instanceof Expr\ArrayDimFetch)
+                || ($term = $this->integerDimensionTerm($part->left)) === null) {
+                return null;
+            }
+            $slot = $this->genTmpVarName();
+            $code .= 'const auto *' . $slot . ' = ' . $term[0] . '; ';
+            $op = $part->getOperatorSigil();
+            if (($op === '===' || $op === '!==') && $this->isNullExpr($part->right)) {
+                $test = 'Z_TYPE_P(' . $slot . ') ' . ($op === '===' ? '==' : '!=') . ' IS_NULL';
+                $check = 'Z_TYPE_P(' . $slot . ') == IS_UNDEF || Z_TYPE_P(' . $slot . ') >= IS_REFERENCE';
+            } elseif (in_array($op, ['<', '>', '<=', '>=', '&', '|', '^'], true)
+                && $this->isNativeIntegerValue($part->right)) {
+                $test = 'Z_LVAL_P(' . $slot . ') ' . $op . ' ' . $this->parseIdentifier($part->right);
+                $check = 'Z_TYPE_P(' . $slot . ') != IS_LONG';
+            } else {
+                return null;
+            }
+            $code .= 'if (!' . $slot . ' || ' . $check . ') break; if ('
+                . ($and ? '!' : '') . '(' . $test . ')) return ' . $this->escapeBool(!$and) . '; ';
+        }
+        return 'do { ' . $code . 'return ' . $this->escapeBool($and) . '; } while (false);';
+    }
+
     /** Probe literal paths without invoking PHP. Leave callbacks and coercion to the ordered comparison. */
     private function dimensionConditionGuard(NodeAbstract $cond): ?string
     {
@@ -2522,6 +2562,10 @@ trait BinaryOpTrait
                 . ') == ' . $this->parseIdentifier($cond->right) . ');';
         }
         if (($guard = $this->integerFieldCondition($cond)) !== null) {
+            return $guard;
+        }
+        if (($cond instanceof BinaryOp\BooleanAnd || $cond instanceof BinaryOp\BooleanOr)
+            && ($guard = $this->integerConditionChain($cond)) !== null) {
             return $guard;
         }
         if (!$this->noLiteralStrings) {
@@ -2586,6 +2630,29 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpLogicalAnd(Expr\BinaryOp\LogicalAnd|Expr\BinaryOp\BooleanAnd $expr): string
     {
+        $test = $expr->left;
+        $compare = $expr->right;
+        if ($test instanceof Expr\Isset_ && count($test->vars) === 1 && $this->canOptimizeRowBuiltins()
+            && ($read = $test->vars[0]) instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\Variable
+            && $this->isStableLocalIndex($read->dim) && $compare instanceof BinaryOp
+            && in_array($op = $compare->getOperatorSigil(), ['<', '>', '<=', '>='], true)
+            && $this->isNativeIntegerValue($compare->right) && $compare->left instanceof Expr\ArrayDimFetch
+            && $this->context->getMaterializedExpression($test) === null
+            && $this->context->getMaterializedExpression($compare) === null
+            && ($args = $this->getDirectArrayDimOperands($read)) !== null
+            && $args === $this->getDirectArrayDimOperands($compare->left)
+            && $this->context->getMaterializedExpression($compare->left) === null) {
+            [$slow, $pre, $post] = $this->captureStmtLines(
+                fn() => $this->parseShortCircuitLogicalOp($test, $compare, '&&'),
+            );
+            $value = $this->genTmpVarName();
+            return '[](const zval *slot, php::Int bound, auto fallback) { '
+                . 'if (slot && Z_TYPE_P(slot) <= IS_NULL) return false; '
+                . 'return slot && Z_TYPE_P(slot) == IS_LONG ? Z_LVAL_P(slot) ' . $op . ' bound : fallback(); '
+                . '}(php::detail::probeDim(' . $args[0] . '.const_ptr(), ' . $args[1] . '), '
+                . $this->parseIdentifier($compare->right) . ', [&]() -> bool { ' . $this->formatCapturedStmtLines($pre)
+                . 'bool ' . $value . ' = ' . $slow . '; ' . $this->formatCapturedStmtLines($post) . 'return ' . $value . '; })';
+        }
         return $this->parseShortCircuitLogicalOp($expr->left, $expr->right, '&&');
     }
 

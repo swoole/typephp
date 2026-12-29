@@ -413,6 +413,12 @@ trait SelectionExpressionTrait
                 $presence = $this->parseChainedExpr($left, self::OP_ISSET, true);
                 $value = $left->getAttribute('chainOpResult');
                 if ($value !== null) {
+                    if ($type === Type::VAR && $left instanceof Expr\ArrayDimFetch
+                        && $this->isStableLocalIndex($left->dim)
+                        && ($site = $this->arrayPropertyIndexSite($left)) !== null) {
+                        $presence = 'typephp_fetch_property_index(' . $value . ', ' . $site . ', '
+                            . $this->parseIdentifier($left->dim) . ', [&]() { return ' . $presence . '; })';
+                    }
                     return $value;
                 }
                 $presence = null;

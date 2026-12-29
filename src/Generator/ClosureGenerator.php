@@ -289,6 +289,73 @@ trait ClosureGenerator
         }
     }
 
+    /** Read creation-site snapshots before making per-invocation copies. No captured value may escape. */
+    private function capturedIntegerReturn(Expr\Closure|Expr\ArrowFunction $expr, array $bindings): string
+    {
+        if (!$expr->returnType instanceof Node\Identifier || $expr->returnType->toLowerString() !== 'int'
+            || $expr->byRef || $this->debug || $this->isWasiTarget() || $this->isNanoMode()
+            || $this->noLiteralStrings || !$this->usesNativeScalarStorage(Type::INT)) {
+            return '';
+        }
+        $body = $expr instanceof Expr\ArrowFunction ? $expr->expr
+            : (count($expr->stmts) === 1 && $expr->stmts[0] instanceof Node\Stmt\Return_ ? $expr->stmts[0]->expr : null);
+        $read = $body instanceof Expr\BinaryOp\Plus ? $body->left : $body;
+        if (!$read instanceof Expr\BinaryOp\Coalesce || !$read->left instanceof Expr\ArrayDimFetch
+            || !$read->right instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($read->right)
+            || ($body !== $read && !$this->isNativeIntegerValue($body->right))) {
+            return '';
+        }
+        $captures = [];
+        foreach ($bindings as $binding) {
+            if (isset($binding['nativeClass']) || $binding['snapshot'] === null || isset($binding['typedArray'])
+                || !in_array($binding['type'], [Type::OBJECT, Type::STR, Type::ARRAY], true)) {
+                return '';
+            }
+            $captures[$binding['name']] = $binding['snapshot'];
+        }
+        $base = $read->left->var;
+        $var = $base instanceof Expr\PropertyFetch ? $base->var : $base;
+        if (!$var instanceof Expr\Variable || !is_string($var->name)
+            || !isset($captures[$name = $this->parseIdentifier($var)])) {
+            return '';
+        }
+        $dim = $read->left->dim;
+        if ($dim instanceof Expr\Variable && $this->isStableLocalIndex($dim)) {
+            $key = $this->parseIdentifier($dim);
+            $key = (string) ($captures[$key] ?? $key);
+        } elseif ($dim instanceof Expr\BinaryOp\BitwiseAnd && $this->isNativeIntegerValue($dim->left)
+            && $this->isNativeIntegerValue($dim->right)) {
+            $key = $this->parseExpr($dim);
+        } elseif ($dim instanceof Node\Scalar\Int_ || $dim instanceof Node\Scalar\String_) {
+            $key = $this->parseIdentifier($dim);
+        } else {
+            return '';
+        }
+        if ($base === $var && $this->getRawVarType($name) === Type::ARRAY) {
+            $probe = 'php::detail::probeDim(' . $captures[$name] . '.const_ptr(), ' . $key . ')';
+        } elseif ($base instanceof Expr\PropertyFetch && $base->name instanceof Node\Identifier
+            && $this->getRawVarType($name) === Type::OBJECT && $this->hasClass($class = $this->detectDeclaredClassOfExpr($var))
+            && !$this->isNativeObjectClass($class) && $this->getClass($class)->hasProperty($base->name->name)) {
+            $field = $this->getClass($class)->getProperty($base->name->name);
+            if (!$field->isPublic() || $field->isStatic() || $field->virtual || $field->getter || $field->setter
+                || $field->type !== Type::ARRAY || $field->typedArray) {
+                return '';
+            }
+            $probe = 'php::detail::probePropertyIndex(' . $captures[$name] . ', ' . $this->getClassEntryPtr($class)
+                . ', ' . $this->getPropertyOffset($class, $base->name->name) . ', ' . $key . ')';
+        } else {
+            return '';
+        }
+        $value = 'typephp_integer_dim(' . $probe . ', {' . $this->parseIdentifier($read->right) . ', true})';
+        if ($body !== $read) {
+            $value = 'typephp_integer_binary<php::detail::intAddOverflow>(' . $value . ', {'
+                . $this->parseIdentifier($body->right) . ', true})';
+        }
+        $term = $this->genTmpVarName();
+        return $this->getIndent() . 'if (auto ' . $term . ' = ' . $value . '; ' . $term
+            . '.valid) return php::Var(' . $term . '.value);' . PHP_EOL;
+    }
+
     private function genLocalLambda(
         Expr\Closure|Expr\ArrowFunction $expr,
         array $capturePlan,
@@ -422,6 +489,7 @@ trait ClosureGenerator
                 }
             }
 
+            $fast = $inline === null && $signature === null ? $this->capturedIntegerReturn($expr, $capturePlan['bindings']) : '';
             if ($expr instanceof Expr\ArrowFunction && $this->context->nativeCallbackReturnClass === ''
                 && $this->isNativeObjectClass($this->detectClassOfExpr($expr->expr))) {
                 $this->fatalError($expr, 'Native object return values require a matching callback signature');
@@ -435,7 +503,7 @@ trait ClosureGenerator
             if ($this->context->needsUserCodeCallableScope()) {
                 $body = $this->genUserCodeCallableScopeGuard() . $body;
             }
-            $code = $this->genScopeVarDecl() . $parameterChecks . $captureCopies . $body;
+            $code = $this->genScopeVarDecl() . $parameterChecks . $fast . $captureCopies . $body;
             if (!str_ends_with($code, PHP_EOL)) {
                 $code .= PHP_EOL;
             }

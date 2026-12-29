@@ -247,13 +247,31 @@ trait PropertyAccessTrait
         return new Expr\PropertyFetch($base->var, $read->name);
     }
 
-    /** Borrow the intermediate object only when both declaring classes can be checked. */
+    private function integerGetterChain(Expr\NullsafeMethodCall $call): ?string
+    {
+        $owner = $this->detectDeclaredClassOfExpr($call->var);
+        if (!$this->hasClass($owner) || $this->isNativeObjectClass($owner) || $call->getAttribute('typephpAsync')) {
+            return null;
+        }
+        $getter = new Expr\MethodCall($call->var, $call->name, $call->args);
+        $read = $this->simplePropertyGetter($getter, $owner, Type::INT);
+        return $read ? $this->chainedPropertySite($read, Type::INT, $owner) : null;
+    }
+
+    /** Check the exact class at each link, including the owner of a folded getter. */
     private function chainedPropertySite(
         Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr,
         string $type = Type::INT,
+        string $getterOwner = '',
     ): ?string
     {
         $base = $expr->var;
+        $outer = null;
+        if ($type === Type::INT && ($base instanceof Expr\PropertyFetch || $base instanceof Expr\NullsafePropertyFetch)
+            && ($base->var instanceof Expr\PropertyFetch || $base->var instanceof Expr\NullsafePropertyFetch)) {
+            $outer = $base;
+            $base = $base->var;
+        }
         if ($this->class || !$this->canOptimizeRowBuiltins() || !$this->allowLocalClassEntryHoisting
             || !$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
             || $expr->getAttribute('ordinaryChildAccess') || !$expr->name instanceof Node\Identifier
@@ -284,7 +302,26 @@ trait PropertyAccessTrait
             || ($base instanceof Expr\MethodCall && $method->functionDef->returnClass !== $link->class)) {
             return null;
         }
+        $site = $this->parseIdentifier($base->var) . ', ' . $this->loopPropertySite($owner, $property);
         $child = $this->getClass($link->class);
+        if ($outer !== null) {
+            if (!$outer->name instanceof Node\Identifier || !$child->hasProperty($outer->name->name)
+                || $this->context->getMaterializedExpression($outer) !== null) {
+                return null;
+            }
+            $next = $child->getProperty($outer->name->name);
+            if (!$next->isPublic() || $next->isStatic() || $next->virtual || $next->getter || $next->setter
+                || $next->type !== Type::OBJECT || !$next->class || !$this->hasClass($next->class)
+                || $this->isNativeObjectClass($next->class)) {
+                return null;
+            }
+            $site .= ', ' . $this->loopPropertySite($link->class, $outer);
+            $link = $next;
+            $child = $this->getClass($link->class);
+        }
+        if ($getterOwner !== '' && $getterOwner !== $link->class) {
+            return null;
+        }
         if (!$child->hasProperty($expr->name->toString())) {
             return null;
         }
@@ -294,8 +331,7 @@ trait PropertyAccessTrait
             || $field->nullable || $field->type !== $type || $field->typedArray) {
             return null;
         }
-        return $this->parseIdentifier($base->var) . ', ' . $this->loopPropertySite($owner, $property)
-            . ', ' . $this->loopPropertySite($link->class, $expr);
+        return $site . ', ' . $this->loopPropertySite($link->class, $expr);
     }
 
     /** Only plain declared fields may participate in a replayable arithmetic expression. */
@@ -1550,6 +1586,12 @@ trait PropertyAccessTrait
                         && ($site = $this->arrayPropertyIndexSite($var)) !== null) {
                         $lines[] = 'if (!typephp_try_unset_property_key(' . $site . ', (' . $dim . ').str())) { '
                             . $array . '.offsetUnset(' . $dim . '); }';
+                    } elseif ($var->var instanceof Expr\PropertyFetch && $var->dim instanceof Expr\Variable
+                        && $this->isPureCompositionValue($var->dim, Type::STR)
+                        && $this->context->getMaterializedExpression($var->dim) === null
+                        && ($chain = $this->chainedPropertySite($var->var, Type::ARRAY)) !== null) {
+                        $lines[] = 'if (!typephp_try_unset_scalar_key(php::detail::writableChildArray(' . $chain
+                            . '), (' . $dim . ').str())) { ' . $array . '.offsetUnset(' . $dim . '); }';
                     } elseif (!$this->isWasiTarget() && $this->getDirectArrayOperandType($var->var, $array) === Type::ARRAY
                         && (in_array($this->getDirectArrayOperandType($var->dim, $dim), [Type::INT, Type::STR], true)
                             || ($this->usesNativeScalarStorage(Type::INT) && $this->isPureNativeIntegerExpression($var->dim)))) {

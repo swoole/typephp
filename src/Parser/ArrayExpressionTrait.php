@@ -273,6 +273,8 @@ trait ArrayExpressionTrait
         $input = null;
         if (($path = $this->rowFieldPath($key, $input)) !== null) {
             $offset = 'php::detail::probeDim(' . $input . '.unwrap_ptr(), ' . $path . ')';
+        } elseif ($key instanceof Expr\ArrayDimFetch && ($args = $this->getDirectArrayDimOperands($key)) !== null) {
+            $offset = 'php::detail::probeDim(' . $args[0] . '.const_ptr(), ' . $args[1] . ')';
         } elseif ($key instanceof Expr\BinaryOp\Coalesce && $key->right instanceof Node\Scalar\String_
             && $this->context->getMaterializedExpression($key->right) === null
             && ($path = $this->rowFieldPath($key->left, $input)) !== null) {

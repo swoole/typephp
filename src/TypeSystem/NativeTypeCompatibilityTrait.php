@@ -368,6 +368,12 @@ trait NativeTypeCompatibilityTrait
             return $this->convertToRef($arg->value);
         }
 
+        if ($singleArgument && $argInfo->type === Type::STR && !$argInfo->typeCheck && !$argInfo->variadic
+            && $this->canOptimizeRowBuiltins() && $this->isSelectedStringKey($arg->value)) {
+            $this->checkVarAssignExpr($arg, $argInfo->type, $type);
+            return 'php::Str(' . $this->selectedKeyPointer($arg->value) . ')';
+        }
+
         // No other argument can change the captured integers. Construct the
         // array directly in the callee's by-value parameter.
         if ($singleArgument && $argInfo->type === Type::ARRAY && $type === Type::ARRAY

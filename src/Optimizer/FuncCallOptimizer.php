@@ -459,6 +459,11 @@ trait FuncCallOptimizer
         if ($name === 'usort' || $name === 'uasort') {
             return $this->genRowSort($name, $expr);
         }
+        if (in_array($name, ['array_values', 'array_keys', 'count', 'array_column', 'array_sum'], true)
+            && ($expr->args[0]->value ?? null) instanceof Node\Expr\FuncCall
+            && ($result = $this->genArrayCallbackConsumer($name, $expr)) !== false) {
+            return $result;
+        }
         if (in_array($name, ['array_filter', 'array_map', 'array_find', 'array_find_key', 'array_any', 'array_all'], true)) {
             return $this->genRowCallback($name, $expr);
         }

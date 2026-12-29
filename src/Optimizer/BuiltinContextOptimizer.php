@@ -2752,19 +2752,19 @@ trait BuiltinContextOptimizer
      */
     private function filterRowCondition(
         Expr $expr, array $inputs, bool $returnsBool, ?string $keyParam = null, ?array &$captures = null,
-        bool $map = false,
+        bool $map = false, bool $allowValue = false,
     ): ?string {
         if ($this->context->getMaterializedExpression($expr) !== null) {
             return null;
         }
         if ($expr instanceof Expr\BinaryOp\BooleanAnd || $expr instanceof Expr\BinaryOp\BooleanOr) {
-            $left = $this->filterRowCondition($expr->left, $inputs, false, $keyParam, $captures, $map);
-            $right = $this->filterRowCondition($expr->right, $inputs, false, $keyParam, $captures, $map);
+            $left = $this->filterRowCondition($expr->left, $inputs, false, $keyParam, $captures, $map, $allowValue);
+            $right = $this->filterRowCondition($expr->right, $inputs, false, $keyParam, $captures, $map, $allowValue);
             $when = $expr instanceof Expr\BinaryOp\BooleanAnd ? 'match' : '!match';
             return $left === null || $right === null ? null : '{ ' . $left . 'if (' . $when . ') ' . $right . '} ';
         }
         if ($expr instanceof Expr\BooleanNot) {
-            $inner = $this->filterRowCondition($expr->expr, $inputs, false, $keyParam, $captures, $map);
+            $inner = $this->filterRowCondition($expr->expr, $inputs, false, $keyParam, $captures, $map, $allowValue);
             return $inner === null ? null : '{ ' . $inner . 'match = !match; } ';
         }
         if (($split = $this->splitTokenCondition($expr)) !== null && $this->rowCall($split[0]->var, 'explode', 2, 3)) {
@@ -2861,7 +2861,8 @@ trait BuiltinContextOptimizer
         $miss = $map ? 'false' : '-1';
         $probe = $keyParam !== null && $field instanceof Expr\Variable && $field->name === $keyParam
             && $this->context->getMaterializedExpression($field) === null
-            ? 'offset' : $this->callbackReadProbe($field, $inputs, $map || $keyParam !== null, $captures, $reads, $miss, $keyParam);
+            ? 'offset' : $this->callbackReadProbe($field, $inputs, $map || $allowValue || $keyParam !== null,
+                $captures, $reads, $miss, $keyParam);
         return $probe === null ? null : '{ ' . $reads . 'const auto *subject = ' . $probe
             . '; if (UNEXPECTED(!subject' . $guard . ')) return ' . $miss . '; '
             . 'match = ' . $test . '; } ';
@@ -3331,10 +3332,36 @@ trait BuiltinContextOptimizer
             . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
     }
 
-    private function genRowCallback(string $name, Expr\FuncCall $call): string|false
+    private function genArrayCallbackConsumer(string $name, Expr\FuncCall $expr): string|false
+    {
+        $arity = $name === 'array_column' ? 2 : 1;
+        $inner = $expr->args[0]->value;
+        $producer = $name === 'array_sum' ? 'array_map' : 'array_filter';
+        if ($expr->getAttribute('rowBuiltinFallback') || !$this->rowCall($expr, $name, $arity, $arity)
+            || !$this->rowCall($inner, $producer, 2, 2)
+            || ($arity === 2 && !$this->isRowFieldKey($expr->args[1]->value))) {
+            return false;
+        }
+        return $this->genRowCallback($producer, $inner, $expr, $name);
+    }
+
+    /** A miss must execute the original nested calls without probing the callback twice. */
+    private function arrayCallbackFallback(Expr\FuncCall $consumer, string $type): string
+    {
+        $ordinary = clone $consumer;
+        $ordinary->args[0] = clone $ordinary->args[0];
+        $ordinary->args[0]->value = clone $ordinary->args[0]->value;
+        $ordinary->args[0]->value->setAttribute('rowBuiltinFallback', true);
+        $consumer->setAttribute(self::ATTR_LOWERED_TYPE, $type);
+        return $this->rowBuiltinFallback($ordinary, $type, $type === Type::INT);
+    }
+
+    private function genRowCallback(
+        string $name, Expr\FuncCall $call, ?Expr\FuncCall $consumer = null, string $consumerName = '',
+    ): string|false
     {
         $map = $name === 'array_map';
-        if ($map && ($call->args[1]->value ?? null) instanceof Expr\FuncCall) {
+        if ($consumer === null && $map && ($call->args[1]->value ?? null) instanceof Expr\FuncCall) {
             return $this->mapStringKeys($call, $call->args[1]->value);
         }
         $pair = $map && count($call->args) === 3;
@@ -3371,12 +3398,12 @@ trait BuiltinContextOptimizer
             || $this->context->getMaterializedExpression($second) !== null)) {
             return false;
         }
-        if (!$pair && !$keyed && !$query
+        if ($consumer === null && !$pair && !$keyed && !$query
             && ($fast = $this->integerPropertyCallback($call, $callback, $result, $source, $map)) !== null) {
             return $fast;
         }
         $inputs = [];
-        $allowed = $map || $keyed ? ['array', 'mixed', 'int', 'string'] : ['array', 'mixed', 'string'];
+        $allowed = $map || $keyed || $consumer !== null ? ['array', 'mixed', 'int', 'string'] : ['array', 'mixed', 'string'];
         foreach ($slots as $index => $slot) {
             $param = $callback->params[$index];
             if ($param->byRef || $param->variadic || $param->default || $param->attrGroups
@@ -3389,6 +3416,24 @@ trait BuiltinContextOptimizer
         }
         $type = $callback->returnType?->toLowerString() ?? 'mixed';
         $captures = [];
+        if ($map && $consumer !== null) {
+            $steps = [];
+            if (!in_array($type, ['int', 'mixed'], true)
+                || ($term = $this->callbackIntegerTerm($result, $inputs, $steps, captures: $captures)) === null
+                || !$this->callbackUsesMatch($callback, $captures)) {
+                return false;
+            }
+            $guard = match ($callback->params[0]->type?->toLowerString()) {
+                'array' => '!= IS_ARRAY',
+                'string' => '!= IS_STRING',
+                'int' => '!= IS_LONG',
+                default => '> IS_ARRAY',
+            };
+            return 'php::detail::sumMappedIntegers(' . $this->parseIdentifier($source) . ', ['
+                . $this->callbackBindings($captures) . '](const zval *row, php::Int &mapped) -> bool { '
+                . 'if (Z_TYPE_P(row) ' . $guard . ') return false; ' . implode('', $steps)
+                . 'mapped = ' . $term . '; return true; }, ' . $this->arrayCallbackFallback($consumer, Type::VAR) . ')';
+        }
         $regex = $pair || $keyed ? null : $this->callbackRegex($result, $inputs, $type, $map);
         if ($map) {
             $record = $result instanceof Expr\Array_ && $this->callbackMergePlan($result) === null;
@@ -3434,9 +3479,15 @@ trait BuiltinContextOptimizer
                     || !in_array($key->type->toLowerString(), ['int', 'string', 'mixed'], true))))) {
                 return false;
             }
+            // Keep regex state and the existing untyped integer counter on their own paths.
+            if ($consumer !== null && ($regex !== null || ($consumerName === 'count'
+                && $callback instanceof Expr\ArrowFunction && !$callback->params[0]->type && !$callback->returnType
+                && $this->isIntegerCallbackExpression($result, array_keys($inputs))))) {
+                return false;
+            }
             if (($callback->returnType && $type !== 'bool')
                 || ($test = $regex ?? $this->filterRowCondition(
-                    $result, $inputs, $type === 'bool', $key?->var->name, $captures,
+                    $result, $inputs, $type === 'bool', $key?->var->name, $captures, allowValue: $consumer !== null,
                 )) === null || !$this->callbackUsesMatch($callback, $captures)) {
                 return false;
             }
@@ -3448,9 +3499,20 @@ trait BuiltinContextOptimizer
                 'int' => '!= IS_LONG',
                 default => '>= IS_REFERENCE',
             };
-            $accept = 'auto accept = [' . ($captures ? '&' : '') . '](const zval *row'
+            $bindings = $consumer !== null ? $this->callbackBindings($captures) : ($captures ? '&' : '');
+            $predicate = '[' . $bindings . '](const zval *row'
                 . ($key ? ', [[maybe_unused]] const zval *offset' : '') . ') -> int { '
-                . 'if (Z_TYPE_P(row) ' . $guard . ') return -1; bool match; ' . $test . 'return match; }; ';
+                . 'if (Z_TYPE_P(row) ' . $guard . ') return -1; bool match; ' . $test . 'return match; }';
+            if ($consumer !== null) {
+                $mode = match ($consumerName) {
+                    'array_values' => 'Values', 'array_keys' => 'Keys', 'array_column' => 'Column', 'count' => 'Count',
+                };
+                $column = $mode === 'Column' ? ', ' . $this->parseIdentifier($consumer->args[1]->value) : '';
+                $fallback = $this->arrayCallbackFallback($consumer, $mode === 'Count' ? Type::INT : Type::ARRAY);
+                return 'php::detail::filterRows<php::detail::FilterResult::' . $mode . '>('
+                    . $this->parseIdentifier($source) . ', ' . $predicate . ', ' . $fallback . $column . ')';
+            }
+            $accept = 'auto accept = ' . $predicate . '; ';
             if ($query) {
                 return $this->genRowQuery($name, $call, $source, $accept, $key->type?->toLowerString(), $this->callbackBindings($captures));
             }

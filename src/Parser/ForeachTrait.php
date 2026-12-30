@@ -59,7 +59,7 @@ trait ForeachTrait
 
     protected function parseForeachBody(Foreach_ $node): string
     {
-        return $this->parseStmts($node->stmts);
+        return $this->parseStmts($node->stmts, $this->loopBodyScope());
     }
 
     private function isTypedForeachTarget(Expr $target): bool

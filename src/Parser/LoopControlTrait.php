@@ -9,10 +9,40 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\ObjectBindingAnalyzer;
+use TypePhp\Context\ScopeContext;
 use TypePhp\Type;
 
 trait LoopControlTrait
 {
+    private function retainLoopBindings(Node\Stmt $loop): void
+    {
+        $scope = $this->context->currentScope();
+        if (!$scope->boundStdContainers) {
+            return;
+        }
+        if ($this->context->hasUnstructuredBindings()) {
+            $scope->boundStdContainers = [];
+        } elseif ($this->context->hasUnsetLocals()) {
+            // Rebinding preserves the binding on success. Only whole-local
+            // unset can leave an existing slot unbound on a later iteration.
+            $analyzer = new ObjectBindingAnalyzer();
+            $analyzer->analyze($loop, true);
+            foreach ($analyzer->unsetLocals() as $name => $_) {
+                unset($scope->boundStdContainers[$this->escapeVarName($name)]);
+            }
+        }
+    }
+
+    private function loopBodyScope(?Expr $condition = null): ScopeContext
+    {
+        $scope = clone $this->context->currentScope();
+        if ($condition !== null) {
+            $scope->boundStdContainers += $this->stdGuardBindings($condition, true);
+        }
+        return $scope;
+    }
+
     private function countedLocalArray(Expr $expr): ?string
     {
         if (!$this->rowCall($expr, 'count', 1, 1)
@@ -252,7 +282,7 @@ trait LoopControlTrait
         $code .= implode(', ', $list_loop);
         $code .= ') {' . PHP_EOL;
 
-        $code .= $this->parseBlockStmts($stmts);
+        $code .= $this->parseBlockStmts($stmts, $this->loopBodyScope($cond[array_key_last($cond)] ?? null));
         $code .= $this->getIndent() . '}' . PHP_EOL;
 
         return $code;
@@ -316,7 +346,7 @@ trait LoopControlTrait
             $cond = $this->convertConditionExpr($v->cond, $cond);
             $code .= 'while (' . $cond . ') {' . PHP_EOL;
         }
-        $code .= $this->parseBlockStmts($stmts);
+        $code .= $this->parseBlockStmts($stmts, $this->loopBodyScope($v->cond));
         $code .= $this->getIndent() . '}' . PHP_EOL;
 
         return $code;
@@ -329,7 +359,7 @@ trait LoopControlTrait
         // A do-while body always runs before its condition. Parse it first so
         // variables introduced by the body are available while lowering the
         // condition, matching PHP's execution order.
-        $bodyCode = $this->parseBlockStmts($stmts);
+        $bodyCode = $this->parseBlockStmts($stmts, $this->loopBodyScope());
         $this->assertExprCanBeUsedAsCondition($v->cond, 'do-while condition');
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
         if ($beforeStmts || $afterStmts) {

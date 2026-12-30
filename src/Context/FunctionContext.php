@@ -288,6 +288,11 @@ class FunctionContext
         $this->closureBodies = null;
     }
 
+    public function hasLocalExceptionHandler(): bool
+    {
+        return $this->nativeExceptionCleanups !== null;
+    }
+
     public function trackNativeTemporary(string $name, string $cleanup): void
     {
         if ($this->nativeExceptionCleanups !== null) {
@@ -576,6 +581,32 @@ class FunctionContext
     public function isStdBound(string $name): bool
     {
         return isset($this->scopeLayouts[$this->scopeLevel - 1]->boundStdContainers[$name]);
+    }
+
+    public function hasStdStorage(): bool
+    {
+        return $this->stdStorage !== [];
+    }
+
+    public function hasUnsetLocals(): bool
+    {
+        return $this->unsetLocals !== [];
+    }
+
+    /** A short-circuit operand shares its parent's lexical scope. */
+    public function withStdBindings(array $bindings, callable $lower): mixed
+    {
+        if (!$bindings) {
+            return $lower();
+        }
+        $scope = $this->currentScope();
+        $saved = $scope->boundStdContainers;
+        $scope->boundStdContainers += $bindings;
+        try {
+            return $lower();
+        } finally {
+            $scope->boundStdContainers = $saved;
+        }
     }
 
     public function currentScope(): ScopeContext

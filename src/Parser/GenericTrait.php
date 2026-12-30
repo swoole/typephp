@@ -110,14 +110,7 @@ trait GenericTrait
             $info = $this->addStdTypeId($info);
             $info['inline'] = true;
         } else {
-            $result = $this->functionDef?->containerReturn;
-            if ($kind === 'array' && !$this->context->inClosure && $this->context->scopeLevel === 1
-                && isset($result['nativeResult']) && $this->isSameStdContainerInfo($info, $result)
-                && $this->context->nativeContainerStorage($this->isContextBuiltinCall(...))
-                    ->canForwardArray($this->unescapeVarName($var), $call)) {
-                $info['resultStorage'] = true;
-            }
-            $this->registerStdStorage($var, $info);
+            $this->registerStdStorage($var, $this->localResultStorage($var, $call, $info));
             if ($initializer === null) {
                 $hint = $call->getAttribute('aotMapCapacityHint');
                 if ($kind === 'map' && is_array($hint) && ($count = $this->loopCapacity($hint)) !== null) {
@@ -132,6 +125,19 @@ trait GenericTrait
             'vector' => $this->genStdVectorValueInitializer($var, $info, $initializer->items ?? []),
             default => $this->genStdMapValueInitializer($var, $info, $initializer->items ?? []),
         };
+    }
+
+    private function localResultStorage(string $var, Expr $value, array $info): array
+    {
+        $result = $this->functionDef?->containerReturn;
+        if ($info['kind'] === 'array' && $value instanceof Expr\CallLike
+            && !$this->context->inClosure && $this->context->scopeLevel === 1
+            && isset($result['nativeResult']) && $this->isSameStdContainerInfo($info, $result)
+            && $this->context->nativeContainerStorage($this->isContextBuiltinCall(...))
+                ->canForwardArray($this->unescapeVarName($var), $value)) {
+            $info['resultStorage'] = true;
+        }
+        return $info;
     }
 
     private function constructStdContainer(Expr\StaticCall $call, array $info, Expr $source, ?string $var): string
@@ -453,7 +459,8 @@ trait GenericTrait
         $selection = $value instanceof Expr\Match_ || ($value instanceof Expr\Ternary && $value->if !== null);
         // A failed nested return can reach another return in a local catch.
         // Keep a partially populated result out of the caller's storage.
-        if ($returning && $this->context->scopeLevel > 1 && ($selection || $value instanceof Expr\CallLike)) {
+        if ($returning && $this->context->scopeLevel > 1 && ($selection || $value instanceof Expr\CallLike)
+            && ($expected['kind'] !== 'array' || $this->context->hasLocalExceptionHandler())) {
             return $this->withTemporaryContainer(
                 [$value, $expected, []],
                 static fn(string $ref): string => "(void) ($slot = std::move($ref))",
@@ -465,8 +472,14 @@ trait GenericTrait
                 return $this->parseMatch($value, writeArm: $arm);
             }
             $condition = $this->genConditionWithCapturedStmts($value->cond, 'if ');
-            $yes = $this->withIndentedBlock(fn() => $arm($value->if));
-            $no = $this->withIndentedBlock(fn() => $arm($value->else));
+            $yes = $this->context->withStdBindings(
+                $this->stdGuardBindings($value->cond, true),
+                fn() => $this->withIndentedBlock(fn() => $arm($value->if)),
+            );
+            $no = $this->context->withStdBindings(
+                $this->stdGuardBindings($value->cond, false),
+                fn() => $this->withIndentedBlock(fn() => $arm($value->else)),
+            );
             return '[&]() {' . PHP_EOL . $condition . $yes . $this->getIndent() . '} else {' . PHP_EOL
                 . $no . $this->getIndent() . '}' . PHP_EOL . $this->getIndent() . '}()';
         }
@@ -579,7 +592,7 @@ trait GenericTrait
                 if (!$native) {
                     return $this->bindBoxedContainer($var, $info, $result);
                 }
-                $this->registerStdStorage($var, $info);
+                $this->registerStdStorage($var, $this->localResultStorage($var, $call, $info));
                 return $this->writeNativeContainerResult($call, $info, $this->stdContainerRef($var));
             }
             $info['checkedBinding'] = true;

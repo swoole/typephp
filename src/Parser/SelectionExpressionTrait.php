@@ -623,8 +623,14 @@ trait SelectionExpressionTrait
         [$cond, $condBeforeStmts, $condAfterStmts] = $this->captureStmtLines(
             fn() => $this->tryFieldCast($expr->cond, Type::BOOL) ?? $this->parseExprAsValue($expr->cond),
         );
-        [$if, $ifBeforeStmts, $ifAfterStmts] = $this->parseExprWithCapturedStmts($expr->if);
-        [$else, $elseBeforeStmts, $elseAfterStmts] = $this->parseExprWithCapturedStmts($expr->else);
+        [$if, $ifBeforeStmts, $ifAfterStmts] = $this->context->withStdBindings(
+            $this->stdGuardBindings($expr->cond, true),
+            fn() => $this->parseExprWithCapturedStmts($expr->if),
+        );
+        [$else, $elseBeforeStmts, $elseAfterStmts] = $this->context->withStdBindings(
+            $this->stdGuardBindings($expr->cond, false),
+            fn() => $this->parseExprWithCapturedStmts($expr->else),
+        );
 
         if ($nativeSelection) {
             $pointerType = $this->getNativeStorageType($nativeClass);

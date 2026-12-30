@@ -2086,6 +2086,89 @@ PHP, static function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeFixedArrayForwardsOnlyUncaughtResults(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row {}
+#[Native] function build(Row $row, bool $early): std::array<Row, 2> {
+    $pair = std::array<Row, 2>();
+    $pair[0] = $row;
+    if ($early) { return $pair; }
+    $pair[1] = $row;
+    return $pair;
+}
+#[Native] function forward(Row $row, bool $early): std::array<Row, 2> {
+    if ($early) { return build($row, true); }
+    $result = build($row, false);
+    $result[0] = $row;
+    return $result;
+}
+#[Native] function guarded(Row $row, bool $early): std::array<Row, 2> {
+    try { return build($row, $early); }
+    catch (Exception $e) { return std::array<Row, 2>(); }
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('auto &pair_ref = typephp_result;', $code);
+            self::assertStringContainsString('auto &result_ref = typephp_result;', $code);
+            self::assertStringContainsString('php_build(typephp_result, ', $code);
+            self::assertStringContainsString('php_build(result_ref, ', $code);
+            self::assertStringNotContainsString('typephp_result = pair_ref;', $code);
+            self::assertStringNotContainsString('typephp_result = result_ref;', $code);
+            self::assertSame(1, substr_count($code, 'php::NativeContainerRootFrame<'));
+            self::assertMatchesRegularExpression('/php_build\(tmp_var_\d+_ref, /', $code);
+        });
+    }
+
+    public function testStdGuardsProveOnlyBindingsValidOnEveryPath(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function guarded(bool $flag): void {
+    if ($flag) {
+        $rows = std::vector<Row>([new Row()]);
+        $ids = std::vector<int>([1]);
+    }
+    if (!isset($rows, $ids) || count($ids) === 0) { return; }
+    for ($i = 0; $i < count($ids); ++$i) { echo $rows[$i]->id; }
+    foreach ([1] as $k) { echo count($rows); unset($ids); }
+    echo count($rows), count($ids);
+}
+function elements(bool $flag): void {
+    if ($flag) { $map = std::map<int, Row>(); }
+    if (isset($map[1]->id) && count($map)) { echo count($map); }
+    if (!empty($map[1])) { echo count($map); }
+    echo isset($map) ? count($map) : 0;
+    echo empty($map) ? 0 : count($map);
+    echo count($map);
+}
+function uncertain(bool $flag): void {
+    if ($flag) { $x = std::vector<Row>(); }
+    if ($flag || isset($x)) { echo count($x); }
+    if (!isset($x) && $flag) { return; }
+    echo count($x);
+}
+function repeated(bool $flag): void {
+    if ($flag) { $v = std::vector<Row>(); }
+    while (isset($v) && count($v)) { echo count($v); unset($v); }
+    echo count($v);
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringNotContainsString('rows_ref.get(', $code);
+            self::assertStringContainsString('rows_ref.value().offsetGet(', $code);
+            self::assertSame(1, substr_count($code, 'ids_ref.get("ids").size()'));
+            self::assertSame(1, substr_count($code, 'map_ref.get("map").size()'));
+            self::assertSame(2, substr_count($code, 'x_ref.get("x").size()'));
+            self::assertSame(1, substr_count($code, 'v_ref.get("v").size()'));
+            self::assertSame(2, substr_count($code, 'v_ref.value().size()'));
+        });
+    }
+
     public function testNativeSelectionWritesIntoOneTypedDestination(): void
     {
         $this->withSource(<<<'PHP'

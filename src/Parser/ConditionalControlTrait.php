@@ -97,6 +97,43 @@ trait ConditionalControlTrait
             && $delta->value === $initial->value ? $hit : null;
     }
 
+    /** @return array<string, true> Bindings guaranteed by the given outcome. */
+    private function stdGuardBindings(NodeAbstract $test, bool $truth): array
+    {
+        if (!$this->context->hasStdStorage()) {
+            return [];
+        }
+        if ($test instanceof Node\Expr\BooleanNot) {
+            return $this->stdGuardBindings($test->expr, !$truth);
+        }
+        $and = $test instanceof Node\Expr\BinaryOp\BooleanAnd || $test instanceof Node\Expr\BinaryOp\LogicalAnd;
+        if ($and || $test instanceof Node\Expr\BinaryOp\BooleanOr || $test instanceof Node\Expr\BinaryOp\LogicalOr) {
+            $left = $this->stdGuardBindings($test->left, $truth);
+            $right = $this->stdGuardBindings($test->right, $truth);
+            // Both operands must hold for true AND or false OR. Otherwise
+            // either operand can decide the result on its own.
+            return $and === $truth ? $left + $right : array_intersect_key($left, $right);
+        }
+        $values = match (true) {
+            $truth && $test instanceof Node\Expr\Isset_ => $test->vars,
+            !$truth && $test instanceof Node\Expr\Empty_ => [$test->expr],
+            default => [],
+        };
+        $bindings = [];
+        foreach ($values as $value) {
+            // A present element also proves its owner is bound. It does not
+            // prove the element stays present after subsequent mutations.
+            while ($value instanceof Node\Expr\ArrayDimFetch || $value instanceof Node\Expr\PropertyFetch) {
+                $value = $value->var;
+            }
+            if ($value instanceof Node\Expr\Variable && is_string($value->name)
+                && isset($this->context->getStdStorageInfo($name = $this->escapeVarName($value->name))['checkedBinding'])) {
+                $bindings[$name] = true;
+            }
+        }
+        return $bindings;
+    }
+
     protected function parseIfChain(array $arms, ?Node\Stmt\Else_ $else, int $index, ScopeContext $scope): string
     {
         if (!isset($arms[$index])) {
@@ -107,7 +144,10 @@ trait ConditionalControlTrait
         }
 
         [$cond, $stmts] = $arms[$index];
-        $code = $this->genConditionWithCapturedStmts($cond, 'if ');
+        $code = $this->context->withStdBindings(
+            $scope->boundStdContainers,
+            fn() => $this->genConditionWithCapturedStmts($cond, 'if '),
+        );
         $bindings = $this->getInstanceofBranchBindings($cond);
         $changed = (new ObjectBindingAnalyzer())->analyze([$cond, ...$stmts], true);
         foreach ($bindings as $name => $_) {
@@ -120,19 +160,8 @@ trait ConditionalControlTrait
         $localCount = count($this->context->localVars);
         $yes = clone $scope;
         $no = clone $scope;
-        $negated = $cond instanceof Node\Expr\BooleanNot;
-        $test = $negated ? $cond->expr : $cond;
-        $checked = match (true) {
-            $test instanceof Node\Expr\Isset_ && count($test->vars) === 1 => $test->vars[0],
-            $test instanceof Node\Expr\Empty_ => $test->expr,
-            default => null,
-        };
-        if ($checked instanceof Node\Expr\Variable && is_string($checked->name)
-            && isset($this->context->getStdStorageInfo($name = $this->escapeVarName($checked->name))['checkedBinding'])) {
-            // isset(v) and !empty(v) prove a binding. An empty container may still be bound.
-            $defined = ($test instanceof Node\Expr\Empty_) === $negated ? $yes : $no;
-            $defined->boundStdContainers[$name] = true;
-        }
+        $yes->boundStdContainers += $this->stdGuardBindings($cond, true);
+        $no->boundStdContainers += $this->stdGuardBindings($cond, false);
         $code .= $this->context->withRefinedObjectClasses($bindings, fn() => $this->parseBlockStmts($stmts, $yes));
         $hasTail = isset($arms[$index + 1]) || ($else && !$this->isEmptyStmtList($else->stmts));
         $taken = $this->context->callbackSignatures;

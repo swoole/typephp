@@ -2586,9 +2586,11 @@ abstract class CompilerBase implements PropertyAccessContext
             $previous = $store;
             $store = null;
             $class                 = $v->getType();
-            // A nested statement can unset a local. In particular, loop tests
-            // can run again after their body, so forget facts before lowering.
-            if (!$v instanceof Node\Stmt\If_ && !$v instanceof Node\Stmt\Expression && !$v instanceof Node\Stmt\Echo_
+            // A loop header can run again after its body has unset a local.
+            if ($v instanceof Node\Stmt\For_ || $v instanceof Node\Stmt\While_
+                || $v instanceof Node\Stmt\Do_ || $v instanceof Node\Stmt\Foreach_) {
+                $this->retainLoopBindings($v);
+            } elseif (!$v instanceof Node\Stmt\If_ && !$v instanceof Node\Stmt\Expression && !$v instanceof Node\Stmt\Echo_
                 && !$v instanceof Node\Stmt\Return_ && !$v instanceof Node\Stmt\Unset_) {
                 $this->context->currentScope()->boundStdContainers = [];
             }

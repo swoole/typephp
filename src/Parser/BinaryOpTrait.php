@@ -2691,8 +2691,11 @@ trait BinaryOpTrait
         $leftExpr = $this->tryFieldCast($left, Type::BOOL) ?? $this->parseOrderedBinaryOperand($left);
         $this->checkVarMustExist($left, $leftExpr);
 
-        [$rightExpr, $rightBeforeStmts, $rightAfterStmts] = $this->captureStmtLines(
-            fn() => $this->tryFieldCast($right, Type::BOOL) ?? $this->parseNumericIdentifier($right),
+        [$rightExpr, $rightBeforeStmts, $rightAfterStmts] = $this->context->withStdBindings(
+            $this->stdGuardBindings($left, $op === '&&'),
+            fn() => $this->captureStmtLines(
+                fn() => $this->tryFieldCast($right, Type::BOOL) ?? $this->parseNumericIdentifier($right),
+            ),
         );
         $this->checkVarMustExist($right, $rightExpr);
 

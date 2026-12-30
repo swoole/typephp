@@ -53,6 +53,65 @@ final class IncrementalDeclarationTest extends TestCase
         self::assertStringContainsString('php::toStdContainer<php::StdVector<php::Int>>', file_get_contents($source));
     }
 
+    public function testStdJsonOnlyEmitsEncodersReachedFromCalls(): void
+    {
+        file_put_contents($this->provider, '<?php #[Native] class Unused { public mixed $data; }');
+        file_put_contents($this->consumer, '<?php function main(): void { $r = new Unused(); $r->data = 42; }');
+        $signature = '<?php function other(std::vector<int> $v, std::orderedMap<string, int> $map)';
+        $unused = $signature . ': int { return count($map) + count($v); }';
+        file_put_contents($this->independent, $unused);
+        $this->convertProject();
+        $source = $this->buildDirectory . '/std-json-incremental.cc';
+        self::assertFileDoesNotExist($source);
+
+        file_put_contents($this->independent, $signature . ': string { return $v->jsonEncode(); }');
+        $this->convertProject();
+        $code = file_get_contents($source);
+        self::assertStringContainsString('typephp_json_vector_', $code);
+        self::assertStringNotContainsString('typephp_json_ordered_map_', $code);
+        self::assertStringNotContainsString('typephp_json_object_', $code);
+
+        file_put_contents($this->independent, $unused);
+        $compiler = $this->convertProject();
+        self::assertFileDoesNotExist($source);
+        $caller = file_get_contents($this->invoke($compiler, 'getCppFile', $this->independent));
+        self::assertStringNotContainsString('typephp_std_json.h', $caller);
+        self::assertStringNotContainsString('typephp_json_vector_', $caller);
+    }
+
+    public function testStdJsonNativeRootSharesTheElementEncoderAndEmitsOnlyWhileUsed(): void
+    {
+        file_put_contents($this->provider, '<?php #[Native] class Row { public int $id; }');
+        file_put_contents($this->consumer, '<?php function main(): void { $r = new Row(); echo $r->jsonEncode(); }');
+        file_put_contents($this->independent, '<?php function other(std::vector<Row> $a): string { return $a->jsonEncode(); }');
+        $compiler = $this->convertProject();
+        $source = $this->buildDirectory . '/std-json-incremental.cc';
+        $code = file_get_contents($source);
+        self::assertSame(1, preg_match_all('/void (typephp_json_object_\w+)\([^;]+\) \{/', $code, $matches));
+        $encoder = $matches[1][0];
+        $caller = file_get_contents($this->invoke($compiler, 'getCppFile', $this->consumer));
+        self::assertStringContainsString("php::encodeStdJson<$encoder>", $caller);
+        self::assertStringContainsString("writer.container<3, $encoder>", $code);
+        file_put_contents($this->independent, '<?php function other(): void {}');
+        unlink($source);
+        $this->convertProject();
+        $code = file_get_contents($source);
+        self::assertStringContainsString("void $encoder(", $code);
+        self::assertStringNotContainsString('typephp_json_vector_', $code);
+
+        $object = $compiler->getObjectFile($source);
+        touch($object);
+        touch($object . '.typephp-cache');
+        file_put_contents($this->consumer, '<?php function main(): void { $r = new Row(); echo $r->id; }');
+        $compiler = $this->convertProject();
+        self::assertFileDoesNotExist($source);
+        self::assertFileDoesNotExist($object);
+        self::assertFileDoesNotExist($object . '.typephp-cache');
+        $caller = file_get_contents($this->invoke($compiler, 'getCppFile', $this->consumer));
+        self::assertStringNotContainsString('typephp_std_json.h', $caller);
+        self::assertStringNotContainsString('typephp_json_object_', $caller);
+    }
+
     public function testDeclarationsAreSplitBySourceWhileCallDependenciesStayInCpp(): void
     {
         $compiler = $this->convertProject();

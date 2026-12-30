@@ -4343,12 +4343,17 @@ CODE;
 
     private function genStdJsonSources(): array
     {
+        $file = $this->getBuildDir() . '/std-json-' . $this->targetName . '.cc';
         if (!$this->stdJsonRoots) {
+            // An incremental build may have lost its last jsonEncode() call.
+            if (is_file($file)) {
+                $this->removeGeneratedSourceArtifacts($file);
+            }
             return [];
         }
         foreach ($this->stdJsonRoots as $roots) {
             foreach ($roots as $info) {
-                $this->stdJsonContainer($info, null);
+                $this->stdJsonRoot($info, null);
             }
         }
         ksort($this->stdJsonFunctions);
@@ -4365,7 +4370,6 @@ CODE;
         foreach ($this->stdJsonFunctions as $function) {
             $code .= "\n" . $function['signature'] . " {\n" . $function['body'] . "}\n";
         }
-        $file = $this->getBuildDir() . '/std-json-' . $this->targetName . '.cc';
         $this->writeFile($file, $code . "}\n");
         $this->registerGeneratedProjectSource($file);
         return [$file];
@@ -4978,6 +4982,16 @@ CODE;
         return $this->getBuildDir() . '/init/' . $stem . '_class_constants.cc';
     }
 
+    private function removeGeneratedSourceArtifacts(string $source): void
+    {
+        $object = $this->getObjectFile($source);
+        foreach ([$source, $object, $this->getMiscObjectCacheMetadataFile($object)] as $artifact) {
+            if (is_file($artifact)) {
+                @unlink($artifact);
+            }
+        }
+    }
+
     /** @param list<string> $currentSources */
     private function removeStaleClassArrayConstantLifecycleSources(array $currentSources): void
     {
@@ -4993,12 +5007,7 @@ CODE;
         $current = array_map('basename', $currentSources);
         foreach (array_diff($previous, $current) as $staleBasename) {
             $staleSource = $this->getBuildDir() . '/init/' . basename($staleBasename);
-            $staleObject = $this->getObjectFile($staleSource);
-            foreach ([$staleSource, $staleObject, $this->getMiscObjectCacheMetadataFile($staleObject)] as $artifact) {
-                if (is_file($artifact)) {
-                    @unlink($artifact);
-                }
-            }
+            $this->removeGeneratedSourceArtifacts($staleSource);
         }
         $this->writeFile(
             $manifest,

@@ -18,17 +18,50 @@ trait StdJsonTrait
     private function parseStdJsonEncode(Expr\MethodCall $call, array $info): string
     {
         $info = $this->stdResultContract($info);
-        $function = $this->stdJsonContainer($info, $call);
-        $this->stdJsonRoots[$this->file][$function] = $info;
-        return $this->withStdMethodReceiver($call, $info, function (string $name) use ($call, $function): string {
-            $ref = $this->stdMethodReceiverRef($call, $name);
-            $arguments = [$ref];
-            foreach ($call->args as $arg) {
-                $value = $this->parseOrderedOperand($arg->value, false, true);
-                $arguments[] = "php::toInt($value)";
-            }
-            return "php::encodeStdJson<$function>(" . implode(', ', $arguments) . ')';
+        return $this->withStdMethodReceiver($call, $info, function (string $name) use ($call, $info): string {
+            return $this->emitStdJsonCall($call, $info, $this->stdMethodReceiverRef($call, $name));
         });
+    }
+
+    private function hasImplicitNativeJsonEncode(string $class): bool
+    {
+        return $class !== '' && $this->hasClass($class) && $this->getClass($class)->nativeObject
+            && $this->findNativeObjectMethod($class, 'jsonEncode') === null;
+    }
+
+    private function parseNativeJsonEncode(Expr\MethodCall $call, string $class, string $object): string
+    {
+        if (($error = $this->stdMethodArgumentError($call, 'jsonencode')) !== null) {
+            $this->fatalError($call, $error);
+        }
+        $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::STR);
+        $receiver = '&' . $this->getNativeObjectReceiver($object);
+        // Check and root the original receiver before an argument can rebind it.
+        if ($call->args && $object !== 'this_') {
+            $tmp = $this->addObjectTmpVar($class);
+            $this->materializeStatementTemporary($tmp, $receiver);
+            $receiver = $tmp;
+        }
+        return $this->emitStdJsonCall($call, ['kind' => 'native_object', 'class' => $class], $receiver);
+    }
+
+    private function emitStdJsonCall(Expr\MethodCall $call, array $info, string $receiver): string
+    {
+        $function = $this->stdJsonRoot($info, $call);
+        $this->stdJsonRoots[$this->file][$function] = $info;
+        $arguments = [$receiver];
+        foreach ($call->args as $arg) {
+            $value = $this->parseOrderedOperand($arg->value, false, true);
+            $arguments[] = "php::toInt($value)";
+        }
+        return "php::encodeStdJson<$function>(" . implode(', ', $arguments) . ')';
+    }
+
+    protected function stdJsonRoot(array $info, ?Node $site): string
+    {
+        return $info['kind'] === 'native_object'
+            ? $this->stdJsonValue(Type::OBJECT, $info['class'], $site, '')
+            : $this->stdJsonContainer($info, $site);
     }
 
     private function stdJsonSignature(string $name, string $type): string
@@ -36,7 +69,7 @@ trait StdJsonTrait
         return "void $name(php::StdJsonWriter &writer, const $type &value)";
     }
 
-    protected function stdJsonContainer(array $info, ?Node $site, string $path = ''): string
+    private function stdJsonContainer(array $info, ?Node $site, string $path = ''): string
     {
         $id = $this->registerStdType($this->getStdTypeKey($info));
         $name = 'typephp_json_' . $info['kind'] . '_' . $id;
@@ -74,7 +107,7 @@ trait StdJsonTrait
 
     private function stdJsonUnsupported(?Node $site, string $detail): never
     {
-        $message = 'jsonEncode() requires a statically known Std container structure, ' . $detail;
+        $message = 'jsonEncode() requires a statically known structure, ' . $detail;
         if ($site !== null) {
             $this->fatalError($site, $message);
         }
@@ -190,8 +223,9 @@ trait StdJsonTrait
             return '';
         }
         $code = "#include <typephp_std_json.h>\nnamespace " . $this->getProjectNamespace() . " {\n";
-        foreach ($this->stdJsonRoots[$file] as $name => $info) {
-            $code .= $this->stdJsonSignature($name, $info['decl']) . ";\n";
+        foreach ($this->stdJsonRoots[$file] as $info) {
+            $name = $this->stdJsonRoot($info, null);
+            $code .= $this->stdJsonFunctions[$name]['signature'] . ";\n";
         }
         return $code . "}\n";
     }

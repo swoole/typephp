@@ -1460,17 +1460,18 @@ Native nullsafe chain 不能在中间切换到 Zend Object 后继续；该混合
 拒绝，用户应拆成两条语句。Native Property Hook 可以作为最终的直接读取；
 `isset()/empty()` 不支持 Hook 属性。
 
-### 15.7 `json_encode()`
-
-Native Object 没有 `zval` 表示，不能作为 `json_encode()` 或其他 PHP/ZendVM 函数的参数。编译器不会为 `json_encode()` 增加特殊 lowering，也不会隐式构造临时 Zend Object 或 DTO；`json_encode($nativeObject)` 在编译期直接报错。
-
-需要 JSON 时，Native Class 应显式提供返回 PHP array 的 `toArray(): array`，再由用户调用：
+### 15.7 `jsonEncode()`
 
 ```php
-$json = json_encode($nativeObject->toArray());
+$json = $nativeObject->jsonEncode();
+$json = $nativeObject->jsonEncode(JSON_THROW_ON_ERROR, 128);
 ```
 
-显式转换使分配成本和对象图转换边界在源码中清晰可见，也保持“Native Object 不跨越 ZendVM 边界”的统一规则。
+Native Object 支持 `jsonEncode(int $flags = 0, int $depth = 512): string`。编译器只为实际调用涉及的类型生成具名 C++ 编码函数。同一类型作为对象直接编码或作为 Std 容器元素编码时，共用一个函数。类中已声明的同名方法优先。
+
+编码只包含公开实例属性，可以嵌套 Native Object 和 Std 容器。编译器必须能确定所有待输出字段的类型，否则编译报错。运行时遇到循环引用时，可用 `JSON_THROW_ON_ERROR` 捕获 `JsonException`，或用 `JSON_PARTIAL_OUTPUT_ON_ERROR` 将循环引用写成 `null`。
+
+`json_encode($nativeObject)` 仍会在编译期报错。需要自定义字段或调用 PHP 的 `json_encode()` 时，可以自行实现 `toArray()`，再调用 `json_encode($nativeObject->toArray())`。
 
 ## 16. 首版支持边界
 
@@ -1528,7 +1529,8 @@ $json = json_encode($nativeObject->toArray());
 | `get_class()` / `get_parent_class()` / `get_called_class()` | 不支持 Native runtime introspection；使用 `self::class`、`parent::class` 或具体类名 |
 | WeakReference | 不支持 |
 | PHP serialize | 不支持 |
-| PHP `json_encode()` | 不支持直接传入 Native Object；先显式调用 `toArray()` |
+| `$object->jsonEncode()` | 支持编译期结构确定的 Native Object |
+| PHP `json_encode()` | 不支持直接传入 Native Object |
 | 动态 callback | 不支持 |
 | 动态 PHP/eval 使用 | 不支持 |
 | 普通 PHP array 保存 Native Object | 不支持 |
@@ -1641,7 +1643,7 @@ Native Class 的主要路径必须满足：
 9. Std Container 局部 Native value、Fiber root、global/static request root 与跨文件 slot
    ABI 预发现。
 
-`json_encode()` 已确定不支持直接接收 Native Object；使用显式 `toArray()` 边界。
+直接编码 Native Object 时使用 `$object->jsonEncode()`。
 局部对象的逃逸分析和栈分配规则见第 8.6 节。
 每一项已实现能力均同时具有 PHPT、PHPUnit 或 PHPX C++ 测试，详细对应关系见验收矩阵。
 

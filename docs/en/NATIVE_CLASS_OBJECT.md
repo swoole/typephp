@@ -1395,17 +1395,18 @@ because the PHP semantics are `T|null`, it is only boxed into `php::Var` at the 
 A Native nullsafe chain cannot continue after switching to a Zend Object in the middle; this mixed object-model chain is rejected at compile time, and the user should split it into two statements. A Native Property Hook can serve as the final direct read;
 `isset()/empty()` does not support Hook properties.
 
-### 15.7 `json_encode()`
-
-Native Object has no `zval` representation and cannot be an argument of `json_encode()` or other PHP/ZendVM functions. The compiler adds no special lowering for `json_encode()` and does not implicitly construct a temporary Zend Object or DTO; `json_encode($nativeObject)` reports an error directly at compile time.
-
-When JSON is needed, the Native Class should explicitly provide `toArray(): array` returning a PHP array, and the user then calls:
+### 15.7 `jsonEncode()`
 
 ```php
-$json = json_encode($nativeObject->toArray());
+$json = $nativeObject->jsonEncode();
+$json = $nativeObject->jsonEncode(JSON_THROW_ON_ERROR, 128);
 ```
 
-Explicit conversion makes the allocation cost and the object-graph conversion boundary clearly visible in source, and also maintains the uniform rule that "Native Object does not cross the ZendVM boundary".
+Native Objects support `jsonEncode(int $flags = 0, int $depth = 512): string`. The compiler generates named C++ encoders only for types reached from actual calls. Direct calls and Std containers holding objects of the same type share one encoder. A method declared by the class takes precedence.
+
+Only public instance properties are encoded. They may contain other Native Objects and Std containers. Compilation fails if the compiler cannot determine the type of every field to encode. For cycles at runtime, use `JSON_THROW_ON_ERROR` to catch a `JsonException` or `JSON_PARTIAL_OUTPUT_ON_ERROR` to write `null` at the cyclic reference.
+
+`json_encode($nativeObject)` still fails at compile time. To customize the fields or use PHP's `json_encode()`, implement `toArray()` and call `json_encode($nativeObject->toArray())`.
 
 ## 16. First-Version Support Boundary
 
@@ -1463,7 +1464,8 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | `get_class()` / `get_parent_class()` / `get_called_class()` | Native runtime introspection not supported; use `self::class`, `parent::class`, or concrete class names |
 | WeakReference | Not supported |
 | PHP serialize | Not supported |
-| PHP `json_encode()` | Does not support passing a Native Object directly; explicitly call `toArray()` first |
+| `$object->jsonEncode()` | Supported for statically known Native Object structures |
+| PHP `json_encode()` | Cannot take a Native Object directly |
 | Dynamic callback | Not supported |
 | Dynamic PHP/eval usage | Not supported |
 | Ordinary PHP array holding Native Object | Not supported |
@@ -1575,7 +1577,7 @@ Completed implementation phases:
 9. Std Container local Native values, Fiber roots, global/static request roots, and cross-file slot
    ABI pre-discovery.
 
-`json_encode()` is confirmed as not supporting Native Object directly; use the explicit `toArray()` boundary.
+Use `$object->jsonEncode()` to encode a Native Object directly.
 Section 8.6 covers escape analysis and stack allocation for local objects.
 Every implemented capability has corresponding PHPT, PHPUnit, or PHPX C++ tests; see the acceptance matrix for the detailed correspondence.
 

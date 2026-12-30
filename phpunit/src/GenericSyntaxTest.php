@@ -2334,6 +2334,21 @@ PHP, static function (CompilerTest $compiler, string $file): void {
 
     public static function invalidPrograms(): iterable
     {
+        yield 'native jsonEncode mixed field' => [
+            '#[Native] class Item { public mixed $data; } function f(Item $v) { echo $v->jsonEncode(); }',
+            'Item::$data -> unsupported value type',
+        ];
+        yield 'native jsonEncode polymorphic field' => [
+            '#[Native] class Base {} #[Native] class Child extends Base {} '
+            . '#[Native] class Group { public std::vector<Base> $items; } '
+            . 'function f(Group $group) { echo $group->jsonEncode(); }', 'Group::$items -> Base has subclasses',
+        ];
+        yield 'native jsonEncode arity' => [
+            '#[Native] class Item {} function f(Item $v) { echo $v->jsonEncode(0, 1, 2); }', 'expects 0 to 2',
+        ];
+        yield 'native jsonEncode named arguments' => [
+            '#[Native] class Item {} function f(Item $v) { echo $v->jsonEncode(depth: 2); }', 'positional arguments',
+        ];
         yield 'jsonEncode dynamic element' => [
             'function f() { $v = std::vector<any>(); echo $v->jsonEncode(); }', 'statically known',
         ];

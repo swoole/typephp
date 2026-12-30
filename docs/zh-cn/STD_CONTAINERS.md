@@ -136,7 +136,7 @@ echo $backup->getOrDefault('bob', 0);                  // 0
 
 ### 直接编码 JSON
 
-Vector、定长 Array、Map 和 OrderedMap 支持 `jsonEncode(int $flags = 0, int $depth = 512): string`。编译器为每种具体容器类型生成一个具名 C++ 函数，直接读取容器内容，无需先构造 PHP 数组。
+Vector、定长 Array、Map 和 OrderedMap 支持 `jsonEncode(int $flags = 0, int $depth = 512): string`。编译器只为实际调用涉及的每种具体容器类型生成一个具名 C++ 函数，直接读取容器内容，无需先构造 PHP 数组。
 
 ```php
 final class Order {

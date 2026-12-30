@@ -136,7 +136,7 @@ Keys and values follow the same type checks and conversions as writes. Known mis
 
 ### Encoding JSON directly
 
-Vector, fixed Array, Map and OrderedMap support `jsonEncode(int $flags = 0, int $depth = 512): string`. The compiler generates one named C++ function per concrete container type. It reads the storage directly without building a PHP array.
+Vector, fixed Array, Map and OrderedMap support `jsonEncode(int $flags = 0, int $depth = 512): string`. The compiler generates one named C++ function for each concrete container type reached from a call. It reads the storage directly without building a PHP array.
 
 ```php
 final class Order {

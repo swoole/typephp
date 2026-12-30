@@ -148,7 +148,8 @@ trait StdContainerMethodTrait
         }
         foreach ($call->args as $arg) {
             if (!$arg instanceof Node\Arg || $arg->unpack || $arg->byRef || $arg->name !== null) {
-                return 'Container methods require positional arguments';
+                return $method === 'jsonencode' ? 'jsonEncode() requires positional arguments'
+                    : 'Container methods require positional arguments';
             }
         }
         return null;

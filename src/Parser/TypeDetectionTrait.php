@@ -257,6 +257,10 @@ trait TypeDetectionTrait
             if (($container = $this->stdMethodReceiver($expr)) !== null) {
                 return $this->stdMethodResultType($expr, $container);
             }
+            if (strcasecmp($expr->name->toString(), 'jsonEncode') === 0
+                && $this->hasImplicitNativeJsonEncode($this->detectClassOfExpr($expr->var))) {
+                return Type::STR;
+            }
             $keywordType = $this->findKeywordMethod($this->parseIdentifier($expr->name));
             if ($keywordType !== null) {
                 return $keywordType;

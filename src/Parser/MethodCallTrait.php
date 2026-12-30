@@ -1182,6 +1182,9 @@ trait MethodCallTrait
                 $this->fatalError($expr, 'Dynamic native object method calls are not supported');
             }
             $nativeMethodName = strtolower($expr->name->toString());
+            if ($nativeMethodName === 'jsonencode' && $this->hasImplicitNativeJsonEncode($class)) {
+                return $this->parseNativeJsonEncode($expr, $class, $object);
+            }
             if ($nativeMethodName === '__construct') {
                 $this->fatalError($expr, 'Explicit calls to native object constructors are not supported');
             }

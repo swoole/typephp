@@ -533,6 +533,24 @@ trait FunctionCallTrait
             . $this->getIndent() . '} else { ' . $local . ' = ' . $result . '; }';
     }
 
+    protected function isStringLengthLeaf(Node\Stmt\Function_ $node, FunctionDef $function): bool
+    {
+        if ($node->attrGroups || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Node\Stmt\Return_
+            || !(($call = $node->stmts[0]->expr) instanceof Expr\FuncCall) || !$call->name instanceof Node\Name
+            || $call->getAttribute('typephpAsync') || count($call->args) !== 1 || count($node->params) !== 1
+            || $function->returnType !== Type::INT || $function->returnTypeCheck || $function->hasMultiReturn()) {
+            return false;
+        }
+        $arg = $call->args[0];
+        $param = $node->params[0];
+        $name = $this->resolveStaticFunctionCallTarget($call->name);
+        return $name['definitelyGlobal'] && $name['lower'] === 'strlen' && $this->isInternalFunction('strlen')
+            && $param->type instanceof Node\Identifier && $param->type->toLowerString() === 'string'
+            && !$param->attrGroups && !$param->byRef && !$param->variadic && !$function->argInfoList[0]->typeCheck
+            && $arg instanceof Node\Arg && !$arg->unpack && !$arg->byRef && !$arg->name
+            && $arg->value instanceof Variable && $arg->value->name === $param->var->name;
+    }
+
     protected function isIntegerLookupLeaf(Node\Stmt\Function_ $node, FunctionDef $function): bool
     {
         if ($node->attrGroups || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Node\Stmt\Return_

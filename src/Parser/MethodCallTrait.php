@@ -1711,46 +1711,78 @@ trait MethodCallTrait
     }
 
     /** Reuse a pure array getter only inside an exact-class dispatch branch. */
-    private function guardedArrayGetter(
+    private function integerGetterTerm(
         Expr\MethodCall|Expr\NullsafeMethodCall $call, string $class, FunctionDef $function,
-        string $receiver, string $key, string $ordinary,
-    ): string {
+        string $receiver, string $key,
+    ): ?string {
         $stmt = $this->singleMethodStatement($call, $class, $function);
         if (!$stmt instanceof Node\Stmt\Return_ || !$stmt->expr instanceof Expr\BinaryOp\Coalesce
             || !$stmt->expr->right instanceof Node\Scalar\Int_ || $function->returnTypeCheck
             || !$this->isNativeIntegerValue($stmt->expr->right)) {
-            return $ordinary;
+            return null;
         }
         $field = $this->methodArrayField($stmt->expr->left, $function->argInfoList[0]->phpName, new Expr\Variable($receiver));
         $owner = $this->getClass($class);
         if (!$field || !$field->var instanceof Expr\Variable || !$owner->hasProperty($field->name->name)) {
-            return $ordinary;
+            return null;
         }
         $prop = $owner->getProperty($field->name->name);
         if (!$prop->isPublic() || $prop->isStatic() || $prop->getter || $prop->setter || $prop->virtual
             || $prop->typedArray || $prop->type !== Type::ARRAY || $prop->nullable) {
-            return $ordinary;
+            return null;
         }
         $probe = 'php::detail::probePropertyIndex(' . $receiver . ', ' . $this->loopPropertySite($class, $field)
             . ', ' . $key . ')';
-        return '[&](TypePhpIntegerTerm term) -> php::Int { return term.valid ? term.value : ' . $ordinary
-            . '; }(typephp_integer_dim(' . $probe . ', {' . $this->genIntegerLiteral($stmt->expr->right->value) . ', true}))';
+        return 'typephp_integer_dim(' . $probe . ', {' . $this->genIntegerLiteral($stmt->expr->right->value) . ', true})';
     }
 
-    /** Keep an integer result unboxed when an indexed receiver has an exact
-     * compiled target. Only replayable operands may precede the class guard.
+    /** A failed probe can replay the whole expression, so never invoke user code here. */
+    private function integerArithmeticTerm(
+        Expr\MethodCall $call, string $class, FunctionDef $function, string $entry, string $argument,
+    ): ?string {
+        $stmt = $this->singleMethodStatement($call, $class, $function);
+        if (!$stmt instanceof Node\Stmt\Return_ || $function->returnTypeCheck
+            || $function->argInfoList[0]->type !== Type::INT) {
+            return null;
+        }
+        $expr = $stmt->expr;
+        $check = match (true) {
+            $expr instanceof Expr\BinaryOp\Plus => 'intAddOverflow',
+            $expr instanceof Expr\BinaryOp\Minus => 'intSubOverflow',
+            $expr instanceof Expr\BinaryOp\Mul => 'intMulOverflow',
+            default => null,
+        };
+        if (!$check || !$expr->left instanceof Expr\PropertyFetch || !$expr->left->var instanceof Expr\Variable
+            || $expr->left->var->name !== 'this' || !$expr->left->name instanceof Node\Identifier
+            || !$expr->right instanceof Expr\Variable || $expr->right->name !== $function->argInfoList[0]->phpName) {
+            return null;
+        }
+        $owner = $this->getClass($class);
+        $name = $expr->left->name->name;
+        if (!$owner->hasProperty($name) || !($prop = $owner->getProperty($name))->isPublic() || $prop->isStatic()
+            || $prop->getter || $prop->setter || $prop->virtual || $prop->type !== Type::INT || $prop->nullable) {
+            return null;
+        }
+        $field = 'php::detail::plainProperty<false>(' . $entry . ', ' . $this->loopPropertySite($class, $expr->left) . ')';
+        return 'typephp_integer_binary<php::detail::' . $check . '>(typephp_integer_dim(' . $field
+            . '), {' . $argument . ', true})';
+    }
+
+    /** Dispatch one indexed method at its original evaluation point.
+     * A null target requests a pure term for a larger expression. Only a standalone
+     * accumulation may run the method and commit its result immediately.
      */
-    private function integerMethodSum(Expr $value, string $sum): ?string
+    private function guardedIndexedIntegerCall(Expr $value, ?string $target): ?string
     {
         $call = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
         if ($this->class || !($call instanceof Expr\MethodCall || $call instanceof Expr\NullsafeMethodCall)
-            || !$call->var instanceof Expr\ArrayDimFetch || !$call->name instanceof Node\Identifier
+            || !$call->name instanceof Node\Identifier
             || $call->isFirstClassCallable() || $call->getAttribute('typephpAsync')
             || isset(self::KEYWORD_METHOD_MAP[strtolower($call->name->name)])
             || $this->context->getMaterializedExpression($value) !== null
             || $this->context->getMaterializedExpression($call) !== null
             || $this->detectClassOfExpr($call->var) !== ''
-            || ($probe = $this->propertyDimensionProbe($call->var)) === null) {
+            || ($probe = $this->indexedReceiverProbe($call->var)) === null) {
             return null;
         }
         $targets = $this->guardedMethodTargets('', $call->name->name, $call->args);
@@ -1763,10 +1795,19 @@ trait MethodCallTrait
                 continue;
             }
             $args = [$receiver];
+            $checks = '';
             foreach ($function->argInfoList as $index => $param) {
                 $arg = $call->args[$index]->value;
                 if ($param->type === Type::INT && $this->isPureNativeIntegerExpression($arg)) {
                     $args[] = $this->parseExpr($arg);
+                } elseif ($target !== null && $param->type === Type::INT && $arg instanceof Expr\BinaryOp\Coalesce
+                    && $arg->left instanceof Expr\PropertyFetch && $arg->right instanceof Node\Scalar\Int_
+                    && $this->context->getMaterializedExpression($arg) === null
+                    && ($term = $this->integerDimensionTerm($arg)) !== null) {
+                    $slot = $this->genTmpVarName();
+                    $checks .= 'const auto ' . $slot . ' = ' . $term[1] . '(' . $term[0] . $term[2] . '); '
+                        . 'if (!' . $slot . '.valid) return false; ';
+                    $args[] = $slot . '.value';
                 } elseif ($param->type === Type::STR && ($key = $this->referenceKey($arg, Type::STR)) !== null) {
                     $args[] = $key;
                 } else {
@@ -1775,13 +1816,30 @@ trait MethodCallTrait
             }
             $this->recordSymbolUse($this->file, $this->getClassDependencySymbol($name));
             $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
-            $result = self::PREFIX . $native . '(' . implode(', ', $args) . ')';
-            if (count($args) === 2) {
-                $result = $this->guardedArrayGetter($call, $name, $function, $receiver, $args[1], $result);
+            $branch = 'if (Z_OBJCE_P(' . $entry . ') == ' . $this->getLocalClassEntryPtr($name) . ') { ';
+            $object = 'php::Object ' . $receiver . '(' . $entry . '); ';
+            $getter = count($args) === 2 ? $this->integerGetterTerm($call, $name, $function, $receiver, $args[1]) : null;
+            if ($target === null) {
+                if ($getter !== null) {
+                    $body .= $branch . $object . 'return ' . $getter . '; } ';
+                } elseif (count($args) === 2 && $call instanceof Expr\MethodCall
+                    && ($term = $this->integerArithmeticTerm($call, $name, $function, $entry, $args[1])) !== null) {
+                    $body .= $branch . 'return ' . $term . '; } ';
+                }
+                continue;
             }
-            $body .= 'if (Z_OBJCE_P(' . $entry . ') == ' . $this->getLocalClassEntryPtr($name) . ') { '
-                . 'php::Object ' . $receiver . '(' . $entry . '); '
-                . $sum . ' = typephp_int_add(' . $sum . ', php::Var(' . $result . ')); return true; } ';
+            $result = self::PREFIX . $native . '(' . implode(', ', $args) . ')';
+            if ($getter !== null) {
+                $result = '[&](TypePhpIntegerTerm term) -> php::Int { return term.valid ? term.value : ' . $result
+                    . '; }(' . $getter . ')';
+            }
+            $body .= $branch . $checks . $object . $target . ' = typephp_int_add(' . $target
+                . ', php::Var(' . $result . ')); return true; } ';
+        }
+        if ($target === null) {
+            return $body === '' ? null : '[&](const zval *' . $entry . ') -> TypePhpIntegerTerm { if (' . $entry
+                . ' && Z_TYPE_P(' . $entry . ') == IS_OBJECT && php::detail::hasStableMethods(Z_OBJ_P(' . $entry
+                . '))) { ' . $body . '} return {0, false}; }(' . $probe . ')';
         }
         // A nullsafe miss, including a null receiver, keeps the original
         // short circuit. Once a method runs even an overflow must not retry it.

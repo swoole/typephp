@@ -1861,6 +1861,7 @@ abstract class Preprocessor extends CompilerBase
         if ($v instanceof Node\Stmt\Function_ && !$functionDef->stub && !$functionDef->generator && !$v->byRef) {
             $functionDef->throwFactory = $this->canSplitThrowFactory($v, $functionDef);
             $functionDef->integerLookupLeaf = $this->isIntegerLookupLeaf($v, $functionDef);
+            $functionDef->stringLengthLeaf = $this->isStringLengthLeaf($v, $functionDef);
             $functionDef->indexReferenceUpdate = IntegerReferenceUpdate::detectIndex($v, $functionDef);
             $functionDef->arrayReferenceOperation = $this->detectArrayReferenceOperation($v, $functionDef);
             if (!$v->attrGroups && $functionDef->returnType === Type::VOID && in_array(count($v->params), [1, 2], true)

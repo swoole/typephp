@@ -1932,7 +1932,10 @@ abstract class CompilerBase implements PropertyAccessContext
     /** Bound stack use even for generated functions with many call sites. */
     private function localLoopCallCache(string $type): ?string
     {
-        if (!$this->context->inContinuableLoop || count($this->context->localCallCaches) >= 4) {
+        // A chain can need a cache for both the link and the final member,
+        // in addition to the ordinary dispatch caches used on a miss.
+        $limit = $type === 'php::IntegerPropertyCache' ? 8 : 4;
+        if (!$this->context->inContinuableLoop || count($this->context->localCallCaches) >= $limit) {
             return null;
         }
         $slot = $this->genTmpVarName();

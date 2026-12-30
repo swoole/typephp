@@ -60,6 +60,8 @@ class FunctionDef
     public bool $throwFactory = false;
     /** Pure scalar return expression with no user calls or observable Zend frame. */
     public bool $integerLeafCallback = false;
+    /** A single string parameter forwarded unchanged to the global strlen builtin. */
+    public bool $stringLengthLeaf = false;
     /** Exact, side-effect-free return of an array element or an integer parameter. */
     public bool $integerLookupLeaf = false;
     /** @var array{string, int}|null Request-local static table and literal fallback. */

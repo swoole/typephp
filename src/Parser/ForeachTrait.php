@@ -273,9 +273,16 @@ trait ForeachTrait
 
     private function castLengthOperand(Expr $call): ?Expr
     {
-        if (!$this->rowCall($call, 'strlen', 1, 1) || !($cast = $call->args[0]->value) instanceof Expr\Cast\String_
+        if (!$call instanceof Expr\FuncCall || !$call->name instanceof Name || count($call->args) !== 1
+            || !($arg = $call->args[0]) instanceof Node\Arg || $arg->name || $arg->unpack || $arg->byRef
+            || !($cast = $arg->value) instanceof Expr\Cast\String_ || $call->getAttribute('typephpAsync')
             || $this->context->getMaterializedExpression($cast) !== null
             || $this->context->getMaterializedExpression($call) !== null) {
+            return null;
+        }
+        if (!$this->rowCall($call, 'strlen', 1, 1)
+            && (!(($fn = $this->resolveCalledFunctionDef($call))?->stringLengthLeaf)
+                || $fn->sourceFile !== $this->file || $fn->nativeOnly)) {
             return null;
         }
         return $cast->expr;
@@ -422,7 +429,7 @@ trait ForeachTrait
         $outer = $parent ? $this->rowLocal($parent->valueVar) : null;
         if (($parent && $outer === null) || $node->byRef || $this->debug || $this->isWasiTarget() || $this->context->inClosure
             || $this->isNanoMode() || $this->bigintTypes || $this->decimalTypes || $this->functionDef?->generator
-            || (!$node->expr instanceof Expr\PropertyFetch
+            || (!$node->expr instanceof Expr\PropertyFetch && !($parent && $node->expr instanceof Expr\ArrayDimFetch)
                 && (!$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)))
             || ($target = $this->rowLocal($node->valueVar)) === null) {
             return '';
@@ -488,12 +495,12 @@ trait ForeachTrait
             return '';
         }
         // Cache offsets only after the whole loop body and both sources qualify.
-        if ($node->expr instanceof Expr\PropertyFetch) {
+        if ($parent || $node->expr instanceof Expr\PropertyFetch) {
             if (($parent && $this->plainLoopPropertyClass($parent->expr, Type::ARRAY) === null)
-                || ($site = $this->arrayPropertySite($node->expr)) === null) {
+                || ($probe = $this->propertyArrayProbe($node->expr)) === null) {
                 return '';
             }
-            $source = 'php::detail::propertyArray<false>(' . $site . ')';
+            $source = (string) $probe;
             if ($parent) {
                 $source = 'php::detail::propertyArray<false>(' . $this->arrayPropertySite($parent->expr) . '), ' . $source;
             }
@@ -1403,7 +1410,9 @@ trait ForeachTrait
         }
         if (!$node->byRef && !$node->keyVar && count($node->stmts) === 1
             && ($inner = $node->stmts[0]) instanceof Foreach_ && !$inner->byRef && !$inner->keyVar
-            && $node->expr instanceof Expr\PropertyFetch && $inner->expr instanceof Expr\PropertyFetch
+            && $node->expr instanceof Expr\PropertyFetch
+            && ($inner->expr instanceof Expr\PropertyFetch || ($inner->expr instanceof Expr\ArrayDimFetch
+                && $inner->expr->var instanceof Expr\PropertyFetch && $this->isRowFieldKey($inner->expr->dim)))
             && ($guard = $this->filteredSumGuard($inner, parent: $node)) !== '') {
             return $code . $guard . '{ ' . $loop . ' }';
         }

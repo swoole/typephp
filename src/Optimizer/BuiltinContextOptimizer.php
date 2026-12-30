@@ -2113,6 +2113,16 @@ trait BuiltinContextOptimizer
         }
         $rows = $column->args[0]->value;
         $key = $column->args[1]->value;
+        if (!$this->class && $this->canOptimizeRowBuiltins() && !$expr->getAttribute('rowBuiltinFallback')
+            && $key instanceof Node\Scalar\String_ && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($key) === null
+            && ($probe = $this->propertyArrayProbe($rows)) !== null
+            && ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
+            $member = $this->loopStringLiteral($this->parseIdentifier($key));
+            return '[&](const zval *input, auto fallback) -> php::Var { return input && Z_TYPE_P(input) == IS_ARRAY '
+                . '? php::detail::sumColumn(php::Array(input), ' . $member . ', fallback, &' . $cache . ') : fallback(); }('
+                . $probe . ', ' . $this->rowBuiltinFallback($expr, Type::VAR, false) . ')';
+        }
         if (!$rows instanceof Expr\Variable || !$this->isPureCompositionValue($rows, Type::ARRAY)
             || $this->getTypedArrayDefinition($rows) !== null
             || !($this->isPureCompositionValue($key, Type::STR)
@@ -2479,7 +2489,9 @@ trait BuiltinContextOptimizer
             }
             $value = $value->left;
         }
-        if (($probe = $this->callbackFieldProbe($value, $inputs, true)) === null) {
+        $probe = $value instanceof Expr\PropertyFetch
+            ? ($inputs[spl_object_id($value)] ?? null) : $this->callbackFieldProbe($value, $inputs, true);
+        if ($probe === null) {
             return null;
         }
         $slot = $this->genTmpVarName();
@@ -3623,11 +3635,42 @@ trait BuiltinContextOptimizer
         return $this->rowBuiltinFallback($ordinary, $type, !$nested || $type === Type::INT);
     }
 
+    private function integerLeafMap(Expr\FuncCall $call): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
+            || !$this->rowCall($call, 'array_map', 2, 2)
+            || !($callback = $call->args[0]->value) instanceof Node\Scalar\String_
+            || $this->context->getMaterializedExpression($callback) !== null
+            || ($native = $this->literalIntegerLeaf($callback->value)) === null) {
+            return null;
+        }
+        $function = $this->getFunction($native);
+        if (count($function->argInfoList) !== 1 || $function->returnType !== Type::INT
+            || $function->returnNullable || $function->returnsByRef) {
+            return null;
+        }
+        $input = $call->args[1]->value;
+        if ($input instanceof Expr\Variable && $this->isPureCompositionValue($input, Type::ARRAY)
+            && $this->getTypedArrayDefinition($input) === null && $this->context->getMaterializedExpression($input) === null) {
+            $source = $this->parseIdentifier($input) . '.unwrap_ptr()';
+        } elseif (($probe = $this->propertyArrayProbe($input)) !== null) {
+            $source = (string) $probe;
+        } else {
+            return null;
+        }
+        $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
+        return 'php::detail::mapIntegerValues(' . $source . ', ' . self::PREFIX . $native . ', '
+            . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
+    }
+
     private function genRowCallback(
         string $name, Expr\FuncCall $call, ?Expr\FuncCall $consumer = null, string $consumerName = '',
     ): string|false
     {
         $map = $name === 'array_map';
+        if ($consumer === null && $map && ($result = $this->integerLeafMap($call)) !== null) {
+            return $result;
+        }
         if ($consumer === null && $map && ($call->args[1]->value ?? null) instanceof Expr\FuncCall) {
             return $this->mapStringKeys($call, $call->args[1]->value);
         }
@@ -4479,7 +4522,26 @@ trait BuiltinContextOptimizer
     {
         $checks = '';
         $miss = $this->genTmpVarName();
-        if ($this->rowCall($call, 'strtr', 2, 2)) {
+        if ($this->rowCall($call, 'strtolower', 1, 1) || $this->rowCall($call, 'strtoupper', 1, 1)
+            || $this->rowCall($call, 'substr', 2, 3)) {
+            $input = $call->args[0]->value;
+            if (!$input instanceof Expr\BinaryOp\Coalesce
+                || ($source = $this->stringConsumerInput($input, $checks, $miss)) === null) {
+                return null;
+            }
+            if (isset($call->args[1])) {
+                $offset = $call->args[1]->value;
+                $length = $call->args[2]->value ?? null;
+                if (!$this->isPureNativeIntegerExpression($offset)
+                    || ($length && !$this->isPureNativeIntegerExpression($length))) {
+                    return null;
+                }
+                $result = 'php::detail::substringSpan(' . $source . ', ' . $this->parseExpr($offset) . ', '
+                    . ($length ? $this->parseExpr($length) : 'std::nullopt') . ').length';
+            } else {
+                $result = 'ZSTR_LEN(' . $source . ')';
+            }
+        } elseif ($this->rowCall($call, 'strtr', 2, 2)) {
             $map = $call->args[1]->value;
             if (!$map instanceof Expr\ArrayDimFetch || !$map->var instanceof Expr\Variable
                 || !$this->isPureCompositionValue($map->var, Type::ARRAY)

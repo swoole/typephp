@@ -181,13 +181,26 @@ trait PropertyAccessTrait
         return $this->getLocalClassEntryPtr($class) . ', ' . $this->context->loopPropertyOffsets[$offset];
     }
 
+    /** A dynamic receiver and at most one ordinary object link. Never cache a borrowed slot. */
+    private function indexedReceiverProbe(Expr $receiver): ?string
+    {
+        if ($receiver instanceof Expr\ArrayDimFetch && $receiver->var instanceof Expr\PropertyFetch
+            && $this->detectClassOfExpr($receiver) === '') {
+            return $this->propertyDimensionProbe($receiver);
+        }
+        if ($receiver instanceof Expr\PropertyFetch && $receiver->var instanceof Expr\ArrayDimFetch
+            && ($site = $this->indexedObjectField($receiver)) !== null) {
+            return $site[0] . '.objectLink(' . $site[1] . ')';
+        }
+        return null;
+    }
+
     /** @return array{string, string}|null Cache and lookup arguments for an object in an array property. */
     private function indexedObjectField(Expr\PropertyFetch|Expr\NullsafePropertyFetch $field): ?array
     {
-        if ($this->class || !$field->name instanceof Node\Identifier || !$field->var instanceof Expr\ArrayDimFetch
-            || !$field->var->var instanceof Expr\PropertyFetch || $this->detectClassOfExpr($field->var) !== ''
+        if ($this->class || !$field->name instanceof Node\Identifier
             || $this->context->getMaterializedExpression($field) !== null
-            || ($item = $this->propertyDimensionProbe($field->var)) === null
+            || ($item = $this->indexedReceiverProbe($field->var)) === null
             || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
             return null;
         }
@@ -195,7 +208,7 @@ trait PropertyAccessTrait
     }
 
     /** @return array{string, string}|null */
-    private function integerPropertyArraySite(Expr\PropertyFetch $expr): ?array
+    private function integerPropertyArraySite(Expr\PropertyFetch|Expr\NullsafePropertyFetch $expr): ?array
     {
         $item = $expr->var;
         if ($this->class || $this->debug || $this->isWasiTarget() || $this->noLiteralStrings

@@ -151,6 +151,10 @@ trait RowBuiltinOptimizer
         if ($field instanceof Expr\ArrayDimFetch) {
             return $this->propertyDimensionProbe($field);
         }
+        if ($field instanceof Expr\PropertyFetch && $field->var instanceof Expr\PropertyFetch
+            && ($site = $this->chainedPropertySite($field, Type::ARRAY)) !== null) {
+            return 'php::detail::probeChildProperty<false>(' . $site . ')';
+        }
         $site = $this->arrayPropertySite($field);
         return $site === null ? null : 'php::detail::propertyArray<false>(' . $site . ')';
     }
@@ -172,9 +176,16 @@ trait RowBuiltinOptimizer
         $type = $search ? Type::VAR : Type::BOOL;
         $checks = '';
         $miss = $this->genTmpVarName();
+        // The decimal representation of an integer compares equal to exactly
+        // that integer. A non-integer element requires the original string.
+        if ($strict === 'false' && $needle instanceof Expr\Cast\String_
+            && $this->context->getMaterializedExpression($needle) === null
+            && $this->isPureNativeIntegerExpression($needle->expr)) {
+            $needle = $needle->expr;
+        }
         if ($this->isPureNativeIntegerExpression($needle)) {
             $arg = $this->parseExpr($needle);
-        } elseif ($strict === 'true' && !$this->noLiteralStrings
+        } elseif (!$this->noLiteralStrings
             && ($str = $this->borrowedStringOperand($needle, $checks, $miss)) !== null) {
             $arg = (string) $str;
         } else {
@@ -195,18 +206,26 @@ trait RowBuiltinOptimizer
             return null;
         }
         $arguments = '';
-        foreach (array_slice($call->args, 1, $filtered ? 1 : null) as $arg) {
-            if (!$this->isPureNativeIntegerExpression($arg->value)) {
-                return null;
-            }
-            $arguments .= ', ' . $this->parseExpr($arg->value);
-        }
+        $stringNeedle = false;
         if ($filtered) {
             $strict = isset($call->args[2]) ? $this->nativeBoolLiteral($call->args[2]->value) : 'false';
-            if ($strict === null) {
+            $needle = $call->args[1]->value;
+            if ($strict === 'false' && $needle instanceof Expr\Cast\String_
+                && $this->context->getMaterializedExpression($needle) === null) {
+                $stringNeedle = true;
+                $needle = $needle->expr;
+            }
+            if ($strict === null || !$this->isPureNativeIntegerExpression($needle)) {
                 return null;
             }
-            $arguments .= ', ' . $strict;
+            $arguments = ', ' . $this->parseExpr($needle) . ', ' . $strict;
+        } elseif ($slice) {
+            foreach (array_slice($call->args, 1) as $arg) {
+                if (!$this->isPureNativeIntegerExpression($arg->value)) {
+                    return null;
+                }
+                $arguments .= ', ' . $this->parseExpr($arg->value);
+            }
         }
         if ($name === 'array_key_first' || $name === 'array_key_last') {
             return $this->propertyBoundaryKey($call, $probe, $name === 'array_key_last', false);
@@ -214,7 +233,8 @@ trait RowBuiltinOptimizer
         $type = $name === 'array_sum' || $name === 'array_product' ? Type::VAR : Type::ARRAY;
         $body = match ($name) {
             // Pin the array before a loose comparison can invoke user code.
-            'array_keys' => $filtered ? 'php::detail::keysForIntegerValue(php::Array(field)' . $arguments . ')'
+            'array_keys' => $filtered ? 'php::detail::keysForIntegerValue' . ($stringNeedle ? '<true>' : '')
+                . '(php::Array(field)' . $arguments . ')'
                 : 'typephp_collect_keys(Z_ARRVAL_P(field))',
             'array_flip' => 'typephp_array_flip(' . $this->builtinResolver($name) . ', php::Array(field))',
             'array_filter' => 'typephp_filter_truthy(field, fallback)',
@@ -1024,6 +1044,7 @@ trait RowBuiltinOptimizer
     {
         $inputs = [];
         $arguments = [];
+        $hasProperty = false;
         foreach ($call->args as $i => $arg) {
             $operand = $arg->value;
             if ($i >= $sources) {
@@ -1035,6 +1056,14 @@ trait RowBuiltinOptimizer
                 return null;
             }
             $root = $optional ? $operand->left : $operand;
+            if ($arrayResult && $root instanceof Expr\PropertyFetch
+                && in_array($plan[0], ['array_unique', 'array_diff', 'array_intersect', 'array_diff_assoc',
+                    'array_intersect_assoc', 'array_intersect_key', 'array_diff_key'], true)
+                && ($probe = $this->propertyArrayProbe($operand)) !== null) {
+                $inputs[spl_object_id($root)] = $probe;
+                $hasProperty = true;
+                continue;
+            }
             $local = null;
             $value = null;
             if ($root instanceof Expr\ArrayDimFetch) {
@@ -1063,6 +1092,16 @@ trait RowBuiltinOptimizer
                 ? '[](php::Var v) -> php::Var { if (Z_TYPE_P(v.unwrap_ptr()) <= IS_NULL) return php::Array::emptyValue(); '
                     . 'return v; }(' . $value . ')'
                 : $value;
+        }
+        if ($hasProperty) {
+            // Fallback-only coalesce temporaries must not mark the original
+            // operands materialized while the consumer is still being lowered.
+            $ordinary = clone $call;
+            foreach ($call->args as $i => $arg) {
+                $ordinary->args[$i] = clone $arg;
+                $ordinary->args[$i]->value = clone $arg->value;
+            }
+            return [$plan, $inputs, $this->rowBuiltinFallback($ordinary, Type::ARRAY, false)];
         }
         // Braced arguments snapshot each read before the next can run a getter.
         $invoke = $arrayResult ? 'php::callArray' : 'php::call';
@@ -1521,6 +1560,11 @@ trait RowBuiltinOptimizer
         } elseif ($this->rowCall($arg, 'array_filter', 1, 1)) {
             // Retain a snapshot across object casts and NaN diagnostics.
             $source = $arg->args[0]->value;
+            if (($probe = $this->propertyArrayProbe($source)) !== null) {
+                return '[](const zval *input, auto fallback) -> php::Int { return input && Z_TYPE_P(input) == IS_ARRAY '
+                    . '? php::fn::countFilteredValues(' . $this->getFuncPtr('array_filter') . ', php::Array(input)) '
+                    . ': fallback(); }(' . $probe . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+            }
             $value = $source instanceof Expr\Variable ? 'row.unwrap_ptr()' : 'field';
             return $this->rowArrayResult($call, Type::INT, $source, 'return php::fn::countFilteredValues('
                 . $this->getFuncPtr('array_filter') . ', php::Array(' . $value . '));', 0);

@@ -11,6 +11,7 @@ namespace TypePhp\Context;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
 use SplObjectStorage;
+use TypePhp\Analysis\LocalStdContainerAnalyzer;
 use TypePhp\Analysis\LocalStringFacts;
 use TypePhp\Analysis\NativeContainerStorage;
 use TypePhp\Analysis\SsaBuilder;
@@ -168,6 +169,7 @@ class FunctionContext
     /** @var array<string, array{params: list<string>, result: string}> */
     public array $callbackSignatures = [];
     public array $functionStatements = [];
+    private ?LocalStdContainerAnalyzer $localStdContainers = null;
     private ?NativeContainerStorage $nativeContainerStorage = null;
     /** @var array<string, \TypePhp\Analysis\NativeCallbackInitialization> */
     public array $callbackInitialization = [];
@@ -240,6 +242,7 @@ class FunctionContext
         $this->arguments = [];
         $this->callbackSignatures = [];
         $this->functionStatements = [];
+        $this->localStdContainers = null;
         $this->callbackInitialization = [];
         $this->nativeCallbackReturnClass = '';
         $this->unboundBranchLocals = [];
@@ -560,6 +563,11 @@ class FunctionContext
         $this->objectBindingWrites = $writes;
         $this->directAssignments = $directAssignments;
         $this->unsetLocals = $unsetLocals;
+    }
+
+    public function localStdContainers(callable $isBuiltin, array $imports): LocalStdContainerAnalyzer
+    {
+        return $this->localStdContainers ??= new LocalStdContainerAnalyzer($this->functionStatements, $isBuiltin, $imports);
     }
 
     public function nativeContainerStorage(callable $isBuiltin): NativeContainerStorage

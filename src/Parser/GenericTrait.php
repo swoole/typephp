@@ -4,6 +4,7 @@ namespace TypePhp\Parser;
 
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Analysis\LocalStdContainerAnalyzer;
 use TypePhp\Analysis\ReturnFlow;
 use TypePhp\Entity\FunctionDef;
 use TypePhp\Syntax\GenericLowering;
@@ -47,10 +48,45 @@ trait GenericTrait
         return $code;
     }
 
+    private function localStdStorage(string $var, Expr\StaticCall $call, array $info): ?string
+    {
+        if ($this->inGeneratorBody || !in_array($info['type'], [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true)) {
+            return null;
+        }
+        return $this->context->localStdContainers($this->isContextBuiltinCall(...), $this->useFunctions)
+            ->storageFor($this->unescapeVarName($var), $call, function (string $name): bool {
+                $input = $this->escapeVarName($name);
+                return $this->hasLocalVar($input) && $this->getRawVarType($input) === Type::ARRAY;
+            }, $this->usesStdOwner(...));
+    }
+
+    /** Only accept paths which lower the whole variable through stdContainerOwner(). */
+    private function usesStdOwner(Node $use, string|int $position): bool
+    {
+        if (is_int($position)) {
+            if (!$use instanceof Expr\FuncCall && !$use instanceof Expr\MethodCall && !$use instanceof Expr\StaticCall) {
+                return false;
+            }
+            $param = $this->resolveCalledFunctionDef($use)?->argInfoList[$position] ?? null;
+            return $param !== null && !$param->byRef && !$param->variadic && $param->stdContainer !== null
+                && $param->type === Type::VAR;
+        }
+        if ($use instanceof Node\Stmt\Return_) {
+            return !$this->context->inClosure && isset($this->functionDef->containerReturn['decl']);
+        }
+        if ($use instanceof Expr\Assign && $position === 'expr'
+            && ($use->var instanceof Expr\PropertyFetch || $use->var instanceof Expr\StaticPropertyFetch)) {
+            $property = $this->findReadablePropertyDefinition($use->var, true);
+            return $property?->stdContainer !== null && !$this->isStdContainerType($property->type);
+        }
+        return ($use instanceof Node\ArrayItem && $position === 'value' && !$use->byRef && !$use->unpack)
+            || ($use instanceof Expr\MethodCall && $position === 'var' && $use->hasAttribute(GenericLowering::BOX_CONVERSION));
+    }
+
     protected function parseGenericFactory(
         Expr\StaticCall $call,
         ?string $var = null,
-        bool $nativeSlot = false,
+        ?array $slot = null,
         ?string $nativeDestination = null,
     ): string {
         $kind = strtolower($call->name->toString());
@@ -60,7 +96,15 @@ trait GenericTrait
             return $initializer === null ? 'php::Array{}' : $this->parseArray($initializer);
         }
 
-        $info = $this->parseStdContract($call->getAttribute(GenericLowering::FACTORY));
+        $info = $slot ?? $this->parseStdContract($call->getAttribute(GenericLowering::FACTORY));
+        if ($var !== null && $slot === null && $this->context->scopeLevel === 1
+            && ($storage = $this->localStdStorage($var, $call, $info)) !== null) {
+            $info['localStorage'] = $storage;
+            if ($storage === LocalStdContainerAnalyzer::LAZY) {
+                $info['checkedBinding'] = true;
+                $slot = $this->registerStdStorage($var, $info);
+            }
+        }
         if ($call->args && $initializer === null) {
             $source = $call->args[0]->value;
             if ($kind !== 'vector' || !$this->isScalarInt($source) || $source->value < 0) {
@@ -89,9 +133,10 @@ trait GenericTrait
             }
             $info['nativeDestination'] = $nativeDestination;
             $var = $this->genTmpVarName();
-        } elseif ($nativeSlot) {
+        } elseif ($slot !== null) {
             if ($initializer === null || !$initializer->items) {
                 if ($kind === 'vector' && !isset($info['size']) && $this->context->inContinuableLoop
+                    && ($info['localStorage'] ?? null) !== LocalStdContainerAnalyzer::LAZY
                     && $this->context->nativeContainerStorage($this->isContextBuiltinCall(...))
                         ->canReuseVector($this->unescapeVarName($var), $call)) {
                     return "{$var}_ref.reuseEmptyVector()";
@@ -100,7 +145,7 @@ trait GenericTrait
             }
             // Fill the unpublished storage, retaining the old binding for
             // initializer expressions such as std::vector<Item>([$v[0]]).
-            $info['nativeSlot'] = $var;
+            $info['bindingSlot'] = $var;
             $var = $this->genTmpVarName();
         } elseif ($var === null) {
             if ($this->isNativeObjectClass($info['class'] ?? '')) {
@@ -145,13 +190,17 @@ trait GenericTrait
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($call, 'Native containers cannot be constructed from an existing value');
         }
-        if ($var !== null && $call->getAttribute('aotLocalMap') && $this->isVarExpr($source)
-            && !isset($info['keyStorage']) && !isset($info['valueStorage'])
-            && in_array($info['type'], [Type::INT, Type::FLOAT, Type::BOOL, Type::STR], true)
-            && $this->hasLocalVar($input = $this->parseVariable($source))
-            && $this->getRawVarType($input) === Type::ARRAY) {
-            $this->registerStdStorage($var, $info + ['localMap' => true]);
-            return "[[maybe_unused]] auto {$var}_ref = php::makeLocalStdMap<{$info['keyType']}, {$info['type']}>($input)";
+        if ($var !== null && isset($info['localStorage'])) {
+            $input = $this->parseVariable($source);
+            $fill = isset($info['keyType']) ? 'fillStdMap' : 'fillStdSequence';
+            if (isset($info['checkedBinding'])) {
+                $info['bindingSlot'] = $var;
+                $var = $this->genTmpVarName();
+            } else {
+                $this->registerStdStorage($var, $info);
+            }
+            $write = "php::detail::{$fill}<{$info['type']}>({$var}_ref, $input.array(), nullptr)";
+            return isset($info['bindingSlot']) ? $this->genStdValueInitializerExpression($var, $info, [$write]) : $write;
         }
         $result = $this->stdContainerConstructionExpr($this->addStdTypeId($info), $source);
         return $var === null ? $result : $this->bindBoxedContainer($var, $info, $result);
@@ -582,7 +631,7 @@ trait GenericTrait
             $this->fatalError($call, 'A returned Std container requires a separate assignment to a non-static local');
         }
         // Selection arms may carry the source local's storage metadata.
-        unset($info['checkedBinding'], $info['bindAtAssignment'], $info['accessor'], $info['receiver'], $info['localMap'], $info['parameter']);
+        unset($info['checkedBinding'], $info['bindAtAssignment'], $info['accessor'], $info['receiver'], $info['localStorage'], $info['parameter']);
         $native = isset($info['nativeResult']);
         $binding = null;
         if ($this->hasVar($var)) {
@@ -592,6 +641,16 @@ trait GenericTrait
                 $this->fatalError($call, "Rebinding requires a matching $kind container local");
             }
             $this->assertStdContainerStructureMutable($call, $var);
+        }
+        if (!$native && $call instanceof Expr\StaticCall && $call->hasAttribute(GenericLowering::FACTORY)) {
+            if ($binding === null && ($storage = $this->localStdStorage($var, $call, $info)) !== null) {
+                $info['checkedBinding'] = true;
+                $info['localStorage'] = $storage;
+                $binding = $this->registerStdStorage($var, $info);
+            }
+            if (isset($binding['localStorage'])) {
+                return $this->parseGenericFactory($call, $var, $binding);
+            }
         }
         if (!$native) {
             $result = $call instanceof Expr\MethodCall && $call->hasAttribute(GenericLowering::BOX_CONVERSION)
@@ -612,7 +671,7 @@ trait GenericTrait
             return "{$var}_ref.bind($var, $result, {$binding['typeId']})";
         }
         if ($call instanceof Expr\StaticCall && $call->hasAttribute(GenericLowering::FACTORY)) {
-            return $this->parseGenericFactory($call, $var, nativeSlot: true);
+            return $this->parseGenericFactory($call, $var, $binding);
         }
         $dest = $this->genTmpVarName();
         $write = $this->writeNativeContainerResult($call, $info, $dest);

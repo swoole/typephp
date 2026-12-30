@@ -20,7 +20,6 @@ use PhpParser\PhpVersion;
 use PhpParser\PrettyPrinter;
 use TypePhp\Analysis\ArrayCapacityAnalyzer;
 use TypePhp\Analysis\CompilationStatistics;
-use TypePhp\Analysis\LocalMapAnalyzer;
 use TypePhp\Analysis\MethodDispatchAnalysis;
 use TypePhp\Backend\CompilerBackend;
 use TypePhp\Backend\CompilerFactory;
@@ -2561,13 +2560,6 @@ abstract class CompilerBase implements PropertyAccessContext
     private function parseScopedStmts(array $stmts): string
     {
         (new ArrayCapacityAnalyzer())->annotate($stmts);
-        if ($this->context->scopeLevel === 1 && !$this->inGeneratorBody) {
-            (new LocalMapAnalyzer())->annotate(
-                $stmts,
-                fn (Expr\FuncCall $call): bool => $this->isContextBuiltinCall($call, 'count', 1, 1),
-                $this->useFunctions,
-            );
-        }
         $lines     = [];
         $last = array_key_last($stmts);
         $store = null;
@@ -6630,7 +6622,6 @@ abstract class CompilerBase implements PropertyAccessContext
             if ($this->context->isNativeLocalClosure($name)
                 || isset($this->context->nativeStackAliases[$name])
                 || !empty($this->context->nativeStackPromotions[$name]['repeated'])
-                || isset($this->context->getStdStorageInfo($name)['localMap'])
                 || isset($this->context->getStdStorageInfo($name)['pendingReturn'])) {
                 continue;
             }
@@ -6645,7 +6636,9 @@ abstract class CompilerBase implements PropertyAccessContext
                 $code .= $this->genNativeStdContainerLocal($name, $this->getStdContainerVarInfo($name));
             } elseif ($this->isStdContainerType($type)) {
                 $info = $this->getStdContainerVarInfo($name);
-                if (isset($info['checkedBinding'])) {
+                if (isset($info['localStorage'])) {
+                    $code .= $this->genDirectStdContainerLocal($name, $info);
+                } elseif (isset($info['checkedBinding'])) {
                     $code .= "php::Var $name;" . PHP_EOL . $this->getIndent()
                         . "php::StdContainerRef<{$info['decl']}> {$name}_ref;";
                 } elseif (isset($info['bindAtAssignment'])) {

@@ -1668,7 +1668,8 @@ trait PropertyAccessTrait
                     $this->assertImmutableMutationTarget($var, false);
                     $this->assertStdContainerStructureMutable($var, $name);
                     $this->context->setStdBound($name, false);
-                    $owner = $this->getStdContainerNativeObjectClass($name) === '' ? $name : '';
+                    $owner = !isset($this->context->getStdStorageInfo($name)['localStorage'])
+                        && $this->getStdContainerNativeObjectClass($name) === '' ? $name : '';
                     $lines[] = "{$name}_ref.reset($owner);";
                     continue;
                 }

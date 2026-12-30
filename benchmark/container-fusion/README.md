@@ -709,3 +709,60 @@ php -n bin/tpc.php "$workload" --job 1 --build-dir "build-$tag" -O2 -o "./$tag"
 Let A be the earlier build and B the later one. Batch 3 ran BAAB once. Batch 4 ran ABBA three times. Each process checks its results and prints nine timing rows. Discard the first timing row per process and take each column’s median across the remaining 16 or 48 samples per build. Speedup divides the earlier median by the later median before rounding. The two batches measure different functions, so their ratios cannot be multiplied.
 
 A 表示优化前，B 表示优化后。第三批按 BAAB 顺序运行一次，第四批按 ABBA 顺序运行三次。每个进程校验结果并输出九行计时，舍弃首行预热数据。第三批每版保留 16 个样本，第四批每版保留 48 个样本。各列独立取中位数，用舍入前的优化前耗时除以优化后耗时。两批测试的函数不同，加速比不能相乘。
+
+## Local scalar containers without Box / 省去局部标量容器的 Box
+
+[Workload / 压测脚本](local-storage-workload.php) · TPC baseline / 基线 `d68ab4f9` · PHPX `7d07f69` · Linux x86-64 · i7-8700K · PHP 8.5.1 NTS · GCC 11.4 · `-O2`
+
+| Container / 容器 | Box (ms) | Direct / 直接存储 (ms) | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `std::vector<int>` | 14.258 | 3.450 | 4.13× |
+| `std::array<int, 64>` | 16.985 | 8.399 | 2.02× |
+| `std::map<string, int>` | 20.287 | 9.116 | 2.23× |
+| `std::orderedMap<string, int>` | 18.329 | 6.575 | 2.79× |
+
+Each column in the script times 200,000 calls. Each call creates a container, writes one integer, reads it back and returns a scalar. The fixed array also reads the next slot to check zero initialization. It stays on the heap in both builds. Map starts empty, so the earlier optimization for importing a PHP array does not apply. These results measure short-lived containers. A long-lived container pays the Box cost only once.
+
+脚本的每一列计时覆盖 20 万次调用。每次调用都创建一个容器，写入一个整数，读回并返回标量。定长数组还会读取相邻元素，检查其初值为零。两版定长数组都在堆上分配。Map 从空容器开始，不涉及此前针对 PHP 数组导入的优化。这组数据衡量短生命周期容器的收益。长期复用的容器只需支付一次装箱成本。
+
+Compile this file with both revisions using the command above. Run the binaries in ABBA order three times, with the baseline as A. Each process checks all four sums, reports seven rows and discards the first row from the analysis. Each time is the median of 36 samples per build. Ratios use unrounded medians.
+
+使用上面的命令，分别用两个版本编译同一份文件。以基线为 A，按 ABBA 顺序运行三轮。每个进程校验四项累加结果，输出七行计时。统计时去掉每个进程的首行，各版本分别取 36 个样本的中位数。加速比用舍入前的中位数计算。
+
+## Rebinding private containers in loops / 循环中重新绑定局部容器
+
+[Workload / 压测脚本](local-binding-workload.php) · PHPX `7d07f69` · Linux x86-64 · i7-8700K · PHP 8.5.1 NTS · GCC 11.4 · `-O2`
+
+| Loop body / 循环体 | Box (ms) | Local slot / 局部槽位 (ms) | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| `std::vector<int>` + buffer reuse / 复用缓冲区 | 20.729 | 0.481 | 43.11× |
+| `std::array<int, 64>` + `unset()` | 23.481 | 10.059 | 2.33× |
+| `std::map<string, int>` | 26.524 | 13.325 | 1.99× |
+| `std::orderedMap<string, int>` + `if/else` | 25.696 | 10.661 | 2.41× |
+
+The baseline includes the first optimization for locals initialized once at function scope. It still creates a Box on every loop iteration. Each column measures 200,000 iterations inside one function call. Both binaries verify all four sums. The same three ABBA runs and median of 36 samples per build apply here.
+
+基线已包含第一批针对函数顶层单次初始化的优化，循环中仍逐次创建 Box。每列计时覆盖一次函数调用中的 20 万次循环。两版均校验四项累加结果。沿用上面的 ABBA 三轮测试方法，每版取 36 个样本的中位数。
+
+The Vector starts empty and receives one integer per iteration. The compiler can prove that it has a single initialization site, stays private and never exposes capacity. PHPX clears and reuses the buffer while its capacity stays at or below 64 elements. This ratio includes both Box elimination and buffer reuse. Reading capacity or calling `unset()` disables reuse. The other three cases allocate fresh storage each iteration.
+
+Vector 每轮从空容器开始，只写入一个整数。编译器能确认它只有一个初始化位置，未共享，也没有读取容量。容量不超过 64 个元素时，PHPX 清空并复用缓冲区。该项收益同时来自省去 Box 和缓冲区复用。读取容量或执行 `unset()` 会禁用复用。其余三项每轮都会重新分配存储。
+
+## Conditional Box registration / 按需注册 Box
+
+[Workload / 压测脚本](local-lazy-workload.php) · TPC baseline / 基线 `d68ab4f9` + local storage batches 1–2 / 前两批局部存储优化 · PHPX `7d07f69` + `LazyStdContainerSlot` · Linux x86-64 · i7-8700K · PHP 8.5.1 NTS · GCC 11.4 · `-O2`
+
+| Calls that share / 共享比例 | Eager / 立即注册 (ms) | Deferred / 延迟注册 (ms) | Speedup / 加速比 |
+| ---: | ---: | ---: | ---: |
+| 0% | 16.612 | 7.645 | 2.17× |
+| 1% | 16.772 | 7.845 | 2.14× |
+| 10% | 16.872 | 8.900 | 1.90× |
+| 100% | 20.791 | 19.145 | 1.09× |
+
+Each column in the script times 200,000 calls. Every call creates a small Vector, appends an integer and reads it back. The first N of every 100 calls pass the Vector to a typed function that increments the element. The checksum accounts for every increment. Both builds use the same PHPX headers. The baseline registers a Zend resource on every call. The new build transfers the same C++ allocation to Zend only when the branch runs. Each call allocates fresh storage, so these numbers exclude cross-iteration buffer reuse.
+
+脚本每列计时覆盖 20 万次调用。每次调用都新建一个小 Vector，写入并读回一个整数。每 100 次中的前 N 次将 Vector 传给有类型声明的函数，后者将该元素加一。校验和包含所有增量。两版使用相同的 PHPX 头文件。基线每次都注册 Zend 资源，新版只在进入共享分支时才将已有的 C++ 存储交给 Zend。每次调用都分配新容器，不涉及跨迭代缓冲区复用。
+
+Run the two binaries in ABBA order three times. Exclude the first of seven rows per process and take the median of 36 samples per build. The 100% case still contains a runtime branch. It saves no registrations, and the small difference can vary with the machine and compiler.
+
+两版按 ABBA 顺序运行三轮。每个进程输出七行，舍弃首行，各版取 36 个样本的中位数。100% 这组仍有运行时分支，没有省去任何注册操作，较小的耗时差异可能随机器和编译器变化。

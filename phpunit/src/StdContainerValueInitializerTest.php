@@ -58,7 +58,7 @@ foreach ($index as $value) {
 }
 echo $total;
 PHP);
-        self::assertStringContainsString('index_ref = php::makeLocalStdMap<php::Str, php::Int>(rows)', $code);
+        self::assertStringContainsString('php::detail::fillStdMap<php::Int>(index_ref, rows.array(), nullptr)', $code);
         self::assertStringNotContainsString('php::Var index;', $code);
         self::assertSame(2, substr_count($code, 'php::toInt(index_ref.readValue('));
     }
@@ -68,7 +68,160 @@ PHP);
         foreach (['$boxes = [$index];', '$callback = fn(): int => $index["a"];'] as $use) {
             $code = $this->translate('$rows = ["a" => 1]; $index = std::map<string, int>($rows); ' . $use);
             self::assertStringContainsString('index = php::makeStdContainer<', $code);
-            self::assertStringNotContainsString('makeLocalStdMap', $code);
+            self::assertStringNotContainsString('fillStdMap', $code);
+        }
+    }
+
+    public function testScalarLocalsUseDirectStorageIncludingArrayImports(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$v = std::vector<int>();
+$v->push(10);
+$v[] = 20;
+$grid = std::array<int, 64>();
+$grid[63] = $v->pop();
+$tree = std::orderedMap<string, int>();
+$tree['k'] = $grid[63];
+$map = std::map<int, bool>([true, false]);
+foreach ($map as $k => $enabled) {
+    if ($enabled) { $v[$k] = $tree['k']; }
+}
+$sized = std::vector<float>(3);
+$raw = [1, 2];
+$pairs = std::array<int, 2>($raw);
+$list = std::vector<int>($raw);
+$dict = std::orderedMap<int, int>($raw);
+echo count($v), $pairs[1], $list->count(), $dict[0], $sized->isEmpty();
+PHP);
+        self::assertStringNotContainsString('StdContainerBox<', $code);
+        self::assertStringNotContainsString('php::makeStdContainer<', $code);
+        self::assertStringContainsString('php::StdVector<php::Int> v_ref;', $code);
+        self::assertStringContainsString('std::make_unique<php::StdArray<php::Int, 64>>()', $code);
+        self::assertStringContainsString('php::StdOrderedMap<php::Str, php::Int> tree_ref;', $code);
+        self::assertStringContainsString('sized_ref(3);', $code);
+        self::assertSame(2, substr_count($code, 'php::detail::fillStdSequence<'));
+        self::assertStringContainsString('php::detail::fillStdMap<php::Int>(dict_ref', $code);
+    }
+
+    public function testOnlyTheEscapingContainerKeepsItsBox(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$v = std::vector<int>([1]);
+$a = std::array<int, 2>();
+$tree = std::orderedMap<string, int>();
+$tree['k'] = $v[0];
+$a[0] = $tree['k'];
+$boxes = [$tree];
+echo $a[0];
+PHP);
+        self::assertSame(1, substr_count($code, 'new php::StdContainerBox<'));
+        self::assertStringContainsString('tree.toBox<', $code);
+        self::assertStringContainsString('std::make_unique<php::StdArray<', $code);
+        self::assertStringContainsString('php::StdVector<php::Int> v_ref;', $code);
+    }
+
+    public function testScalarBindingsUseUntracedSlots(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$input = [2, 3];
+if (count($input)) {
+    $v = std::vector<int>($input);
+    $a = std::array<int, 2>($input);
+} else {
+    $v = std::vector<int>(2);
+    $a = std::array<int, 2>();
+}
+$v = std::vector<int>([$v[0], $a[1]]);
+unset($a, $v);
+$m = std::orderedMap<int, int>();
+$m = std::orderedMap<int, int>($input);
+echo $m[0];
+PHP);
+        self::assertStringNotContainsString('StdContainerBox<', $code);
+        self::assertStringNotContainsString('StdContainerRef<', $code);
+        self::assertStringNotContainsString('php::makeStdContainer<', $code);
+        self::assertSame(3, substr_count($code, 'php::NativeContainerSlot<'));
+        self::assertStringContainsString('php::NativeContainerSlot<php::StdVector<php::Int>, false> v_ref;', $code);
+        self::assertStringContainsString('v_ref.emplace(2)', $code);
+        self::assertSame(2, substr_count($code, 'v_ref.replace('));
+        self::assertStringContainsString('a_ref.reset()', $code);
+        self::assertStringContainsString('v_ref.reset()', $code);
+        self::assertStringContainsString('php::detail::fillStdMap<php::Int>', $code);
+    }
+
+    public function testLoopReuseRespectsCapacityAndUnset(): void
+    {
+        $code = $this->translate(<<<'PHP'
+for ($i = 0; $i < 3; ++$i) {
+    $v = std::vector<int>();
+    $v[] = $i;
+    echo count($v);
+    $fresh = std::vector<int>();
+    echo $fresh->capacity();
+    $released = std::vector<int>();
+    unset($released);
+}
+PHP);
+        self::assertStringNotContainsString('StdContainerBox<', $code);
+        self::assertStringContainsString('v_ref.reuseEmptyVector()', $code);
+        self::assertStringContainsString('fresh_ref.emplace()', $code);
+        self::assertStringContainsString('released_ref.emplace()', $code);
+        self::assertStringContainsString('released_ref.reset()', $code);
+    }
+
+    public function testConditionalSharingDefersResourceRegistration(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$rows = [1, 2];
+$v = std::vector<int>($rows);
+$a = std::array<int, 2>();
+$m = std::map<int, string>();
+if (count($rows)) {
+    $boxes = [$a, $v, $v];
+    $alias = $m->toStdMap<int, string>();
+}
+$v = std::vector<int>([$v[0]]);
+unset($m);
+PHP);
+        self::assertSame(3, substr_count($code, 'php::LazyStdContainerSlot<'));
+        self::assertStringNotContainsString('new php::StdContainerBox<', $code);
+        self::assertStringContainsString('a_ref.owner("a")', $code);
+        self::assertSame(2, substr_count($code, 'v_ref.owner("v")'));
+        self::assertStringContainsString('m_ref.owner("m")', $code);
+        self::assertStringContainsString('m_ref.reset()', $code);
+        self::assertSame(2, substr_count($code, 'v_ref.replace('));
+    }
+
+    public function testUnsupportedOrUnconditionalUseStillBoxesTheWholeLocal(): void
+    {
+        foreach ([
+            'if ($v[0]) { $items = [$v]; } $all = [$v];',
+            'if ($v[0]) { $items = [$v]; } echo count(get_resources());',
+            'if ($v[0]) { var_dump($v); }',
+            'if ($v[0]) { $items = [$v]; } $v = $items[0]->toStdVector<int>();',
+        ] as $use) {
+            $code = $this->translate('$v = std::vector<int>([1]); ' . $use);
+            self::assertStringNotContainsString('LazyStdContainerSlot', $code, $use);
+            self::assertStringContainsString('StdContainerBox<php::StdVector<php::Int>>', $code, $use);
+        }
+    }
+
+    public function testOwnerUsesAndDynamicObservationsRetainStorage(): void
+    {
+        foreach ([
+            '$items = [$v];',
+            '$f = fn(): int => $v[0];',
+            '$other = $v->toStdVector<int>();',
+            '$other = $v->toAny();',
+            'var_dump($v);',
+            'echo count(get_resources("php::box"));',
+            '$v = std::vector<int>(); $items = [$v];',
+            '$items = [$v]; unset($v);',
+            '$other = std::vector<int>(); $v = $other->toStdVector<int>();',
+            '$other = std::vector<int>(); $v = std::vector<int>($other);',
+        ] as $use) {
+            $code = $this->translate('$v = std::vector<int>([1]); ' . $use);
+            self::assertStringContainsString('new php::StdContainerBox<php::StdVector<php::Int>>', $code, $use);
         }
     }
 

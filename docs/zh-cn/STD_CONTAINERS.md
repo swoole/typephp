@@ -878,6 +878,38 @@ TPC 可以将命中的对象直接交给循环，省去保存筛选结果的 Vec
 
 在 Windows x64、MSVC `/O2` 下，筛选 131,072 个原生对象并累加命中的 65,536 个 ID，融合后耗时 655.49 µs，使用临时 Vector 时为 2,787.05 µs。处理前 1,024 个匹配项后退出，两者分别耗时 86.02 µs 和 2,315.46 µs。两组融合结果均包含完整的指针检查。
 
+### 局部容器何时可以省去 Box
+
+局部 Array、Vector、Map 和 OrderedMap 的元素为整数、浮点数、布尔值或字符串时，如果编译器能确认所有操作只需要容器本身，就可以省去 Box。常见用法包括下标读写、`count()`、`push()`、`clear()`、按值遍历和返回单个标量元素。
+
+- 在函数顶层只初始化一次且无需解除绑定时，编译器直接使用 C++ 容器。定长数组仍在堆上分配。参见[四种容器的压测示例](../../benchmark/container-fusion/local-storage-workload.php)。
+- 在分支或循环中初始化、用同类型构造器重新赋值或执行 `unset()` 时，编译器可以用局部指针管理容器。未绑定时不分配容器。新值构造成功后才替换旧值，因此初始化表达式可以读取旧值，构造失败也不会丢失旧值。参见[循环压测示例](../../benchmark/container-fusion/local-binding-workload.php)。
+
+### 只在部分路径共享容器时，何时注册 Box
+
+如果只有分支或循环体内的操作需要共享容器，编译器可以推迟注册 Zend 资源。
+
+```php
+function updateValue(std::vector<int> $items): void {
+    $items[0] += 1;
+}
+
+function localValue(int $i, bool $share): int {
+    $items = std::vector<int>();
+    $items[] = $i;
+    if ($share) {
+        updateValue($items);
+    }
+    return $items[0];
+}
+```
+
+`localValue(5, false)` 返回 5，全程不注册 Zend 资源。`localValue(5, true)` 在调用 `updateValue()` 时注册资源，返回 6。两条路径都先在堆上分配 C++ 容器及 Box 头部。注册时直接移交所有权，容器地址不变，元素无需复制。参见[不同共享比例的压测](../../benchmark/container-fusion/local-lazy-workload.php)。
+
+支持延迟注册的操作包括传给已知的 Std 容器形参、按声明的 Std 容器类型返回、放入 PHP 数组字面量、写入声明了容器类型的属性，以及通过 `toStd*()` 共享。多次共享同一绑定只注册一次。重新绑定或 `unset()` 后，已有别名仍持有原容器。如果新值构造失败，旧绑定及构造期间对它的修改都会保留。
+
+编译器会检查同一变量的所有赋值和使用。函数顶层无条件共享、闭包捕获、接收函数返回的容器或已有 Box、无法确定调用约定时，仍沿用普通 Box。构造器从变量导入数据时，编译器须在首次绑定时确认各来源是 PHP 数组。直接调用 `get_resources()` 的函数会保留 Box，其他函数不能依赖资源表枚举出调用方的所有局部容器。
+
 ### 如何清空容器
 
 ```php
@@ -889,7 +921,7 @@ echo $scores[0];  // 100
 
 Vector、Map 和 OrderedMap 清空后长度为 0。共享容器的其他变量也会看到这个变化。定长 Array 保留各维长度，元素重置为初始值。遍历可变长容器时不能清空它。
 
-对普通 Array、Vector、Map、OrderedMap 的局部变量和按值参数，`unset($scores)` 立即释放当前变量持有的 Box 引用。最后一个持有者释放后，容器及其存储随即销毁。共享同一个 Box 的其他变量仍可访问原内容。重复解除绑定是安全的。
+对省去 Box 的局部容器，`unset($scores)` 立即释放容器存储。对持有 Box 的局部变量和按值参数，它立即释放当前变量持有的 Box 引用。最后一个持有者释放后，容器及其存储随即销毁。共享同一个 Box 的其他变量仍可访问原内容。重复解除绑定是安全的。
 
 ```php
 $scores = std::vector<int>([80, 95]);

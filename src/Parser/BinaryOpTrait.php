@@ -1003,6 +1003,10 @@ trait BinaryOpTrait
             return $this->snapshotOffsetValue($read);
         }
         if (!$forceMaterialize && !$this->shouldMaterializeOrderedOperand($expr)) {
+            // A container value may need to publish its Box or reject an unbound slot.
+            if ($expr instanceof Expr\Variable && $expr->getAttribute('owningStdBox')) {
+                return $this->parseExprAsValue($expr);
+            }
             $value = $numeric ? $this->parseNumericIdentifier($expr) : $this->parseIdentifier($expr);
             return $this->normalizeNativeObjectValueExpr($expr, $value);
         }

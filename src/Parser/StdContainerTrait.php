@@ -8,6 +8,7 @@
 
 namespace TypePhp\Parser;
 
+use TypePhp\Analysis\LocalStdContainerAnalyzer;
 use TypePhp\Type;
 
 use TypePhp\Generator\Symbol;
@@ -381,8 +382,12 @@ trait StdContainerTrait
 
     private function stdContainerOwner(string $name): string
     {
+        $info = $this->context->getStdStorageInfo($name);
+        if (($info['localStorage'] ?? null) === LocalStdContainerAnalyzer::LAZY) {
+            return $name . '_ref.owner("' . $this->escapeString($this->unescapeVarName($name)) . '")';
+        }
         // Passing or returning the Box must also reject an unbound local.
-        return isset($this->context->getStdStorageInfo($name)['checkedBinding']) && !$this->context->isStdBound($name)
+        return isset($info['checkedBinding']) && !$this->context->isStdBound($name)
             ? '((void) ' . $this->stdContainerRef($name) . ', ' . $name . ')' : $name;
     }
 
@@ -474,7 +479,7 @@ trait StdContainerTrait
 
     protected function registerStdStorage(string $var, array $info): array
     {
-        if (!$this->isNativeObjectClass($info['class'] ?? '')) {
+        if (($info['localStorage'] ?? null) !== LocalStdContainerAnalyzer::DIRECT && !$this->isNativeObjectClass($info['class'] ?? '')) {
             $info = $this->addStdTypeId($info);
         }
         $this->context->registerStdStorage($var, $info);
@@ -520,20 +525,31 @@ trait StdContainerTrait
             $trace = $this->isNativeEnum($info['class']) ? ', false' : '';
             return "php::NativeContainerSlot<$decl$trace> $ref;";
         }
-        $root = $name . '_native_root_frame';
-        $line = PHP_EOL . $this->getIndent();
-        // Keep potentially large fixed arrays off the stack. The root is
-        // declared last so it always goes out of scope before its storage.
-        if ($info['kind'] === 'array') {
-            $code = "auto $name = std::make_unique<$decl>();" . $line . "auto &$ref = *$name;";
-        } else {
-            $size = isset($info['size']) ? '(' . $info['size'] . ')' : '';
-            $code = "$decl $ref$size;";
-        }
+        $code = $this->genDirectStdContainerLocal($name, $info);
         if ($this->isNativeEnum($info['class'] ?? '')) {
             return $code;
         }
-        return $code . $line . "php::NativeContainerRootFrame<$decl> $root($ref);";
+        // Destroy the root before its storage.
+        return $code . PHP_EOL . $this->getIndent() . "php::NativeContainerRootFrame<$decl> {$name}_native_root_frame($ref);";
+    }
+
+    protected function genDirectStdContainerLocal(string $name, array $info): string
+    {
+        $decl = $info['decl'];
+        if (($info['localStorage'] ?? null) === LocalStdContainerAnalyzer::LAZY) {
+            return "php::LazyStdContainerSlot<$decl> {$name}_ref({$info['typeId']});";
+        }
+        if (isset($info['checkedBinding'])) {
+            return "php::NativeContainerSlot<$decl, false> {$name}_ref;";
+        }
+        $unused = isset($info['localStorage']) ? '[[maybe_unused]] ' : '';
+        if ($info['kind'] === 'array') {
+            // Fixed arrays embed their elements. Keep large allocations off the stack.
+            return "auto $name = std::make_unique<$decl>();" . PHP_EOL . $this->getIndent()
+                . $unused . "auto &{$name}_ref = *$name;";
+        }
+        $size = isset($info['size']) ? '(' . $info['size'] . ')' : '';
+        return $unused . "$decl {$name}_ref$size;";
     }
 
     /** @param list<Expr\PropertyFetch> $properties */
@@ -1560,10 +1576,10 @@ trait StdContainerTrait
     /** @param list<string> $statements */
     private function genStdValueInitializerExpression(string $var, array $info, array $statements): string
     {
-        $native = $this->isNativeObjectClass($info['class'] ?? '');
-        $code = ($native ? '[&]() {' : '[&]() -> php::Var {') . PHP_EOL;
-        if (isset($info['nativeSlot'])) {
-            $code = "{$info['nativeSlot']}_ref.replace([&]({$info['decl']} &{$var}_ref) {" . PHP_EOL;
+        $boxed = !isset($info['localStorage']) && !$this->isNativeObjectClass($info['class'] ?? '');
+        $code = ($boxed ? '[&]() -> php::Var {' : '[&]() {') . PHP_EOL;
+        if (isset($info['bindingSlot'])) {
+            $code = "{$info['bindingSlot']}_ref.replace([&]({$info['decl']} &{$var}_ref) {" . PHP_EOL;
         }
         $this->indentLevel++;
         if (isset($info['inline'])) {
@@ -1574,11 +1590,11 @@ trait StdContainerTrait
         foreach ($statements as $statement) {
             $code .= $this->getIndent() . $statement . ';' . PHP_EOL;
         }
-        if (!$native) {
+        if ($boxed) {
             $code .= $this->getIndent() . 'return ' . $var . ';' . PHP_EOL;
         }
         $this->indentLevel--;
-        return $code . $this->getIndent() . (isset($info['nativeSlot']) ? '})' : '}()');
+        return $code . $this->getIndent() . (isset($info['bindingSlot']) ? '})' : '}()');
     }
 
     private function genStdArrayValueInitializer(string $var, array $info, array $entries): string

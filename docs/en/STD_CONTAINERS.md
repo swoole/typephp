@@ -878,6 +878,38 @@ TPC can feed each match directly to the loop without building a filtered Vector.
 
 On Windows x64 with MSVC `/O2`, filtering 131,072 Native objects and summing the 65,536 matching IDs took 655.49 µs with fusion and 2,787.05 µs with a temporary Vector. Stopping after 1,024 matches took 86.02 µs and 2,315.46 µs respectively. Both fused cases include the full pointer check.
 
+### When can local containers avoid a Box?
+
+A local Array, Vector, Map or OrderedMap of integers, floats, booleans or strings can avoid a Box when the compiler can prove all uses need only the container itself. Typical operations include indexed reads and writes, `count()`, `push()`, `clear()`, iteration by value and returning a scalar element.
+
+- A local initialized once at function scope that stays bound can use direct C++ storage. Fixed arrays still use heap storage. See the [benchmark for all four containers](../../benchmark/container-fusion/local-storage-workload.php).
+- A local initialized in a branch or loop, reassigned with a matching constructor or released with `unset()` can use a local pointer. An unbound local allocates no container. The new value replaces the old one only after construction succeeds. The initializer can read the previous value, which remains available if construction fails. See the [loop benchmark](../../benchmark/container-fusion/local-binding-workload.php).
+
+### When does conditional sharing register a Box?
+
+The compiler can defer Zend resource registration when only a branch or loop body needs to share a container.
+
+```php
+function updateValue(std::vector<int> $items): void {
+    $items[0] += 1;
+}
+
+function localValue(int $i, bool $share): int {
+    $items = std::vector<int>();
+    $items[] = $i;
+    if ($share) {
+        updateValue($items);
+    }
+    return $items[0];
+}
+```
+
+`localValue(5, false)` returns 5 without registering a Zend resource. `localValue(5, true)` registers one when calling `updateValue()` and returns 6. Both paths allocate the C++ container and Box header on the heap. Registration transfers ownership at the same address without copying elements. See the [benchmark by sharing rate](../../benchmark/container-fusion/local-lazy-workload.php).
+
+Eligible uses include passing a container to a known Std parameter, returning it with a declared Std return type, placing it in a PHP array literal, assigning it to a typed container property and sharing it via `toStd*()`. Multiple uses of a binding share one resource. Rebinding or calling `unset()` leaves existing aliases attached to the original container. If construction fails, the old binding retains any changes made to it during initialization.
+
+The compiler checks every assignment and use of the variable. Unconditional sharing at function scope, closure capture, receiving a returned container or an existing Box, and unknown calling conventions retain ordinary boxing. For constructors that import data from variables, the compiler must know at the first binding that each source is a PHP array. A direct call to `get_resources()` keeps Boxes in that function, but other functions cannot rely on the resource table to enumerate all of their caller’s local containers.
+
 ### How do I clear a container?
 
 ```php
@@ -889,7 +921,7 @@ echo $scores[0];  // 100
 
 Clearing a Vector, Map or OrderedMap removes every entry. Other variables sharing the container see the change. A fixed Array keeps its dimensions and resets its elements to their initial values. Finish iterating a resizable container before clearing it.
 
-For ordinary Array, Vector, Map and OrderedMap locals and by-value parameters, `unset($scores)` immediately releases the local reference to the Box. Releasing the last reference destroys the container and frees its storage. Other owners of the same Box retain its contents. Repeated calls to `unset()` are safe.
+For an unboxed local, `unset($scores)` frees the container storage immediately. For boxed locals and by-value parameters, it releases the local reference to the Box. Releasing the last reference destroys the container and frees its storage. Other owners of the same Box retain its contents. Repeated calls to `unset()` are safe.
 
 ```php
 $scores = std::vector<int>([80, 95]);

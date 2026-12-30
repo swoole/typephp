@@ -155,6 +155,9 @@ trait RowBuiltinOptimizer
             && ($site = $this->chainedPropertySite($field, Type::ARRAY)) !== null) {
             return 'php::detail::probeChildProperty<false>(' . $site . ')';
         }
+        if ($field instanceof Expr\PropertyFetch && ($site = $this->indexedObjectField($field)) !== null) {
+            return $site[0] . '.readAt<IS_ARRAY>(' . $site[1] . ')';
+        }
         $site = $this->arrayPropertySite($field);
         return $site === null ? null : 'php::detail::propertyArray<false>(' . $site . ')';
     }
@@ -178,9 +181,11 @@ trait RowBuiltinOptimizer
         $miss = $this->genTmpVarName();
         // The decimal representation of an integer compares equal to exactly
         // that integer. A non-integer element requires the original string.
-        if ($strict === 'false' && $needle instanceof Expr\Cast\String_
+        $decimalString = false;
+        if ($needle instanceof Expr\Cast\String_
             && $this->context->getMaterializedExpression($needle) === null
             && $this->isPureNativeIntegerExpression($needle->expr)) {
+            $decimalString = $strict === 'true';
             $needle = $needle->expr;
         }
         if ($this->isPureNativeIntegerExpression($needle)) {
@@ -192,7 +197,8 @@ trait RowBuiltinOptimizer
             return null;
         }
         return '[&](auto ' . $miss . ') -> ' . $type . ' { ' . $checks . 'return typephp_array_lookup<'
-            . $this->escapeBool($search) . ', ' . $strict . ', ' . $this->escapeBool($values) . '>('
+            . $this->escapeBool($search) . ', ' . $strict . ', ' . $this->escapeBool($values)
+            . ($decimalString ? ', true' : '') . '>('
             . $probe . ', ' . $arg . ', ' . $miss . '); }(' . $this->rowBuiltinFallback($call, $type, !$search) . ')';
     }
 
@@ -215,8 +221,20 @@ trait RowBuiltinOptimizer
                 $stringNeedle = true;
                 $needle = $needle->expr;
             }
-            if ($strict === null || !$this->isPureNativeIntegerExpression($needle)) {
+            if ($strict === null) {
                 return null;
+            }
+            if (!$this->isPureNativeIntegerExpression($needle)) {
+                $checks = '';
+                $miss = $this->genTmpVarName();
+                if ($stringNeedle || $this->noLiteralStrings
+                    || ($text = $this->borrowedStringOperand($needle, $checks, $miss)) === null) {
+                    return null;
+                }
+                return '[&](const zval *field, auto ' . $miss . ') -> php::Array { ' . $checks
+                    . 'return field && Z_TYPE_P(field) == IS_ARRAY ? php::detail::keysForScalarValue('
+                    . 'php::Array(field), php::String(' . $text . '), ' . $strict . ') : ' . $miss . '(); }('
+                    . $probe . ', ' . $this->rowBuiltinFallback($call, Type::ARRAY, false) . ')';
             }
             $arguments = ', ' . $this->parseExpr($needle) . ', ' . $strict;
         } elseif ($slice) {
@@ -1057,7 +1075,7 @@ trait RowBuiltinOptimizer
             }
             $root = $optional ? $operand->left : $operand;
             if ($arrayResult && $root instanceof Expr\PropertyFetch
-                && in_array($plan[0], ['array_unique', 'array_diff', 'array_intersect', 'array_diff_assoc',
+                && in_array($plan[0], ['array_merge', 'array_replace', 'array_unique', 'array_diff', 'array_intersect', 'array_diff_assoc',
                     'array_intersect_assoc', 'array_intersect_key', 'array_diff_key'], true)
                 && ($probe = $this->propertyArrayProbe($operand)) !== null) {
                 $inputs[spl_object_id($root)] = $probe;

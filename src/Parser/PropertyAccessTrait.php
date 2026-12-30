@@ -195,6 +195,19 @@ trait PropertyAccessTrait
         return null;
     }
 
+    /** Compare replayable receivers before allocating separate cache slots for their members. */
+    private function sameIndexedReceiver(Expr $a, Expr $b): bool
+    {
+        if ($a instanceof Expr\PropertyFetch && $b instanceof Expr\PropertyFetch
+            && $a->name instanceof Node\Identifier && $b->name instanceof Node\Identifier
+            && $a->name->name === $b->name->name && $this->context->getMaterializedExpression($a) === null
+            && $this->context->getMaterializedExpression($b) === null) {
+            return $this->sameIndexedReceiver($a->var, $b->var);
+        }
+        return $a instanceof Expr\ArrayDimFetch && $b instanceof Expr\ArrayDimFetch
+            && ($probe = $this->indexedReceiverProbe($a)) !== null && $probe === $this->indexedReceiverProbe($b);
+    }
+
     /** @return array{string, string}|null Cache and lookup arguments for an object in an array property. */
     private function indexedObjectField(Expr\PropertyFetch|Expr\NullsafePropertyFetch $field): ?array
     {

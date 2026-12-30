@@ -567,6 +567,18 @@ trait BuiltinContextOptimizer
 
     protected function genStringSearch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if ($name === 'strpos' && $this->canOptimizeRowBuiltins() && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->rowCall($expr, $name, 2, 2) && $expr->args[0]->value instanceof Expr\PropertyFetch
+            && $expr->args[1]->value instanceof Expr\ArrayDimFetch) {
+            $checks = '';
+            $miss = $this->genTmpVarName();
+            $source = $this->stringConsumerInput($expr->args[0]->value, $checks, $miss);
+            if ($source !== null && ($needle = $this->borrowedStringOperand($expr->args[1]->value, $checks, $miss)) !== null) {
+                return '[&](auto ' . $miss . ') -> php::Var { ' . $checks
+                    . 'return typephp_strpos_strings(' . $source . ', ' . $needle . '); }('
+                    . $this->rowBuiltinFallback($expr, Type::VAR, false) . ')';
+            }
+        }
         if ($name === 'strpos' && $this->canOptimizeRowBuiltins() && $this->rowCall($expr, $name, 3, 3)
             && ($source = $expr->args[0]->value) instanceof Expr\Variable && $this->isPureCompositionValue($source, Type::STR)
             && ($needle = $expr->args[1]->value) instanceof Node\Scalar\String_ && strlen($needle->value) === 1
@@ -4514,6 +4526,15 @@ trait BuiltinContextOptimizer
                 . "if (!$slot || Z_TYPE_P($slot) != IS_STRING) return $miss(); ";
             return "Z_STR_P($slot)";
         }
+        $field = $expr instanceof Expr\BinaryOp\Coalesce && $expr->right instanceof Node\Scalar\String_
+            ? $expr->left : $expr;
+        if ($field instanceof Expr\PropertyFetch && $this->context->getMaterializedExpression($expr) === null
+            && ($site = $this->indexedObjectField($field)) !== null) {
+            $slot = $this->genTmpVarName();
+            $checks .= 'const auto *' . $slot . ' = ' . $site[0] . '.readAt<IS_STRING>(' . $site[1] . '); '
+                . 'if (!' . $slot . ') return ' . $miss . '(); ';
+            return 'Z_STR_P(' . $slot . ')';
+        }
         return $this->borrowedStringOperand($expr, $checks, $miss);
     }
 
@@ -4525,7 +4546,7 @@ trait BuiltinContextOptimizer
         if ($this->rowCall($call, 'strtolower', 1, 1) || $this->rowCall($call, 'strtoupper', 1, 1)
             || $this->rowCall($call, 'substr', 2, 3)) {
             $input = $call->args[0]->value;
-            if (!$input instanceof Expr\BinaryOp\Coalesce
+            if ((!$input instanceof Expr\BinaryOp\Coalesce && !$input instanceof Expr\PropertyFetch)
                 || ($source = $this->stringConsumerInput($input, $checks, $miss)) === null) {
                 return null;
             }
@@ -4585,6 +4606,14 @@ trait BuiltinContextOptimizer
         $value = $expr->args[0]->value ?? null;
         if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
             && $this->rowCall($expr, 'strlen', 1, 1)) {
+            $checks = '';
+            $miss = $this->genTmpVarName();
+            if (($value instanceof Expr\PropertyFetch || ($value instanceof Expr\BinaryOp\Coalesce
+                    && $value->left instanceof Expr\PropertyFetch))
+                && ($input = $this->stringConsumerInput($value, $checks, $miss)) !== null) {
+                return '[&](auto ' . $miss . ') -> php::Int { ' . $checks . 'return ZSTR_LEN(' . $input . '); }('
+                    . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';
+            }
             if (($length = $this->integerStringLength($value)) !== null) {
                 return $length;
             }

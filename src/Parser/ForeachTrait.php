@@ -379,8 +379,20 @@ trait ForeachTrait
 
     /** Capture stable locals by value. Checked arithmetic retries the original loop on overflow. */
     private function foreachIntegerTerm(
-        Expr $term, string $target, array &$captures, string &$body, ?string $key, bool &$keyLength,
+        Expr $term, string $target, array &$captures, string &$body, ?string $key, bool &$keyLength, ?Expr $source,
     ): ?string {
+        // The ordinary loop has already materialized ?? in its own body.
+        // Match its untouched input before consulting that fallback temporary.
+        // A plain array property cannot change during this checked fold. A
+        // lookup by the current key consequently denotes the visited integer.
+        $read = $term instanceof Expr\BinaryOp\Coalesce && $term->right instanceof Int_ ? $term->left : $term;
+        if ($key !== null && $source instanceof Expr\PropertyFetch && $read instanceof Expr\ArrayDimFetch
+            && $read->var instanceof Expr\PropertyFetch && $read->dim instanceof Expr\Variable
+            && $this->rowLocal($read->dim) === $key && $this->context->getMaterializedExpression($read) === null
+            && $this->context->getMaterializedExpression($read->dim) === null
+            && ($site = $this->arrayPropertySite($source)) !== null && $site === $this->arrayPropertySite($read->var)) {
+            return 'value';
+        }
         if ($this->context->getMaterializedExpression($term) !== null) {
             return null;
         }
@@ -408,8 +420,8 @@ trait ForeachTrait
         if ($term instanceof Expr\BinaryOp\BitwiseAnd || $term instanceof Expr\BinaryOp\BitwiseOr
             || $term instanceof Expr\BinaryOp\BitwiseXor || $term instanceof Expr\BinaryOp\Plus
             || $term instanceof Expr\BinaryOp\Minus) {
-            $left = $this->foreachIntegerTerm($term->left, $target, $captures, $body, $key, $keyLength);
-            $right = $this->foreachIntegerTerm($term->right, $target, $captures, $body, $key, $keyLength);
+            $left = $this->foreachIntegerTerm($term->left, $target, $captures, $body, $key, $keyLength, $source);
+            $right = $this->foreachIntegerTerm($term->right, $target, $captures, $body, $key, $keyLength, $source);
             if ($left !== null && $right !== null) {
                 if ($term instanceof Expr\BinaryOp\Plus || $term instanceof Expr\BinaryOp\Minus) {
                     $op = $term instanceof Expr\BinaryOp\Plus ? 'intAddOverflow' : 'intSubOverflow';
@@ -427,9 +439,10 @@ trait ForeachTrait
     private function filteredSumGuard(Foreach_ $node, string $source = '', ?Foreach_ $parent = null): string
     {
         $outer = $parent ? $this->rowLocal($parent->valueVar) : null;
+        $rows = $parent && $node->expr instanceof Expr\Variable && $this->rowLocal($node->expr) === $outer;
         if (($parent && $outer === null) || $node->byRef || $this->debug || $this->isWasiTarget() || $this->context->inClosure
             || $this->isNanoMode() || $this->bigintTypes || $this->decimalTypes || $this->functionDef?->generator
-            || (!$node->expr instanceof Expr\PropertyFetch && !($parent && $node->expr instanceof Expr\ArrayDimFetch)
+            || (!$rows && !$node->expr instanceof Expr\PropertyFetch && !($parent && $node->expr instanceof Expr\ArrayDimFetch)
                 && (!$node->expr instanceof Expr\Variable || !$this->isPureCompositionValue($node->expr, Type::ARRAY)))
             || ($target = $this->rowLocal($node->valueVar)) === null) {
             return '';
@@ -450,7 +463,7 @@ trait ForeachTrait
                     || $this->getNativeScalarOperandType($add->var, $sum = $this->parseIdentifier($add->var)) !== Type::INT) {
                     return '';
                 }
-                $amount = $this->foreachIntegerTerm($add->expr, $node->valueVar->name, $captures, $body, $key, $keyLength);
+                $amount = $this->foreachIntegerTerm($add->expr, $node->valueVar->name, $captures, $body, $key, $keyLength, $node->expr);
                 if ($amount === null) {
                     return '';
                 }
@@ -472,8 +485,8 @@ trait ForeachTrait
                 '<', '<=', '>', '>=' => $stmt->cond->getOperatorSigil(),
                 default => null,
             };
-            $left = $this->foreachIntegerTerm($stmt->cond->left, $node->valueVar->name, $captures, $body, $key, $keyLength);
-            $right = $this->foreachIntegerTerm($stmt->cond->right, $node->valueVar->name, $captures, $body, $key, $keyLength);
+            $left = $this->foreachIntegerTerm($stmt->cond->left, $node->valueVar->name, $captures, $body, $key, $keyLength, $node->expr);
+            $right = $this->foreachIntegerTerm($stmt->cond->right, $node->valueVar->name, $captures, $body, $key, $keyLength, $node->expr);
             if ($op === null || $left === null || $right === null) {
                 return '';
             }
@@ -491,11 +504,17 @@ trait ForeachTrait
                 $body .= "if ($left $op $right) return Step::$action; ";
             }
         }
-        if ($sum === null || isset($captures[$sum]) || ($keyLength && isset($captures[$key]))) {
+        if ($sum === null || isset($captures[$sum]) || ($keyLength && isset($captures[$key]))
+            || ($rows && isset($captures[$outer]))) {
             return '';
         }
         // Cache offsets only after the whole loop body and both sources qualify.
-        if ($parent || $node->expr instanceof Expr\PropertyFetch) {
+        if ($rows) {
+            if (($probe = $this->arrayPropertySite($parent->expr)) === null) {
+                return '';
+            }
+            $source = 'php::detail::propertyArray<false>(' . $probe . ')';
+        } elseif ($parent || $node->expr instanceof Expr\PropertyFetch) {
             if (($parent && $this->plainLoopPropertyClass($parent->expr, Type::ARRAY) === null)
                 || ($probe = $this->propertyArrayProbe($node->expr)) === null) {
                 return '';
@@ -518,12 +537,13 @@ trait ForeachTrait
                 $bindings[] = $alias . ' = ' . $name;
             }
         }
-        $fold = $outer !== null ? 'typephp_try_fold_pairs' : 'typephp_try_fold_integers' . ($keyLength ? '<true>' : '');
+        $fold = $outer !== null ? ($rows ? 'typephp_try_fold_rows' : 'typephp_try_fold_pairs')
+            : 'typephp_try_fold_integers' . ($keyLength ? '<true>' : '');
         return 'if (' . $guards . '!' . $fold . '(' . $source . ', ' . $sum . ', ' . $target
             . ($outer !== null ? ', ' . $outer : '')
             . ', [' . implode(', ', $bindings) . '](php::Int &total, [[maybe_unused]] php::Int value'
-            . ($key !== null ? ', [[maybe_unused]] php::Int ' . ($captures[$key] ?? 'index') : '')
-            . ($outer !== null ? ', [[maybe_unused]] php::Int ' . ($captures[$outer] ?? 'outerValue') : '')
+            . ($key !== null && ($keyLength || isset($captures[$key])) ? ', [[maybe_unused]] php::Int ' . ($captures[$key] ?? 'index') : '')
+            . ($outer !== null && !$rows ? ', [[maybe_unused]] php::Int ' . ($captures[$outer] ?? 'outerValue') : '')
             . ') { using Step = php::detail::IntegerStep; ' . $body . 'return Step::Next; }'
             . ($key !== null ? ', &' . $key : '') . ')) ';
     }
@@ -1411,7 +1431,8 @@ trait ForeachTrait
         if (!$node->byRef && !$node->keyVar && count($node->stmts) === 1
             && ($inner = $node->stmts[0]) instanceof Foreach_ && !$inner->byRef && !$inner->keyVar
             && $node->expr instanceof Expr\PropertyFetch
-            && ($inner->expr instanceof Expr\PropertyFetch || ($inner->expr instanceof Expr\ArrayDimFetch
+            && ($inner->expr instanceof Expr\PropertyFetch || $inner->expr instanceof Expr\Variable
+                || ($inner->expr instanceof Expr\ArrayDimFetch
                 && $inner->expr->var instanceof Expr\PropertyFetch && $this->isRowFieldKey($inner->expr->dim)))
             && ($guard = $this->filteredSumGuard($inner, parent: $node)) !== '') {
             return $code . $guard . '{ ' . $loop . ' }';

@@ -1775,7 +1775,9 @@ trait MethodCallTrait
      * A null target requests a pure term for a larger expression. Only a standalone
      * accumulation may run the method and commit its result immediately.
      */
-    private function guardedIndexedIntegerCall(Expr $value, ?string $target): ?string
+    private function guardedIndexedIntegerCall(
+        Expr $value, ?string $target, ?string $binding = null, ?string $row = null,
+    ): ?string
     {
         $call = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
         if ($this->class || !($call instanceof Expr\MethodCall || $call instanceof Expr\NullsafeMethodCall)
@@ -1784,11 +1786,39 @@ trait MethodCallTrait
             || isset(self::KEYWORD_METHOD_MAP[strtolower($call->name->name)])
             || $this->context->getMaterializedExpression($value) !== null
             || $this->context->getMaterializedExpression($call) !== null
-            || $this->detectClassOfExpr($call->var) !== ''
-            || ($probe = $this->indexedReceiverProbe($call->var)) === null) {
+            || $this->context->getMaterializedExpression($call->var) !== null) {
             return null;
         }
-        $targets = $this->guardedMethodTargets('', $call->name->name, $call->args);
+        $base = $call->var;
+        $class = $this->detectClassOfExpr($base);
+        if ($base instanceof Expr\PropertyFetch && $base->var instanceof Expr\Variable
+            && $base->name instanceof Node\Identifier && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($base->var) === null) {
+            if ($binding !== null) {
+                if ($this->rowLocal($base->var) !== $binding || count($call->args) !== 1) {
+                    return null;
+                }
+                $owner = $row;
+            } elseif ($this->isPureCompositionValue($base->var, Type::OBJECT)
+                && !$this->isNativeObjectClass($this->detectClassOfExpr($base->var))
+                && !$this->isNativeObjectClass($class)) {
+                $owner = $this->parseIdentifier($base->var) . '.const_ptr()';
+            } else {
+                return null;
+            }
+            $cache = $this->localLoopCallCache('php::IntegerPropertyCache');
+            if ($cache === null) {
+                return null;
+            }
+            $probe = $cache . '.objectLink(' . $owner . ', '
+                . $this->loopStringLiteral($this->getLiteralString($base->name->name)) . ')';
+        } else {
+            if ($binding !== null || $class !== '' || ($indexed = $this->indexedReceiverProbe($base)) === null) {
+                return null;
+            }
+            $probe = (string) $indexed;
+        }
+        $targets = $this->guardedMethodTargets($class, $call->name->name, $call->args);
         $entry = $this->genTmpVarName();
         $receiver = $this->genTmpVarName();
         $body = '';
@@ -1801,7 +1831,17 @@ trait MethodCallTrait
             $checks = '';
             foreach ($function->argInfoList as $index => $param) {
                 $arg = $call->args[$index]->value;
-                if ($param->type === Type::INT && $this->isPureNativeIntegerExpression($arg)) {
+                if ($binding !== null && $param->type === Type::INT && $arg instanceof Expr\PropertyFetch
+                    && $arg->name instanceof Node\Identifier && $this->rowLocal($arg->var) === $binding
+                    && ($column = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
+                    $slot = $this->genTmpVarName();
+                    $checks .= 'const auto *' . $slot . ' = ' . $column . '.columnInteger(' . $row . ', '
+                        . $this->loopStringLiteral($this->getLiteralString($arg->name->name)) . '); '
+                        . 'if (!' . $slot . ') return {0, false}; ';
+                    $args[] = 'Z_LVAL_P(' . $slot . ')';
+                } elseif ($binding !== null && !$arg instanceof Node\Scalar\String_ && !$arg instanceof Node\Scalar\Int_) {
+                    continue 2;
+                } elseif ($param->type === Type::INT && $this->isPureNativeIntegerExpression($arg)) {
                     $args[] = $this->parseExpr($arg);
                 } elseif ($target !== null && $param->type === Type::INT && $arg instanceof Expr\BinaryOp\Coalesce
                     && ($arg->left instanceof Expr\PropertyFetch || $arg->left instanceof Expr\ArrayDimFetch)
@@ -1819,8 +1859,8 @@ trait MethodCallTrait
                             . $this->loopStringLiteral($this->getLiteralString($read->var->name->name)) . ', '
                             . $this->parseIdentifier($read->dim) . ')';
                     }
-                    $checks .= 'const auto ' . $slot . ' = ' . $term[1] . '(' . $term[0] . $term[2] . '); '
-                        . 'if (!' . $slot . '.valid) return false; ';
+                    $input = $arg->getAttribute('storedMethodArgument') ?? $term[1] . '(' . $term[0] . $term[2] . ')';
+                    $checks .= 'const auto ' . $slot . ' = ' . $input . '; if (!' . $slot . '.valid) return false; ';
                     $args[] = $slot . '.value';
                 } elseif ($param->type === Type::STR && ($key = $this->referenceKey($arg, Type::STR)) !== null) {
                     $args[] = $key;
@@ -1835,10 +1875,10 @@ trait MethodCallTrait
             $getter = count($args) === 2 ? $this->integerGetterTerm($call, $name, $function, $receiver, $args[1]) : null;
             if ($target === null) {
                 if ($getter !== null) {
-                    $body .= $branch . $object . 'return ' . $getter . '; } ';
+                    $body .= $branch . $checks . $object . 'return ' . $getter . '; } ';
                 } elseif (count($args) === 2 && $call instanceof Expr\MethodCall
                     && ($term = $this->integerArithmeticTerm($call, $name, $function, $entry, $args[1])) !== null) {
-                    $body .= $branch . 'return ' . $term . '; } ';
+                    $body .= $branch . $checks . 'return ' . $term . '; } ';
                 }
                 continue;
             }

@@ -349,6 +349,14 @@ trait RowBuiltinOptimizer
             || !$this->rowCall($call, $name, 1, 3)) {
             return null;
         }
+        if ($name === 'strpos' && count($call->args) === 2 && !$this->noLiteralStrings
+            && ($needle = $call->args[1]->value) instanceof Node\Scalar\String_ && strlen($needle->value) === 1
+            && $this->rowCall($join = $call->args[0]->value, 'implode', 2, 2)
+            && ($glue = $join->args[0]->value) instanceof Node\Scalar\String_
+            && ($probe = $this->reindexedPropertyProbe($join->args[1]->value)) !== null) {
+            return 'typephp_find_join_byte(' . $probe . ', ' . $this->literalStringPointer($this->parseIdentifier($glue))
+                . ', ' . ord($needle->value) . ', ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+        }
         if ($name === 'strlen' && count($call->args) === 1 && $call->args[0]->value instanceof Expr\BinaryOp\Concat) {
             return $this->propertyConcatLength($call, $call->args[0]->value);
         }
@@ -529,6 +537,10 @@ trait RowBuiltinOptimizer
         $arg = $call->args[0]->value;
         if ($this->context->getMaterializedExpression($arg) !== null) {
             return null;
+        }
+        if ($arg instanceof Expr\FuncCall && ($name === 'array_sum' || $name === 'count')
+            && ($reduced = $this->propertyReduction($call, $name, $arg)) !== null) {
+            return $reduced;
         }
         if ($name === 'array_sum' && $this->rowCall($arg, 'array_pad', 3, 3)
             && ($width = $arg->args[1]->value) instanceof Node\Scalar\Int_ && $width->value <= 1048576
@@ -712,6 +724,61 @@ trait RowBuiltinOptimizer
             . '; }(' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
     }
 
+    /** Fuse a reduction only for inputs where the intermediate result cannot escape. */
+    private function propertyReduction(Expr\FuncCall $call, string $name, Expr\FuncCall $input): ?string
+    {
+        if ($name === 'count') {
+            if ($this->rowCall($input, 'array_chunk', 2, 2)
+                && ($width = $input->args[1]->value) instanceof Node\Scalar\Int_ && $width->value > 0
+                && $this->isNativeIntegerValue($width)
+                && ($probe = $this->reindexedPropertyProbe($input->args[0]->value)) !== null) {
+                return '[](TypePhpIntegerTerm n, auto miss) -> php::Int { return !n.valid ? miss() : '
+                    . '(n.value ? 1 + (n.value - 1) / ' . $this->parseIdentifier($width) . ' : 0); }('
+                    . 'typephp_array_count_term(' . $probe . '), ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+            }
+            if (!$this->rowCall($input, 'array_filter', 1, 1)
+                || !$this->rowCall($pad = $input->args[0]->value, 'array_pad', 3, 3)
+                || !($size = $pad->args[1]->value) instanceof Node\Scalar\Int_ || $size->value > 1048576
+                || !$this->isNativeIntegerValue($size) || !$this->isNativeIntegerValue($pad->args[2]->value)
+                || ($probe = $this->propertyArrayProbe($pad->args[0]->value)) === null) {
+                return null;
+            }
+            return '[](TypePhpIntegerTerm n, auto miss) { return n.valid ? n.value : miss(); }('
+                . 'typephp_count_filtered_pad(' . $probe . ', ' . $this->parseIdentifier($size) . ', '
+                . $this->parseIdentifier($pad->args[2]->value) . '), ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+        }
+        $predicate = '';
+        if ($this->rowCall($input, 'array_map', 2, 2) && $input->args[0]->value instanceof Node\Scalar\String_
+            && $input->args[0]->value->value === 'intval' && $this->isInternalFunction('intval')
+            && !$this->findNativeFunction('\intval')) {
+            $source = $input->args[1]->value;
+        } elseif (($diff = $this->rowCall($input, 'array_diff', 2, 2)) || $this->rowCall($input, 'array_intersect', 2, 2)) {
+            $source = $input->args[0]->value;
+            $set = $input->args[1]->value;
+            if (!$set instanceof Expr\Array_ || count($set->items) > 8 || !$set->items
+                || $this->context->getMaterializedExpression($set) !== null) {
+                return null;
+            }
+            $tests = [];
+            foreach ($set->items as $item) {
+                if (!$item || $item->key || $item->byRef || $item->unpack || !$item->value instanceof Node\Scalar\Int_
+                    || !$this->isNativeIntegerValue($item->value)) {
+                    return null;
+                }
+                $tests[] = 'n == ' . $this->parseIdentifier($item->value);
+            }
+            // Decimal string equality and integer equality agree on integers.
+            $predicate = ', 0, [](php::Int n) { return ' . ($diff ? '!' : '') . '(' . implode(' || ', $tests) . '); }';
+        } else {
+            return null;
+        }
+        if (($probe = $this->reindexedPropertyProbe($source)) === null) {
+            return null;
+        }
+        return '[](TypePhpIntegerTerm sum, auto miss) { return sum.valid ? php::Var(sum.value) : miss(); }('
+            . 'typephp_array_sum_term(' . $probe . $predicate . '), ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+    }
+
     /** A consumer of values in iteration order cannot observe discarded keys. */
     private function reindexedPropertyProbe(Expr $source): ?string
     {
@@ -740,6 +807,14 @@ trait RowBuiltinOptimizer
                 . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
         }
         $width = strlen($separator->value);
+        if ($this->rowCall($values, 'array_slice', 3, 3)
+            && ($start = $values->args[1]->value) instanceof Node\Scalar\Int_ && $start->value >= 0 && $start->value <= 0xffffffff
+            && ($limit = $values->args[2]->value) instanceof Node\Scalar\Int_ && $limit->value >= 0 && $limit->value <= 0xffffffff
+            && $this->isNativeIntegerValue($start) && $this->isNativeIntegerValue($limit)
+            && ($probe = $this->reindexedPropertyProbe($values->args[0]->value)) !== null) {
+            return 'typephp_implode_length(' . $width . ', ' . $probe . ', '
+                . $this->rowBuiltinFallback($call, Type::INT, true) . ', 0, 0, ' . $start->value . ', ' . $limit->value . ')';
+        }
         if ($this->rowCall($values, 'array_keys', 1, 1)
             && ($probe = $this->propertyArrayProbe($values->args[0]->value)) !== null) {
             return 'typephp_implode_length<true>(' . $width . ', ' . $probe . ', '
@@ -797,6 +872,37 @@ trait RowBuiltinOptimizer
 
     private function rowTransformLength(Expr\FuncCall $call, Expr\FuncCall $transform): ?string
     {
+        if ($this->rowCall($transform, 'json_encode', 1, 1)
+            && $this->rowCall($values = $transform->args[0]->value, 'array_values', 1, 1)
+            && ($probe = $this->propertyArrayProbe($values->args[0]->value)) !== null) {
+            // Keep the encoder and its error state, including strict strlen(false).
+            return '[](const zval *input, auto length, auto miss) -> php::Int { '
+                . 'if (!typephp_array_count_term(input).valid) return miss(); '
+                . 'auto list = php::fn::array_values(php::Array(input)); '
+                . 'return typephp_mixed_strlen(length, php::fn::json_encode(list)); }('
+                . $probe . ', ' . $this->builtinResolver('strlen') . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+        }
+        if ($this->rowCall($transform, 'substr', 2, 3)
+            && ($offset = $transform->args[1]->value) instanceof Node\Scalar\Int_ && $offset->value >= 0
+            && $this->isNativeIntegerValue($offset)
+            && (!isset($transform->args[2]) || ($transform->args[2]->value instanceof Node\Scalar\Int_
+                && $transform->args[2]->value->value >= 0 && $this->isNativeIntegerValue($transform->args[2]->value)))) {
+            $inner = $transform->args[0]->value;
+            // A constant slice only observes the byte length, including on fallback.
+            $full = clone $call;
+            $full->args = [new Node\Arg($inner)];
+            $bytes = null;
+            if ($this->rowCall($inner, 'implode', 2, 2)) {
+                $bytes = $this->implodeLength($full, $inner);
+            } elseif ($this->rowCall($inner, 'str_pad', 2, 4)) {
+                $bytes = $this->paddedStringLength($full, $inner);
+            }
+            if ($bytes !== null) {
+                $size = 'std::max<php::Int>(0, (' . $bytes . ') - ' . $this->parseIdentifier($offset) . ')';
+                return isset($transform->args[2]) ? 'std::min<php::Int>(' . $size . ', '
+                    . $this->parseIdentifier($transform->args[2]->value) . ')' : $size;
+            }
+        }
         if ($this->rowCall($transform, 'sprintf', 2, PrintfFormat::MAX_PARTS + 1)) {
             return $this->decimalFormatLength($call, $transform);
         }

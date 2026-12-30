@@ -88,4 +88,17 @@ final class LoopIndexAccessTest extends BaseTest
             self::assertStringNotContainsString($helper, $ordinary);
         }
     }
+
+    public function testCrossTableGuardsOnlyUseStableKeysAndOperands(): void
+    {
+        global $translator;
+        $this->compile('loop-table-lookups.php');
+        $code = file_get_contents($translator->getCppFile(TYPEPHP_ROOT_PATH . '/phpunit/code/loop-table-lookups.php'));
+        [$fast, $ordinary] = explode('php::Int php_readchangingkeys(', $code, 2);
+
+        foreach (['typephp_try_fold_keys(', 'typephp_try_copy_sum(', 'typephp_array_sum_term(', 'typephp_implode_length('] as $helper) {
+            self::assertStringContainsString($helper, $fast);
+            self::assertStringNotContainsString($helper, $ordinary);
+        }
+    }
 }

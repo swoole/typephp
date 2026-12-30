@@ -2492,9 +2492,43 @@ trait BinaryOpTrait
             . 'return ' . $negate . 'typephp_detail::compareValues<' . $strict . '>(' . $left . ', ' . $right . ');';
     }
 
+    /** isset($slot) && ($slot ?? literal) OP integer reads the same plain bucket once. */
+    private function presentIntegerComparison(BinaryOp $cond): ?string
+    {
+        if (!$cond instanceof BinaryOp\BooleanAnd || !$cond->left instanceof Expr\Isset_
+            || count($cond->left->vars) !== 1 || !($field = $cond->left->vars[0]) instanceof Expr\ArrayDimFetch
+            || !($test = $cond->right) instanceof BinaryOp || !in_array($test->getOperatorSigil(), ['<', '>', '<=', '>='], true)
+            || $this->context->getMaterializedExpression($cond->left) !== null
+            || $this->context->getMaterializedExpression($test) !== null) {
+            return null;
+        }
+        $reverse = $this->isNativeIntegerValue($test->left);
+        $operand = $reverse ? $test->right : $test->left;
+        $other = $reverse ? $test->left : $test->right;
+        if (!$this->isNativeIntegerValue($other) || $this->context->getMaterializedExpression($operand) !== null) {
+            return null;
+        }
+        $read = $operand instanceof BinaryOp\Coalesce && $operand->right instanceof Node\Scalar\Int_
+            ? $operand->left : $operand;
+        if (!$read instanceof Expr\ArrayDimFetch || ($probe = $this->propertyDimensionProbe($field)) === null
+            || $probe !== $this->propertyDimensionProbe($read)) {
+            return null;
+        }
+        $op = $test->getOperatorSigil();
+        return '[](const zval *slot, php::Int bound) -> TypePhpIntegerTerm { '
+            . 'if (!slot) return {0, false}; if (Z_TYPE_P(slot) <= IS_NULL) return {0, true}; '
+            . 'if (Z_TYPE_P(slot) != IS_LONG) return {0, false}; const auto n = Z_LVAL_P(slot); return {'
+            . ($reverse ? 'bound ' . $op . ' n' : 'n ' . $op . ' bound') . ', true}; }('
+            . $probe . ', ' . $this->parseIdentifier($other) . ')';
+    }
+
     /** Consume checked integer expressions without boxing comparison operands. */
     private function integerFieldCondition(BinaryOp $cond): ?string
     {
+        if (($present = $this->presentIntegerComparison($cond)) !== null) {
+            $result = $this->genTmpVarName();
+            return 'if (const auto ' . $result . ' = ' . $present . '; ' . $result . '.valid) return ' . $result . '.value != 0; ';
+        }
         if (in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>=', '==', '!='], true)
             && ($cond->left instanceof Expr\FuncCall || $cond->right instanceof Expr\FuncCall
                 || $this->isArithmeticValue($cond->left) || $this->isArithmeticValue($cond->right)

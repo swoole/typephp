@@ -2928,6 +2928,29 @@ trait AssignOpTrait
                 || $this->rowLocal($target->var->dim) !== null);
     }
 
+    private function writableCounterField(Expr\ArrayDimFetch $target): ?string
+    {
+        if (($site = $this->arrayPropertyIndexSite($target)) !== null) {
+            return $site;
+        }
+        $base = $target->var;
+        if ($this->context->getMaterializedExpression($target) !== null) {
+            return null;
+        }
+        if ($base instanceof Expr\PropertyFetch && $this->isExactStringKey($target->dim)
+            && ($chain = $this->chainedPropertySite($base, Type::ARRAY)) !== null) {
+            return 'php::detail::writableChildArray(' . $chain . ')';
+        }
+        if ($base instanceof Expr\ArrayDimFetch && $base->var instanceof Expr\PropertyFetch
+            && $this->context->getMaterializedExpression($base) === null
+            && ($this->isStableLocalIndex($base->dim) || $this->isRowFieldKey($base->dim))
+            && ($chain = $this->chainedPropertySite($base->var, Type::ARRAY)) !== null) {
+            return 'typephp_exclusive_array_row(php::detail::writableChildArray(' . $chain . '), '
+                . $this->parseIdentifier($base->dim) . ')';
+        }
+        return null;
+    }
+
     /** A discarded result allows both prefix and postfix forms to update the same bucket. */
     private function parseArrayCounterUpdate(
         Expr\AssignOp|Expr\PreInc|Expr\PostInc|Expr\PreDec|Expr\PostDec $expr,
@@ -2964,15 +2987,11 @@ trait AssignOpTrait
             return null;
         }
         if (!$expr instanceof Expr\AssignOp && $this->canOptimizeRowBuiltins() && $this->isRowFieldKey($target->dim)
-            && (($site = $this->arrayPropertyIndexSite($target)) !== null
-                || ($target->var instanceof Expr\PropertyFetch && $this->context->getMaterializedExpression($target) === null
-                    && $this->isExactStringKey($target->dim)
-                    && ($chain = $this->chainedPropertySite($target->var, Type::ARRAY)) !== null))) {
+            && ($field = $this->writableCounterField($target)) !== null) {
             $ordinary = clone $expr;
             $ordinary->setAttribute(self::ATTR_STATEMENT_EXPRESSION, false);
             [$normal, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
             $operation = $op === '--' ? 'intSubOverflow' : 'intAddOverflow';
-            $field = $site ?? 'php::detail::writableChildArray(' . $chain . ')';
             return 'if (!typephp_try_adjust_property_index<php::detail::' . $operation . '>('
                 . $field . ', ' . $this->parseIdentifier($target->dim) . ', 1)) { '
                 . $this->formatCapturedStmtLines($before) . $normal . '; ' . $this->formatCapturedStmtLines($after) . '}';
@@ -3395,6 +3414,21 @@ trait AssignOpTrait
         }
         $source = $store->var instanceof Expr\ArrayDimFetch ? $store->var->var : $store->var;
         $field = $this->genTmpVarName();
+        $read = $consumer->expr;
+        if ($source instanceof Expr\PropertyFetch && $read instanceof Expr\MethodCall && count($read->args) === 1
+            && $read->args[0] instanceof Node\Arg && !$read->args[0]->unpack && !$read->args[0]->byRef
+            && ($argument = $read->args[0]->value) instanceof Expr\BinaryOp\Coalesce
+            && $argument->left instanceof Expr\ArrayDimFetch && $argument->right instanceof Node\Scalar\Int_
+            && ($projection = $this->storedArrayProjection($argument, $source, $field)) !== null) {
+            // Only the guarded method path may consume this value. A receiver
+            // requiring PHP code must evaluate the argument after that code.
+            [$storeCode, $ordinary] = $store->getAttribute('indexedArrayStore');
+            $saved = $this->addTmpVar('TypePhpIntegerTerm');
+            $write = '{ const auto *' . $field . ' = ' . $storeCode . '; if (' . $field . ') { '
+                . $saved . ' = ' . $projection . '; } else { ' . $saved . ' = {0, false}; ' . $ordinary . ' } }';
+            $argument->setAttribute('storedMethodArgument', $saved);
+            return;
+        }
         if (!$source instanceof Expr\PropertyFetch
             || ($value = $this->storedArrayProjection($consumer->expr, $source, $field)) === null) {
             return;
@@ -3621,7 +3655,7 @@ trait AssignOpTrait
             return $probe ? 'typephp_integer_dim(' . $probe[0] . ', {0, true})' : null;
         }
         if (!$expr instanceof Expr\BinaryOp\Coalesce && !$expr instanceof Expr\NullsafePropertyFetch
-            && !($truthOnly && $expr instanceof Expr\ArrayDimFetch)) {
+            && !($truthOnly && ($expr instanceof Expr\ArrayDimFetch || $expr instanceof Expr\PropertyFetch))) {
             return null;
         }
         // A bare offset must be present. Missing keys need the original diagnostic.
@@ -3733,6 +3767,12 @@ trait AssignOpTrait
     private function integerSelectionTerm(Expr\Ternary $expr): ?string
     {
         $test = $expr->cond;
+        if ($test instanceof Expr\BinaryOp\BooleanAnd && $expr->if && $this->isNativeIntegerValue($expr->if)
+            && $this->isNativeIntegerValue($expr->else) && ($present = $this->presentIntegerComparison($test)) !== null) {
+            return '[](TypePhpIntegerTerm test, php::Int yes, php::Int no) -> TypePhpIntegerTerm { '
+                . 'return {test.value ? yes : no, test.valid}; }(' . $present . ', '
+                . $this->parseIdentifier($expr->if) . ', ' . $this->parseIdentifier($expr->else) . ')';
+        }
         $empty = $test instanceof Expr\Empty_;
         $field = $empty ? $test->expr : ($test instanceof Expr\Isset_ && count($test->vars) === 1 ? $test->vars[0] : null);
         $read = $empty ? $expr->else : $expr->if;

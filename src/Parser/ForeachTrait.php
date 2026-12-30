@@ -410,6 +410,62 @@ trait ForeachTrait
             && $read->dim && $this->rowLocal($read->dim) === $key && $this->sameForeachProperty($source, $read->var));
     }
 
+    /** Only hoist paths that are independent of both foreach bindings. */
+    private function foreachLookupTable(Expr $expr): ?string
+    {
+        if ($expr instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($expr->dim)
+            && $this->stableForeachProperty($expr->var) !== null) {
+            return $this->propertyDimensionProbe($expr);
+        }
+        return $this->stableForeachProperty($expr);
+    }
+
+    private function keyedLookupGuard(Foreach_ $node, ?string $keys): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || count($node->stmts) !== 1 || !$node->stmts[0] instanceof Expression
+            || !($add = $node->stmts[0]->expr) instanceof Expr\AssignOp\Plus
+            || !$add->var instanceof Expr\Variable || !$this->isNativeIntegerValue($add->var)
+            || !($binding = $keys !== null ? $node->valueVar : $node->keyVar)
+            || ($key = $this->rowLocal($binding)) === null) {
+            return '';
+        }
+        $target = $keys !== null ? null : $this->rowLocal($node->valueVar);
+        if ($keys === null && ($target === null || $target === $key)) {
+            return '';
+        }
+        $length = $this->castLengthOperand($add->expr);
+        $read = $length ?? $add->expr;
+        $default = '';
+        if ($read instanceof Expr\BinaryOp\Coalesce) {
+            $fallback = $read->right;
+            if ($length && $fallback instanceof Node\Scalar\String_) {
+                $default = ', {' . strlen($fallback->value) . ', true}';
+            } elseif (!$length && $fallback instanceof Int_ && $this->isNativeIntegerValue($fallback)) {
+                $default = ', {' . $this->parseIdentifier($fallback) . ', true}';
+            } else {
+                return '';
+            }
+            $read = $read->left;
+        }
+        $slot = $this->genTmpVarName();
+        $probe = $slot;
+        if ($read instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($read->dim)) {
+            $field = $this->parseIdentifier($read->dim);
+            $probe = 'php::detail::probeDim(' . $slot . ', ' . $field . ')';
+            $read = $read->var;
+        }
+        if (!$read instanceof Expr\ArrayDimFetch || !$read->dim || $this->rowLocal($read->dim) !== $key
+            || ($other = $this->foreachLookupTable($read->var)) === null
+            || ($source = $keys ?? $this->foreachLookupTable($node->expr)) === null) {
+            return '';
+        }
+        return 'typephp_try_fold_keys(' . $source . ', ' . $other . ', ' . $this->parseIdentifier($add->var)
+            . ', ' . $key . ', ' . ($target !== null ? '&' . $target : 'nullptr')
+            . ', [&](const zval *' . $slot . ') { return ' . ($length ? 'typephp_cast_length' : 'typephp_integer_dim')
+            . '(' . $probe . $default . '); })';
+    }
+
     /** Validate the complete keyed copy before changing any destination bucket. */
     private function keyedCopySumGuard(Foreach_ $node): string
     {
@@ -417,7 +473,7 @@ trait ForeachTrait
             || !$node->keyVar || ($key = $this->rowLocal($node->keyVar)) === null
             || ($value = $this->rowLocal($node->valueVar)) === null || $value === $key
             || count($node->stmts) !== 2 || !$node->stmts[0] instanceof Expression || !$node->stmts[1] instanceof Expression
-            || !($store = $node->stmts[0]->expr) instanceof Expr\Assign || $this->rowLocal($store->expr) !== $value
+            || !($store = $node->stmts[0]->expr) instanceof Expr\Assign
             || !($to = $store->var) instanceof Expr\ArrayDimFetch || !$to->dim || $this->rowLocal($to->dim) !== $key
             || !$to->var instanceof Expr\PropertyFetch || !$to->var->var instanceof Expr\PropertyFetch
             || !($add = $node->stmts[1]->expr) instanceof Expr\AssignOp\Plus
@@ -428,8 +484,17 @@ trait ForeachTrait
             || ($source = $this->stableForeachProperty($node->expr)) === null) {
             return '';
         }
+        $rhs = $store->expr;
+        $delta = '';
+        if ($rhs instanceof Expr\BinaryOp\Plus && $rhs->right instanceof Int_ && $this->isNativeIntegerValue($rhs->right)) {
+            $delta = ', ' . $this->parseIdentifier($rhs->right);
+            $rhs = $rhs->left;
+        }
+        if ($this->rowLocal($rhs) !== $value) {
+            return '';
+        }
         return 'if (!typephp_try_copy_sum(' . $source . ', php::detail::writableChildArray(' . $site . '), '
-            . $key . ', ' . $value . ', ' . $this->parseIdentifier($add->var) . ')) ';
+            . $key . ', ' . $value . ', ' . $this->parseIdentifier($add->var) . $delta . ')) ';
     }
 
     /** The last chunk remains visible after the loop. Earlier chunks never escape. */
@@ -470,6 +535,10 @@ trait ForeachTrait
         $foldArgs = $site . ', ' . $this->parseIdentifier($add->var) . ', ' . $target . ', ' . ($key ? '&' . $key : 'nullptr');
         $project = ', [&](const zval *' . $entry . ') { return ';
         $read = $add->expr;
+        if ($read instanceof Expr\MethodCall
+            && ($method = $this->guardedIndexedIntegerCall($read, null, $target, $entry)) !== null) {
+            return 'if (!typephp_try_fold_fields(' . $foldArgs . $project . $method . '; })) ';
+        }
         if ($this->rowCall($read, 'array_sum', 1, 1) && $this->rowLocal($read->args[0]->value) === $target) {
             return 'if (!typephp_try_fold_fields(' . $foldArgs . $project . 'typephp_array_sum_term(' . $entry . '); })) ';
         }
@@ -1561,6 +1630,9 @@ trait ForeachTrait
         }
 
         $code = '';
+        $keys = !$node->byRef && !$node->keyVar && $this->rowCall($node->expr, 'array_keys', 1, 1)
+            && !$this->context->statements->hasPending()
+            ? $this->stableForeachProperty($this->arrayWithEmptyDefault($node->expr->args[0]->value)) : null;
         $chunk = $node->expr instanceof Expr\FuncCall ? $this->chunkSumGuard($node) : '';
         $expr = $node->byRef ? $this->parseForeachIterableRef($node) : null;
         $iterableType = $expr === null ? Type::VAR : Type::REF;
@@ -1601,6 +1673,13 @@ trait ForeachTrait
             && (($guard = $this->filteredSumGuard($node)) !== '' || ($guard = $this->projectedForeachGuard($node)) !== ''
                 || ($guard = $this->keyedCopySumGuard($node)) !== '')) {
             return $code . $guard . '{ ' . $loop . ' }';
+        }
+        if (!$node->byRef && ($keys !== null || $node->keyVar)
+            && ($lookup = $this->keyedLookupGuard($node, $keys)) !== '') {
+            if ($keys !== null) {
+                return 'if (!' . $lookup . ') { ' . $code . $loop . ' }';
+            }
+            return $code . 'if (!' . $lookup . ') { ' . $loop . ' }';
         }
         if (!$node->byRef && $node->expr instanceof Expr\PropertyFetch
             && ($args = $this->packedIntegerReductionArgs($node)) !== ''

@@ -27,11 +27,11 @@ runs:
     - name: Configure CI build jobs
       uses: ./.github/actions/configure-build-jobs
 
-    - name: Checkout PHPX master
+    - name: Checkout PHPX v2.11.0
       uses: actions/checkout@v4
       with:
         repository: swoole/phpx
-        ref: master
+        ref: v2.11.0
         path: third_party/phpx
 
     - name: Setup PHP

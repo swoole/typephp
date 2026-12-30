@@ -1,30 +1,40 @@
 # TypePHP change log
 
-## 0.12.0 (unreleased)
+## 0.12.0
 
-- **Breaking change**. `std::writeBuffer(int $capacity = 0)` creates a `Std\WriteBuffer` that grows automatically. `std::readBuffer($str)` creates a `Std\ReadBuffer`. Use `seek()` and sequential reads or writes in place of indexing. Use the global `Bin` enum for binary formats, including signed and unsigned 24-bit and 48-bit integers. Generators return `Std\FiberGenerator`. The old global class names have no aliases. Rebuild with matching PHPX.
+- **Breaking change**. `std::writeBuffer(int $capacity = 0)` creates a `Std\WriteBuffer` that grows automatically. `std::readBuffer($str)` creates a `Std\ReadBuffer`. Use `seek()` and sequential reads or writes in place of indexing. Use the global `Bin` enum for binary formats, including signed and unsigned 24-bit and 48-bit integers. Generators return `Std\FiberGenerator`. The old global class names have no aliases. Rebuild with PHPX v2.11.0.
 - Buffer `readBigInt()` and `writeBigInt()` preserve the full UInt64 range and support signed and unsigned 128-bit fields.
 - Buffer numeric methods now accept `Float16`, `BFloat16`, `VLQ` and unsigned packed BCD fields of 1–8 bytes.
 - All six [Std containers](docs/en/STD_CONTAINERS.md) support `count()`, `isEmpty()`, `keyExists()`, `contains()`, `getOrDefault()` and `copy()`. Vector adds `push()`, `pop()`, `resize()` and `capacity()`. Vector and fixed Array share `first()`, `last()` and `fill()`. Vector, Map and OrderedMap support `insert()` and `remove()`. Map and OrderedMap return typed vectors from `keys()` and `values()`.
+- Vector, fixed Array, Map and OrderedMap share storage on assignment. Reassigning or unsetting a local variable leaves its aliases intact. Calling `clear()` affects all aliases.
+- Vector, one-dimensional Array, Map and OrderedMap support typed `filter()`, `map()` and `reduce()` callbacks. Use `jsonEncode()` on native objects and typed vectors, arrays and maps to encode them directly.
 - Use `std::thread()` to run a closure on a worker thread in an Embed binary. The target needs PHP ZTS and Swoole 6.3.x (at least 6.3.2) built with thread support.
 - Opt into file-level tree shaking with `--tree-shaking` for regular `bin` + `embed` builds. Review the retained files with `--dry` before linking.
 - Apply `#[Native]` to named functions and call static methods on native classes. C++ implementations can use generated stub headers, external bases and opaque fields. Native object container arguments share storage. Returning a container gives the caller independent storage while retaining object identity.
 - Native object signatures enforce nullability across PHP and C++ calls. Use `?Item` to permit null. Native fields support `uint64`, and C++ Std containers accept fixed-width integer keys and numeric elements. Compound arithmetic on fixed-width integers uses signed `int` before conversion back to storage.
 - Library calls respect overrides in separately compiled TypePHP consumers. Rebuild and distribute the library with its matching stub.
-- The release workflow now packages the four [tpi installer](docs/en/TPI_INSTALLER.md) binaries and includes them in `SHA256SUMS`.
+- Use `--stack-size 32M` to reserve stack space for a Windows executable. The Windows compiler itself now reserves 32 MiB (#223).
+- Fixed array capacity prediction for nullable inputs in the self-hosted compiler. Assigning a `var` to a local with a fixed type now emits a compiler warning (#224).
+- Optimized repeated property and array lookups in `foreach`, integer reductions and string operations. Fixed reference write-back for array elements and string operations.
+- The release workflow now packages the four [tpi installer](docs/en/TPI_INSTALLER.md) binaries and includes them in `SHA256SUMS`. When upgrading from source with `tpi`, choose a fresh installation directory to avoid reusing older builds or cached archives.
 
-## 0.12.0（中文，尚未发布）
+## 0.12.0（中文）
 
-- **不兼容变更**。`std::writeBuffer(int $capacity = 0)` 创建可自动扩容的 `Std\WriteBuffer`，`std::readBuffer($str)` 创建 `Std\ReadBuffer`。下标访问改用 `seek()` 和顺序读写。二进制格式使用全局编译期枚举 `Bin`，新增 24 位和 48 位有符号、无符号整数。生成器返回 `Std\FiberGenerator`，旧全局类名不再提供别名。请使用配套 PHPX 重新构建，详见[缓冲区迁移说明](docs/zh-cn/BUFFER.md)。
+- **不兼容变更**。`std::writeBuffer(int $capacity = 0)` 创建可自动扩容的 `Std\WriteBuffer`，`std::readBuffer($str)` 创建 `Std\ReadBuffer`。下标访问改用 `seek()` 和顺序读写。二进制格式使用全局编译期枚举 `Bin`，新增 24 位和 48 位有符号、无符号整数。生成器返回 `Std\FiberGenerator`，旧全局类名不再提供别名。请使用 PHPX v2.11.0 重新构建，详见[缓冲区迁移说明](docs/zh-cn/BUFFER.md)。
 - Buffer 新增 `readBigInt()` 和 `writeBigInt()`，支持完整的 UInt64 数值范围以及有符号、无符号 128 位字段。
 - Buffer 数值读写支持 `Float16`、`BFloat16`、`VLQ` 和 1 至 8 字节无符号压缩 BCD。
 - 六种 [Std 容器](docs/zh-cn/STD_CONTAINERS.md)均支持 `count()`、`isEmpty()`、`keyExists()`、`contains()`、`getOrDefault()` 和 `copy()`。Vector 新增 `push()`、`pop()`、`resize()` 和 `capacity()`，与定长 Array 共用 `first()`、`last()` 和 `fill()`。Vector、Map 和 OrderedMap 支持 `insert()` 和 `remove()`。Map 和 OrderedMap 的 `keys()`、`values()` 返回强类型 Vector。
+- Vector、定长 Array、Map 和 OrderedMap 赋值后共享存储。重新赋值或 `unset()` 只改变当前局部变量的绑定，调用 `clear()` 则会影响所有共享该容器的变量。
+- Vector、一维 Array、Map 和 OrderedMap 支持带类型检查的 `filter()`、`map()` 和 `reduce()`。原生对象、Vector、定长 Array、Map 和 OrderedMap 可以直接调用 `jsonEncode()`，省去中间 PHP 数组。
 - Embed 可执行程序可通过 `std::thread()` 在工作线程中运行闭包。目标环境需要 PHP ZTS 和开启线程支持的 Swoole 6.3.x，最低版本为 6.3.2。
 - 普通 `bin` + `embed` 构建可用 `--tree-shaking` 开启[文件级可达性裁剪](docs/zh-cn/FILE_LEVEL_TREE_SHAKING.md)。链接前可加 `--dry` 检查保留的文件。
 - 具名函数可以使用 `#[Native]`，原生类支持静态方法。[C++ 原生类](docs/zh-cn/CXX_NATIVE_CLASS.md)支持生成的 stub 头文件、外部基类和不透明字段。原生对象容器传参时共享存储，返回时得到独立容器，元素仍保留对象身份。
 - PHP 与 C++ 调用边界检查原生对象的可空性。允许空值时请声明 `?Item`。原生类字段支持 `uint64`，C++ Std 容器支持定宽整数键和定宽数值元素。定宽整数的复合运算先按有符号 `int` 计算，再转回存储类型。
 - 库中调用可重写方法时会保留单独编译的 TypePHP 使用方提供的重写。升级后请重新构建并同时发布库和配套 stub。
-- 发布流程现在会打包四个平台的 [tpi 安装器](docs/zh-cn/TPI_INSTALLER.md)，并将其加入 `SHA256SUMS`。
+- Windows 可执行文件可用 `--stack-size 32M` 设置预留栈空间。Windows 版编译器自身预留 32 MiB（#223）。
+- 修复自举编译器处理可空输入时的数组容量预测错误。将 `var` 赋给类型已固定的局部变量时，编译器会发出警告（#224）。
+- 优化 `foreach` 循环中重复的属性与数组查找、整数聚合及字符串操作。修复数组元素和字符串操作中的引用回写问题。
+- 发布流程现在会打包四个平台的 [tpi 安装器](docs/zh-cn/TPI_INSTALLER.md)，并将其加入 `SHA256SUMS`。使用 `tpi` 从源码升级时，建议选择新的安装目录，避免复用旧版构建产物或源码缓存。
 
 ## 0.11.1
 

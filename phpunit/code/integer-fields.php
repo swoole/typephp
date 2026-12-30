@@ -17,6 +17,19 @@ function fieldIntegers(array $rows): int
     return $sum;
 }
 
+function matchIntegers(array $states): int
+{
+    $sum = 0;
+    for ($i = 0; $i < 4; ++$i) {
+        $sum += match ($states[$i] ?? 0) {
+            1 => 10,
+            2, 3 => 20,
+            default => 30,
+        };
+    }
+    return $sum;
+}
+
 function otherIntegers(array $rows, mixed $other, string $key, int $width): int
 {
     $sum = 0;

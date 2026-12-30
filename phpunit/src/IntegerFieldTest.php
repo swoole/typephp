@@ -22,6 +22,10 @@ final class IntegerFieldTest extends BaseTest
             self::assertStringNotContainsString($fragment, $slow[1]);
         }
         self::assertStringContainsString('typephp_accumulate_integers(total,', $fast[1]);
+        self::assertMatchesRegularExpression(
+            '/switch \(n\.value\) \{.*?return \{20L, true\};\s*}\s*default: \{\s*return \{30L, true\};/s',
+            $code,
+        );
         self::assertStringContainsString('return fallback()', $fast[1]);
         self::assertStringContainsString('php::call(', $slow[1]);
     }

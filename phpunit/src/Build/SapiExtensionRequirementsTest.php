@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 use TypePhp\Build\PhpSourceExtensionIndex;
 use TypePhp\Build\SapiExtensionConfiguration;
 use TypePhp\Build\SapiExtensionRequirements;
+use TypePhp\Installer\PhpBuildConfiguration;
 
 /**
  * @internal
@@ -80,6 +81,37 @@ final class SapiExtensionRequirementsTest extends TestCase
                 ['curl', 'Core', 'mbstring'],
             ),
         );
+    }
+
+    public function testOnlyThreadProgramsEnableTheSwooleThreadBackend(): void
+    {
+        mkdir($this->directory . '/ext/swoole', 0777, true);
+        mkdir($this->directory . '/ext/sockets', 0777, true);
+        file_put_contents($this->directory . '/ext/sockets/config.m4', 'PHP_ARG_ENABLE([sockets], [sockets])');
+        file_put_contents($this->directory . '/ext/swoole/config.m4', <<<'M4'
+PHP_ARG_ENABLE([swoole], [swoole])
+PHP_ARG_ENABLE([swoole-thread], [threads], [--enable-swoole-thread], [no], [no])
+M4);
+        foreach ([false, true, false] as $threads) {
+            $options = SapiExtensionConfiguration::configureOptions($this->directory, ['swoole', 'sockets'], $threads);
+            $expected = ['--enable-sockets', '--enable-swoole'];
+            if ($threads) {
+                $expected[] = '--enable-swoole-thread';
+            }
+            self::assertSame($expected, $options);
+            $args = PhpBuildConfiguration::derivePhpBuilder($options, '/prefix', ['embed'], true);
+            self::assertContains('--enable-zts', $args);
+            self::assertSame($threads, in_array('--enable-swoole-thread', $args, true));
+        }
+    }
+
+    public function testRejectsSwooleWithoutThreadConfigureOption(): void
+    {
+        mkdir($this->directory . '/ext/swoole', 0777, true);
+        file_put_contents($this->directory . '/ext/swoole/config.m4', 'PHP_ARG_ENABLE([swoole], [swoole])');
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('--enable-swoole-thread');
+        SapiExtensionConfiguration::configureOptions($this->directory, ['swoole'], true);
     }
 
     public function testRequiredDependenciesAreEnabledWithoutOptionalDependencies(): void

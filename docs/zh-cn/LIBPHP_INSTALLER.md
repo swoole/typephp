@@ -57,6 +57,12 @@ release（补丁）版本不同只输出警告，例如宿主 `8.5.7` 与目标 
 `PHP_VERSION`、`PHP_VERSION_ID` 等常量在编译期仍采用编译器运行时的值；需要查询
 目标的实际版本时，可在程序中调用 `phpversion()` 或 `constant('PHP_VERSION')`。
 
+## 线程支持
+
+使用 `std::thread()` 或 `Std\Thread` 系列类型时，项目必须采用 `mode: bin` 和 `sapi: embed`，并使用 ZTS 版编译器及 `php-builder.zts: on`。编译器自动添加 Swoole 和 `--enable-swoole-thread`，无需设置环境变量。未使用线程的 ZTS 项目不会自动开启此选项。
+
+线程项目使用单独的运行时缓存。构建和复用时，编译器都会检查私有 PHP 的 ZTS 状态、Swoole 版本（6.3.x，最低 6.3.2）、线程类及必要方法。
+
 ## 默认 Embed 行为
 
 未配置 `php-builder` 时，`mode: bin` 加 `sapi: embed` 保持原有行为，链接宿主机

@@ -11,6 +11,7 @@ namespace TypePhp\Tests\Build;
 use PHPUnit\Framework\TestCase;
 use TypePhp\Build\CompilerToolchain;
 use TypePhp\Build\SapiPhpBuilder;
+use TypePhp\Build\SwooleThreadBackend;
 
 /**
  * @internal
@@ -96,6 +97,45 @@ final class SapiPhpBuilderTest extends TestCase
         self::assertSame(0, $method->invoke($builder, 1, 1));
     }
 
+    public function testThreadBuildRejectsNtsBeforeDownloadingPhp(): void
+    {
+        $builder = new SapiPhpBuilder(__DIR__, static function (string $message): void {});
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('php-builder.zts: on');
+        $builder->prepare('8.5', ['embed'], 1, ['swoole'], zts: false, requiresThreads: true);
+    }
+
+    public function testThreadProbeRejectsIncompleteRuntime(): void
+    {
+        $probe = $this->threadProbe();
+        SwooleThreadBackend::validate($probe, '/private/php');
+        foreach ([
+            [['zts' => false], 'missing ZTS'],
+            [['version' => '6.3.1'], '6.3.1'],
+            [['version' => '6.4.0'], '6.4.0'],
+            [['classes' => ['Swoole\\Thread']], 'Swoole\\Thread\\Lock'],
+            [['methods' => ['join', 'getExitStatus']], 'getResult'],
+        ] as [$overrides, $expected]) {
+            try {
+                SwooleThreadBackend::validate($overrides + $probe, '/private/php');
+                self::fail('Accepted an incomplete thread backend');
+            } catch (\RuntimeException $e) {
+                self::assertStringContainsString($expected, $e->getMessage());
+            }
+        }
+    }
+
+    private function threadProbe(): array
+    {
+        return [
+            'extensions' => ['Core', 'swoole'],
+            'zts' => true,
+            'version' => '6.3.2',
+            'classes' => array_map(static fn (string $type): string => 'Swoole\\' . $type, SwooleThreadBackend::TYPES),
+            'methods' => ['join', 'getExitStatus', 'getResult', 'getArguments'],
+        ];
+    }
+
     public function testCacheRequiresTheSameRequestedExtensions(): void
     {
         $directory = sys_get_temp_dir() . '/typephp-runtime-cache-' . bin2hex(random_bytes(6));
@@ -133,15 +173,74 @@ final class SapiPhpBuilderTest extends TestCase
             file_put_contents($root . '/runtime.json', json_encode($metadata, JSON_THROW_ON_ERROR));
             self::assertNull($method->invoke($builder, $directory, '8.4.25', 'same-platform', []));
         } finally {
-            $files = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
-                \RecursiveIteratorIterator::CHILD_FIRST,
-            );
-            foreach ($files as $file) {
-                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
-            }
-            rmdir($directory);
+            $this->removeDirectory($directory);
         }
+    }
+
+    public function testThreadCacheIsSeparateAndRechecksTheInstalledCli(): void
+    {
+        if (!in_array(PHP_OS_FAMILY, ['Linux', 'Darwin'], true)) {
+            self::markTestSkipped('Private PHP builds require Linux or macOS');
+        }
+        $directory = sys_get_temp_dir() . '/typephp-thread-cache-' . bin2hex(random_bytes(6));
+        $source = $directory . '/.typephp/src/php-8.5.14';
+        foreach (['main', 'Zend', 'ext/standard', 'ext/swoole'] as $child) {
+            mkdir($source . '/' . $child, 0777, true);
+        }
+        $home = getenv('HOME');
+        try {
+            putenv('HOME=' . $directory);
+            // Exercise real option derivation and cache selection without downloading or building PHP.
+            foreach (['main/php.h', 'Zend/zend.h', 'ext/standard/fsock.h'] as $header) {
+                touch($source . '/' . $header);
+            }
+            file_put_contents($source . '/main/php_version.h', '#define PHP_VERSION "8.5.14"');
+            file_put_contents($source . '/ext/swoole/config.m4', 'PHP_ARG_ENABLE(swoole) PHP_ARG_ENABLE(swoole-thread)');
+            file_put_contents($source . '/configure', <<<'SH'
+#!/bin/sh
+set -eu
+mkdir -p ../install/bin ../install/lib ../phpx-build/lib
+touch Makefile ../install/lib/libphp.a ../phpx-build/lib/libphpx.a
+printf '%s\n' '#!/bin/sh' 'cat "$HOME/probe.json"' > ../install/bin/php
+chmod +x ../install/bin/php
+SH);
+            chmod($source . '/configure', 0755);
+            $builder = new SapiPhpBuilder(__DIR__, static function (string $message): void {});
+            $probe = $this->threadProbe();
+            file_put_contents($directory . '/probe.json', json_encode($probe, JSON_THROW_ON_ERROR));
+            $ordinary = $builder->prepare('8.5', ['embed'], 1, ['swoole'], zts: true);
+            $threaded = $builder->prepare('8.5', ['embed'], 1, zts: true, requiresThreads: true);
+            self::assertNotSame($ordinary->prefix, $threaded->prefix);
+            foreach ([$ordinary, $threaded] as $runtime) {
+                $options = file_get_contents($runtime->buildDirectory . '/.typephp-configure.json');
+                self::assertStringContainsString('--enable-zts', $options);
+                self::assertSame($runtime === $threaded, str_contains($options, '--enable-swoole-thread'));
+            }
+            self::assertSame($ordinary->prefix, $builder->prepare('8.5', ['embed'], 1, ['swoole'], zts: true)->prefix);
+            self::assertSame($threaded->prefix, $builder->prepare('8.5', ['embed'], 1, zts: true, requiresThreads: true)->prefix);
+
+            // Keep the manifest intact but simulate a CLI without thread support.
+            $probe['classes'] = [];
+            file_put_contents($directory . '/probe.json', json_encode($probe, JSON_THROW_ON_ERROR));
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('--enable-swoole-thread');
+            $builder->prepare('8.5', ['embed'], 1, zts: true, requiresThreads: true);
+        } finally {
+            putenv($home === false ? 'HOME' : 'HOME=' . $home);
+            $this->removeDirectory($directory);
+        }
+    }
+
+    private function removeDirectory(string $directory): void
+    {
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($files as $file) {
+            $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+        }
+        rmdir($directory);
     }
 
     public function testDetectsPostCompilationBuildStages(): void

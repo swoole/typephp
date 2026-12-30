@@ -3,8 +3,10 @@
 namespace TypePhp\Tests\Build;
 
 use PHPUnit\Framework\TestCase;
+use TypePhp\Build\PhpBuilderConfiguration;
 use TypePhp\CompilerBase;
 use TypePhp\CompilerTest;
+use TypePhp\Exception\TestError;
 
 final class PreparedProjectCacheTest extends TestCase
 {
@@ -66,6 +68,31 @@ PHP);
         $second->convert([$file]);
         self::assertSame($extension, file_get_contents($this->directory . '/build/extension-prepared.cc'));
         self::assertFalse($this->invoke($second, 'restorePreparedProject', $key));
+    }
+
+    public function testThreadRequirementPrecedesPrivateRuntimeSelectionEvenOnCacheHits(): void
+    {
+        $file = $this->directory . '/source.php';
+        foreach (['std::thread(static fn() => 42);', 'new \\Std\\Thread\\Queue();'] as $body) {
+            file_put_contents($file, '<?php function main(): void { ' . $body . ' }');
+            foreach ([false, true] as $cached) {
+                $compiler = $this->compiler();
+                $compiler->setBuildMode(CompilerBase::BUILD_MODE_BIN);
+                $this->invoke($compiler, 'configurePhpBuilder', new PhpBuilderConfiguration(false, ['swoole']));
+                if ($cached) {
+                    $key = $this->invoke($compiler, 'preparedProjectKey', [$file]);
+                    $snapshot = $this->invoke($compiler, 'preparedProjectCacheFile');
+                    self::assertStringStartsWith($key . "\n", file_get_contents($snapshot));
+                }
+                try {
+                    $this->invoke($compiler, 'prepareProjectSources', [$file]);
+                    self::fail('Thread program accepted an NTS private runtime');
+                } catch (TestError $e) {
+                    self::assertStringContainsString('php-builder.zts: on', $e->getMessage());
+                    self::assertContains('swoole', $compiler->getExtensionDependencies());
+                }
+            }
+        }
     }
 
     public function testSourceChangesInvalidateEvenWithTheSameMtime(): void

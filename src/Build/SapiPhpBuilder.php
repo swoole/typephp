@@ -42,7 +42,11 @@ final class SapiPhpBuilder
         array $requiredExtensions = [],
         bool $zts = false,
         bool $debug = false,
+        bool $requiresThreads = false,
     ): SapiPhpBuild {
+        if ($requiresThreads && !$zts) {
+            throw new \InvalidArgumentException('std::thread() requires `php-builder.zts: on`');
+        }
         if (PHP_OS_FAMILY !== 'Linux' && PHP_OS_FAMILY !== 'Darwin') {
             throw new \RuntimeException('Self-contained SAPI builds currently require Linux or macOS');
         }
@@ -60,6 +64,7 @@ final class SapiPhpBuilder
             $this->output,
             $this->proxy,
         ))->prepare($phpVersion);
+        $requiredExtensions = SapiExtensionRequirements::merge($requiredExtensions, $requiresThreads ? ['swoole'] : []);
         $preparedSource = (new PhpBuilderSource(
             OfficialPhpSource::defaultCacheDirectory(),
             $this->output,
@@ -68,8 +73,7 @@ final class SapiPhpBuilder
         $source = $preparedSource['source'];
         $externalExtensions = $preparedSource['external'];
         $sourceVersion = OfficialPhpSource::version($source);
-        $requiredExtensions = SapiExtensionRequirements::merge($requiredExtensions);
-        $extensionOptions = SapiExtensionConfiguration::configureOptions($source, $requiredExtensions);
+        $extensionOptions = SapiExtensionConfiguration::configureOptions($source, $requiredExtensions, $requiresThreads);
         $runtimeTargets = array_values(array_unique($targets));
         sort($runtimeTargets, SORT_STRING);
         $identity = [
@@ -95,6 +99,7 @@ final class SapiPhpBuilder
             $sourceVersion,
             $compatibility,
             $requiredExtensions,
+            $requiresThreads,
         );
         if ($cached !== null) {
             ($this->output)('Reusing private PHP runtime with extensions: '
@@ -144,6 +149,12 @@ final class SapiPhpBuilder
                 $this->run(['make', 'install'], $build);
             }
 
+            // Fail before archiving SAPIs or compiling PHPX against an unusable runtime.
+            $enabledExtensions = $this->detectEnabledExtensions($php, $requiresThreads);
+            $missing = array_values(array_diff($requiredExtensions, $enabledExtensions));
+            if ($missing !== []) {
+                throw new \RuntimeException('Private PHP runtime is missing required extensions after build: ' . implode(', ', $missing));
+            }
             $sapiArchives = $this->buildSapiArchives($build, $root, $jobs, $runtimeTargets, $embed);
 
             $phpxBuild = $root . '/phpx-build';
@@ -164,11 +175,6 @@ final class SapiPhpBuilder
             }
             if (!is_executable($php) || !is_file($phpxArchive)) {
                 throw new \RuntimeException('Private SAPI runtime build did not produce PHP CLI and libphpx.a');
-            }
-            $enabledExtensions = $this->detectEnabledExtensions($php);
-            $missing = array_values(array_diff($requiredExtensions, $enabledExtensions));
-            if ($missing !== []) {
-                throw new \RuntimeException('Private PHP runtime is missing required extensions after build: ' . implode(', ', $missing));
             }
             AtomicFile::write($root . '/runtime.json', json_encode([
                 'version' => $sourceVersion,
@@ -202,6 +208,7 @@ final class SapiPhpBuilder
         string $sourceVersion,
         string $compatibility,
         array $requiredExtensions,
+        bool $requiresThreads = false,
     ): ?SapiPhpBuild {
         $matches = [];
         foreach (glob($cacheDirectory . '/php-' . $sourceVersion . '-*') ?: [] as $root) {
@@ -230,7 +237,12 @@ final class SapiPhpBuilder
             }
         }
         usort($matches, static fn (array $left, array $right): int => $left[1] <=> $right[1] ?: $right[2] <=> $left[2]);
-        return $matches[0][0] ?? null;
+        $runtime = $matches[0][0] ?? null;
+        if ($runtime !== null && $requiresThreads) {
+            // A matching manifest doesn't prove that the installed CLI provides the thread backend.
+            $this->detectEnabledExtensions($runtime->prefix . '/bin/php', true);
+        }
+        return $runtime;
     }
 
     /** @param list<string> $enabledExtensions */
@@ -281,10 +293,20 @@ final class SapiPhpBuilder
     }
 
     /** @return list<string> */
-    private function detectEnabledExtensions(string $php): array
+    private function detectEnabledExtensions(string $php, bool $requiresThreads): array
     {
+        $script = $requiresThreads ? <<<'PHP'
+echo json_encode([
+    'extensions' => get_loaded_extensions(),
+    'zts' => PHP_ZTS,
+    'version' => phpversion('swoole'),
+    'classes' => extension_loaded('swoole') ? (new ReflectionExtension('swoole'))->getClassNames() : [],
+    'methods' => class_exists('Swoole\\Thread', false) ? get_class_methods('Swoole\\Thread') : [],
+]);
+PHP
+            : 'echo json_encode(["extensions" => get_loaded_extensions()]);';
         $process = proc_open(
-            [$php, '-n', '-r', 'echo json_encode(get_loaded_extensions());'],
+            [$php, '-n', '-r', $script],
             [0 => ['file', '/dev/null', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
         );
@@ -297,10 +319,14 @@ final class SapiPhpBuilder
         fclose($pipes[2]);
         $status = proc_close($process);
         $decoded = is_string($stdout) ? json_decode($stdout, true) : null;
-        if ($status !== 0 || !is_array($decoded)) {
-            throw new \RuntimeException("Unable to inspect private PHP extensions: {$php}" . (is_string($stderr) && trim($stderr) !== '' ? PHP_EOL . trim($stderr) : ''));
+        if ($status !== 0 || !is_array($decoded['extensions'] ?? null)) {
+            throw new \RuntimeException("Unable to inspect private PHP extensions: {$php} (exit status {$status})"
+                . (is_string($stderr) && trim($stderr) !== '' ? PHP_EOL . trim($stderr) : ''));
         }
-        return SapiExtensionRequirements::merge(array_values(array_filter($decoded, 'is_string')));
+        if ($requiresThreads) {
+            SwooleThreadBackend::validate($decoded, $php);
+        }
+        return SapiExtensionRequirements::merge(array_values(array_filter($decoded['extensions'], 'is_string')));
     }
 
     /** @return array<string, string> */

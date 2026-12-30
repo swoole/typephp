@@ -69,6 +69,12 @@ such as `PHP_VERSION` and `PHP_VERSION_ID` still use the compiler runtime's
 values. To query the target's actual version, call `phpversion()` or
 `constant('PHP_VERSION')` in the program.
 
+## Thread support
+
+Projects using `std::thread()` or any `Std\Thread` type require `mode: bin`, `sapi: embed`, a ZTS compiler and `php-builder.zts: on`. The compiler adds Swoole and `--enable-swoole-thread` automatically. ZTS alone does not enable this option.
+
+Threaded projects use a separate runtime cache. On both fresh builds and cache hits, the compiler checks the private PHP runtime for ZTS, Swoole 6.3.x (at least 6.3.2), thread classes and required methods.
+
 ## Default Embed behavior
 
 Without `php-builder`, `mode: bin` plus `sapi: embed` preserves the traditional

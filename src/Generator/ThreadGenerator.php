@@ -5,20 +5,15 @@ namespace TypePhp\Generator;
 use PhpParser\Modifiers;
 use PhpParser\Node;
 use PhpParser\Node\Expr;
+use TypePhp\Build\SwooleThreadBackend;
 use TypePhp\Transform\ThreadValidationVisitor;
 
 trait ThreadGenerator
 {
-    // The first entry is the thread itself. Only the remaining types are shareable.
-    private const array THREAD_TYPES = [
-        'Thread', 'Thread\\Lock', 'Thread\\Atomic', 'Thread\\Atomic\\Long',
-        'Thread\\Queue', 'Thread\\Map', 'Thread\\ArrayList', 'Thread\\Barrier',
-    ];
-
     private function canonicalThreadClass(string $name): string
     {
         if (strncasecmp($name, 'Std\\Thread', 10) === 0) {
-            foreach (self::THREAD_TYPES as $type) {
+            foreach (SwooleThreadBackend::TYPES as $type) {
                 if (strcasecmp($name, 'Std\\' . $type) === 0) {
                     return strtolower('Swoole\\' . $type);
                 }
@@ -148,7 +143,7 @@ trait ThreadGenerator
                 throw new \RuntimeException('Missing TypePHP thread runtime');
             }
             $aliases = '';
-            foreach (self::THREAD_TYPES as $type) {
+            foreach (SwooleThreadBackend::TYPES as $type) {
                 $name = str_replace('\\', '\\\\', $type);
                 $aliases .= '    {"Std\\\\' . $name . '", "Swoole\\\\' . $name . '"},' . PHP_EOL;
             }

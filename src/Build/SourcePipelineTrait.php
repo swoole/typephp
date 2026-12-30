@@ -31,6 +31,7 @@ trait SourcePipelineTrait
     private ?ReachabilityOptions $treeShakingOptions = null;
     private ?ReachabilityResult $treeShakingResult = null;
     private ?string $treeShakingBuildRoot = null;
+    private bool $sapiThreadsEnabled = false;
 
     /** @var list<string> PHP files selected by embedded-files. */
     private array $embeddedPhpFiles = [];
@@ -625,7 +626,7 @@ trait SourcePipelineTrait
         if ($this->embeddedFiles !== [] && !$this->isBuildModeBin() && !$this->isSapiBuild()) {
             $this->error('`embedded-files` requires `mode: bin`');
         }
-        if ($this->embeddedFiles !== [] && !$this->isSapiBuild()) {
+        if ($this->embeddedFiles !== [] && !$this->isSapiBuild() && !$this->isPhpBuilderBuild()) {
             $this->getOpcodeBuildExtensionArgs();
         }
         if ($this->climate->arguments->defined('force')) {
@@ -678,6 +679,12 @@ trait SourcePipelineTrait
         } else {
             // A snapshot restores declarations, but not the compilation file list.
             $files = array_merge($files, $this->materializeAsyncRuntime());
+        }
+        // Both preprocessing and snapshot restoration establish usesThreads.
+        // Select the private runtime once that requirement is known.
+        if ($this->isPhpBuilderBuild()) {
+            $this->preparePhpBuilderEnvironment();
+            $this->getOpcodeBuildExtensionArgs();
         }
         return $this->finalizePreparedProject($files);
     }
@@ -757,8 +764,6 @@ trait SourcePipelineTrait
         $this->offerPhpBuilderForMissingEmbedRuntime();
 
         if ($this->isPhpBuilderBuild()) {
-            $this->preparePhpBuilderEnvironment();
-            $this->getOpcodeBuildExtensionArgs();
             return;
         }
 
@@ -858,6 +863,9 @@ trait SourcePipelineTrait
     /** @param list<string>|null $sourceDependencies */
     private function preparePhpBuilderEnvironment(?array $sourceDependencies = null): void
     {
+        if ($this->usesThreads && (!$this->phpBuilderZts || !PHP_ZTS)) {
+            $this->error('std::thread() requires a ZTS compiler and `php-builder.zts: on`');
+        }
         $this->validatePhpBuilderCompatibility(
             $this->phpVersion,
             $this->phpBuilderZts,
@@ -877,6 +885,7 @@ trait SourcePipelineTrait
             $this->error('Unable to read SAPI extension requirements: ' . $exception->getMessage());
         }
         if ($this->sapiPhpBuildDirectory !== null
+            && $this->sapiThreadsEnabled === $this->usesThreads
             && array_diff($requiredExtensions, $this->sapiEnabledExtensions) === []
         ) {
             return;
@@ -945,6 +954,7 @@ trait SourcePipelineTrait
                 $requiredExtensions,
                 $this->phpBuilderZts,
                 $this->phpBuilderDebug,
+                $this->usesThreads,
             );
         } catch (\Throwable $exception) {
             $this->error('Unable to prepare self-contained PHP SAPI runtime: ' . $exception->getMessage());
@@ -965,6 +975,7 @@ trait SourcePipelineTrait
         $this->sapiPhpxArchive = $runtime->phpxArchive;
         $this->sapiRuntimeArchives = $runtime->sapiArchives;
         $this->sapiEnabledExtensions = $runtime->enabledExtensions;
+        $this->sapiThreadsEnabled = $this->usesThreads;
         $this->isPhpZts = $this->phpBuilderZts;
         putenv('PHP_HOME=' . $runtime->prefix);
         $_ENV['PHP_HOME'] = $runtime->prefix;

@@ -41,8 +41,11 @@ final class SapiExtensionConfiguration
      * @param list<string> $extensions
      * @return list<string>
      */
-    public static function configureOptions(string $phpSourceDirectory, array $extensions): array
-    {
+    public static function configureOptions(
+        string $phpSourceDirectory,
+        array $extensions,
+        bool $requiresThreads = false,
+    ): array {
         $options = [];
         $pending = SapiExtensionRequirements::merge($extensions);
         $visited = [];
@@ -69,6 +72,12 @@ final class SapiExtensionConfiguration
             // core build and needs no extra argument.
             if ($option !== null) {
                 $options[] = $option;
+            }
+            if ($requiresThreads && $extension === 'swoole') {
+                if (self::findConfigureOption($configuration, 'swoole-thread') !== '--enable-swoole-thread') {
+                    throw new \RuntimeException('std::thread() requires Swoole with --enable-swoole-thread support');
+                }
+                $options[] = '--enable-swoole-thread';
             }
             foreach (self::requiredDependencies($configuration, $extension) as $dependency) {
                 $pending[] = $dependency;

@@ -42,10 +42,11 @@ final class FuncCallOptimizerTest extends BaseTest
         self::assertIsString($code);
         self::assertSame(1, substr_count($code, 'php::fn::in_array('));
         self::assertSame(1, substr_count($code, 'php::fn::hypot('));
-        self::assertSame(1, substr_count($code, 'php::fn::json_decode('));
+        self::assertSame(7, substr_count($code, 'php::fn::json_decode('));
+        self::assertSame(2, substr_count($code, 'php::toExactObject(php::fn::json_decode('));
         self::assertSame(1, substr_count($code, 'php::fn::floor('));
         self::assertSame(1, substr_count($code, 'php::fn::round('));
-        self::assertSame(5, substr_count($code, 'php::call('));
+        self::assertSame(7, substr_count($code, 'php::call('));
         self::assertStringContainsString('php_optimizertypedbool()', $code);
         self::assertStringContainsString('php_optimizertypedint()', $code);
         self::assertStringContainsString('php_optimizertypedfloat()', $code);

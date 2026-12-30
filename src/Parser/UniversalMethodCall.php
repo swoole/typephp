@@ -1163,6 +1163,17 @@ trait UniversalMethodCall
         $argTypeStr = $config['args'] ?? ($refInfo['args'] ?? '');
         $defaults = $config['defaults'] ?? [];
 
+        // Both JSON methods fix the associative mode. PHPX supplies omitted depth and
+        // flags, but Zend must validate any dynamically typed arguments.
+        $jsonDecode = $targetName === 'json_decode';
+        if ($jsonDecode) {
+            foreach ($args as $arg) {
+                if ($arg->unpack || $this->detectTypeOfExpr($arg->value) !== Type::INT) {
+                    return null;
+                }
+            }
+        }
+
         $rawArgs = $this->mergeConstArgs(
             $this->buildReceiverArgs($receiver, $args, $receiverPos),
             $constArgs
@@ -1172,7 +1183,7 @@ trait UniversalMethodCall
             $types = explode('_', $argTypeStr);
             foreach ($types as $i => $type) {
                 if (!isset($rawArgs[$i])) {
-                    if (($type[0] ?? '') === self::ARG_OPTIONAL && isset($defaults[$i])) {
+                    if (($type[0] ?? '') === self::ARG_OPTIONAL && ($jsonDecode || isset($defaults[$i]))) {
                         continue;
                     }
                     return null;

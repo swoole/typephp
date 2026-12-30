@@ -58,7 +58,7 @@ final class EnumCaseAstConstantLifecycleTest extends \BaseTest
         );
         self::assertMatchesRegularExpression(
             '/TYPEPHP_EMBED_PRE_SHUTDOWN_FUNCTION\(ast_lifecycle_embed\)\s*\{\s*'
-                . 'typephp_release_ast_constants_enum_case_class_constant\(\);\s*\}/',
+                . 'typephp_release_ast_constants_enum_case_class_constant_[a-f0-9]{10}\(\);\s*\}/',
             $extension,
         );
     }
@@ -89,12 +89,13 @@ final class EnumCaseAstConstantLifecycleTest extends \BaseTest
         $extension = $this->generateExtension('enum-case-class-constant.php', 'ast_lifecycle_shutdown');
         $mshutdown = $this->sliceFunction($extension, 'PHP_MSHUTDOWN_FUNCTION', 'THREAD_LOCAL zval globals_array');
 
-        $releasePos = strpos($mshutdown, 'typephp_release_ast_constants_enum_case_class_constant();');
-        self::assertIsInt($releasePos, 'MSHUTDOWN must release the persistent AST constants');
         // The release must run before anything else so the class table is
         // Zend-safe no matter what the rest of the teardown does.
-        $firstStatementPos = strpos($mshutdown, ';');
-        self::assertSame($firstStatementPos, $releasePos + strlen('typephp_release_ast_constants_enum_case_class_constant();') - 1);
+        self::assertMatchesRegularExpression(
+            '/^PHP_MSHUTDOWN_FUNCTION\([^)]*\)\s*\{\s*'
+                . 'typephp_release_ast_constants_enum_case_class_constant_[a-f0-9]{10}\(\);/',
+            $mshutdown,
+        );
     }
 
     public function testModulesWithoutAstConstantsCarryNeitherGuardNorRelease(): void

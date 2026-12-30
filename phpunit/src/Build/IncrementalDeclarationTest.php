@@ -2,8 +2,10 @@
 
 namespace TypePhp\Tests\Build;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
+use TypePhp\Build\FileScanner;
 use TypePhp\CompilerTest;
 
 final class IncrementalDeclarationTest extends TestCase
@@ -761,6 +763,66 @@ PHP);
         self::assertDirectoryDoesNotExist($incrementalDirectory);
     }
 
+    #[TestWith(['Clipboard.php'])]
+    #[TestWith(['clipboard.php'])]
+    public function testArginfoSeparatesPhpAndStubOnCaseInsensitiveVolumes(string $entry): void
+    {
+        $this->provider = $this->directory . '/clipboard.stub.php';
+        $this->consumer = $this->directory . '/' . $entry;
+        $binding = $this->directory . '/clipboard.cc';
+        $this->copyFixture('arginfo-case/clipboard.stub.php', $this->provider);
+        $this->copyFixture('arginfo-case/Clipboard.php', $this->consumer);
+        $this->copyFixture('arginfo-case/clipboard.cc', $binding);
+
+        $first = $this->convertProject(extraFiles: [$binding]);
+        $extension = $this->buildDirectory . '/extension-incremental.cc';
+        $code = file_get_contents($extension);
+        $names = [];
+        $functions = [$this->provider => 'webview_clipboard_read', $this->consumer => 'desktop_clipboard_plugin'];
+        foreach ($functions as $file => $function) {
+            $name = $first->getArgInfoHeaderFile($file, true);
+            $names[] = strtolower($name);
+            $id = substr(hash('sha256', str_replace('\\', '/', realpath($file))), 0, 10);
+            self::assertStringEndsWith("_{$id}_decl.h", $first->getDeclarationHeaderFile($file, true));
+            self::assertStringEndsWith("_{$id}_arginfo.h", $name);
+            $header = file_get_contents($first->getArgInfoHeaderFile($file));
+            self::assertStringContainsString('arginfo_' . $function, $header);
+            self::assertSame(1, substr_count($code, '#include <' . $name . '>'));
+            $symbol = 'register_' . explode('.', basename($file))[0] . "_{$id}_symbols";
+            self::assertStringContainsString('static void ' . $symbol . '(', $header);
+            self::assertSame(1, substr_count($code, $symbol . '('));
+        }
+        self::assertCount(2, array_unique($names));
+
+        $second = $this->convertProject(extraFiles: [$binding]);
+        self::assertFalse($this->invoke($second, 'shouldRegeneratePhpFile', $this->provider));
+        self::assertFalse($this->invoke($second, 'shouldRegeneratePhpFile', $this->consumer));
+        self::assertSame($code, file_get_contents($extension));
+    }
+
+    public function testArginfoHelpersDistinguishIdenticalBasenamesInDifferentDirectories(): void
+    {
+        $sources = [];
+        foreach (['First', 'Second'] as $class) {
+            $folder = $this->directory . '/' . $class;
+            mkdir($folder);
+            $file = $folder . '/metadata.php';
+            file_put_contents($file, "<?php class $class { public const VALUES = [1, 2]; }");
+            $sources[] = $file;
+        }
+        $compiler = $this->convertProject(extraFiles: $sources);
+        $extension = file_get_contents($this->buildDirectory . '/extension-incremental.cc');
+        $helpers = [];
+        foreach ($sources as $file) {
+            $header = file_get_contents($compiler->getArgInfoHeaderFile($file));
+            $pattern = '/static void (typephp_release_ast_constants_metadata_[a-f0-9]{10})\\(/';
+            self::assertSame(1, preg_match($pattern, $header, $matches));
+            self::assertStringContainsString($matches[1] . '();', $extension);
+            $helpers[] = $matches[1];
+        }
+        self::assertNotSame($helpers[0], $helpers[1]);
+    }
+
     private function prepareNativeStub(): void
     {
         $stub = $this->directory . '/provider.stub.php';
@@ -1037,7 +1099,9 @@ PHP);
         $files = [$this->provider, $this->consumer, $this->independent, ...$extraFiles];
         $compiler->addFiles([$this->directory]);
         foreach ($files as $file) {
-            $compiler->prepareFile($file);
+            if (FileScanner::isPhpFile($file)) {
+                $compiler->prepareFile($file);
+            }
         }
         $files = $compiler->getSortedFiles($files);
         $this->invoke($compiler, 'initializeIncrementalCompilation', $files);

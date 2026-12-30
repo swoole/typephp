@@ -3903,8 +3903,16 @@ CODE;
         return $code;
     }
 
+    private function sourcePathId(string $realFile): string
+    {
+        // Hash before stripping suffixes or escaping names. Foo.php and
+        // foo.stub.php must stay distinct even on case-insensitive volumes.
+        return substr(hash('sha256', str_replace('\\', '/', $realFile)), 0, 10);
+    }
+
     private function sourceHeaderStem(string $file): string
     {
+        $file = realpath($file) ?: $file;
         // Materialized sources live inside the build tree. Repeating the
         // absolute worker directory in the filename can exceed MSVC's MAX_PATH.
         $normalized = str_replace('\\', '/', $file);
@@ -3915,14 +3923,12 @@ CODE;
             $path = $this->getRelativePath($file);
         }
         $path = str_replace(['.stub.php', '.php'], '', $path);
-        return $this->escapeFileName(str_replace(['/', '\\'], '_', $path));
+        return $this->escapeFileName(str_replace(['/', '\\'], '_', $path)) . '_' . $this->sourcePathId($file);
     }
 
     public function getDeclarationHeaderFile(string $file, bool $relative = false): string
     {
-        $realFile = realpath($file) ?: $file;
-        $name = $this->sourceHeaderStem($realFile);
-        $name .= '_' . substr(hash('sha256', str_replace('\\', '/', $realFile)), 0, 10);
+        $name = $this->sourceHeaderStem($file);
         $absolute = $this->getIncludeDir() . '/php_' . $this->targetName . '_' . $name . '_decl.h';
         return $relative ? basename($absolute) : $absolute;
     }
@@ -4303,8 +4309,11 @@ CODE;
 
     public function getArgInfoStubFilename(string $stubFile): string
     {
-        $rs = str_replace(['.stub.php', '.php'], '', $stubFile);
-        return str_replace('-', '_', $rs);
+        $file = realpath($stubFile) ?: $stubFile;
+        // gen_stub uses the basename as part of C++ identifiers.
+        $stem = str_replace(['.stub.php', '.php'], '', basename($file));
+        $name = preg_replace('/[^A-Za-z0-9_]/', '_', $stem);
+        return dirname($file) . '/' . $name . '_' . $this->sourcePathId($file);
     }
 
     public function isNativeClassForStub(string $class): bool
@@ -4333,12 +4342,8 @@ CODE;
 
     public function getArgInfoHeaderFile(string $file, bool $relative = false): string
     {
-        $filename = self::PREFIX . $this->sourceHeaderStem($file);
-        $absPath = $this->getIncludeDir() . "/{$filename}_arginfo.h";
-        if ($relative) {
-            return ltrim($this->removeCommonPrefix($this->getIncludeDir(), $absPath), '/');
-        }
-        return $absPath;
+        $filename = self::PREFIX . $this->sourceHeaderStem($file) . '_arginfo.h';
+        return $relative ? $filename : $this->getIncludeDir() . '/' . $filename;
     }
 
     private function genStdJsonSources(): array

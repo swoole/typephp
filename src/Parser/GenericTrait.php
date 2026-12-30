@@ -91,6 +91,11 @@ trait GenericTrait
             $var = $this->genTmpVarName();
         } elseif ($nativeSlot) {
             if ($initializer === null || !$initializer->items) {
+                if ($kind === 'vector' && !isset($info['size']) && $this->context->inContinuableLoop
+                    && $this->context->nativeContainerStorage($this->isContextBuiltinCall(...))
+                        ->canReuseVector($this->unescapeVarName($var), $call)) {
+                    return "{$var}_ref.reuseEmptyVector()";
+                }
                 return "{$var}_ref.emplace(" . ($info['size'] ?? '') . ')';
             }
             // Fill the unpublished storage, retaining the old binding for
@@ -105,6 +110,13 @@ trait GenericTrait
             $info = $this->addStdTypeId($info);
             $info['inline'] = true;
         } else {
+            $result = $this->functionDef?->containerReturn;
+            if ($kind === 'array' && !$this->context->inClosure && $this->context->scopeLevel === 1
+                && isset($result['nativeResult']) && $this->isSameStdContainerInfo($info, $result)
+                && $this->context->nativeContainerStorage($this->isContextBuiltinCall(...))
+                    ->canForwardArray($this->unescapeVarName($var), $call)) {
+                $info['resultStorage'] = true;
+            }
             $this->registerStdStorage($var, $info);
             if ($initializer === null) {
                 $hint = $call->getAttribute('aotMapCapacityHint');
@@ -515,6 +527,10 @@ trait GenericTrait
             $this->fatalError($statement, 'A container return requires a value');
         }
         if (isset($expected['nativeResult'])) {
+            if ($this->isVarExpr($value)
+                && isset($this->context->getStdStorageInfo($this->parseVariable($value))['resultStorage'])) {
+                return 'return;';
+            }
             $copy = $this->writeNativeContainerResult($value, $expected);
             $this->addAfterStmtLine('return;');
             return $copy . ';';

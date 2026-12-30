@@ -147,8 +147,23 @@ trait ConditionalControlTrait
             }
         }
         $code .= $this->getIndent() . '}';
-        // The absent else path keeps the facts at the false edge of the test.
-        $scope->boundStdContainers = array_intersect_key($yes->boundStdContainers, $no->boundStdContainers);
+        // Only paths that reach the join can invalidate a proven binding.
+        // An absent else always continues along the false edge.
+        if ($yes->boundStdContainers === $no->boundStdContainers) {
+            $scope->boundStdContainers = $yes->boundStdContainers;
+        } else {
+            $unknown = $this->context->hasUnstructuredBindings();
+            $yesContinues = $unknown || ReturnFlow::reachesNextStatement($stmts);
+            $noContinues = $unknown || !$else || ReturnFlow::reachesNextStatement($else->stmts);
+            for ($i = $index + 1; !$noContinues && isset($arms[$i]); ++$i) {
+                $noContinues = ReturnFlow::reachesNextStatement($arms[$i][1]);
+            }
+            $scope->boundStdContainers = match (true) {
+                !$yesContinues => $no->boundStdContainers,
+                !$noContinues => $yes->boundStdContainers,
+                default => array_intersect_key($yes->boundStdContainers, $no->boundStdContainers),
+            };
+        }
         $other = $this->context->callbackSignatures;
         $this->context->unboundBranchLocals = $unbound;
         if ($taken !== $other && ReturnFlow::canFallThrough($stmts)) {

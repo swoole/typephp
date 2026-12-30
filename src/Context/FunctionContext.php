@@ -12,6 +12,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr;
 use SplObjectStorage;
 use TypePhp\Analysis\LocalStringFacts;
+use TypePhp\Analysis\NativeContainerStorage;
 use TypePhp\Analysis\SsaBuilder;
 use TypePhp\Analysis\StacklessGeneratorPlan;
 use TypePhp\Type;
@@ -167,6 +168,7 @@ class FunctionContext
     /** @var array<string, array{params: list<string>, result: string}> */
     public array $callbackSignatures = [];
     public array $functionStatements = [];
+    private ?NativeContainerStorage $nativeContainerStorage = null;
     /** @var array<string, \TypePhp\Analysis\NativeCallbackInitialization> */
     public array $callbackInitialization = [];
     public string $nativeCallbackReturnClass = '';
@@ -555,9 +557,19 @@ class FunctionContext
         $this->unsetLocals = $unsetLocals;
     }
 
+    public function nativeContainerStorage(callable $isBuiltin): NativeContainerStorage
+    {
+        return $this->nativeContainerStorage ??= new NativeContainerStorage($this->functionStatements, $isBuiltin);
+    }
+
+    public function hasUnstructuredBindings(): bool
+    {
+        return isset($this->objectBindingWrites['*']);
+    }
+
     public function needsStdBindingSlot(string $name, bool $parameter = false): bool
     {
-        return isset($this->objectBindingWrites['*']) || isset($this->unsetLocals[$name])
+        return $this->hasUnstructuredBindings() || isset($this->unsetLocals[$name])
             || ($this->directAssignments[$name] ?? 0) !== ($parameter ? 0 : 1);
     }
 

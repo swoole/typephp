@@ -1958,18 +1958,131 @@ PHP, function (CompilerTest $compiler, string $file): void {
             self::assertStringContainsString('typephp_result = std::move(items_ref);', $code);
             self::assertStringContainsString('typephp_result = std::move(map_ref);', $code);
             self::assertStringContainsString('typephp_result = std::move(ordered_ref);', $code);
-            self::assertStringContainsString('typephp_result = pair_ref;', $code);
+            self::assertStringContainsString('auto &pair_ref = typephp_result;', $code);
+            self::assertStringNotContainsString('typephp_result = pair_ref;', $code);
             self::assertStringContainsString('typephp_result = borrowed_ref;', $code);
             self::assertStringContainsString('php_items__getitems(typephp_result);', $code);
             self::assertStringContainsString('php_items__getitems(items_ref)', $code);
             self::assertMatchesRegularExpression('/tmp_var_\d+_ref = original_ref;/', $code);
             self::assertMatchesRegularExpression('/typephp_result = std::move\(tmp_var_\d+_ref\);/', $code);
-            self::assertSame(7, substr_count($code, 'php::NativeContainerRootFrame<'));
+            self::assertSame(6, substr_count($code, 'php::NativeContainerRootFrame<'));
             self::assertStringNotContainsString('StdContainerBox', $code);
             self::assertStringNotContainsString('toStdContainer', $code);
             self::assertStringNotContainsString('php::Var items', $code);
             self::assertStringNotContainsString('typephp_read_property_cached(', $code);
             self::assertStringNotContainsString('typephp_write_property_cached(', $code);
+        });
+    }
+
+    public function testNativeVectorReuseRequiresPrivateUnobservedStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row { public int $id = 1; }
+function inspect(std::vector<Row> $v): int { return $v->capacity(); }
+function example(int $n, Row $row): void {
+    for ($i = 0; $i < $n; $i++) {
+        $privateRows = std::vector<Row>();
+        $privateRows[] = $row;
+        echo count($privateRows), $privateRows[0]->id;
+        $visible = std::vector<Row>();
+        echo $visible->capacity();
+        $borrowed = std::vector<Row>();
+        echo inspect($borrowed);
+        $sized = std::vector<Row>(2);
+        $filled = std::vector<Row>([$row]);
+        $released = std::vector<Row>();
+        unset($released);
+        $iterated = std::vector<Row>();
+        foreach ($iterated as $entry) { echo $entry->id; }
+    }
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, '.reuseEmptyVector()'));
+            self::assertStringContainsString('privateRows_ref.reuseEmptyVector()', $code);
+            foreach (['visible', 'borrowed', 'released', 'iterated'] as $name) {
+                self::assertStringContainsString($name . '_ref.emplace()', $code);
+            }
+            self::assertStringContainsString('sized_ref.emplace(2)', $code);
+            self::assertStringContainsString('filled_ref.replace(', $code);
+        });
+    }
+
+    public function testOnlyExclusiveFixedArrayResultsUseCallerStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row {}
+function inspect(std::array<Row, 2> $v): void {}
+#[Native] function make(Row $row): std::array<Row, 2> {
+    $direct = std::array<Row, 2>();
+    $direct[0] = $row;
+    return $direct;
+}
+#[Native] function borrow(): std::array<Row, 2> {
+    $borrowed = std::array<Row, 2>();
+    inspect($borrowed);
+    return $borrowed;
+}
+#[Native] function choose(bool $flag): std::array<Row, 2> {
+    $choice = std::array<Row, 2>();
+    if ($flag) { return std::array<Row, 2>(); }
+    return $choice;
+}
+#[Native] function cleanup(): std::array<Row, 2> {
+    $saved = std::array<Row, 2>();
+    try { return $saved; } finally { $saved->clear(); }
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('auto &direct_ref = typephp_result;', $code);
+            self::assertSame(1, substr_count($code, '_ref = typephp_result;'));
+            foreach (['borrowed', 'choice', 'saved'] as $name) {
+                self::assertStringContainsString('auto ' . $name . ' = std::make_unique<', $code);
+            }
+        });
+    }
+
+    public function testContainerGuardFactsOnlyMergeContinuingBranches(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Row {}
+function guarded(bool $b): int {
+    if ($b) { $v = std::vector<Row>(); }
+    if (!isset($v)) { return 0; }
+    return count($v);
+}
+function joined(bool $b, bool $c): int {
+    if ($b) { $x = std::vector<int>(); }
+    elseif ($c) { return 0; }
+    else { throw new Exception(); }
+    return count($x);
+}
+function uncertain(bool $b, bool $c): int {
+    if ($b) { $y = std::vector<int>(); }
+    elseif ($c) { echo 1; }
+    else { return 0; }
+    return count($y);
+}
+function skip(int $n): void {
+    for ($i = 0; $i < $n; $i++) {
+        if ($i) { $z = std::vector<Row>(); }
+        if (empty($z)) { continue; }
+        echo count($z);
+    }
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            foreach (['v', 'x', 'z'] as $name) {
+                self::assertStringContainsString($name . '_ref.value().size()', $code);
+                self::assertStringNotContainsString($name . '_ref.get(', $code);
+            }
+            self::assertStringContainsString('y_ref.get("y").size()', $code);
         });
     }
 

@@ -512,6 +512,10 @@ trait StdContainerTrait
     {
         $decl = $info['decl'];
         $ref = $name . '_ref';
+        if (isset($info['resultStorage'])) {
+            // The caller already owns and roots this fixed array.
+            return "[[maybe_unused]] auto &$ref = typephp_result;";
+        }
         if (isset($info['checkedBinding'])) {
             $trace = $this->isNativeEnum($info['class']) ? ', false' : '';
             return "php::NativeContainerSlot<$decl$trace> $ref;";

@@ -16,6 +16,12 @@ final class ReturnFlow
         return self::sequence($statements) !== [];
     }
 
+    /** In structured code, break and continue also bypass the next statement. */
+    public static function reachesNextStatement(array $statements): bool
+    {
+        return isset(self::sequence($statements)[self::NEXT]);
+    }
+
     /** @return array<int, true> Zero means fallthrough, positive levels break, negative levels continue. */
     private static function sequence(array $statements): array
     {

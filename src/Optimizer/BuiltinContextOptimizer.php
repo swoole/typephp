@@ -2169,20 +2169,27 @@ trait BuiltinContextOptimizer
         return $value instanceof Node\Scalar\Int_;
     }
 
-    private function integerCallbackPlan(Expr\ArrowFunction $arrow, int $arity): ?array
+    /** @return list<string>|null */
+    private function untypedCallbackParameters(Expr\ArrowFunction|Expr\Closure $callback, int $arity): ?array
     {
-        if ($arrow->byRef || $arrow->attrGroups || $arrow->returnType || count($arrow->params) !== $arity) {
+        if ($callback->byRef || $callback->attrGroups || $callback->returnType || count($callback->params) !== $arity) {
             return null;
         }
         $params = [];
-        foreach ($arrow->params as $param) {
+        foreach ($callback->params as $param) {
             if ($param->type || $param->byRef || $param->variadic || $param->default || $param->attrGroups
                 || !$param->var instanceof Expr\Variable || !is_string($param->var->name)) {
                 return null;
             }
             $params[] = $param->var->name;
         }
-        if (!$this->isIntegerCallbackExpression($arrow->expr, $params)) {
+        return $params;
+    }
+
+    private function integerCallbackPlan(Expr\ArrowFunction $arrow, int $arity): ?array
+    {
+        $params = $this->untypedCallbackParameters($arrow, $arity);
+        if ($params === null || !$this->isIntegerCallbackExpression($arrow->expr, $params)) {
             return null;
         }
         return $this->buildNativeLocalClosureCapturePlan($this->collectClosureUses($arrow), $arrow);
@@ -2226,11 +2233,48 @@ trait BuiltinContextOptimizer
         return !$captures;
     }
 
+    /** Only a capture-free sum or integer comparison can be replayed after a late guard miss. */
+    private function propertyCallbackSum(Expr\FuncCall $outer, Expr\FuncCall $call, bool $reduce): ?string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $outer->getAttribute('rowBuiltinFallback')
+            || !$this->rowCall($call, $reduce ? 'array_reduce' : 'array_filter', $reduce ? 3 : 2, $reduce ? 3 : 2)
+            || !($body = $this->rowCallbackExpression($callback = $call->args[1]->value)) instanceof Expr\BinaryOp
+            || ($names = $this->untypedCallbackParameters($callback, $reduce ? 2 : 1)) === null
+            || !$body->left instanceof Expr\Variable) {
+            return null;
+        }
+        if ($body->left->name !== $names[0]) {
+            return null;
+        }
+        if ($reduce) {
+            if (!$body instanceof Expr\BinaryOp\Plus || !$body->right instanceof Expr\Variable
+                || $body->right->name !== $names[1] || $names[0] === $names[1]
+                || !$this->isNativeIntegerValue($call->args[2]->value)) {
+                return null;
+            }
+            $args = $this->parseIdentifier($call->args[2]->value);
+        } else {
+            if (!$body->right instanceof Node\Scalar\Int_ || !$this->isNativeIntegerValue($body->right)
+                || !in_array($body->getOperatorSigil(), ['<', '<=', '>', '>=', '==', '!='], true)) {
+                return null;
+            }
+            $args = '0, [](php::Int value) { return value ' . $body->getOperatorSigil() . ' '
+                . $this->parseIdentifier($body->right) . '; }';
+        }
+        $probe = $this->propertyArrayProbe($call->args[0]->value);
+        return $probe === null ? null : '[](TypePhpIntegerTerm sum, auto miss) { return sum.valid ? php::Var(sum.value) : miss(); }('
+            . 'typephp_array_sum_term(' . $probe . ', ' . $args . '), ' . $this->rowBuiltinFallback($outer, Type::VAR, false) . ')';
+    }
+
     protected function genIntegerArrayReduce(string $name, Expr\FuncCall $expr, array $config): string|false
     {
+        if (!$this->rowCall($expr, $name, 3, 3) || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)) {
+            return false;
+        }
+        if (($sum = $this->propertyCallbackSum($expr, $expr, true)) !== null) {
+            return $sum;
+        }
         if ($this->debug || $this->isWasiTarget() || $this->isNanoMode() || !$this->usesNativeScalarStorage(Type::INT)
-            || !$this->rowCall($expr, $name, 3, 3)
-            || !$this->hasOptimizerSafeReflectedArguments($name, $expr, $config)
             || !($source = $expr->args[0]->value) instanceof Expr\Variable
             || !$this->isPureCompositionValue($source, Type::ARRAY) || $this->getTypedArrayDefinition($source) !== null
             || $this->context->getMaterializedExpression($source) !== null
@@ -3615,6 +3659,10 @@ trait BuiltinContextOptimizer
     {
         $arity = $name === 'array_column' ? 2 : 1;
         $inner = $expr->args[0]->value;
+        if ($name === 'array_sum' && $this->rowCall($expr, $name, 1, 1)
+            && ($sum = $this->propertyCallbackSum($expr, $inner, false)) !== null) {
+            return $sum;
+        }
         $producer = $name === 'array_sum' ? 'array_map' : 'array_filter';
         if ($expr->getAttribute('rowBuiltinFallback') || !$this->rowCall($expr, $name, $arity, $arity)
             || !$this->rowCall($inner, $producer, 2, 2)
@@ -4380,6 +4428,10 @@ trait BuiltinContextOptimizer
 
     private function builtinResultLength(Expr\FuncCall $value): ?string
     {
+        // Encoding still runs exactly once, including json_last_error() and exceptions.
+        if ($this->canOptimizeRowBuiltins() && $this->rowCall($value, 'json_encode', 1, 3)) {
+            return $this->genMixedStrlen($this->builtinResolver('strlen'), $this->parseExprAsValue($value));
+        }
         if (!$this->isNanoMode() && $this->isContextBuiltinCall($value, 'hex2bin', 1, 1)
             && $this->isPureCompositionValue($input = $value->args[0]->value, Type::STR)
             && $this->context->getMaterializedExpression($input) === null) {

@@ -61,4 +61,18 @@ final class LoopIndexAccessTest extends BaseTest
         self::assertStringContainsString('typephp_try_update_references<true>(rows, row, i, ', $code);
         self::assertStringContainsString('.nextValueRef(value)', $code);
     }
+
+    public function testChildArrayGuardsRequireReplayableArguments(): void
+    {
+        global $translator;
+        $this->compile('loop-child-array.php');
+        $code = file_get_contents($translator->getCppFile(TYPEPHP_ROOT_PATH . '/phpunit/code/loop-child-array.php'));
+        [$fast, $ordinary] = explode('php::Int php_keepcallbacks(', $code, 2);
+
+        self::assertSame(2, substr_count($fast, 'typephp_array_sum_term('));
+        foreach (['typephp_array_sum_term(', 'typephp_implode_length(', 'typephp_replace_array_patch('] as $helper) {
+            self::assertStringContainsString($helper, $fast);
+            self::assertStringNotContainsString($helper, $ordinary);
+        }
+    }
 }

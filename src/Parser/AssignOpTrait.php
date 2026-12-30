@@ -403,8 +403,12 @@ trait AssignOpTrait
             }
             if (($site = $this->indexedObjectField($left)) !== null) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignPropertyFetch($left, $right, $target));
-                return 'if (!' . $site[0] . '.tryWriteAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')) { '
-                    . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+                $attempt = $site[0] . '.tryWriteAt(' . $site[1] . ', ';
+                $value = $this->parseExpr($right);
+                $fallback = $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post);
+                $this->context->statements->integerStore = $left;
+                $left->setAttribute('indexedIntegerWrite', [$attempt, $value, $fallback]);
+                return 'if (!' . $attempt . $value . ')) { ' . $fallback . '}';
             }
         }
 
@@ -1314,9 +1318,13 @@ trait AssignOpTrait
                 && $this->context->getMaterializedExpression($left->var) === null
                 && ($this->isStableLocalIndex($left->var->dim) || $this->isRowFieldKey($left->var->dim))
                 && ($this->isStableLocalIndex($left->dim) || $this->isRowFieldKey($left->dim))
-                && $this->isPureNativeIntegerExpression($right) && ($site = $this->indexedObjectField($left->var->var)) !== null) {
+                && $this->isPureNativeIntegerExpression($right)
+                && (($site = $this->indexedObjectField($left->var->var)) !== null
+                    || ($chain = $this->chainedPropertySite($left->var->var, Type::ARRAY)) !== null)) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseArrayDimAssignment($left, $right));
-                $store = $site[0] . '.tryStoreNestedIndex(' . $site[1] . ', {{php::copyValue('
+                $store = ($site !== null ? $site[0] . '.tryStoreNestedIndex(' . $site[1]
+                    : 'typephp_try_store_nested_index(php::detail::writableChildArray(' . $chain . ')')
+                    . ', {{php::copyValue('
                     . $this->parseIdentifier($left->var->dim) . ')}, {php::copyValue(' . $this->parseIdentifier($left->dim)
                     . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
                 $fallback = $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post);
@@ -2932,12 +2940,17 @@ trait AssignOpTrait
             return null;
         }
         if (!$expr instanceof Expr\AssignOp && $this->canOptimizeRowBuiltins() && $this->isRowFieldKey($target->dim)
-            && ($site = $this->arrayPropertyIndexSite($target)) !== null) {
+            && (($site = $this->arrayPropertyIndexSite($target)) !== null
+                || ($target->var instanceof Expr\PropertyFetch && $this->context->getMaterializedExpression($target) === null
+                    && $this->isExactStringKey($target->dim)
+                    && ($chain = $this->chainedPropertySite($target->var, Type::ARRAY)) !== null))) {
             $ordinary = clone $expr;
             $ordinary->setAttribute(self::ATTR_STATEMENT_EXPRESSION, false);
             [$normal, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
-            return 'if (!typephp_try_adjust_property_index<' . $this->escapeBool($op === '--') . '>('
-                . $site . ', ' . $this->parseIdentifier($target->dim) . ', 1)) { '
+            $operation = $op === '--' ? 'intSubOverflow' : 'intAddOverflow';
+            $field = $site ?? 'php::detail::writableChildArray(' . $chain . ')';
+            return 'if (!typephp_try_adjust_property_index<php::detail::' . $operation . '>('
+                . $field . ', ' . $this->parseIdentifier($target->dim) . ', 1)) { '
                 . $this->formatCapturedStmtLines($before) . $normal . '; ' . $this->formatCapturedStmtLines($after) . '}';
         }
         if (!$expr instanceof Expr\AssignOp && $this->canUpdateGroupedCounter($target)) {
@@ -3100,6 +3113,10 @@ trait AssignOpTrait
             && ($site = $this->integerPropertyArraySite($read->var) ?? $this->indexedObjectField($read->var)) !== null) {
             return [$site[0] . '.probeIndexAt(' . $site[1] . ', ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
         }
+        if ($read instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($read->dim)
+            && ($site = $this->staticArraySite($read)) !== null) {
+            return ['php::detail::probeDim(' . $site . '.unwrap_ptr(), ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
+        }
         if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
             && $read->dim instanceof Expr\BinaryOp\Minus && $read->dim->right instanceof Node\Scalar\Int_
             && $this->isNativeIntegerValue($read->dim->right) && $read->dim->right->value >= 0
@@ -3204,8 +3221,26 @@ trait AssignOpTrait
      * A slow store or an overflowing addition repeats the original read.
      */
     /** Reuse a checked literal store only in the very next condition, before any side effect. */
-    private function forwardStoredCondition(Expr\ArrayDimFetch $store, Expr $consumer, string &$write): void
+    private function forwardStoredCondition(Expr\ArrayDimFetch|Expr\PropertyFetch $store, Expr $consumer, string &$write): void
     {
+        if ($store instanceof Expr\PropertyFetch) {
+            if (!$consumer instanceof Expr\AssignOp\Plus || !$consumer->var instanceof Variable
+                || !$this->isNativeIntegerValue($consumer->var) || !$this->canOptimizeRowBuiltins()
+                || $this->context->getMaterializedExpression($consumer->expr) !== null) {
+                return;
+            }
+            $read = $consumer->expr instanceof Expr\BinaryOp\Coalesce ? $consumer->expr->left : $consumer->expr;
+            if ($read instanceof Expr\PropertyFetch && $read->name instanceof Node\Identifier
+                && $read->name->name === $store->name->name && $this->context->getMaterializedExpression($read) === null
+                && $this->sameIndexedReceiver($store->var, $read->var)) {
+                [$attempt, $value, $fallback] = $store->getAttribute('indexedIntegerWrite');
+                $snapshot = $this->addTmpVar('TypePhpIntegerTerm');
+                $write = $snapshot . '.value = ' . $value . '; ' . $snapshot . '.valid = ' . $attempt . $snapshot . '.value); '
+                    . 'if (!' . $snapshot . '.valid) { ' . $fallback . '}';
+                $consumer->setAttribute('storedIntegerProbe', $snapshot);
+            }
+            return;
+        }
         if (($saved = $store->getAttribute('storedScalar')) !== null) {
             if (!$consumer instanceof Expr\AssignOp\Plus || !$consumer->var instanceof Variable
                 || !$this->isNativeIntegerValue($consumer->var)
@@ -3376,6 +3411,13 @@ trait AssignOpTrait
             && $this->isNativeIntegerValue($lookup->right)) {
             $missing = ', {' . $this->parseIdentifier($lookup->right) . ', true}';
             $lookup = $lookup->left;
+        } elseif ($value instanceof Expr\Ternary && $value->cond instanceof Expr\Empty_
+            && $this->context->getMaterializedExpression($value->cond) === null
+            && $value->cond->expr instanceof Expr\ArrayDimFetch && $value->if instanceof Node\Scalar\Int_
+            && $value->else instanceof Node\Scalar\Int_) {
+            $helper = 'typephp_empty_dim_select';
+            $lookup = $value->cond->expr;
+            $missing = ', ' . $this->parseIdentifier($value->if) . ', ' . $this->parseIdentifier($value->else);
         } elseif ($value instanceof Expr\Ternary && $value->cond instanceof Expr\Isset_
             && count($value->cond->vars) === 1 && $value->if instanceof Expr\ArrayDimFetch
             && $value->cond->vars[0] instanceof Expr\ArrayDimFetch && $this->isNativeIntegerValue($value->else)
@@ -3402,9 +3444,9 @@ trait AssignOpTrait
         return $helper . '(' . $slot . $missing . ')';
     }
 
-    private function forwardIntegerStore(Expr\ArrayDimFetch $store, Expr $consumer, string &$write, string $read): string
+    private function forwardIntegerStore(Expr\ArrayDimFetch|Expr\PropertyFetch $store, Expr $consumer, string &$write, string $read): string
     {
-        if ($store->getAttribute('indexedArrayStore') !== null || $store->getAttribute('storedScalar') !== null) {
+        if ($store instanceof Expr\PropertyFetch || $store->getAttribute('indexedArrayStore') !== null || $store->getAttribute('storedScalar') !== null) {
             return $read;
         }
         if (!$consumer instanceof Expr\AssignOp\Plus || !$consumer->expr instanceof Expr\ArrayDimFetch
@@ -4957,9 +4999,11 @@ trait AssignOpTrait
                     || $right instanceof Expr\BinaryOp\Minus || $right instanceof Expr\BinaryOp\Mul)
                 && ($amount = $this->checkedIntegerTree($right, 0, $lookup)) !== null && $lookup
                 && (($chain = $this->chainedPropertySite($left->var, Type::ARRAY)) !== null
-                    || ($site = $this->arrayPropertySite($left->var)) !== null)) {
+                    || ($site = $this->arrayPropertySite($left->var)) !== null
+                    || ($indexed = $this->indexedObjectField($left->var)) !== null)) {
                 $field = $chain !== null ? 'php::detail::writableChildArray(' . $chain . ')'
-                    : 'php::detail::propertyArray<true>(' . $site . ')';
+                    : ($site !== null ? 'php::detail::propertyArray<true>(' . $site . ')'
+                        : $indexed[0] . '.exclusiveArrayAt(' . $indexed[1] . ')');
                 [$ordinary, $pre, $post] = $this->captureStmtLines(
                     fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
                 );

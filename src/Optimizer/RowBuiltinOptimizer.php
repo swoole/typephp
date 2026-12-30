@@ -677,10 +677,20 @@ trait RowBuiltinOptimizer
                 $lengths[] = 'static_cast<php::Int>(ZSTR_LEN(' . $string . '))';
                 continue;
             }
-            if ($part['code'] !== 'd' || $part['width'] || !$this->isPureNativeIntegerExpression($value)) {
+            if ($part['code'] !== 'd' || $part['width']) {
                 return null;
             }
-            $lengths[] = 'typephp_integer_length(' . $this->parseExpr($value) . ')';
+            if ($this->isPureNativeIntegerExpression($value)) {
+                $number = $this->parseExpr($value);
+            } elseif ($value instanceof Expr\BinaryOp\Coalesce && ($term = $this->integerDimensionTerm($value)) !== null) {
+                $local = $this->genTmpVarName();
+                $checks .= 'const auto ' . $local . ' = ' . $term[1] . '(' . $term[0] . $term[2] . '); '
+                    . 'if (!' . $local . '.valid) return ' . $miss . '(); ';
+                $number = $local . '.value';
+            } else {
+                return null;
+            }
+            $lengths[] = 'typephp_integer_length(' . $number . ')';
         }
         $call->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
         $size = '(' . $this->genIntegerLiteral($bytes) . ' + ' . implode(' + ', $lengths) . ')';
@@ -701,9 +711,31 @@ trait RowBuiltinOptimizer
             return 'typephp_implode_length<true>(' . $width . ', ' . $probe . ', '
                 . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
         }
-        if (($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($values))) !== null) {
-            $input = 'php::detail::propertyArray<false>(' . $site . ')';
-        } elseif ($values instanceof Expr\Array_ && $values->items && count($values->items) <= 16
+        // Reindexing never changes the order. Left and right padding add
+        // exactly the same number of bytes, including the separators.
+        $padding = '';
+        if ($this->rowCall($values, 'array_values', 1, 1)) {
+            $values = $values->args[0]->value;
+        } elseif ($this->rowCall($values, 'array_pad', 3, 3)) {
+            $size = $values->args[1]->value;
+            $fill = $values->args[2]->value;
+            if ($size instanceof Expr\UnaryMinus && $this->context->getMaterializedExpression($size) === null) {
+                $size = $size->expr;
+            }
+            if (!$size instanceof Node\Scalar\Int_ || $size->value < 0 || $size->value > 1024
+                || $this->context->getMaterializedExpression($size) !== null
+                || !$this->isRowFieldKey($fill) || $this->context->getMaterializedExpression($fill) !== null) {
+                return null;
+            }
+            $padding = ', ' . $size->value . ', ' . strlen((string) $fill->value);
+            $values = $values->args[0]->value;
+        }
+        $input = $this->propertyArrayProbe($values);
+        if ($input !== null) {
+            return 'typephp_implode_length(' . $width . ', ' . $input . ', '
+                . $this->rowBuiltinFallback($call, Type::INT, true) . $padding . ')';
+        }
+        if ($padding === '' && $values instanceof Expr\Array_ && $values->items && count($values->items) <= 16
             && $this->context->getMaterializedExpression($values) === null) {
             $terms = [];
             foreach ($values->items as $item) {
@@ -956,7 +988,6 @@ trait RowBuiltinOptimizer
         $source = $column->args[0]->value;
         $field = $column->args[1]->value;
         if ($this->noLiteralStrings || $this->nativeBoolLiteral($call->args[2]->value) !== 'true'
-            || !$source instanceof Expr\Variable || !$this->isPureCompositionValue($source, Type::ARRAY)
             || $this->context->getMaterializedExpression($source) !== null
             || !$this->isRowFieldKey($field) || ($key = $this->arrayProbeKey($field)) === null
             || $this->context->getMaterializedExpression($needle) !== null) {
@@ -972,18 +1003,31 @@ trait RowBuiltinOptimizer
         } else {
             return null;
         }
+        $read = 'php::detail::probeDim(row, ' . $key . ')';
+        if ($source instanceof Expr\Variable && $this->isPureCompositionValue($source, Type::ARRAY)) {
+            $input = $this->parseIdentifier($source) . '.const_ptr()';
+        } elseif (($probe = $this->propertyArrayProbe($source)) !== null) {
+            $input = (string) $probe;
+            if (!$this->class && $this->isExactStringKey($field) && !str_contains($field->value, "\0")
+                && ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
+                $member = $this->loopStringLiteral($this->parseIdentifier($field));
+                $read = 'Z_TYPE_P(row) == IS_OBJECT ? ' . $cache . '.columnInteger(row, ' . $member . ') : ' . $read;
+            }
+        } else {
+            return null;
+        }
         $search = $name === 'array_search';
         $type = $search ? Type::VAR : Type::BOOL;
         $result = $search ? 'match < 0 ? php::Var(false) : php::Var(match)' : 'match >= 0';
         // array_column finishes before the search. Even after finding a match,
         // a later object may run a getter. Only missing fields are skipped.
-        return '[&](const php::Array &rows, ' . $param . ' needle, auto miss) -> ' . $type . ' { '
-            . 'if (!rows.isArray()) return miss(); php::Int match = -1, index = 0; zval *row; '
-            . 'ZEND_HASH_FOREACH_VAL(rows.array(), row) { ZVAL_DEREF(row); '
-            . 'const auto *value = php::detail::probeDim(row, ' . $key . '); '
+        return '[&](const zval *rows, ' . $param . ' needle, auto miss) -> ' . $type . ' { '
+            . 'if (!typephp_array_count_term(rows).valid || EG(exception)) return miss(); php::Int match = -1, index = 0; zval *row; '
+            . 'ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(rows), row) { ZVAL_DEREF(row); '
+            . 'const auto *value = ' . $read . '; '
             . 'if (!value) return miss(); if (value == php::undef()) continue; '
             . 'if (match < 0 && ' . $test . ') match = index; ++index; '
-            . '} ZEND_HASH_FOREACH_END(); return ' . $result . '; }(' . $this->parseIdentifier($source)
+            . '} ZEND_HASH_FOREACH_END(); return ' . $result . '; }(' . $input
             . ', ' . $this->parseExprAsValue($needle) . ', ' . $this->rowBuiltinFallback($call, $type, true) . ')';
     }
 
@@ -1330,8 +1374,35 @@ trait RowBuiltinOptimizer
             . ', ' . implode(', ', $fields) . ', ' . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
     }
 
+    private function integerArrayPatch(Expr $patch): ?string
+    {
+        if (!$patch instanceof Expr\Array_ || !$patch->items || count($patch->items) > 8
+            || $this->context->getMaterializedExpression($patch) !== null || $this->noLiteralStrings) {
+            return null;
+        }
+        $pairs = [];
+        foreach ($patch->items as $item) {
+            if (!$item || $item->byRef || $item->unpack || !$item->key || !$this->isExactStringKey($item->key)
+                || isset($pairs[$item->key->value]) || $this->context->getMaterializedExpression($item->key) !== null
+                || !($this->isNativeIntegerValue($item->value) || $this->isNativeBitwiseExpression($item->value))) {
+                return null;
+            }
+            $key = $this->literalStringPointer($this->parseIdentifier($item->key));
+            $pairs[$item->key->value] = '{' . $key . ', ' . $this->parseExpr($item->value) . '}';
+        }
+        return '{' . implode(', ', $pairs) . '}';
+    }
+
     private function rowArrayPairResult(Expr\FuncCall $call): ?string
     {
+        if (!$call->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
+            && $this->rowCall($call, 'array_replace', 2, 2)
+            && ($input = $this->propertyArrayProbe($call->args[0]->value)) !== null
+            && ($entries = $this->integerArrayPatch($call->args[1]->value)) !== null) {
+            $call->setAttribute(self::ATTR_OWNED_RESULT, true);
+            return 'typephp_replace_array_patch(' . $input . ', ' . $entries . ', '
+                . $this->rowBuiltinFallback($call, Type::ARRAY, true) . ')';
+        }
         if (($direct = $this->selectedKeySet($call) ?? $this->combineColumns($call)) !== null) {
             return $direct;
         }
@@ -1640,29 +1711,15 @@ trait RowBuiltinOptimizer
             $body = 'return typephp_count_nonempty_strings(table, fallback);';
         } elseif ($this->rowCall($arg, 'array_replace', 2, 2) || $this->rowCall($arg, 'array_replace_recursive', 2, 2)
             || $this->rowCall($arg, 'array_intersect_assoc', 2, 2) || $this->rowCall($arg, 'array_diff_assoc', 2, 2)) {
-            $patch = $args[1]->value;
-            if (!$patch instanceof Expr\Array_ || !$patch->items || count($patch->items) > 8
-                || $this->context->getMaterializedExpression($patch) !== null || $this->noLiteralStrings) {
-                return null;
-            }
             $operation = match (true) {
                 $this->rowCall($arg, 'array_diff_assoc', 2, 2) => 'Difference',
                 $this->rowCall($arg, 'array_intersect_assoc', 2, 2) => 'Intersection',
                 default => 'Replace',
             };
-            $pairs = [];
-            foreach ($patch->items as $item) {
-                if (!$item || $item->byRef || $item->unpack || !$item->key || !$this->isExactStringKey($item->key)
-                    || isset($pairs[$item->key->value]) || $this->context->getMaterializedExpression($item->key) !== null
-                    || !($this->isNativeIntegerValue($item->value) || $this->isNativeBitwiseExpression($item->value))) {
-                    return null;
-                }
-                $key = $this->literalStringPointer($this->parseIdentifier($item->key));
-                $pairs[$item->key->value] = '{' . $key . ', ' . $this->parseExpr($item->value) . '}';
-            }
             $input = $this->propertyArrayProbe($args[0]->value);
-            return $input === null ? null : 'typephp_count_array_patch<TypePhpArrayPatch::' . $operation . '>('
-                . $input . ', {' . implode(', ', $pairs) . '}, ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+            return $input === null || ($entries = $this->integerArrayPatch($args[1]->value)) === null
+                ? null : 'typephp_count_array_patch<TypePhpArrayPatch::' . $operation . '>('
+                    . $input . ', ' . $entries . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
         }
         if ($body === null || ($probe = $this->propertyArrayProbe($args[0]->value)) === null) {
             return null;

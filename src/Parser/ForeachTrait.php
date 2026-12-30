@@ -377,10 +377,20 @@ trait ForeachTrait
         return "if (!typephp_try_sum_counted<php::detail::$op>($source, $sum, $target, $counter)) ";
     }
 
+    /** A repeated lookup must be independent of the changing foreach bindings. */
+    private function stableForeachProperty(Expr $field): ?string
+    {
+        if (!$field instanceof Expr\PropertyFetch || (!$field->var instanceof Expr\Variable
+            && !($field->var instanceof Expr\PropertyFetch && $field->var->var instanceof Expr\Variable))) {
+            return null;
+        }
+        return $this->propertyArrayProbe($field);
+    }
+
     private function sameForeachProperty(Expr $source, Expr $read): bool
     {
         if ($source instanceof Expr\PropertyFetch && $read instanceof Expr\PropertyFetch) {
-            return ($site = $this->arrayPropertySite($source)) !== null && $site === $this->arrayPropertySite($read);
+            return ($site = $this->stableForeachProperty($source)) !== null && $site === $this->stableForeachProperty($read);
         }
         // The key and value bindings change on each iteration. Only compare
         // repeatable paths whose subscripts cannot depend on those bindings.
@@ -424,16 +434,31 @@ trait ForeachTrait
         if ($index !== null && $read instanceof Expr\ArrayDimFetch && $key !== null
             && $read->dim && $this->rowLocal($read->dim) === $key && $this->sameForeachProperty($node->expr, $read->var)) {
             $probe = 'php::detail::probeDim(' . $entry . ', ' . $index . ')';
-        } elseif ($read instanceof Expr\PropertyFetch && $read->name instanceof Node\Identifier
-            && $read->var instanceof Expr\PropertyFetch && $read->var->name instanceof Node\Identifier
-            && $this->rowLocal($read->var->var) === $target
-            && ($link = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null
-            && ($member = $this->localLoopCallCache('php::IntegerPropertyCache')) !== null) {
-            $child = $link . '.objectLink(' . $entry . ', ' . $this->getLiteralString($read->var->name->name) . ')';
-            $probe = $member . ($index === null ? '.columnInteger(' : '.probeIndexAt(')
-                . $child . ', ' . $this->getLiteralString($read->name->name) . ($index === null ? '' : ', ' . $index) . ')';
         } else {
-            return '';
+            $path = [];
+            while ($read instanceof Expr\PropertyFetch && $read->name instanceof Node\Identifier) {
+                if (count($path) >= 4 || $this->context->getMaterializedExpression($read) !== null) {
+                    return '';
+                }
+                $path[] = $read->name->name;
+                $read = $read->var;
+            }
+            if (!$path || $this->rowLocal($read) !== $target) {
+                return '';
+            }
+            $probe = $entry;
+            foreach (array_reverse($path) as $depth => $name) {
+                $cache = $this->localLoopCallCache('php::IntegerPropertyCache');
+                if ($cache === null) {
+                    return '';
+                }
+                $args = $probe . ', ' . $this->loopStringLiteral($this->getLiteralString($name));
+                if ($depth + 1 < count($path)) {
+                    $probe = $cache . '.objectLink(' . $args . ')';
+                } else {
+                    $probe = $cache . ($index === null ? '.columnInteger(' . $args : '.probeIndexAt(' . $args . ', ' . $index) . ')';
+                }
+            }
         }
         return 'if (!typephp_try_fold_fields(php::detail::propertyArray<false>(' . $site . '), '
             . $this->parseIdentifier($add->var) . ', ' . $target . ', ' . ($key ? '&' . $key : 'nullptr')
@@ -573,10 +598,10 @@ trait ForeachTrait
         }
         // Cache offsets only after the whole loop body and both sources qualify.
         if ($rows) {
-            if (($probe = $this->arrayPropertySite($parent->expr)) === null) {
+            if (($probe = $this->stableForeachProperty($parent->expr)) === null) {
                 return '';
             }
-            $source = 'php::detail::propertyArray<false>(' . $probe . ')';
+            $source = (string) $probe;
         } elseif ($parent || $node->expr instanceof Expr\PropertyFetch || $node->expr instanceof Expr\ArrayDimFetch) {
             if (($parent && $this->plainLoopPropertyClass($parent->expr, Type::ARRAY) === null)
                 || ($probe = $this->propertyArrayProbe($node->expr)) === null) {

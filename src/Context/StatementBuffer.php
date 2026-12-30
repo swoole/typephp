@@ -9,6 +9,7 @@
 namespace TypePhp\Context;
 
 use PhpParser\Node\Expr\ArrayDimFetch;
+use PhpParser\Node\Expr\PropertyFetch;
 
 /** Statements emitted around the expression currently being lowered. */
 final class StatementBuffer
@@ -18,7 +19,7 @@ final class StatementBuffer
     /** @var list<string> */
     private array $after = [];
     /** A standalone store whose PHPX helper returns a checked integer snapshot. */
-    public ?ArrayDimFetch $integerStore = null;
+    public ArrayDimFetch|PropertyFetch|null $integerStore = null;
 
     public function addBefore(string $line): void
     {

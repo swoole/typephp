@@ -383,7 +383,8 @@ trait SelectionExpressionTrait
             return $token;
         }
         if ($type === Type::VAR && !$expr->getAttribute('rowBuiltinFallback')
-            && (($expr->left instanceof Expr\ArrayDimFetch && $expr->left->var instanceof Expr\PropertyFetch)
+            && (($expr->left instanceof Expr\ArrayDimFetch && ($expr->left->var instanceof Expr\PropertyFetch
+                    || $expr->left->var instanceof Expr\ArrayDimFetch))
                 || $expr->left instanceof Expr\PropertyFetch)
             && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
             && $this->canOptimizeRowBuiltins() && ($probe = $this->integerDimensionTerm($expr)) !== null) {

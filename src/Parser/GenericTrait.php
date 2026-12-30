@@ -565,10 +565,20 @@ trait GenericTrait
         return 'return ' . $this->parseExprAsValue($value) . ';';
     }
 
+    private function assertStdLocalCapture(Expr $expr, string $var): void
+    {
+        if (isset($this->context->varTypeDegradations[$var])) {
+            $this->fatalError(
+                $expr,
+                "Std container variable `\${$var}` cannot be degraded to var for Closure reference capture",
+            );
+        }
+    }
+
     protected function bindReturnedContainer(string $var, Expr $call, array $info, bool $statement): string
     {
-        if (!$statement || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)
-            || isset($this->context->varTypeDegradations[$var])) {
+        $this->assertStdLocalCapture($call, $var);
+        if (!$statement || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)) {
             $this->fatalError($call, 'A returned Std container requires a separate assignment to a non-static local');
         }
         // Selection arms may carry the source local's storage metadata.

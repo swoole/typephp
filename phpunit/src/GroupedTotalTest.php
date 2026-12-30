@@ -15,6 +15,13 @@ final class GroupedTotalTest extends BaseTest
 
         self::assertSame(1, preg_match('/php_groupedtotals\([^\n]*\) \{(.*?)\n\}/s', $code, $totals));
         self::assertSame(1, preg_match('/php_dynamictotals\([^\n]*\) \{(.*?)\n\}/s', $code, $other));
+        // The same-key decrement can update in place. Reversing the operands
+        // exercises the general checked subtraction with a late variable key.
+        self::assertStringContainsString('typephp_try_update_index<true>(out, key, 0L, step)', $totals[1]);
+        self::assertMatchesRegularExpression(
+            '/typephp_assign_dim\(out, \{php::copyValue\([^;]* - \(step\)\)\)\}, key\)/',
+            $totals[1],
+        );
         self::assertSame(3, substr_count($totals[1], 'return php::copyValue(sum)'));
         self::assertStringContainsString('intAddOverflow(a.value, b.value', $totals[1]);
         self::assertStringContainsString('intSubOverflow(a.value, b.value', $totals[1]);

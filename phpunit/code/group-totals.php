@@ -9,6 +9,7 @@ function groupedTotals(array $rows, int $step): array
         $out[$row['tag'] ?? '0'] = $step - ($out[$row['tag'] ?? '0'] ?? 1);
         $key = $row['key'];
         $out[$key] = ($out[$key] ?? 0) - $step;
+        $out[$key] = $step - ($out[$key] ?? 1);
         $out[$row['other']] ??= 0;
     }
     return $out;

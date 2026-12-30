@@ -42,7 +42,7 @@ final class StdIterationLoweringTest extends TestCase
 
     private function register(string $factory): void
     {
-        $this->invoke('parseAssign', $this->statement('$values = ' . $factory . ';')->expr);
+        $this->invoke('parseStmts', [$this->statement('$values = ' . $factory . ';')]);
     }
 
     public static function failures(): iterable
@@ -79,7 +79,7 @@ final class StdIterationLoweringTest extends TestCase
         self::assertNotNull($info);
         $node = $this->statement($source);
         try {
-            $this->invoke('parseForeach', $node);
+            $this->invoke('parseStmts', [$node]);
             self::fail('Expected foreach lowering to fail');
         } catch (TestError $error) {
             self::assertStringContainsString($message, $error->getMessage());
@@ -90,7 +90,7 @@ final class StdIterationLoweringTest extends TestCase
         self::assertSame(0, $context->scopeLevel);
         $this->invoke('assertStdContainerStructureMutable', $node, 'values');
         $valid = $this->statement('foreach ($values as $item) {}');
-        $code = $this->invoke('parseForeach', $valid);
+        $code = $this->invoke('parseStmts', [$valid]);
         self::assertSame($mutable ? 1 : 0, substr_count($code, '.iterationGuard()'));
         self::assertFalse($context->isStdContainerIterating('values'));
     }
@@ -102,7 +102,7 @@ final class StdIterationLoweringTest extends TestCase
         $context->withStdContainerIteration('values', function () use ($context): void {
             $node = $this->statement('foreach ($values as &$item) {}');
             try {
-                $this->invoke('parseForeach', $node);
+                $this->invoke('parseStmts', [$node]);
                 self::fail('Expected the invalid reference target');
             } catch (TestError) {
             }

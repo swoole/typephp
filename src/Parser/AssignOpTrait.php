@@ -1180,12 +1180,7 @@ trait AssignOpTrait
                     if ($this->isStdClassExpr($right->class)) {
                         $stdMethod = strtolower($right->name->toString());
                         if (in_array($stdMethod, ['array', 'vector', 'map', 'orderedmap'], true)) {
-                            if (isset($this->context->varTypeDegradations[$var])) {
-                                $this->fatalError(
-                                    $left,
-                                    "Std container variable `\${$var}` cannot be degraded to var for Closure reference capture",
-                                );
-                            }
+                            $this->assertStdLocalCapture($left, $var);
                             if ($this->hasScopeGlobalVar($var) || $this->hasStaticVar($var)) {
                                 $this->assertNativeStdContainerFunctionLocal($right);
                             }

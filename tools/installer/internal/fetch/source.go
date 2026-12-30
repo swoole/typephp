@@ -2,13 +2,13 @@ package fetch
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
-	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"encoding/json"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,10 +29,10 @@ type Repo struct {
 // Repos 是 tpi 所需的全部源码仓库；php-src 按所选 PHP 版本选择分支。
 var Repos = map[string]Repo{
 	"php-src":    {Name: "php-src", URL: "https://www.php.net/distributions/php-%s.tar.gz", Marker: "configure"},
-	"phpx":       {Name: "phpx", URL: "https://github.com/swoole/phpx/archive/refs/heads/master.tar.gz", Marker: "CMakeLists.txt"},
+	"phpx":       {Name: "phpx", URL: "https://github.com/swoole/phpx/archive/refs/tags/v2.11.0.tar.gz", Marker: "CMakeLists.txt"},
 	"swoole-src": {Name: "swoole-src", URL: "https://github.com/swoole/swoole-src/archive/refs/heads/master.tar.gz", Marker: "config.m4"},
 	"phpy":       {Name: "phpy", URL: "https://github.com/swoole/phpy/archive/refs/heads/main.tar.gz", Marker: "CMakeLists.txt"},
-	"typephp":    {Name: "typephp", URL: "https://github.com/swoole/typephp/archive/refs/heads/master.tar.gz", Marker: "bin/tpc.php"},
+	"typephp":    {Name: "typephp", URL: "https://github.com/swoole/typephp/archive/refs/tags/v0.12.0.tar.gz", Marker: "bin/tpc.php"},
 }
 
 // Ensure 确保源码已下载到 <installDir>/src/<name>；已存在则直接复用。

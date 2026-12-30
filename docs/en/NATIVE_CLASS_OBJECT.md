@@ -973,6 +973,8 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Local variables and Native Class instance and static properties of types `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete Native Class as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
+Assigning a whole container to a local or passing it to a matching parameter shares storage. All aliases see element updates. Reassigning or unsetting a parameter affects only that binding. Reading a row of a multidimensional Array creates a separate fixed array. Native functions still return containers by value. Use `copy()` for an explicit copy. See the [alias and row tests](../../tests/compiler/native-class/container-aliases.phpt).
+
 A local initialized once at function top level without `unset()` keeps its direct storage. For conditional initialization, rebinding or `unset()`, TPC uses the PHPX `NativeContainerSlot`. An unbound slot allocates no container. During `$items = snapshot($items)`, the old and new containers each have a GC root. Only a successful call replaces the old binding. See the [local binding test](../../tests/compiler/native-class/container-bindings.phpt) and [GC test](../../tests/compiler/native-class/container-bindings-gc.phpt).
 
 Direct calls to functions and methods can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.

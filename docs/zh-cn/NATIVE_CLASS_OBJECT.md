@@ -1002,6 +1002,8 @@ Box 不能保存 Native Object。局部容器、Native Class 的实例和静态�
 Native Class 作为元素类型，并保存该类或其 Native 子类。普通 PHP array
 仍然不能保存 Native Object。
 
+整个容器赋给局部变量或传入同类型参数时，共享底层存储。修改元素对所有别名可见，给形参重新赋值或执行 `unset()` 只影响当前绑定。多维 Array 取行会复制出新的定长容器。Native 函数仍按值返回容器，需要主动复制时使用 `copy()`。参见[别名与取行测试](../../tests/compiler/native-class/container-aliases.phpt)。
+
 在函数顶层只初始化一次且无需释放的局部容器沿用直接存储。对于分支初始化、重复绑定或需要 `unset()` 的局部变量，TPC 使用 PHPX 的 `NativeContainerSlot`。未绑定时无需分配容器。执行 `$items = snapshot($items)` 时，新旧容器分别登记 GC 根。右侧成功后才替换旧容器，抛出异常时保留原绑定。参见[局部绑定测试](../../tests/compiler/native-class/container-bindings.phpt)和[回收测试](../../tests/compiler/native-class/container-bindings-gc.phpt)。
 
 直接调用函数或方法时，可以用 `std::array<T, [N]>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、

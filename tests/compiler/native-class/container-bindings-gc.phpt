@@ -48,7 +48,11 @@ function main(): void {
     try { $v = fail(); } catch (RuntimeException $e) { echo $freed, "\n"; }
     collect();
     echo $freed, ' ', $v['x']->id, ' ', $other['x']->id, "\n";
+    $alias = $v;
     $v = table(8);
+    collect();
+    echo $freed, ' ', $alias['x']->id, ' ', $v['x']->id, "\n";
+    unset($alias);
     collect();
     echo $freed, ' ', $v['x']->id, "\n";
     unset($other);
@@ -62,6 +66,7 @@ function main(): void {
 --EXPECT--
 0
 4 1 2
+4 1 8
 5 8
 7 8
 15

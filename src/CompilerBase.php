@@ -1141,6 +1141,9 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($materialized !== null) {
             return $materialized;
         }
+        if ($expr instanceof Expr\ArrayDimFetch && ($row = $expr->getAttribute('owningStdRow')) !== null) {
+            return $this->emitStdRow($expr, $row);
+        }
         $type = $expr->getType();
         $this->writeLog('Line ' . $this->getLine($expr) . ': ' . $type);
         if ($expr->getLine() === $this->debugLine) {

@@ -2170,6 +2170,13 @@ trait BinaryOpTrait
 
     protected function parseBinaryOpIdentical(Expr\BinaryOp $expr): string
     {
+        if ($this->isVarExpr($expr->left) && $this->isVarExpr($expr->right)
+            && ($left = $this->stdContainerOperand($expr->left)) !== null
+            && ($right = $this->stdContainerOperand($expr->right)) !== null) {
+            // Compare the actual storage, including borrowed Native parameters.
+            return '(static_cast<const void *>(&' . $this->stdContainerRef($left)
+                . ') == static_cast<const void *>(&' . $this->stdContainerRef($right) . '))';
+        }
         $read = $expr->left;
         $literal = $expr->right;
         if ($literal instanceof Expr\ArrayDimFetch) {

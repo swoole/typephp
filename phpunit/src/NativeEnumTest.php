@@ -96,7 +96,7 @@ final class NativeEnumTest extends BaseTest
                 unset($v);
             }
             PHP]);
-        self::assertMatchesRegularExpression('/NativeContainerSlot<php::StdVector<[^>]+>, false> v_ref;/', $code);
+        self::assertMatchesRegularExpression('/NativeContainerSlot<php::StdVector<[^>]+>, false, true> v_ref;/', $code);
         self::assertStringNotContainsString('NativeContainerRootFrame<', $code);
         self::assertStringNotContainsString('StdContainerBox<', $code);
         self::assertStringContainsString('v_ref.reset()', $code);

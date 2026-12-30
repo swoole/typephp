@@ -4341,6 +4341,36 @@ CODE;
         return $absPath;
     }
 
+    private function genStdJsonSources(): array
+    {
+        if (!$this->stdJsonRoots) {
+            return [];
+        }
+        foreach ($this->stdJsonRoots as $roots) {
+            foreach ($roots as $info) {
+                $this->stdJsonContainer($info, null);
+            }
+        }
+        ksort($this->stdJsonFunctions);
+        $code = $this->renderIncludeHeaderFiles([
+            ...$this->getGeneratedSourceGlobalHeaders(),
+            $this->getRuntimeDeclarationHeaderName(),
+            ...array_values($this->declarationHeaderFiles),
+            'typephp_std_json.h',
+        ]);
+        $code .= 'namespace ' . $this->getProjectNamespace() . " {\n";
+        foreach ($this->stdJsonFunctions as $function) {
+            $code .= $function['signature'] . ";\n";
+        }
+        foreach ($this->stdJsonFunctions as $function) {
+            $code .= "\n" . $function['signature'] . " {\n" . $function['body'] . "}\n";
+        }
+        $file = $this->getBuildDir() . '/std-json-' . $this->targetName . '.cc';
+        $this->writeFile($file, $code . "}\n");
+        $this->registerGeneratedProjectSource($file);
+        return [$file];
+    }
+
     public function genIncludeHeaderFiles(bool $allDeclarations = false): string
     {
         $globalHeaders = $this->getGeneratedSourceGlobalHeaders();
@@ -4362,6 +4392,7 @@ CODE;
             ...$declarationHeaders,
             ...$this->localHeaders,
         ]) . $this->renderGlobalDeclarationsForSource($this->file)
+            . $this->stdJsonDeclarations($this->file)
             . ($this->usesThreads ? $this->threadDeclarations(array_keys($this->threadBodies)) : '');
     }
 

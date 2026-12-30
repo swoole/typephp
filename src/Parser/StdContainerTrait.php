@@ -191,13 +191,14 @@ trait StdContainerTrait
             }
             $info = $argument->stdContainer;
             $info['parameter'] = true;
-            if (!$this->isStdContainerType($argument->type)
-                && $this->context->needsStdBindingSlot($this->unescapeVarName($argument->name), true)) {
+            if ($this->context->needsStdBindingSlot($this->unescapeVarName($argument->name), true)) {
                 $info['checkedBinding'] = true;
             }
             $info = $this->registerStdStorage($argument->name, $info);
             if ($this->isStdContainerType($argument->type)) {
-                $code .= '[[maybe_unused]] auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
+                $code .= isset($info['checkedBinding'])
+                    ? $this->genNativeStdContainerLocal($argument->name, $info) . PHP_EOL
+                    : '[[maybe_unused]] auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
                 continue;
             }
             $code .= 'if (UNEXPECTED(!' . $argument->name . '.isBox())) { php::throwStdContainerTypeMismatch(); }' . PHP_EOL;
@@ -522,8 +523,9 @@ trait StdContainerTrait
             return "[[maybe_unused]] auto &$ref = typephp_result;";
         }
         if (isset($info['checkedBinding'])) {
-            $trace = $this->isNativeEnum($info['class']) ? ', false' : '';
-            return "php::NativeContainerSlot<$decl$trace> $ref;";
+            $trace = $this->isNativeEnum($info['class']) ? ', false, true' : '';
+            $initial = isset($info['parameter']) ? "($name)" : '';
+            return "php::NativeContainerSlot<$decl$trace> $ref$initial;";
         }
         $code = $this->genDirectStdContainerLocal($name, $info);
         if ($this->isNativeEnum($info['class'] ?? '')) {
@@ -685,6 +687,36 @@ trait StdContainerTrait
     {
         $info = $this->getStdArrayInfo($expr);
         return $info === null ? null : $this->getNestedStdArrayInfo($info, $this->stdAccessDepth($expr));
+    }
+
+    /** A proper prefix of the dimensions denotes an embedded fixed array. */
+    private function stdRowContract(Expr\ArrayDimFetch $expr): ?array
+    {
+        $row = $this->getStdArrayDimFetchContainerInfo($expr);
+        if ($row === null && ($access = $this->temporaryContainerAccess($expr)) !== null
+            && $access[1]['kind'] === 'array') {
+            $row = $this->getNestedStdArrayInfo($access[1], count($access[2]));
+        }
+        return $row === null ? null : $this->stdResultContract($row);
+    }
+
+    /** Copy the row while its parent is alive. Never expose an interior reference as an owner. */
+    private function emitStdRow(Expr\ArrayDimFetch $expr, array $info, ?string $slot = null): string
+    {
+        $copy = function (Expr\ArrayDimFetch $row) use ($info, $slot): string {
+            $source = $this->parseStdArrayDimFetch($row);
+            if ($slot !== null) {
+                return "(void) ($slot = $source)";
+            }
+            $id = $this->addStdTypeId($info)['typeId'];
+            return "php::copyStdContainer($id, $source)";
+        };
+        if ($this->isStdArrayExpr($expr)) {
+            return $copy($expr);
+        }
+        $access = $this->temporaryContainerAccess($expr);
+        return $this->withTemporaryContainer($access,
+            fn(string $ref) => $copy($this->temporaryDimension($ref, $access[2])), void: $slot !== null);
     }
 
     private function stdAccessDepth(Expr\ArrayDimFetch $expr): int

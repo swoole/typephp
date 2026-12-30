@@ -134,6 +134,27 @@ echo $backup->getOrDefault('bob', 0);                  // 0
 
 `copy()` 复制容器结构，List 和 Dict 使用 PHP 数组的写时复制。对象元素仍指向同一对象，`contains()` 也按对象身份判断。修改副本中的对象属性，原容器可见，删除副本中的元素则不影响原容器。包含原生对象的副本仍须使用匹配的强类型容器接收，不能转为 `any`。
 
+### 直接编码 JSON
+
+Vector、定长 Array、Map 和 OrderedMap 支持 `jsonEncode(int $flags = 0, int $depth = 512): string`。编译器为每种具体容器类型生成一个具名 C++ 函数，直接读取容器内容，无需先构造 PHP 数组。
+
+```php
+final class Order {
+    public int $id = 7;
+    public std::vector<int> $items;
+}
+
+$order = new Order();
+$order->items = std::vector<int>([3, 5]);
+$orders = std::vector<Order>([$order]);
+echo $orders->jsonEncode(); // [{"id":7,"items":[3,5]}]
+```
+
+- 支持整数、浮点数、布尔值、字符串、多维定长数组，以及结构确定的普通类和 `#[Native]` 类。对象只输出公开实例属性，属性可以继续包含 Std 容器。
+- 编译器检查所有参与输出的类型，即使容器为空。遇到 `any`、`mixed`、普通 PHP 数组、动态类、存在子类的基类、属性读取钩子或 `JsonSerializable` 会编译报错。重复引用同一对象可以正常编码，实际循环引用在运行时报告 `JSON_ERROR_RECURSION`。
+- Map 按当前哈希表遍历，OrderedMap 按键排序，两者均不保证插入顺序。默认情况下，空映射及键按遍历顺序恰好为 `0..n-1` 的映射输出 JSON 数组，其余输出 JSON 对象。可传入 `JSON_FORCE_OBJECT`。
+- 与 PHP 数组的通用方法一样，编码失败时抛出 `TypeError`，可使用 `JSON_THROW_ON_ERROR` 或 `JSON_PARTIAL_OUTPUT_ON_ERROR`。函数形式的 `json_encode()` 和 `json_decode()` 保持原有行为。
+
 ### 从 Vector 取出并删除元素
 
 ```php
@@ -959,7 +980,7 @@ $scores = std::vector<int>([100]);
 
 解除绑定后，可以用相同类型的构造、返回值或 Box 转换重新绑定。不能用任意动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。
 
-持有 Native 对象的局部容器也可以整体 `unset()`，此时会注销 GC 根并释放容器存储。对象由 GC 按可达性回收。之后可用同类型构造或返回值重新绑定，不能从 Box 转换。借入的 Native 容器参数、容器属性和使用 Zend Array 的 List、Dict 仍保持固定绑定。
+持有 Native 对象的局部容器和形参也支持 `unset()`。其他绑定仍保持有效。最后一个持有者释放时，容器存储和对应的 GC 根一同释放。属性以及 List 和 Dict 的绑定限制保持不变。
 
 ### 可以直接读取函数返回的容器吗？
 
@@ -1213,38 +1234,39 @@ function main(): void
 
 ## 与 PHP Array 的转换
 
-当 std 容器赋值给普通变量时，会自动转换为 PHP Array：
+**整个容器按对象语义赋值和传参。** 对 Vector、Array、Map 和 OrderedMap，`$b = $a` 让两个变量指向同一个容器。修改元素、追加或清空对双方可见。给其中一个变量重新赋值或执行 `unset()` 只改变该变量的绑定。已有目标变量必须与来源的种类、键和元素类型、位宽及各维长度完全一致。
 
 ```php
+function update(std::vector<int> $v): void
+{
+    $v[0] = 7;                    // 调用方可见
+    $v = std::vector<int>([99]);  // 只改变形参的绑定
+}
+
 function main(): void
 {
-    $vector = std::vector<int>();
-    $vector[] = 1;
-    $vector[] = 2;
-
-    $array = $vector; // 转为 PHP Array
-
-    var_dump(is_array($array)); // true
+    $a = std::vector<int>([1, 2]);
+    $b = $a;
+    update($b);
+    var_dump($a === $b, $a[0]);  // true, 7
+    $copy = $a->copy();         // 独立的强类型容器
+    $array = (array) $a;        // 普通 PHP 数组
 }
 ```
 
-如果左值本身是同类型 std 容器，则执行容器 copy，而不是转 PHP Array：
+**多维定长 Array 的行嵌在父数组内。** 读取一整行赋给变量、作为同型 Std 参数传递或按 Std 类型返回时，会创建独立容器，复制该行并保留剩余维度。对象元素仍指向原对象。直接写 `$matrix[2][0]` 会修改原数组。
 
 ```php
-$a = std::vector<int>();
-$b = std::vector<int>();
-
-$a = $b; // std::vector copy
+$matrix = std::array<int, [4, 8]>();
+$matrix[2][0] = 5;
+$row = $matrix[2];              // 独立的 std::array<int, 8>
+$alias = $row;                  // 共享这一行的副本
+$alias[0] = 9;
+var_dump($matrix[2][0], $row[0]); // 5, 9
+$matrix[2] = $row;              // 将 8 个元素复制回原数组
 ```
 
-如果类型不同，则不允许 copy：
-
-```php
-$a = std::vector<int>();
-$b = std::vector<float>();
-
-$a = $b; // 编译失败
-```
+迁移旧代码时，用 `(array) $a` 显式转换普通容器，用 `$a->copy()` 创建同类型的独立容器。含 Native 对象的容器不能转换为 PHP 数组。List 和 Dict 仍使用 PHP 数组的写时复制。
 
 ## 参数和返回值
 

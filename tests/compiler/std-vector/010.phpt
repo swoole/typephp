@@ -1,5 +1,5 @@
 --TEST--
-std vector: assign to PHP array
+std vector: explicit cast to PHP array
 --FILE--
 <?php
 function main() {
@@ -7,7 +7,7 @@ function main() {
     $vector[] = 10;
     $vector[] = 20;
 
-    $copy = $vector;
+    $copy = (array) $vector;
     var_dump(is_array($copy));
     var_dump(count($copy));
     var_dump($copy[0]);

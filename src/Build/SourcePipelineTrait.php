@@ -1187,6 +1187,8 @@ trait SourcePipelineTrait
     /** @param list<string> $files */
     private function initializeProjectConversion(array $files): void
     {
+        $this->stdJsonRoots = [];
+        $this->stdJsonFunctions = [];
         // Persistent IDs must be hydrated before any unchanged translation
         // unit or declaration header is reused.
         $this->getStableIdRegistry();
@@ -1441,6 +1443,7 @@ trait SourcePipelineTrait
         $this->genDeclarationHeaders($files);
 
         $sourceFiles = $conversion->sourceFiles();
+        array_push($sourceFiles, ...$this->genStdJsonSources());
         array_push($sourceFiles, ...$this->genNativeStubFiles());
         array_push($sourceFiles, ...$this->genClassArrayConstantLifecycleSources());
         $sourceFiles[] = $this->genExtension();

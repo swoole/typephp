@@ -11,9 +11,10 @@ use TypePhp\Type;
 trait StdContainerMethodTrait
 {
     use StdContainerAlgorithmTrait;
+    use StdJsonTrait;
 
     private const array STD_METHOD_ARITY = [
-        'count' => 0, 'isempty' => 0, 'copy' => 0,
+        'count' => 0, 'isempty' => 0, 'copy' => 0, 'jsonencode' => 0,
         'keyexists' => 1, 'contains' => 1, 'getordefault' => 2,
         'pop' => 0, 'remove' => 1, 'push' => 1, 'insert' => 2,
         'first' => 0, 'last' => 0, 'fill' => 1, 'resize' => 1, 'capacity' => 0,
@@ -103,6 +104,7 @@ trait StdContainerMethodTrait
     private function stdMethodResultType(Expr\MethodCall $call, array $info): string
     {
         return match (strtolower($call->name->name)) {
+            'jsonencode' => Type::STR,
             'count', 'capacity', 'indexof', 'removeif' => Type::INT,
             'reverse', 'sort', 'appendall', 'transform' => Type::VOID,
             'slice', 'filter', 'map', 'unique', 'merge', 'column' => Type::VAR,
@@ -134,10 +136,14 @@ trait StdContainerMethodTrait
     private function stdMethodArgumentError(Expr\MethodCall $call, string $method): ?string
     {
         $arity = self::STD_METHOD_ARITY[$method];
-        $optional = $method === 'sort' || $method === 'slice';
-        if ($call->isFirstClassCallable() || (count($call->args) !== $arity
-            && (!$optional || count($call->args) !== $arity + 1))) {
-            $expected = $optional ? $arity . ' or ' . ($arity + 1) : (string) $arity;
+        $maximum = match ($method) {
+            'jsonencode' => 2,
+            'sort', 'slice' => $arity + 1,
+            default => $arity,
+        };
+        if ($call->isFirstClassCallable() || count($call->args) < $arity || count($call->args) > $maximum) {
+            $expected = $method === 'jsonencode' ? '0 to 2'
+                : ($maximum > $arity ? "$arity or $maximum" : (string) $arity);
             return "{$call->name}() expects $expected positional argument(s)";
         }
         foreach ($call->args as $arg) {
@@ -178,6 +184,9 @@ trait StdContainerMethodTrait
         $call->setAttribute(self::ATTR_LOWERED_TYPE, $type);
         if (!isset($info['decl'])) {
             return $this->parseTypedArrayMethod($call, $method, $info);
+        }
+        if ($method === 'jsonencode') {
+            return $this->parseStdJsonEncode($call, $info);
         }
         if ($call->var instanceof Expr\MethodCall && in_array($method, self::STD_FUSION_METHODS, true)) {
             $fused = $this->tryFuseStdTransforms($call, $method);

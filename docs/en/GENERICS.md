@@ -13,7 +13,7 @@ function main(): void {
     $v = std::vector<int>([10]);
     $shared = identity($v);
     $copy = std::vector<int>($v);
-    $array = $v;
+    $array = (array) $v;
     $shared[] = 20;
     var_dump(count($v), count($copy), count($array)); // 2, 1, 1
 }
@@ -43,7 +43,7 @@ A Native Container holds Native objects. A Native class can also own ordinary co
 - `std::vector<float>(1024)` sets the initial length. Arrays and vectors require consecutive input keys in order, starting at zero. Fixed arrays check the length of every dimension.
 - `std::map<string, int>()` and `std::orderedMap<int, string>()` require integer or string keys. Runtime input retains its actual PHP keys. An empty PHP array satisfies `array_is_list()` and works only with integer-key maps. An explicit empty initializer such as `std::map<string, int>([])` constructs an empty map.
 - `std::list<int>()` permits sparse integer keys and append. `std::dict<string, int>()` requires explicit keys. Both support `clear()`. Converting a plain PHP array copies referenced elements by value and preserves object identity.
-- The four C++ container constructors copy a matching Box. A matching `toStdVector<int>()` or other Box conversion shares storage. A fresh ordinary assignment from a Vector local converts it to a PHP array. Receiving a typed function result preserves the Box.
+- The four C++ container constructors copy a matching Box. A matching `toStdVector<int>()` or other Box conversion shares storage. Assigning a whole Vector shares its storage. Use `(array) $v` for a PHP array. Receiving a typed function result preserves the Box.
 - A local can receive an ordinary boxed container result in a branch or loop and later bind to another result of the same type. See [binding and uninitialized access](TYPE_ANNOTATIONS.md).
 - `toStdList` and `toStdDict` apply the same validation as their constructors on existing values. All generic conversion methods use empty parentheses after the type arguments.
 

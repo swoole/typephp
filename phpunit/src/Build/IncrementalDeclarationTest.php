@@ -32,6 +32,27 @@ final class IncrementalDeclarationTest extends TestCase
         $this->removeDirectory($this->directory);
     }
 
+    public function testStdJsonEncodersAreSharedAndRestoredFromCleanSources(): void
+    {
+        file_put_contents($this->provider, '<?php class Row { public int $id; }');
+        file_put_contents($this->consumer, '<?php function main(): void { $a = std::vector<Row>(); echo $a->jsonEncode(); }');
+        file_put_contents($this->independent, '<?php function other(std::vector<Row> $a): string { return $a->jsonEncode(); }');
+        $compiler = $this->convertProject();
+        $source = $this->buildDirectory . '/std-json-incremental.cc';
+        $code = file_get_contents($source);
+        self::assertSame(1, preg_match_all('/void (typephp_json_vector_\d+)\([^;]+\) \{/', $code, $matches));
+        foreach ([$this->consumer, $this->independent] as $file) {
+            $caller = file_get_contents($this->invoke($compiler, 'getCppFile', $file));
+            self::assertStringContainsString('php::encodeStdJson<' . $matches[1][0] . '>', $caller);
+        }
+        unlink($source);
+        $this->convertProject();
+        self::assertSame($code, file_get_contents($source));
+        file_put_contents($this->provider, '<?php class Row { public int $id; public std::vector<int> $values; }');
+        $this->convertProject();
+        self::assertStringContainsString('php::toStdContainer<php::StdVector<php::Int>>', file_get_contents($source));
+    }
+
     public function testDeclarationsAreSplitBySourceWhileCallDependenciesStayInCpp(): void
     {
         $compiler = $this->convertProject();

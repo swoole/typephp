@@ -63,7 +63,7 @@ A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C+
 
 ### Local assignments
 
-If `$v` is an ordinary Vector local, assigning `$a = $v;` to a new ordinary variable produces a PHP array. If `$a` already owns an independent container of the same type, assignment copies the contents into the existing Box. Receiving a typed return value shares its Box. See [built-in generics](GENERICS.md).
+`$a = $v;` shares a whole container. Assigning to an existing local of the same type changes only its binding. Use `$v->copy()` for a separate container and `(array) $v` for a PHP array. For a multidimensional Array, `$row = $grid[0];` creates a new container with the remaining dimensions. See the [assignment examples](STD_CONTAINERS.md).
 
 ### Property ownership
 

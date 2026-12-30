@@ -1,5 +1,5 @@
 --TEST--
-std orderedMap: assign to PHP array
+std orderedMap: explicit cast to PHP array
 --FILE--
 <?php
 function main() {
@@ -7,7 +7,7 @@ function main() {
     $map[10] = 100;
     $map[20] = 200;
 
-    $copy = $map;
+    $copy = (array) $map;
     var_dump(is_array($copy));
     var_dump(count($copy));
     var_dump($copy[10]);

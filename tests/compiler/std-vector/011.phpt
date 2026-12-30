@@ -1,5 +1,5 @@
 --TEST--
-std vector: same type copy
+std vector: same type assignment shares the container
 --FILE--
 <?php
 function main() {
@@ -22,4 +22,4 @@ function main() {
 int(2)
 int(10)
 int(20)
-int(10)
+int(99)

@@ -311,7 +311,7 @@ PHP;
     public function testRejectsNativeStdContainerConversionToPhpArray(): void
     {
         $this->expectException(TestError::class);
-        $this->expectExceptionMessage('Use $vector->copy()');
+        $this->expectExceptionMessage('cannot cross a PHP/ZendVM value boundary');
         $this->compile('native-class-std-container-escape.php');
     }
 

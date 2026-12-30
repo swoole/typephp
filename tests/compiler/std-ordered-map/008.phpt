@@ -1,5 +1,5 @@
 --TEST--
-std orderedMap: same type copy
+std orderedMap: same type assignment shares the container
 --FILE--
 <?php
 function main() {
@@ -22,4 +22,4 @@ function main() {
 int(2)
 int(100)
 int(200)
-int(100)
+int(999)

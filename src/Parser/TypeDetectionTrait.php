@@ -238,6 +238,9 @@ trait TypeDetectionTrait
             && $this->isNativeEnum($enum = $this->detectClassOfExpr($expr->var))) {
             return $this->nativeEnumPropertyType($expr, $enum);
         }
+        if ($expr->hasAttribute('owningStdRow')) {
+            return Type::VAR;
+        }
         if ($expr instanceof Variable && $expr->getAttribute('owningStdBox')) {
             return Type::VAR;
         }

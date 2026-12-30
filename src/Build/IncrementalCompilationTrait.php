@@ -309,6 +309,9 @@ trait IncrementalCompilationTrait
             if (!empty($metadata['threadEntries'])) {
                 $this->threadEntries[$file] = $metadata['threadEntries'];
             }
+            if (!empty($metadata['stdJsonRoots'])) {
+                $this->stdJsonRoots[$file] = $metadata['stdJsonRoots'];
+            }
             $this->incrementalTranslationUnits[$file] = (bool) ($metadata['emitsTranslationUnit'] ?? false);
             $statistics = $metadata['statistics'] ?? [];
             if (is_array($statistics)) {
@@ -438,6 +441,7 @@ trait IncrementalCompilationTrait
                 'globals' => $this->globalVarsInFile[$path] ?? [],
                 'nativeStaticInitializers' => $initializers,
                 'threadEntries' => $this->threadEntries[$path] ?? [],
+                'stdJsonRoots' => $this->stdJsonRoots[$path] ?? [],
             ];
         }
         $this->getIncrementalBuildState()->save(

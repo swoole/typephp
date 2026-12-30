@@ -2109,6 +2109,7 @@ abstract class Preprocessor extends CompilerBase
         }
         $this->classDef = new ClassDef($this->class, $stub?->flags ?? $flags, $this->namespace);
         $this->classDef->nativeStub = $stub;
+        $this->classDef->allowsDynamicProperties = CompileTimeAttribute::has($class, 'AllowDynamicProperties');
         $this->classDef->sourceFile = $this->file;
         $native = NativeClassAttributeLowering::isNative($class);
         $this->classDef->nativeObject = $native && $class instanceof Node\Stmt\Class_;

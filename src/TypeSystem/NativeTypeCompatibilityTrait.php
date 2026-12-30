@@ -198,8 +198,21 @@ trait NativeTypeCompatibilityTrait
             $this->argInfoAcceptsCallable($argInfo),
         );
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
+            if ($this->selectsNativeBinding($arg->value)) {
+                $info = $this->selectedBoxContract($arg->value, $argInfo->stdContainer);
+                if (!isset($info['nativeResult'])) {
+                    $this->fatalError($arg, 'Expected a matching Native std container');
+                }
+                $name = $this->genTmpVarName();
+                $this->addBeforeStmtLine($this->bindReturnedContainer($name, $arg->value, $info, true) . ';');
+                $release = "{$name}_ref.reset();";
+                $this->context->trackNativeTemporary($name, $release);
+                $this->addAfterStmtLine($release);
+                return "{$name}_ref.value()";
+            }
             if (($arg->value instanceof Node\Expr\CallLike
                     && isset($this->calledContainerReturn($arg->value)['nativeResult']))
+                || ($arg->value instanceof Node\Expr\ArrayDimFetch && $this->stdRowContract($arg->value) !== null)
                 || $arg->value instanceof Node\Expr\Match_ || $arg->value instanceof Node\Expr\Ternary) {
                 $name = $this->genTmpVarName();
                 $this->registerStdStorage($name, $argInfo->stdContainer);
@@ -223,6 +236,9 @@ trait NativeTypeCompatibilityTrait
                     . $argInfo->phpName . ' (' . $argInfo->stdContainer['decl'] . ')');
             }
             return $this->stdContainerRef($var);
+        }
+        if ($argInfo->type === Type::VAR && !$argInfo->byRef && $arg->value instanceof Node\Expr\ArrayDimFetch) {
+            $this->retainStdBoxValue($arg->value);
         }
         $type = $this->detectTypeOfExpr($arg->value);
         $this->assertExprCanBeUsedAsValue($arg->value, 'function argument');

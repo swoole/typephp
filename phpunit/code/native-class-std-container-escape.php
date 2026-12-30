@@ -7,5 +7,6 @@ function native_std_container_escape(): void
 {
     $vector = std::vector<NativeStdContainerEscapeValue>();
     $vector[] = new NativeStdContainerEscapeValue();
-    $phpArray = $vector;
+    $alias = $vector;
+    $phpArray = (array) $alias;
 }

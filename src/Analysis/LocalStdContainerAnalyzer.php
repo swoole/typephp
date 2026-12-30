@@ -18,7 +18,7 @@ final class LocalStdContainerAnalyzer
     // Only methods which lower through the receiver reference and do not
     // publish the receiver. Arguments are inspected independently.
     private const METHODS = [
-        'count', 'isempty', 'clear', 'capacity', 'reserve', 'resize', 'fill',
+        'count', 'isempty', 'jsonencode', 'clear', 'capacity', 'reserve', 'resize', 'fill',
         'push', 'pop', 'insert', 'remove', 'swapremove', 'reverse',
         'sum', 'min', 'max', 'unique', 'column', 'merge', 'appendall', 'removeif', 'transform',
         'keyexists', 'contains', 'indexof', 'first', 'last', 'getordefault',

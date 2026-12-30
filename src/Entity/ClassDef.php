@@ -113,6 +113,7 @@ class ClassDef extends ClassLikeDef
     public array $traitIgnored = [];
     public int $flags;
     public bool $inheritedFromInternalClass = false;
+    public bool $allowsDynamicProperties = false;
     public string $ctorInit = '';
     public string $ctorClean = '';
     public FunctionContext $propertyContext;

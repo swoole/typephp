@@ -483,7 +483,7 @@ trait AssignOpTrait
         return '((' . $tmp . ' = ' . $rightExpr . ', ' . $this->emitDynamicPropertyFetchWrite($left, $tmp, $target) . '), ' . $tmp . ')';
     }
 
-    protected function parseRightAssociativeAssign(NodeAbstract $left, Expr\Assign $right): string
+    protected function parseRightAssociativeAssign(NodeAbstract $left, Expr\Assign $right, bool $statement): string
     {
         $chain[] = $left;
         $next    = $right;
@@ -491,6 +491,15 @@ trait AssignOpTrait
             $var = $next->var;
             $chain[] = $var;
             $next    = $next->expr;
+        }
+        if ($statement && $this->boxedContract($next) !== null && !array_filter($chain, fn($var) => !$this->isVarExpr($var))) {
+            // Bind from right to left. A row or a factory is evaluated once.
+            $writes = [];
+            foreach (array_reverse($chain) as $target) {
+                $writes[] = $this->parseAssignFinally($target, $next, resultUnused: true);
+                $next = $target;
+            }
+            return implode(';' . PHP_EOL . $this->getIndent(), $writes);
         }
         $tmpVar = $this->genTmpVarName();
         $nativeClass = $this->detectClassOfExpr($next);
@@ -548,7 +557,7 @@ trait AssignOpTrait
                 }
                 $next = $next->expr;
             }
-            return $this->parseRightAssociativeAssign($left, $right);
+            return $this->parseRightAssociativeAssign($left, $right, $v->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false));
         }
         if ($left instanceof Expr\List_ && $v->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)) {
             $optimized = $this->parseAssignToMultiReturn($left, $right);
@@ -949,11 +958,23 @@ trait AssignOpTrait
         }
         $rightClass = $this->detectClassOfExpr($right);
 
-        // Native callback copies have already been handled above.
-        if ($this->isVarExpr($left) && $this->isVarExpr($right)
-            && $this->getStdContainerNativeObjectClass($this->parseVariable($right)) !== '') {
-            $this->fatalError($right, 'Direct Native container assignment requires an explicit copy. Use $'
-                . $right->name . '->copy()');
+        if ($this->isVarExpr($left) && ($right instanceof Expr\Variable || $right instanceof Expr\ArrayDimFetch
+            || $right instanceof Expr\PropertyFetch || $right instanceof Expr\StaticPropertyFetch)) {
+            $info = $this->boxedContract($right);
+            if (isset($info['decl']) && !isset($info['accessor'])) {
+                $var = $this->parseWritableIdentifier($left);
+                if ($var === 'this_') {
+                    $this->fatalError($left, 'Cannot re-assign $this');
+                }
+                // A dynamic destination retains the owner without acquiring a
+                // generic type. New locals and typed bindings retain the contract.
+                if ($this->hasVar($var) && !$this->isStdContainer($var) && $this->getVarType($var) === Type::VAR
+                    && !$this->isNativeObjectClass($info['class'] ?? '')) {
+                    $this->retainStdBoxValue($right);
+                } else {
+                    return $this->bindReturnedContainer($var, $right, $this->stdResultContract($info), $resultUnused);
+                }
+            }
         }
         $this->assertExprCanBeUsedAsValue($right, 'assignment');
 
@@ -1140,10 +1161,6 @@ trait AssignOpTrait
                 && $this->getVarType($var) === Type::OBJECT
                 && $this->isNull($right);
             if ($this->isStdContainer($var)) {
-                $copyAssign = $this->parseStdContainerCopyAssign($var, $right);
-                if ($copyAssign !== null) {
-                    return $copyAssign;
-                }
                 $this->fatalError($left, 'Std container bindings cannot be replaced; modify the container contents instead');
             }
             // Infer the type and obtain the object's class name; return an empty string for non-objects
@@ -1240,7 +1257,7 @@ trait AssignOpTrait
                         $this->context->explicitNativeTypeVars[$var] = true;
                     }
                     $this->assertStdContainerDoesNotEscapeNativeObjects($right, $rightVar);
-                    $type = $this->isStdContainer($rightVar) ? Type::ARRAY : $this->getVarType($rightVar);
+                    $type = $right->getAttribute('owningStdBox') ? Type::VAR : $this->getVarType($rightVar);
                     $finalVarType = $this->getNormalAssignType($type);
                     $leftClass = $this->getDeclaredObjectType($var);
                     $rightClass = $this->getDeclaredObjectType($rightVar);
@@ -1707,25 +1724,6 @@ trait AssignOpTrait
 
         return !in_array($def->type, [Type::INT, Type::FLOAT, Type::BOOL, Type::STR, Type::ARRAY], true)
             && $rightType === Type::VAR;
-    }
-
-    protected function parseStdContainerCopyAssign(string $leftVar, Expr $right): ?string
-    {
-        $rightInfo = $this->getStdContainerExprInfo($right);
-        if ($rightInfo === null) {
-            return null;
-        }
-
-        $leftInfo = $this->getStdContainerVarInfo($leftVar);
-        if (!$this->isSameStdContainerInfo($leftInfo, $rightInfo)) {
-            $this->fatalError($right, 'Cannot copy std container with different type');
-        }
-
-        if (!$this->isStdArray($leftVar)) {
-            $this->assertStdContainerStructureMutable($right, $leftVar);
-        }
-
-        return $this->stdContainerRef($leftVar) . ' = ' . $this->parseStdContainerCopyExpr($right);
     }
 
     private function isScalarSelectionArm(Expr $arm): bool

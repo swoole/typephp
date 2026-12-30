@@ -244,6 +244,9 @@ trait GenericTrait
         if ($this->isVarExpr($expr)) {
             return $this->getStdContainerExprInfo($expr);
         }
+        if ($expr instanceof Expr\ArrayDimFetch) {
+            return $this->stdRowContract($expr);
+        }
         if ($expr instanceof Expr\PropertyFetch || $expr instanceof Expr\StaticPropertyFetch) {
             return $this->findReadablePropertyDefinition($expr, true)?->stdContainer;
         }
@@ -275,6 +278,9 @@ trait GenericTrait
         $unknown = false;
         foreach ($values as $value) {
             $info = $this->boxedContract($value);
+            if ($value instanceof Expr\ArrayDimFetch && $info !== null && !isset($info['nativeResult'])) {
+                $value->setAttribute('owningStdRow', $info);
+            }
             if ($info === null) {
                 $unknown = true;
                 if ($expected !== null && ($this->isNull($value)
@@ -311,6 +317,9 @@ trait GenericTrait
     {
         if ($this->isVarExpr($value) && $this->isStdContainer($this->parseVariable($value))) {
             $value->setAttribute('owningStdBox', true);
+        } elseif ($value instanceof Expr\ArrayDimFetch && ($row = $this->stdRowContract($value)) !== null
+            && !isset($row['nativeResult'])) {
+            $value->setAttribute('owningStdRow', $row);
         }
     }
 
@@ -487,18 +496,50 @@ trait GenericTrait
         return $slot . ($args === '' ? '' : ', ' . $args);
     }
 
-    private function nativeContainerArm(Expr $body, array $expected, string $slot): string
+    private function nativeContainerArm(Expr $body, callable $emit): string
     {
         // Keep materialized arguments and their cleanups local to the chosen arm.
         [$write, $before, $after] = $this->captureStmtLines(
             fn() => $body instanceof Expr\Throw_ || $body instanceof Expr\Exit_
                 ? $this->parseExpr($body)
-                : $this->writeNativeContainerResult($body, $expected, $slot),
+                : $emit($body),
         );
         return $this->formatCapturedStmtLines($before)
             . $this->getIndent() . $write . ';' . PHP_EOL
             . $this->formatCapturedStmtLines($after)
             . $this->getIndent() . 'return;' . PHP_EOL;
+    }
+
+    private function selectsNativeBinding(Expr $value): bool
+    {
+        if (!$value instanceof Expr\Match_ && !($value instanceof Expr\Ternary && $value->if !== null)) {
+            return false;
+        }
+        foreach ($this->selectionValues($value) ?? [] as $arm) {
+            if ($arm instanceof Expr\Variable) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function emitNativeSelection(Expr $value, callable $emit): string
+    {
+        $arm = fn(Expr $body) => $this->nativeContainerArm($body, $emit);
+        if ($value instanceof Expr\Match_) {
+            return $this->parseMatch($value, writeArm: $arm);
+        }
+        $condition = $this->genConditionWithCapturedStmts($value->cond, 'if ');
+        $yes = $this->context->withStdBindings(
+            $this->stdGuardBindings($value->cond, true),
+            fn() => $this->withIndentedBlock(fn() => $arm($value->if)),
+        );
+        $no = $this->context->withStdBindings(
+            $this->stdGuardBindings($value->cond, false),
+            fn() => $this->withIndentedBlock(fn() => $arm($value->else)),
+        );
+        return '[&]() {' . PHP_EOL . $condition . $yes . $this->getIndent() . '} else {' . PHP_EOL
+            . $no . $this->getIndent() . '}' . PHP_EOL . $this->getIndent() . '}()';
     }
 
     protected function writeNativeContainerResult(Expr $value, array $expected, ?string $slot = null): string
@@ -516,25 +557,12 @@ trait GenericTrait
             );
         }
         if ($selection) {
-            $arm = fn(Expr $body) => $this->nativeContainerArm($body, $expected, $slot);
-            if ($value instanceof Expr\Match_) {
-                return $this->parseMatch($value, writeArm: $arm);
-            }
-            $condition = $this->genConditionWithCapturedStmts($value->cond, 'if ');
-            $yes = $this->context->withStdBindings(
-                $this->stdGuardBindings($value->cond, true),
-                fn() => $this->withIndentedBlock(fn() => $arm($value->if)),
-            );
-            $no = $this->context->withStdBindings(
-                $this->stdGuardBindings($value->cond, false),
-                fn() => $this->withIndentedBlock(fn() => $arm($value->else)),
-            );
-            return '[&]() {' . PHP_EOL . $condition . $yes . $this->getIndent() . '} else {' . PHP_EOL
-                . $no . $this->getIndent() . '}' . PHP_EOL . $this->getIndent() . '}()';
+            return $this->emitNativeSelection($value,
+                fn(Expr $body) => $this->writeNativeContainerResult($body, $expected, $slot));
         }
         $actual = $value instanceof Expr\CallLike
             ? $this->containerCallContract($value)
-            : $this->getStdContainerExprInfo($value);
+            : ($value instanceof Expr\ArrayDimFetch ? $this->stdRowContract($value) : $this->getStdContainerExprInfo($value));
         if (!isset($actual['decl']) || !$this->isSameStdContainerInfo($expected, $actual)) {
             $this->fatalError($value, 'Return requires a matching ' . $this->containerTypeName($expected));
         }
@@ -549,6 +577,9 @@ trait GenericTrait
             $call->setAttribute('nativeContainerDestination', $slot);
             return $this->parseExpr($call);
         }
+        if ($value instanceof Expr\ArrayDimFetch) {
+            return $this->emitStdRow($value, $actual, $slot);
+        }
         $source = $this->parseStdContainerCopyExpr($value);
         // A finally block may still read the original local. Only the
         // compiler's private snapshot is consumable during cleanup.
@@ -557,6 +588,10 @@ trait GenericTrait
             && $this->isVarExpr($value) && !isset($actual['parameter']) && !isset($actual['accessor'])
             && $this->hasLocalVar($name = $this->parseVariable($value))
             && !$this->isStdContainerIterating($name)) {
+            if (isset($actual['checkedBinding'])) {
+                $label = $this->escapeString($this->unescapeVarName($name));
+                return "{$name}_ref.returnInto($slot, \"$label\")";
+            }
             return "$slot = std::move($source)";
         }
         // Borrowed containers and fixed arrays copy entries, never objects.
@@ -645,6 +680,23 @@ trait GenericTrait
             }
             $this->assertStdContainerStructureMutable($call, $var);
         }
+        if ($native && ($call instanceof Expr\Variable || $this->selectsNativeBinding($call))) {
+            if ($binding === null) {
+                $info['checkedBinding'] = true;
+                $this->registerStdStorage($var, $info);
+            }
+            if (!$call instanceof Expr\Variable) {
+                return $this->emitNativeSelection($call,
+                    fn(Expr $arm) => $this->bindReturnedContainer($var, $arm, $info, true));
+            }
+            $source = $this->parseVariable($call);
+            $sourceInfo = $this->getStdContainerVarInfo($source);
+            if (isset($sourceInfo['checkedBinding'])) {
+                $label = $this->escapeString($this->unescapeVarName($source));
+                return "{$var}_ref.share({$source}_ref, \"$label\")";
+            }
+            return "{$var}_ref.borrow(" . $this->stdContainerRef($source) . ')';
+        }
         if (!$native && $call instanceof Expr\StaticCall && $call->hasAttribute(GenericLowering::FACTORY)) {
             if ($binding === null && ($storage = $this->localStdStorage($var, $call, $info)) !== null) {
                 $info['checkedBinding'] = true;
@@ -656,8 +708,15 @@ trait GenericTrait
             }
         }
         if (!$native) {
-            $result = $call instanceof Expr\MethodCall && $call->hasAttribute(GenericLowering::BOX_CONVERSION)
-                ? $this->parseStdBoxConversion($call, $info) : $this->parseExprAsValue($call);
+            $result = match (true) {
+                $call instanceof Expr\Variable => $this->stdContainerOwner($this->parseVariable($call)),
+                $call instanceof Expr\ArrayDimFetch => $this->emitStdRow($call, $info),
+                $call instanceof Expr\MethodCall && $call->hasAttribute(GenericLowering::BOX_CONVERSION)
+                    => $this->parseStdBoxConversion($call, $info),
+                $call instanceof Expr\PropertyFetch, $call instanceof Expr\StaticPropertyFetch
+                    => 'php::copyValue(' . $this->parseExprAsValue($call) . ')',
+                default => $this->parseExprAsValue($call),
+            };
         }
         if ($binding === null) {
             if ($this->context->scopeLevel === 1 && !$this->context->needsStdBindingSlot($this->unescapeVarName($var))) {

@@ -1384,6 +1384,9 @@ trait CallArgumentGenerator
 
     protected function parseArg(Node\Arg $arg): string
     {
+        if ($arg->value->hasAttribute('owningStdRow')) {
+            return $this->parseExpr($arg->value);
+        }
         if ($arg->value instanceof Expr\ArrayDimFetch && ($element = $this->stdElementInfo($arg->value)) !== null) {
             return $this->convertExprFromType($element['type'], $this->parseStdContainerDimFetch($arg->value));
         }

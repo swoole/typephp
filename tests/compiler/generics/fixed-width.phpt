@@ -66,9 +66,9 @@ function main(): void {
     var_dump($narrow[1]);
     var_dump(importKeys([1 => 7, 257 => 65539]));
 
-    $phpWide = $wide;
-    $phpGrid = $floats;
-    $phpBytes = $bytes;
+    $phpWide = (array) $wide;
+    $phpGrid = (array) $floats;
+    $phpBytes = (array) $bytes;
     var_dump(array_key_first($phpWide), $phpWide[-1], $phpGrid[0][0], $phpBytes[1]);
     $floats->clear();
     var_dump($floats[1][0]);

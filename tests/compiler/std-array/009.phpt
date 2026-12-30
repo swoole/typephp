@@ -1,5 +1,5 @@
 --TEST--
-std array: assign to PHP array
+std array: explicit cast to PHP array
 --FILE--
 <?php
 function main() {
@@ -8,7 +8,7 @@ function main() {
     $array[1] = 20;
     $array[2] = 30;
 
-    $copy = $array;
+    $copy = (array) $array;
     var_dump(is_array($copy));
     var_dump(count($copy));
     var_dump($copy[0]);

@@ -291,6 +291,25 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testStdJsonEncodeUsesOneTypedEncoderWithoutPublishingLocalStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+function dumpIds(): void {
+    $v = std::vector<int>([1]);
+    $u = std::vector<int>([2]);
+    echo $v->jsonEncode(), $u->jsonEncode();
+}
+PHP, function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(1, substr_count($code, 'void typephp_json_vector_'));
+            self::assertSame(2, substr_count($code, 'php::encodeStdJson<typephp_json_vector_'));
+            self::assertStringNotContainsString('StdContainerBox', $code);
+            self::assertStringNotContainsString('php::toArray(', $code);
+        });
+    }
+
     public function testNativeContainerMethodsUseTypedStorage(): void
     {
         $this->withSource(<<<'PHP'
@@ -2315,6 +2334,26 @@ PHP, static function (CompilerTest $compiler, string $file): void {
 
     public static function invalidPrograms(): iterable
     {
+        yield 'jsonEncode dynamic element' => [
+            'function f() { $v = std::vector<any>(); echo $v->jsonEncode(); }', 'statically known',
+        ];
+        yield 'jsonEncode nested mixed property' => [
+            'class Item { public mixed $payload; } class Order { public std::vector<Item> $items; } '
+            . 'function f() { $v = std::vector<Order>(); echo $v->jsonEncode(); }',
+            'Order::$items -> Item::$payload',
+        ];
+        yield 'jsonEncode dynamic class' => [
+            '#[AllowDynamicProperties] class Item {} class Order { public std::map<string, Item> $items; } '
+            . 'function f(std::vector<Order> $v) { echo $v->jsonEncode(); }',
+            'Order::$items -> Item allows dynamic properties',
+        ];
+        yield 'jsonEncode polymorphic class' => [
+            'class Base {} class Derived extends Base { public int $x; } '
+            . 'function f(std::vector<Base> $v) { echo $v->jsonEncode(); }', 'Base has subclasses',
+        ];
+        yield 'jsonEncode arity' => [
+            'function f() { $v = std::vector<int>(); echo $v->jsonEncode(0, 1, 2); }', 'expects 0 to 2',
+        ];
         $native = '#[Native] class N { public std::func<(N): N> $cb; } ';
         foreach (['while ($b) { $cb = $n->cb; break; }', 'if ($b) { $cb = $n->cb; }',
             'try { $cb = $n->cb; } catch (Error $e) {}',
@@ -2551,7 +2590,6 @@ PHP, static function (CompilerTest $compiler, string $file): void {
         yield 'native result direct any' => [$items . 'function f() { std::any(items()); }', 'typed destination'];
         yield 'native result method any' => [$items . 'function f() { $v = items(); $v->toAny(); }', 'boundary'];
         yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'non-static local'];
-        yield 'native result borrowed' => [$items . 'function f(std::vector<Item> $v) { $v = items(); }', 'matching Native container local'];
         yield 'native mismatched ternary' => [$items . 'function f(bool $b) { $v = $b ? items() : std::map<int, Item>(); }', 'matching'];
         yield 'native mismatched match dimensions' => [$items . 'function f(int $n) {
             $v = match ($n) { 0 => std::array<Item, 2>(), default => std::array<Item, 3>() }; }', 'matching'];
@@ -2560,10 +2598,14 @@ PHP, static function (CompilerTest $compiler, string $file): void {
             $v = $b ? items() : match ($b) { true => items(), default => std::vector<int>() }; }', 'matching'];
         yield 'native return selection mismatch' => [$items . '#[Native] function f(bool $b): std::vector<Item> {
             return $b ? items() : std::array<Item, 2>(); }', 'matching'];
-        yield 'native rebind selection borrowed' => [$items . 'function f(std::vector<Item> $v, bool $b) {
-            $v = $b ? items() : items(); }', 'matching Native container local'];
-        yield 'native direct assignment after unset' => [$items . 'function f() {
-            $src = items(); $v = items(); unset($v); $v = $src; }', 'Use $src->copy()'];
+        yield 'native alias type mismatch' => [$items . 'function f(std::map<int, Item> $v) {
+            $src = items(); $v = $src; }', 'matching Native container local'];
+        yield 'alias type mismatch' => ['function f(std::vector<int> $v, std::vector<uint16> $src) {
+            $v = $src; }', 'matching boxed Std container local'];
+        yield 'row shape mismatch' => ['function f(std::array<int, [2, 3]> $m, std::array<int, 2> $r) {
+            $r = $m[0]; }', 'matching boxed Std container local'];
+        yield 'row parameter mismatch' => ['function g(std::array<int, 2> $r) {}
+            function f(std::array<int, [2, 3]> $m) { g($m[0]); }', 'Expected a matching std container'];
         yield 'native rebind kind' => [$items . 'function f() { $v = items(); $v = std::map<int, Item>(); }', 'matching Native container local'];
         yield 'native rebind class' => [$items . '#[Native] class Child extends Item {}
             function f() { $v = std::vector<Child>(); unset($v); $v = items(); }', 'matching Native container local'];

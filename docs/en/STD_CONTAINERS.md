@@ -134,6 +134,27 @@ Keys and values follow the same type checks and conversions as writes. Known mis
 
 `copy()` duplicates the container structure. List and Dict use PHP array copy-on-write. Object elements keep their identity, and `contains()` compares objects by identity. Changing an object's properties through the copy affects the original object. Removing an entry from the copy leaves the original container intact. A copy containing Native objects still requires a matching typed destination and cannot be converted to `any`.
 
+### Encoding JSON directly
+
+Vector, fixed Array, Map and OrderedMap support `jsonEncode(int $flags = 0, int $depth = 512): string`. The compiler generates one named C++ function per concrete container type. It reads the storage directly without building a PHP array.
+
+```php
+final class Order {
+    public int $id = 7;
+    public std::vector<int> $items;
+}
+
+$order = new Order();
+$order->items = std::vector<int>([3, 5]);
+$orders = std::vector<Order>([$order]);
+echo $orders->jsonEncode(); // [{"id":7,"items":[3,5]}]
+```
+
+- Supported values include integers, floats, booleans, strings, multidimensional fixed arrays and ordinary or `#[Native]` classes with a known structure. Only public instance properties are encoded. They may contain further Std containers.
+- The compiler checks every reachable output type even for empty containers. It rejects `any`, `mixed`, ordinary PHP arrays, dynamic classes, base classes with subclasses, property read hooks and `JsonSerializable`. Repeated references are allowed. Cycles in the data cause `JSON_ERROR_RECURSION` at runtime.
+- Map follows the current hash table traversal order. OrderedMap sorts by key. Neither guarantees insertion order. Empty maps and maps whose keys are exactly `0..n-1` in traversal order produce JSON arrays by default. Other maps produce JSON objects. Use `JSON_FORCE_OBJECT` to force object output.
+- As with the PHP array method, encoding failures throw `TypeError` by default. You can pass `JSON_THROW_ON_ERROR` or `JSON_PARTIAL_OUTPUT_ON_ERROR`. The functions `json_encode()` and `json_decode()` keep their existing behavior.
+
 ### Taking elements out of a Vector
 
 ```php
@@ -959,7 +980,7 @@ $scores = std::vector<int>([100]);
 
 After `unset()`, rebind the local with a matching constructor, return value or Box conversion. Arbitrary dynamic values cannot replace a binding. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged.
 
-Calling `unset()` on a local container of Native objects unregisters its GC root and frees the container storage. The collector reclaims unreachable objects. Rebind the local with a matching constructor or return value. Box conversion is unavailable. Borrowed Native container parameters, properties and Zend Array-backed List and Dict bindings remain fixed.
+Locals and parameters containing Native objects also support `unset()`. Other bindings remain valid. Releasing the last owner frees the container and its GC root. Existing binding restrictions on properties, List and Dict still apply.
 
 ### Can I read a container directly from a function call?
 
@@ -1213,38 +1234,39 @@ Compound assignments on fixed-width integer elements follow the same rules as Na
 
 ## Conversion with PHP Array
 
-When a std container is assigned to an ordinary variable, it is automatically converted to a PHP Array:
+**Whole containers have object semantics for assignment and parameter passing.** For Vector, Array, Map and OrderedMap, `$b = $a` makes both variables refer to the same container. Both see element updates, appends and calls to `clear()`. Reassigning or unsetting one variable only changes its own binding. Existing container bindings must match the kind, key and value types, storage widths and all dimensions.
 
 ```php
+function update(std::vector<int> $v): void
+{
+    $v[0] = 7;                    // Visible to the caller
+    $v = std::vector<int>([99]);  // Rebinds only the parameter
+}
+
 function main(): void
 {
-    $vector = std::vector<int>();
-    $vector[] = 1;
-    $vector[] = 2;
-
-    $array = $vector; // converted to PHP Array
-
-    var_dump(is_array($array)); // true
+    $a = std::vector<int>([1, 2]);
+    $b = $a;
+    update($b);
+    var_dump($a === $b, $a[0]);  // true, 7
+    $copy = $a->copy();         // Independent typed container
+    $array = (array) $a;        // Ordinary PHP array
 }
 ```
 
-If the lvalue itself is a std container of the same type, a container copy is performed instead of converting to a PHP Array:
+**Multidimensional fixed arrays store rows inside the parent array.** Assigning a row to a local, passing it to a matching Std parameter or returning it with a Std return type copies the row into a new container with the remaining dimensions. Object elements retain their identity. Writing directly to `$matrix[2][0]` updates the parent.
 
 ```php
-$a = std::vector<int>();
-$b = std::vector<int>();
-
-$a = $b; // std::vector copy
+$matrix = std::array<int, [4, 8]>();
+$matrix[2][0] = 5;
+$row = $matrix[2];              // Independent std::array<int, 8>
+$alias = $row;                  // Shares the row copy
+$alias[0] = 9;
+var_dump($matrix[2][0], $row[0]); // 5, 9
+$matrix[2] = $row;              // Copies eight elements back
 ```
 
-If the types differ, the copy is not allowed:
-
-```php
-$a = std::vector<int>();
-$b = std::vector<float>();
-
-$a = $b; // compile failure
-```
+When migrating existing code, use `(array) $a` to convert an ordinary container to a PHP array and `$a->copy()` to create a separate container of the same type. Containers of Native objects cannot convert to PHP arrays. List and Dict retain PHP array copy-on-write behavior.
 
 ## Parameters and returns
 

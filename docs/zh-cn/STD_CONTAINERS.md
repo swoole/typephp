@@ -900,7 +900,9 @@ unset($alias);  // 释放最后一个引用
 $scores = std::vector<int>([100]);
 ```
 
-解除绑定后，可以用相同类型的构造、返回值或 Box 转换重新绑定。不能用任意动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。属性、Native 容器和使用 Zend Array 的 List、Dict 仍保持固定绑定。
+解除绑定后，可以用相同类型的构造、返回值或 Box 转换重新绑定。不能用任意动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。
+
+持有 Native 对象的局部容器也可以整体 `unset()`，此时会注销 GC 根并释放容器存储。对象由 GC 按可达性回收。之后可用同类型构造或返回值重新绑定，不能从 Box 转换。借入的 Native 容器参数、容器属性和使用 Zend Array 的 List、Dict 仍保持固定绑定。
 
 ### 可以直接读取函数返回的容器吗？
 

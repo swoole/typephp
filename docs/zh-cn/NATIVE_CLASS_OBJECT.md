@@ -969,7 +969,7 @@ function inspect(Item $item): void
 
 `try` 中的返回值在进入 `finally` 前单独保存，清理代码仍可读写源容器。若继续返回，动态容器的快照可以移动到结果槽。若嵌套调用可能抛出异常，TPC 使用独立的临时结果，调用成功后才交给外层，避免 `catch` 返回时混入先前写入的条目。
 
-用新的函数顶层局部变量接收结果，或直接将结果传给签名匹配的参数、从另一 Native 函数返回。整个过程保持静态类型，不经过 Box 或 ZendVM。参见[运行测试](../../tests/compiler/native-class/container-returns.phpt)和[强制 GC 测试](../../phpunit/code/incremental-declarations/cxx-native/consumer.php)。
+可以在分支或循环中用局部变量接收结果，或直接将结果传给签名匹配的参数、从另一 Native 函数返回。整个过程保持静态类型，不经过 Box 或 ZendVM。参见[运行测试](../../tests/compiler/native-class/container-returns.phpt)和[强制 GC 测试](../../phpunit/code/incremental-declarations/cxx-native/consumer.php)。
 
 ## 10. ZendVM 边界
 
@@ -999,8 +999,9 @@ Box 不能保存 Native Object。局部容器、Native Class 的实例和静态�
 Native Class 作为元素类型，并保存该类或其 Native 子类。普通 PHP array
 仍然不能保存 Native Object。
 
-含 Native 元素的局部容器由创建它的函数顶层局部变量持有。编译器为它生成 C++ 存储和
-容器 GC 根。直接调用函数或方法时，可以用 `std::array<T, [N]>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、
+在函数顶层只初始化一次且无需释放的局部容器沿用直接存储。对于分支初始化、重复绑定或需要 `unset()` 的局部变量，TPC 使用 PHPX 的 `NativeContainerSlot`。未绑定时无需分配容器。执行 `$items = snapshot($items)` 时，新旧容器分别登记 GC 根。右侧成功后才替换旧容器，抛出异常时保留原绑定。参见[局部绑定测试](../../tests/compiler/native-class/container-bindings.phpt)和[回收测试](../../tests/compiler/native-class/container-bindings-gc.phpt)。
+
+直接调用函数或方法时，可以用 `std::array<T, [N]>`、`std::vector<T>`、`std::map<K, T>` 或 `std::orderedMap<K, T>` 声明参数。编译器要求容器种类、键类型、
 元素类和数组各维大小完全匹配。参数不写 `&`。
 
 ```php
@@ -1532,7 +1533,7 @@ $json = json_encode($nativeObject->toArray());
 | Std Container 实例属性 | 由所属对象持有，支持 Zend Object 及强类型 Native Object 元素。禁止 Box 属性 |
 | Native Class 静态属性 | 仅在 AOT 代码中访问，按请求初始化和清理 |
 | Box 保存 Native Object | 不支持 |
-| 局部 Std Container 保存 Native Object | 仅支持函数顶层局部变量和具体 Native class value type；容器 Root Frame 参与 GC tracing |
+| 局部 Std Container 保存 Native Object | 支持分支和循环中的同类型绑定，具体 Native 元素由容器 GC 根追踪 |
 | Native Class 静态 Std Container | 每个请求独立初始化并跟踪 Native 元素，支持下标访问和直接传参 |
 | 传递含 Native 元素的 Std Container | PHP 和本地 C++ stub 均按完全匹配的 C++ 引用接收，返回时复制容器并保留元素身份，见第 9.2 节 |
 | Native Class 属性循环引用 | 支持，指针字段加 Native tracing GC |

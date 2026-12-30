@@ -53,13 +53,13 @@ function first(bool $load): int {
 }
 ```
 
-Before the assignment runs, `isset($v)` is `false` and `empty($v)` is `true`. Reading, writing, counting, iterating, passing or returning the unbound container throws an `Error`. A bound empty vector satisfies `isset($v)`. `unset($v)` restores the unbound state. Results containing Native objects still require a fresh local at function top level.
+Before the assignment runs, `isset($v)` is `false` and `empty($v)` is `true`. Reading, writing, counting, iterating, passing or returning the unbound container throws an `Error`. A bound empty vector satisfies `isset($v)`. `unset($v)` restores the unbound state. These rules also apply to local containers of Native objects.
 
 You can also index, count, iterate over, pass or return a `toStd*()` result directly, as in `count($box->toStdVector<int>())`. A failed runtime type check throws `TypeError` and preserves the previous binding.
 
 Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
 
-A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. Locals and static Native Class properties register roots. Instance containers are traced through their owners. It cannot escape through a Box, Zend Array, dynamic call or return value. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
+A [Native Container](GLOSSARY.md) holds Native Objects and passes directly by C++ reference. Locals and static Native Class properties register roots. Instance containers are traced through their owners. Native functions and native class methods can return containers by value. The caller owns a separate GC root. Containers cannot escape through a Box, Zend Array or dynamic call. See [Native Classes](NATIVE_CLASS_OBJECT.md) for request cleanup.
 
 ### Local assignments
 

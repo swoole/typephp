@@ -5631,8 +5631,7 @@ abstract class CompilerBase implements PropertyAccessContext
         }
         if (in_array($op, [self::OP_ISSET, self::OP_EMPTY, self::OP_NOT_EMPTY], true)) {
             if (!$getValue && $node instanceof Expr\Variable && is_string($node->name)
-                && ($info = $this->context->getStdStorageInfo($name = $this->escapeVarName($node->name))) !== null
-                && !$this->isNativeObjectClass($info['class'] ?? '')) {
+                && ($info = $this->context->getStdStorageInfo($name = $this->escapeVarName($node->name))) !== null) {
                 if (!isset($info['checkedBinding']) || $this->context->isStdBound($name)) {
                     return match ($op) {
                         self::OP_ISSET => 'true',

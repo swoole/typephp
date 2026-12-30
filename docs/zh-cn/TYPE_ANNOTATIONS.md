@@ -53,7 +53,7 @@ function first(bool $load): int {
 }
 ```
 
-赋值尚未执行时，`isset($v)` 为 `false`，`empty($v)` 为 `true`。直接读写、计数、遍历、传参或返回会抛出 `Error`。已绑定的空向量则满足 `isset($v)`。`unset($v)` 后回到未绑定状态。包含 Native 对象的容器仍要求函数顶层的新局部变量。
+赋值尚未执行时，`isset($v)` 为 `false`，`empty($v)` 为 `true`。直接读写、计数、遍历、传参或返回会抛出 `Error`。已绑定的空向量则满足 `isset($v)`。`unset($v)` 后回到未绑定状态。这些规则也适用于持有 Native 对象的局部容器。
 
 `toStd*()` 的结果也可以直接用于下标、计数、遍历、传参和返回，例如 `count($box->toStdVector<int>())`。类型检查失败时抛出 `TypeError`，已有绑定保持不变。
 
@@ -61,7 +61,7 @@ function first(bool $load): int {
 
 [原生枚举](NATIVE_ENUM.md)可以作为 Vector、Array、Map 和 OrderedMap 的值类型。此时容器仅在 AOT 代码内使用，不能装箱或传入 ZendVM。枚举元素按值保存，不需要 GC 根。
 
-包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，局部变量和 Native Class 静态属性登记 GC 根，实例容器由所属对象追踪。禁止通过 Box、Zend Array、动态调用或返回值转移该容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
+包含 Native Object 的 [Native Container](GLOSSARY.md) 直接通过 C++ 引用传参，局部变量和 Native Class 静态属性登记 GC 根，实例容器由所属对象追踪。Native 函数和原生类方法可按值返回容器，调用方持有独立的 GC 根。不能通过 Box、Zend Array 或动态调用传递容器。静态属性的清理见 [Native Class](NATIVE_CLASS_OBJECT.md)。
 
 ### 普通局部赋值与已有目标
 

@@ -1084,7 +1084,13 @@ trait AssignOpTrait
                 && ($this->context->scopeLevel > 1 || $this->hasVar($var)
                     || $this->context->needsStdBindingSlot($left->name))) {
                 $factory = $this->parseStdContract($right->getAttribute(GenericLowering::FACTORY));
-                if (isset($factory['decl']) && !$this->isNativeObjectClass($factory['class'] ?? '')) {
+                if (isset($factory['decl'])) {
+                    if ($this->isNativeObjectClass($factory['class'] ?? '')) {
+                        if ($this->hasScopeGlobalVar($var) || $this->hasStaticVar($var)) {
+                            $this->assertNativeStdContainerFunctionLocal($right);
+                        }
+                        $factory['nativeResult'] = true;
+                    }
                     return $this->bindReturnedContainer($var, $right, $factory, $resultUnused);
                 }
             }

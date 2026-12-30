@@ -1622,7 +1622,8 @@ trait PropertyAccessTrait
                     $this->assertImmutableMutationTarget($var, false);
                     $this->assertStdContainerStructureMutable($var, $name);
                     $this->context->setStdBound($name, false);
-                    $lines[] = "{$name}_ref.reset($name);";
+                    $owner = $this->getStdContainerNativeObjectClass($name) === '' ? $name : '';
+                    $lines[] = "{$name}_ref.reset($owner);";
                     continue;
                 }
                 $this->fatalError($var, 'Std container bindings cannot be unset; use clear() instead');

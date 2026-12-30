@@ -943,7 +943,7 @@ The caller allocates the result and registers a `NativeContainerRootFrame` befor
 
 A `try` return is saved separately before `finally` runs, so cleanup can still read or change the source. If the return resumes, the snapshot of a dynamic container can move into the result slot. For nested returns that may throw, TPC publishes the temporary result only on success. A `catch` can then return a fresh result without inheriting partially written entries.
 
-Bind the result to a fresh top-level local in a function, pass it directly to a matching parameter or forward it from another Native function. This path stays statically typed without a Box or ZendVM dispatch. See the [runtime test](../../tests/compiler/native-class/container-returns.phpt) and [forced GC test](../../phpunit/code/incremental-declarations/cxx-native/consumer.php).
+Assign the result to a local, including inside branches or loops, pass it directly to a matching parameter or forward it from another Native function. This path stays statically typed without a Box or ZendVM dispatch. See the [runtime test](../../tests/compiler/native-class/container-returns.phpt) and [forced GC test](../../phpunit/code/incremental-declarations/cxx-native/consumer.php).
 
 ## 10. ZendVM Boundary
 
@@ -970,7 +970,9 @@ The first version forbids a Native Object from being:
 
 Box cannot hold Native Objects. Local variables and Native Class instance and static properties of types `std::array`, `std::vector`, `std::map`, and `std::orderedMap` can use a concrete Native Class as the value type and hold that class or its Native subclasses. Ordinary PHP arrays still cannot hold Native Objects.
 
-For a local container, a top-level variable in the creating function owns the C++ storage and its GC root. Direct calls to functions and methods can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
+A local initialized once at function top level without `unset()` keeps its direct storage. For conditional initialization, rebinding or `unset()`, TPC uses the PHPX `NativeContainerSlot`. An unbound slot allocates no container. During `$items = snapshot($items)`, the old and new containers each have a GC root. Only a successful call replaces the old binding. See the [local binding test](../../tests/compiler/native-class/container-bindings.phpt) and [GC test](../../tests/compiler/native-class/container-bindings-gc.phpt).
+
+Direct calls to functions and methods can pass the container through `std::array<T, [N]>`, `std::vector<T>`, `std::map<K, T>` or `std::orderedMap<K, T>` parameters. The container kind, key type, element class and array dimensions must match exactly. Omit `&`.
 
 ```php
 #[Native]
@@ -1466,7 +1468,7 @@ Explicit conversion makes the allocation cost and the object-graph conversion bo
 | Std Container instance properties | Owned by the instance. Elements can be Zend Objects or typed Native Objects. Box fields remain unsupported |
 | Native Class static properties | AOT access only, with per-request initialization and cleanup |
 | Box holding Native Object | Not supported |
-| Local Std Container holding Native Object | Only supports function top-level local variables and concrete Native class value types; the container Root Frame participates in GC tracing |
+| Local Std Container holding Native Object | Supports same-type bindings inside branches and loops. The container GC root traces concrete Native objects. |
 | Native Class static Std Container | Per-request storage and tracing of Native elements, indexed access and direct calls |
 | Passing a Std Container with Native elements | PHP implementations and local C++ stubs accept exactly matching types by C++ reference. Returns copy the container and preserve object identity. See section 9.2. |
 | Native Class property circular references | Supported, pointer fields plus Native tracing GC |

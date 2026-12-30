@@ -512,6 +512,10 @@ trait StdContainerTrait
     {
         $decl = $info['decl'];
         $ref = $name . '_ref';
+        if (isset($info['checkedBinding'])) {
+            $trace = $this->isNativeEnum($info['class']) ? ', false' : '';
+            return "php::NativeContainerSlot<$decl$trace> $ref;";
+        }
         $root = $name . '_native_root_frame';
         $line = PHP_EOL . $this->getIndent();
         // Keep potentially large fixed arrays off the stack. The root is
@@ -1538,6 +1542,9 @@ trait StdContainerTrait
     {
         $native = $this->isNativeObjectClass($info['class'] ?? '');
         $code = ($native ? '[&]() {' : '[&]() -> php::Var {') . PHP_EOL;
+        if (isset($info['nativeSlot'])) {
+            $code = "{$info['nativeSlot']}_ref.replace([&]({$info['decl']} &{$var}_ref) {" . PHP_EOL;
+        }
         $this->indentLevel++;
         if (isset($info['inline'])) {
             $code .= $this->getIndent() . $this->genStdBoxLocal($var, $info) . PHP_EOL;
@@ -1549,7 +1556,7 @@ trait StdContainerTrait
             $code .= $this->getIndent() . 'return ' . $var . ';' . PHP_EOL;
         }
         $this->indentLevel--;
-        return $code . $this->getIndent() . '}()';
+        return $code . $this->getIndent() . (isset($info['nativeSlot']) ? '})' : '}()');
     }
 
     private function genStdArrayValueInitializer(string $var, array $info, array $entries): string

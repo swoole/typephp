@@ -51,6 +51,12 @@ function main(): void {
     echo Task::$registry['first']->name, "\n";
     $array->clear();
     var_dump(isset($array[0]));
+    if (isset($task->state)) {
+        $history = std::vector<State>([State::Ready]);
+    }
+    echo $history[0]->name, "\n";
+    unset($history);
+    var_dump(isset($history));
 }
 ?>
 --EXPECT--
@@ -64,4 +70,6 @@ Fresh Ready
 2 Done
 19 Done Fresh
 Done
+bool(false)
+Ready
 bool(false)

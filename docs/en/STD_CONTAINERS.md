@@ -900,7 +900,9 @@ unset($alias);  // Releases the last reference
 $scores = std::vector<int>([100]);
 ```
 
-After `unset()`, rebind the local with a matching constructor, return value or Box conversion. Arbitrary dynamic values cannot replace a binding. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged. Properties, Native containers and Zend Array-backed List and Dict bindings remain fixed.
+After `unset()`, rebind the local with a matching constructor, return value or Box conversion. Arbitrary dynamic values cannot replace a binding. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged.
+
+Calling `unset()` on a local container of Native objects unregisters its GC root and frees the container storage. The collector reclaims unreachable objects. Rebind the local with a matching constructor or return value. Box conversion is unavailable. Borrowed Native container parameters, properties and Zend Array-backed List and Dict bindings remain fixed.
 
 ### Can I read a container directly from a function call?
 

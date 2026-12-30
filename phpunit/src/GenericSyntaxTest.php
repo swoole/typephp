@@ -1973,6 +1973,39 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeResultUsesRootedSlotsOnlyWhenNeeded(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Item {}
+#[Native] function items(): std::vector<Item> { return std::vector<Item>(); }
+function example(bool $b): void {
+    $direct = items();
+    if ($b) {
+        $v = items();
+        echo count($v);
+    }
+    echo count($v);
+    if (isset($v)) { echo count($v); }
+    $v = std::vector<Item>();
+    $v = $v->copy();
+    unset($v);
+    echo count($v);
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php_items(direct_ref)', $code);
+            self::assertSame(1, substr_count($code, 'php::NativeContainerSlot<'));
+            self::assertSame(2, substr_count($code, 'v_ref.replace('));
+            self::assertSame(2, substr_count($code, 'v_ref.value().size()'));
+            self::assertSame(2, substr_count($code, 'v_ref.get("v").size()'));
+            self::assertStringContainsString('v_ref.emplace()', $code);
+            self::assertStringContainsString('v_ref.reset()', $code);
+            self::assertStringNotContainsString('StdContainerBox', $code);
+        });
+    }
+
     public function testReturnedContainerBindingStorage(): void
     {
         $this->withSource(<<<'PHP'
@@ -2279,8 +2312,16 @@ PHP, static function (CompilerTest $compiler, string $file): void {
         yield 'native result to any' => [$items . 'function f() { $v = items(); std::any($v); }', 'boundary'];
         yield 'native result direct any' => [$items . 'function f() { std::any(items()); }', 'typed destination'];
         yield 'native result method any' => [$items . 'function f() { $v = items(); $v->toAny(); }', 'boundary'];
-        yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'top-level local'];
-        yield 'native result in branch' => [$items . 'function f(bool $b) { if ($b) { $v = items(); } }', 'top-level local'];
+        yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'non-static local'];
+        yield 'native result borrowed' => [$items . 'function f(std::vector<Item> $v) { $v = items(); }', 'matching Native container local'];
+        yield 'native rebind kind' => [$items . 'function f() { $v = items(); $v = std::map<int, Item>(); }', 'matching Native container local'];
+        yield 'native rebind class' => [$items . '#[Native] class Child extends Item {}
+            function f() { $v = std::vector<Child>(); unset($v); $v = items(); }', 'matching Native container local'];
+        yield 'native rebind shape' => [$items . 'function f(bool $b) { if ($b) { $v = std::array<Item, [2, 3]>(); }
+            else { $v = std::array<Item, [3, 2]>(); } }', 'matching Native container local'];
+        yield 'native rebind key' => [$items . 'function f() { $v = std::map<int, Item>(); $v = std::map<string, Item>(); }', 'matching Native container local'];
+        yield 'native rebind during foreach' => [$items . 'function f() { $v = items(); foreach ($v as $item) { $v = items(); } }', 'during foreach'];
+        yield 'native unset array during foreach' => [$items . 'function f() { $v = std::array<Item, 2>(); foreach ($v as $item) { unset($v); } }', 'during foreach'];
         yield 'native result missing return' => [$items . '#[Native] function f(bool $b): std::vector<Item> { if ($b) { return items(); } }', 'All normal paths'];
         $native = '#[Native] class N {} ';
         $slot = $native . '#[Native] class H { public std::func<(N): N> $fn; } ';

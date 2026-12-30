@@ -568,8 +568,9 @@ trait BuiltinContextOptimizer
     protected function genStringSearch(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         if ($name === 'strpos' && $this->canOptimizeRowBuiltins() && !$expr->getAttribute('rowBuiltinFallback')
-            && $this->rowCall($expr, $name, 2, 2) && $expr->args[0]->value instanceof Expr\PropertyFetch
-            && $expr->args[1]->value instanceof Expr\ArrayDimFetch) {
+            && $this->rowCall($expr, $name, 2, 2)
+            && ($expr->args[0]->value instanceof Expr\PropertyFetch || $expr->args[0]->value instanceof Expr\BinaryOp\Coalesce)
+            && ($expr->args[1]->value instanceof Expr\ArrayDimFetch || $expr->args[1]->value instanceof Node\Scalar\String_)) {
             $checks = '';
             $miss = $this->genTmpVarName();
             $source = $this->stringConsumerInput($expr->args[0]->value, $checks, $miss);
@@ -2501,8 +2502,7 @@ trait BuiltinContextOptimizer
             }
             $value = $value->left;
         }
-        $probe = $value instanceof Expr\PropertyFetch
-            ? ($inputs[spl_object_id($value)] ?? null) : $this->callbackFieldProbe($value, $inputs, true);
+        $probe = $inputs[spl_object_id($value)] ?? $this->callbackFieldProbe($value, $inputs, true);
         if ($probe === null) {
             return null;
         }
@@ -4528,6 +4528,16 @@ trait BuiltinContextOptimizer
         }
         $field = $expr instanceof Expr\BinaryOp\Coalesce && $expr->right instanceof Node\Scalar\String_
             ? $expr->left : $expr;
+        if ($field instanceof Expr\ArrayDimFetch && $field !== $expr && !$this->noLiteralStrings
+            && $this->context->getMaterializedExpression($expr) === null
+            && $this->context->getMaterializedExpression($expr->right) === null
+            && ($probe = $this->propertyDimensionProbe($field)) !== null) {
+            $slot = $this->genTmpVarName();
+            $checks .= "const auto *$slot = $probe; if (!$slot || (Z_TYPE_P($slot) > IS_NULL && "
+                . "Z_TYPE_P($slot) != IS_STRING)) return $miss(); ";
+            return "(Z_TYPE_P($slot) == IS_STRING ? Z_STR_P($slot) : "
+                . $this->literalStringPointer($this->parseIdentifier($expr->right)) . ')';
+        }
         if ($field instanceof Expr\PropertyFetch && $this->context->getMaterializedExpression($expr) === null
             && ($site = $this->indexedObjectField($field)) !== null) {
             $slot = $this->genTmpVarName();
@@ -4543,6 +4553,18 @@ trait BuiltinContextOptimizer
     {
         $checks = '';
         $miss = $this->genTmpVarName();
+        if ($this->rowCall($call, 'substr_replace', 4, 4) && $call->args[1]->value instanceof Node\Scalar\String_
+            && $this->isPureNativeIntegerExpression($call->args[2]->value)
+            && $this->isPureNativeIntegerExpression($call->args[3]->value)
+            && ($source = $this->stringConsumerInput($call->args[0]->value, $checks, $miss)) !== null) {
+            $startCode = $this->parseExpr($call->args[2]->value);
+            $lengthCode = $this->parseExpr($call->args[3]->value);
+            // A negative start before the beginning is clamped by substr_replace.
+            return '[&](auto ' . $miss . ') -> php::Int { ' . $checks
+                . 'if ((' . $startCode . ') < 0 || (' . $lengthCode . ') < 0) return ' . $miss . '(); return ZSTR_LEN('
+                . $source . ') - php::detail::substringSpan(' . $source . ', ' . $startCode . ', ' . $lengthCode
+                . ').length + ' . strlen($call->args[1]->value->value) . '; }(' . $this->rowBuiltinFallback($outer, Type::INT, true) . ')';
+        }
         if ($this->rowCall($call, 'strtolower', 1, 1) || $this->rowCall($call, 'strtoupper', 1, 1)
             || $this->rowCall($call, 'substr', 2, 3)) {
             $input = $call->args[0]->value;
@@ -4609,7 +4631,7 @@ trait BuiltinContextOptimizer
             $checks = '';
             $miss = $this->genTmpVarName();
             if (($value instanceof Expr\PropertyFetch || ($value instanceof Expr\BinaryOp\Coalesce
-                    && $value->left instanceof Expr\PropertyFetch))
+                    && ($value->left instanceof Expr\PropertyFetch || $value->left instanceof Expr\ArrayDimFetch)))
                 && ($input = $this->stringConsumerInput($value, $checks, $miss)) !== null) {
                 return '[&](auto ' . $miss . ') -> php::Int { ' . $checks . 'return ZSTR_LEN(' . $input . '); }('
                     . $this->rowBuiltinFallback($expr, Type::INT, true) . ')';

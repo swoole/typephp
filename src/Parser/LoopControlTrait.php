@@ -84,6 +84,23 @@ trait LoopControlTrait
         }
         $index = $this->parseIdentifier($cursor);
         $term = $body instanceof Expr\AssignOp\Plus ? $body->expr : null;
+        // Without an observable operation in the loop, an invariant integer
+        // projection needs only one guarded read. Keep the original loop for
+        // magic access, conversion and overflow, including the zero-trip case.
+        if (!$isset && !$predicate && $term instanceof Expr\BinaryOp\Coalesce
+            && $term->left instanceof Expr\ArrayDimFetch && $term->left->var instanceof Expr\PropertyFetch
+            && $term->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($term->right)
+            && $body->var instanceof Expr\Variable && $this->isNativeIntegerValue($body->var)
+            && $body->var->name !== $cursor->name && $this->isNativeIntegerValue($end)
+            && (!$end instanceof Expr\Variable || $end->name !== $body->var->name)
+            && !$this->exprUsesVar($term, $cursor->name) && !$this->exprUsesVar($term, $body->var->name)
+            && $this->context->getMaterializedExpression($term) === null
+            && ($slot = $this->propertyDimensionProbe($term->left)) !== null) {
+            $repeatLimit = $this->parseIdentifier($end);
+            return 'if (' . $index . ' < ' . $repeatLimit . ' && !typephp_try_repeat_integer(' . $index . ', ' . $repeatLimit . ', '
+                . $this->parseIdentifier($body->var) . ', typephp_integer_dim(' . $slot . ', {'
+                . $this->parseIdentifier($term->right) . ', true}))) ';
+        }
         $invariant = '';
         if (!$isset && $term instanceof Expr\BinaryOp\Plus && $body->var instanceof Expr\Variable
             && $term->left instanceof Expr\ArrayDimFetch && $term->left->var instanceof Expr\Variable
@@ -361,9 +378,10 @@ trait LoopControlTrait
         // condition, matching PHP's execution order.
         $bodyCode = $this->parseBlockStmts($stmts, $this->loopBodyScope());
         $this->assertExprCanBeUsedAsCondition($v->cond, 'do-while condition');
+        $test = $v->cond instanceof Expr\BinaryOp ? $this->dimensionConditionGuard($v->cond) : null;
         [$cond, $beforeStmts, $afterStmts] = $this->parseExprWithCapturedStmts($v->cond);
-        if ($beforeStmts || $afterStmts) {
-            $condCode = '[&]() -> bool {';
+        if ($test !== null || $beforeStmts || $afterStmts) {
+            $condCode = '[&]() -> bool {' . ($test ?? '');
             $condCode .= $this->formatCapturedStmtLines($beforeStmts);
             if ($afterStmts) {
                 $tmpVar = $this->addTmpVar(Type::VAR);

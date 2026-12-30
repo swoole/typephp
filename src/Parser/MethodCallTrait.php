@@ -1801,10 +1801,21 @@ trait MethodCallTrait
                 if ($param->type === Type::INT && $this->isPureNativeIntegerExpression($arg)) {
                     $args[] = $this->parseExpr($arg);
                 } elseif ($target !== null && $param->type === Type::INT && $arg instanceof Expr\BinaryOp\Coalesce
-                    && $arg->left instanceof Expr\PropertyFetch && $arg->right instanceof Node\Scalar\Int_
+                    && ($arg->left instanceof Expr\PropertyFetch || $arg->left instanceof Expr\ArrayDimFetch)
+                    && $arg->right instanceof Node\Scalar\Int_
                     && $this->context->getMaterializedExpression($arg) === null
                     && ($term = $this->integerDimensionTerm($arg)) !== null) {
                     $slot = $this->genTmpVarName();
+                    // Reuse the validated receiver while evaluating pure arguments.
+                    $read = $arg->left;
+                    if ($read instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($read->dim)
+                        && $read->var instanceof Expr\PropertyFetch && $read->var->name instanceof Node\Identifier
+                        && $this->sameIndexedReceiver($call->var, $read->var->var)
+                        && ($site = $this->indexedObjectField($read->var)) !== null) {
+                        $term[0] = $site[0] . '.probeIndexAt(' . $entry . ', '
+                            . $this->loopStringLiteral($this->getLiteralString($read->var->name->name)) . ', '
+                            . $this->parseIdentifier($read->dim) . ')';
+                    }
                     $checks .= 'const auto ' . $slot . ' = ' . $term[1] . '(' . $term[0] . $term[2] . '); '
                         . 'if (!' . $slot . '.valid) return false; ';
                     $args[] = $slot . '.value';
@@ -1826,6 +1837,11 @@ trait MethodCallTrait
                     && ($term = $this->integerArithmeticTerm($call, $name, $function, $entry, $args[1])) !== null) {
                     $body .= $branch . 'return ' . $term . '; } ';
                 }
+                continue;
+            }
+            if (count($args) === 2 && $call instanceof Expr\MethodCall
+                && ($term = $this->integerArithmeticTerm($call, $name, $function, $entry, $args[1])) !== null) {
+                $body .= $branch . $checks . 'return typephp_accumulate_integers(' . $target . ', ' . $term . '); } ';
                 continue;
             }
             $result = self::PREFIX . $native . '(' . implode(', ', $args) . ')';

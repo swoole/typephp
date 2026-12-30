@@ -150,6 +150,8 @@ class FunctionContext
     public array $loopLiteralKeys = [];
     /** @var array<string, string> Persistent property offset expression => local offset. */
     public array $loopPropertyOffsets = [];
+    /** @var array<string,string> Reusable declaration caches, never live object or bucket addresses. */
+    public array $indexedPropertyCaches = [];
     /** @var array<string, list<string>> Dispatch hints only, never static proofs. */
     public array $objectAlternatives = [];
     /** @var array<string, list<string>> Possible callable names, checked again at invocation. */
@@ -271,6 +273,7 @@ class FunctionContext
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
         $this->loopPropertyOffsets = [];
+        $this->indexedPropertyCaches = [];
         $this->objectAlternatives = [];
         $this->stringAlternatives = [];
         $this->weakReferenceLocals = [];
@@ -1060,6 +1063,7 @@ class FunctionContext
         $this->localCallCaches = [];
         $this->loopLiteralKeys = [];
         $this->loopPropertyOffsets = [];
+        $this->indexedPropertyCaches = [];
         $this->objectAlternatives = [];
         $this->stringAlternatives = [];
         $this->weakReferenceLocals = [];

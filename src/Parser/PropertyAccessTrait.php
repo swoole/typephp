@@ -87,14 +87,18 @@ trait PropertyAccessTrait
         $child = $current->var instanceof Expr\PropertyFetch || $current->var instanceof Expr\NullsafePropertyFetch
             || $current->var instanceof Expr\MethodCall;
         $site = $child ? $this->chainedPropertySite($current, Type::ARRAY) : $this->arrayPropertySite($current);
-        if ($site === null) {
+        $dynamic = $site === null ? $this->indexedObjectField($current) : null;
+        if ($dynamic === null && $site === null) {
             return null;
         }
         // Hoisting a literal allocates a local, so wait until the entire path is eligible.
-        $args = [$site];
+        $args = [$dynamic !== null ? $dynamic[1] : $site];
         foreach (array_reverse($keys) as $part) {
             $value = $this->parseIdentifier($part);
             $args[] = $this->isExactStringKey($part) ? $this->literalStringPointer($value) : $value;
+        }
+        if ($dynamic !== null) {
+            return $dynamic[0] . '.probeIndexAt(' . implode(', ', $args) . ')';
         }
         $probe = $child ? 'probeChildIndex' : 'probePropertyIndex';
         return 'php::detail::' . $probe . '(' . implode(', ', $args) . ')';
@@ -181,15 +185,25 @@ trait PropertyAccessTrait
         return $this->getLocalClassEntryPtr($class) . ', ' . $this->context->loopPropertyOffsets[$offset];
     }
 
-    /** A dynamic receiver and at most one ordinary object link. Never cache a borrowed slot. */
-    private function indexedReceiverProbe(Expr $receiver): ?string
+    /** Re-read each link on every use, including the current static property value. */
+    private function indexedReceiverProbe(Expr $receiver, int $depth = 0): ?string
     {
+        if ($depth > 3 || $this->context->getMaterializedExpression($receiver) !== null) {
+            return null;
+        }
+        if ($receiver instanceof Expr\StaticPropertyFetch && $receiver->class instanceof Node\Name
+            && $receiver->name instanceof Node\VarLikeIdentifier && $this->canOptimizeRowBuiltins()
+            && $this->resolveNativeStaticPropertyFetch($receiver)?->nativeProperty
+            && ($def = $this->getNativePropertyDef($receiver)) && $def->isStatic() && $def->isPublic()
+            && $def->type === Type::OBJECT && !$this->isNativeObjectClass($def->class)) {
+            return $this->parseNativeStaticPropertyFetch($receiver) . '.unwrap_ptr()';
+        }
         if ($receiver instanceof Expr\ArrayDimFetch && $receiver->var instanceof Expr\PropertyFetch
             && $this->detectClassOfExpr($receiver) === '') {
             return $this->propertyDimensionProbe($receiver);
         }
-        if ($receiver instanceof Expr\PropertyFetch && $receiver->var instanceof Expr\ArrayDimFetch
-            && ($site = $this->indexedObjectField($receiver)) !== null) {
+        if ($receiver instanceof Expr\PropertyFetch
+            && ($site = $this->indexedObjectField($receiver, $depth + 1)) !== null) {
             return $site[0] . '.objectLink(' . $site[1] . ')';
         }
         return null;
@@ -204,20 +218,24 @@ trait PropertyAccessTrait
             && $this->context->getMaterializedExpression($b) === null) {
             return $this->sameIndexedReceiver($a->var, $b->var);
         }
-        return $a instanceof Expr\ArrayDimFetch && $b instanceof Expr\ArrayDimFetch
+        return (($a instanceof Expr\ArrayDimFetch && $b instanceof Expr\ArrayDimFetch)
+            || ($a instanceof Expr\StaticPropertyFetch && $b instanceof Expr\StaticPropertyFetch))
             && ($probe = $this->indexedReceiverProbe($a)) !== null && $probe === $this->indexedReceiverProbe($b);
     }
 
     /** @return array{string, string}|null Cache and lookup arguments for an object in an array property. */
-    private function indexedObjectField(Expr\PropertyFetch|Expr\NullsafePropertyFetch $field): ?array
+    private function indexedObjectField(Expr\PropertyFetch|Expr\NullsafePropertyFetch $field, int $depth = 0): ?array
     {
-        if ($this->class || !$field->name instanceof Node\Identifier
-            || $this->context->getMaterializedExpression($field) !== null
-            || ($item = $this->indexedReceiverProbe($field->var)) === null
-            || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
+        if ($this->class || $this->noLiteralStrings || !$this->canOptimizeRowBuiltins()
+            || !$field->name instanceof Node\Identifier || $this->context->getMaterializedExpression($field) !== null
+            || ($item = $this->indexedReceiverProbe($field->var, $depth)) === null) {
             return null;
         }
-        return [$cache, $item . ', ' . $this->loopStringLiteral($this->getLiteralString($field->name->toString()))];
+        // Identical paths share a bounded two-class cache. The PHPX probe still
+        // validates the receiver, handlers and current slot type at each use.
+        $path = $item . ', ' . $this->loopStringLiteral($this->getLiteralString($field->name->toString()));
+        $cache = $this->context->indexedPropertyCaches[$path] ??= $this->localLoopCallCache('php::IntegerPropertyCache');
+        return $cache === null ? null : [$cache, $path];
     }
 
     /** @return array{string, string}|null */

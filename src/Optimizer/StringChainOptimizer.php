@@ -915,12 +915,22 @@ trait StringChainOptimizer
             || $call->args[1]->value instanceof Node\Scalar\String_) {
             return null;
         }
+        $type = $test === 'strcmp' || $test === 'strcasecmp' ? Type::INT : Type::BOOL;
+        $checks = '';
+        $miss = $this->genTmpVarName();
+        $input = $call->args[0]->value;
+        if (($input instanceof Expr\PropertyFetch || $input instanceof Expr\BinaryOp\Coalesce)
+            && ($source = $this->stringConsumerInput($input, $checks, $miss)) !== null
+            && ($needle = $this->borrowedStringOperand($call->args[1]->value, $checks, $miss)) !== null) {
+            return '[&](auto ' . $miss . ') -> ' . $type . ' { ' . $checks
+                . 'return [](zend_string *s, zend_string *t) { return ' . $this->rowStringPairResult($test)
+                . '; }(' . $source . ', ' . $needle . '); }(' . $this->rowBuiltinFallback($operation, $type, true) . ')';
+        }
         $reads = '';
         if (($left = $this->rowValueSlot($call->args[0]->value, $reads)) === null
             || ($right = $this->rowValueSlot($call->args[1]->value, $reads)) === null) {
             return null;
         }
-        $type = $test === 'strcmp' || $test === 'strcasecmp' ? Type::INT : Type::BOOL;
         $result = $this->rowStringPairResult($test);
         $fallback = $this->rowBuiltinFallback($operation, $type, true);
         $probe = '[](const zval *a, const zval *b, auto fallback) -> ' . $type . ' { '

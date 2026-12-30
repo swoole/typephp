@@ -383,12 +383,13 @@ trait SelectionExpressionTrait
             return $token;
         }
         if ($type === Type::VAR && !$expr->getAttribute('rowBuiltinFallback')
-            && $expr->left instanceof Expr\ArrayDimFetch && $expr->left->var instanceof Expr\PropertyFetch
+            && (($expr->left instanceof Expr\ArrayDimFetch && $expr->left->var instanceof Expr\PropertyFetch)
+                || $expr->left instanceof Expr\PropertyFetch)
             && $expr->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($expr->right)
-            && ($slot = $this->propertyDimensionProbe($expr->left)) !== null) {
+            && $this->canOptimizeRowBuiltins() && ($probe = $this->integerDimensionTerm($expr)) !== null) {
             $expr->setAttribute(self::ATTR_OWNED_RESULT, true);
             return '[](TypePhpIntegerTerm term, auto fallback) { return term.valid ? php::Var(term.value) : fallback(); }('
-                . 'typephp_integer_dim(' . $slot . ', {' . $this->parseIdentifier($expr->right) . ', true}), '
+                . 'typephp_integer_dim(' . $probe[0] . ', {' . $this->parseIdentifier($expr->right) . ', true}), '
                 . $this->rowBuiltinFallback($expr, Type::VAR, false) . ')';
         }
         if ($type === Type::VAR && ($value = $this->tryLiteralCoalesce($expr)) !== null) {

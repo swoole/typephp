@@ -532,56 +532,72 @@ trait StdContainerTrait
         return $code . $line . "php::NativeContainerRootFrame<$decl> $root($ref);";
     }
 
-    protected function parseNativeStdContainerPresence(Expr\ArrayDimFetch $node, string $op): ?string
+    /** @param list<Expr\PropertyFetch> $properties */
+    protected function parseNativeStdContainerPresence(Expr\ArrayDimFetch $node, string $op, array $properties = []): ?string
     {
         if (($access = $this->temporaryContainerAccess($node)) !== null) {
+            if ($properties && !$this->isNativePointerClass($access[1]['class'] ?? '')) {
+                return null;
+            }
             return $this->withTemporaryContainer($access, fn(string $ref) =>
-                $this->parseNativeStdContainerPresence($this->temporaryDimension($ref, $access[2]), $op));
+                $this->parseNativeStdContainerPresence($this->temporaryDimension($ref, $access[2]), $op, $properties));
         }
-        $info = $this->getStdArrayInfo($node) ?? $this->getStdContainerInfo($node);
-        $native = $this->isNativeObjectClass($info['class'] ?? '');
-        if ($info === null) {
+        $base = $this->stdDimensionBase($node);
+        if ($base === null) {
             return null;
         }
-        if ($node->dim === null) {
-            $this->fatalError($node, 'Cannot use [] for reading');
+        $info = $this->getStdContainerVarInfo($base);
+        $class = $info['class'] ?? '';
+        if ($properties && !$this->isNativePointerClass($class)) {
+            return null;
         }
-        if ($info['kind'] === 'array') {
-            $access = $this->parseStdArrayDimFetch($node);
-            $present = $this->stdAccessDepth($node) === count($info['dimensions'])
-                ? $this->stdElementPresence($this->promoteStdValue($info, $access), $native, $op)
-                : ($op === self::OP_ISSET ? "((void) $access, true)" : "($access.size() != 0)");
-        } else {
-            if (($container = $this->stdContainerOperand($node->var)) === null) {
-                $this->fatalError($node, 'Nested std container access is not supported');
-            }
-            $ref = $this->stdContainerRef($container);
-            $index = $this->stdIndex($info, $node->dim);
-            if ($info['kind'] === 'vector') {
-                $test = $this->stdElementPresence($this->promoteStdValue($info, 'v.offsetGet(i)'), $native, $op);
-                $present = '[](const auto &v, php::Int i) { return i >= 0 && static_cast<size_t>(i) < v.size()'
-                    . " && $test; }($ref, $index)";
-            } else {
-                $test = $this->stdElementPresence($this->promoteStdValue($info, '(*entry)'), $native, $op);
-                $present = '[](const auto &m, const auto &key) { auto *entry = m.findValue(key); '
-                    . "return entry != nullptr && $test; }($ref, $index)";
-            }
-        }
-        if (isset($info['checkedBinding'])) {
-            $base = $this->stdDimensionBase($node);
-            if (!$this->context->isStdBound($base)) {
-                $present = "{$base}_ref.isDefined() && ($present)";
-            }
-        }
-        return $op === self::OP_EMPTY ? '!(' . $present . ')' : $present;
-    }
 
-    private function stdElementPresence(string $value, bool $native, string $op): string
-    {
-        if ($native) {
-            return "static_cast<bool>($value)";
+        $dims = [];
+        for ($part = $node; $part instanceof Expr\ArrayDimFetch; $part = $part->var) {
+            if ($part->dim === null) {
+                $this->fatalError($part, 'Cannot use [] for reading');
+            }
+            $dims[] = $part->dim;
         }
-        return ($op === self::OP_ISSET ? 'php::exists' : 'php::notEmpty') . "($value)";
+        $depth = count($dims);
+        $rank = count($info['dimensions'] ?? [1]);
+        if ($depth > $rank) {
+            $this->fatalError($node, $info['kind'] === 'array'
+                ? 'std::array access level exceeds array dimensions' : 'Nested std container access is not supported');
+        }
+        if ($properties && $depth !== $rank) {
+            return null;
+        }
+
+        $pointer = isset($info['checkedBinding']) && !$this->context->isStdBound($base)
+            ? "({$base}_ref.isDefined() ? &{$base}_ref.value() : nullptr)"
+            : '&' . $this->stdContainerRef($base);
+        $indices = [];
+        foreach (array_reverse($dims) as $dim) {
+            // Keep any hoisted effects inside this operand of a multi-argument
+            // isset(). C++ list initialization sequences dimensions left to right.
+            [$key, $pre, $post] = $this->captureStmtLines(fn() => $this->stdIndex($info, $dim));
+            $indices[] = $pre || $post
+                ? $this->finishStdValueLambda('[&]() {' . PHP_EOL . $this->formatCapturedStmtLines($pre), $key, $post)
+                : $key;
+        }
+        $index = $info['kind'] === 'array'
+            ? "std::array<php::Int, $depth>{" . implode(', ', $indices) . '}'
+            : $indices[0];
+
+        if ($properties) {
+            $test = $this->formatNativePropertyPresence('entry', $class, $properties,
+                $op === self::OP_ISSET ? self::OP_ISSET : self::OP_NOT_EMPTY);
+        } elseif ($depth < $rank) {
+            $test = $op === self::OP_ISSET ? 'true' : 'entry.size() != 0';
+        } elseif ($this->isNativeObjectClass($class)) {
+            $test = 'static_cast<bool>(entry)';
+        } else {
+            $test = ($op === self::OP_ISSET ? 'php::exists' : 'php::notEmpty')
+                . '(' . $this->promoteStdValue($info, 'entry') . ')';
+        }
+        $present = "php::stdTestElement($pointer, $index, [](const auto &entry) { return $test; })";
+        return $op === self::OP_EMPTY ? '!' . $present : $present;
     }
 
     private function stdForeachValueType(array $info, string $valueVar): string
@@ -1548,6 +1564,8 @@ trait StdContainerTrait
         $this->indentLevel++;
         if (isset($info['inline'])) {
             $code .= $this->getIndent() . $this->genStdBoxLocal($var, $info) . PHP_EOL;
+        } elseif (isset($info['nativeDestination'])) {
+            $code .= $this->getIndent() . "auto &{$var}_ref = {$info['nativeDestination']};" . PHP_EOL;
         }
         foreach ($statements as $statement) {
             $code .= $this->getIndent() . $statement . ';' . PHP_EOL;

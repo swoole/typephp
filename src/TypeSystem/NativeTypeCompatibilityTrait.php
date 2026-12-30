@@ -198,16 +198,19 @@ trait NativeTypeCompatibilityTrait
             $this->argInfoAcceptsCallable($argInfo),
         );
         if ($argInfo->stdContainer !== null && $this->isStdContainerType($argInfo->type)) {
-            if ($arg->value instanceof Node\Expr\CallLike
-                && isset($this->calledContainerReturn($arg->value)['nativeResult'])) {
+            if (($arg->value instanceof Node\Expr\CallLike
+                    && isset($this->calledContainerReturn($arg->value)['nativeResult']))
+                || $arg->value instanceof Node\Expr\Match_ || $arg->value instanceof Node\Expr\Ternary) {
                 $name = $this->genTmpVarName();
                 $this->registerStdStorage($name, $argInfo->stdContainer);
                 $slot = $this->stdContainerRef($name);
                 // A loop may re-enter the same call site after a stub threw
                 // with a partially populated output slot.
-                $this->addBeforeStmtLine($this->clearStdStorage($name) . ';');
+                $clear = $this->clearStdStorage($name) . ';';
+                $this->context->trackNativeTemporary($name, $clear);
+                $this->addBeforeStmtLine($clear);
                 $this->addBeforeStmtLine($this->writeNativeContainerResult($arg->value, $argInfo->stdContainer, $slot) . ';');
-                $this->addAfterStmtLine($this->clearStdStorage($name) . ';');
+                $this->addAfterStmtLine($clear);
                 return $slot;
             }
             // The owning local, Native instance or request slot keeps the contents rooted

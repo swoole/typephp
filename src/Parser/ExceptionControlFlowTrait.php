@@ -115,12 +115,30 @@ trait ExceptionControlFlowTrait
         return 'php::throwValue(' . $ex . ')';
     }
 
+    protected function parseStatementBlock(Node\Stmt\Block $block): string
+    {
+        $returns = $block->getAttribute(FinallyLowering::ATTR_NATIVE_RETURNS);
+        if (!$returns) {
+            return $this->parseStmts($block->stmts);
+        }
+        // A saved container must survive the finally body, including nested
+        // catches, but leave the root list on every exit from this region.
+        return '{' . PHP_EOL . $this->withIndentedBlock(function () use ($block, $returns): string {
+            $code = '';
+            foreach ($returns as $name) {
+                $code .= $this->getIndent() . $this->genNativeStdContainerLocal($name, $this->functionDef->containerReturn) . PHP_EOL;
+            }
+            return $code . $this->parseStmts($block->stmts);
+        }) . $this->getIndent() . '}';
+    }
+
     protected function parseTryCatch(mixed $v): string
     {
         if ($v->finally !== null) {
             $lowering = new FinallyLowering(
                 fn () => $this->genTmpVarName(),
                 !$this->context->inClosure && ($this->functionDef?->returnsByRef ?? false),
+                !$this->context->inClosure && isset($this->functionDef->containerReturn['nativeResult']),
             );
             return $this->parseStmts($lowering->lower($v, $this->context->breakableDepth));
         }
@@ -142,10 +160,14 @@ trait ExceptionControlFlowTrait
             $stmts[$last]->expr->setAttribute('localThrowTarget', $exVar);
         }
 
-        $code .= 'try {' . PHP_EOL . $this->parseBlockStmts($stmts);
+        [$body, $cleanup] = $this->context->captureNativeExceptionCleanups(fn() => $this->parseBlockStmts($stmts));
+        $code .= 'try {' . PHP_EOL . $body;
         $code .= $this->getIndent() . '} catch (zend_object *) {' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($exVar, $v, $direct): string {
+        $code .= $this->withIndentedBlock(function () use ($exVar, $v, $direct, $cleanup): string {
             $code = $this->getIndent() . $exVar . ' = php::catchException();' . PHP_EOL;
+            // A throw bypasses the statement's normal postamble. Only reset
+            // compiler temporaries, never the caller's destination or arguments.
+            $code .= $this->formatCapturedStmtLines($cleanup);
             return $direct ? $code : $code . $this->parseCatchDispatch($v->catches, $exVar);
         });
         $code .= $this->getIndent() . '}';

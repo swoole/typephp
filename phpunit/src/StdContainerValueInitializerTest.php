@@ -94,7 +94,7 @@ PHP);
         self::assertStringContainsString('map_ref.reserveHint(input.count())', $code);
         self::assertStringContainsString('ids_ref.reserveHint(1024L)', $code);
         self::assertStringContainsString('map_ref.offsetGetForUpdate(k)', $code);
-        self::assertStringNotContainsString('findValue(', $code);
+        self::assertStringNotContainsString('php::stdTestElement(', $code);
     }
 
     public function testMapCapacityTracksDerivedKeysAndRejectsRepeatedOrUnrelatedKeys(): void
@@ -157,7 +157,7 @@ PHP);
         self::assertStringContainsString('other_ref.reserveEstimate(1024L)', $code);
         self::assertStringNotContainsString('m_ref.reserve', $code);
         self::assertStringNotContainsString('huge_ref.reserve', $code);
-        self::assertStringContainsString('findValue(', $code);
+        self::assertStringContainsString('php::stdTestElement(', $code);
     }
 
     public function testMapCapacityUsesKnownSourceSizeWithoutReevaluatingAnExpression(): void

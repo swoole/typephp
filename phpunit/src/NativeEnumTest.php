@@ -38,6 +38,12 @@ final class NativeEnumTest extends BaseTest
         yield 'dynamic method argument' => ['$obj = new Z(); $fn = "run"; $obj->$fn(E::A);', 'class Z { public function run(mixed $v): void {} }'];
         yield 'generator yield' => ['', 'function generate(): Generator { yield E::A; }'];
         yield 'array from cases' => ['$v = E::cases(); $data = [$v];'];
+        yield 'cases change enum after unset' => ['$v = E::cases(); unset($v); $v = F::cases();'];
+        yield 'cases replace different vector' => ['$v = std::vector<int>(); $v = E::cases();'];
+        yield 'cases mixed selection' => ['$v = match (1) { 1 => E::cases(), default => F::cases() };'];
+        yield 'cases rebind during foreach' => ['$v = E::cases(); foreach ($v as $e) { $v = E::cases(); }'];
+        yield 'cases global' => ['global $v; $v = E::cases();'];
+        yield 'cases assignment expression' => ['echo count($v = E::cases());'];
         yield 'static enum container on Zend class' => ['', 'class Z { public static std::map<int, E> $values; }'];
         yield 'mixed argument' => ['take(E::A);', 'function take(mixed $value): void {}'];
         yield 'interface argument' => ['take(E::A);', 'function take(UnitEnum $value): void {}'];
@@ -77,6 +83,23 @@ final class NativeEnumTest extends BaseTest
         yield 'reference' => ['$v = E::A; $a =& $v;'];
         yield 'callable' => ['$v = take(...);', 'function take(E $e): void {}'];
         yield 'dynamic name' => ['$name = "A"; $v = E::{$name};'];
+    }
+
+    public function testRebindableCasesAreUntracedNativeVectors(): void
+    {
+        $code = $this->translate(['cases.php' => <<<'PHP'
+            <?php
+            #[Native] enum Mode { case On; case Off; }
+            function check(bool $bind): void {
+                if ($bind) { $v = Mode::cases(); }
+                $v = Mode::cases();
+                unset($v);
+            }
+            PHP]);
+        self::assertMatchesRegularExpression('/NativeContainerSlot<php::StdVector<[^>]+>, false> v_ref;/', $code);
+        self::assertStringNotContainsString('NativeContainerRootFrame<', $code);
+        self::assertStringNotContainsString('StdContainerBox<', $code);
+        self::assertStringContainsString('v_ref.reset()', $code);
     }
 
     public function testMatchFallbacksAreInsideEnumSwitches(): void

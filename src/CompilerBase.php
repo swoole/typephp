@@ -2404,7 +2404,11 @@ abstract class CompilerBase implements PropertyAccessContext
         if ($this->isNativeObjectVar($temporary)
             || in_array($this->getRawVarType($temporary), [Type::VAR, Type::STR, Type::ARRAY, Type::OBJECT, Type::REF], true)
         ) {
-            $this->addAfterStmtLine($this->getTemporaryCleanup($temporary));
+            $cleanup = $this->getTemporaryCleanup($temporary);
+            if ($this->isNativeObjectVar($temporary)) {
+                $this->context->trackNativeTemporary($temporary, $cleanup);
+            }
+            $this->addAfterStmtLine($cleanup);
         }
     }
 
@@ -2721,7 +2725,7 @@ abstract class CompilerBase implements PropertyAccessContext
                     $result = $this->parseTryCatch($v);
                     break;
                 case 'Stmt_Block':
-                    $result = $this->parseStmts($v->stmts);
+                    $result = $this->parseStatementBlock($v);
                     break;
                 case 'Stmt_Class':
                     $this->fatalError($v, 'Cannot declare class in function');
@@ -5652,7 +5656,7 @@ abstract class CompilerBase implements PropertyAccessContext
                     return $presence;
                 }
             }
-            $nativePresence = $this->parseNativeObjectPresenceChain($node, $op);
+            $nativePresence = $this->parseNativeObjectPresenceChain($node, $op, $getValue);
             if ($nativePresence !== null) {
                 return $nativePresence;
             }
@@ -5929,7 +5933,7 @@ abstract class CompilerBase implements PropertyAccessContext
      * to Variant. The short-circuit lambda preserves PHP's isset()/empty()
      * behavior when either the root or an intermediate Native slot is null.
      */
-    protected function parseNativeObjectPresenceChain(NodeAbstract $node, string $op): ?string
+    protected function parseNativeObjectPresenceChain(NodeAbstract $node, string $op, bool $getValue): ?string
     {
         $properties = [];
         $base = $node;
@@ -5940,22 +5944,35 @@ abstract class CompilerBase implements PropertyAccessContext
             $properties[] = $base;
             $base = $base->var;
         }
-        if ($properties === [] || !$this->isVarExpr($base)) {
+        if ($properties === []) {
             return null;
         }
-
+        $properties = array_reverse($properties);
+        if (!$getValue && $base instanceof Expr\ArrayDimFetch) {
+            return $this->parseNativeStdContainerPresence($base, $op, $properties);
+        }
+        if (!$this->isVarExpr($base)) {
+            return null;
+        }
         $baseName = $this->parseIdentifier($base);
         if (!$this->isNativeObjectVar($baseName)) {
             return null;
         }
         $this->checkVarMustExist($base, $baseName);
+        return $this->formatNativePropertyPresence(
+            $this->normalizeNativeObjectValueExpr($base, $baseName),
+            $this->getNativeObjectVarClass($baseName),
+            $properties,
+            $op,
+        );
+    }
 
-        $properties = array_reverse($properties);
+    /** @param list<Expr\PropertyFetch> $properties */
+    private function formatNativePropertyPresence(string $pointer, string $class, array $properties, string $op): string
+    {
         $nullResult = $op === self::OP_EMPTY ? 'true' : 'false';
         $current = $this->genTmpVarName();
-        $class = $this->getNativeObjectVarClass($baseName);
         $code = '[&]() -> bool {' . PHP_EOL;
-        $pointer = $this->normalizeNativeObjectValueExpr($base, $baseName);
         $code .= $this->getIndent() . 'auto *' . $current . ' = ' . $pointer . ';' . PHP_EOL;
         $code .= $this->getIndent() . 'if (' . $current . ' == nullptr) { return ' . $nullResult . '; }' . PHP_EOL;
 
@@ -6608,7 +6625,8 @@ abstract class CompilerBase implements PropertyAccessContext
             if ($this->context->isNativeLocalClosure($name)
                 || isset($this->context->nativeStackAliases[$name])
                 || !empty($this->context->nativeStackPromotions[$name]['repeated'])
-                || isset($this->context->getStdStorageInfo($name)['localMap'])) {
+                || isset($this->context->getStdStorageInfo($name)['localMap'])
+                || isset($this->context->getStdStorageInfo($name)['pendingReturn'])) {
                 continue;
             }
             if (isset($this->context->arguments[$name])) {

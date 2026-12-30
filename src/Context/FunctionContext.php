@@ -49,6 +49,9 @@ class FunctionContext
     /** @var array<string, string> Native Object pointer variable => fully-qualified class name. */
     public array $nativeObjects = [];
 
+    /** @var array<string, string>|null Compiler-owned roots in the innermost protected region. */
+    private ?array $nativeExceptionCleanups = null;
+
     /**
      * Native pointer variables proven non-null at the current parse point.
      *
@@ -281,6 +284,26 @@ class FunctionContext
         $this->closureReturnTypeStr = '';
         $this->closureNativeReturnType = null;
         $this->closureBodies = null;
+    }
+
+    public function trackNativeTemporary(string $name, string $cleanup): void
+    {
+        if ($this->nativeExceptionCleanups !== null) {
+            $this->nativeExceptionCleanups[$name] = $cleanup;
+        }
+    }
+
+    /** @return array{string, list<string>} */
+    public function captureNativeExceptionCleanups(callable $lower): array
+    {
+        $outer = $this->nativeExceptionCleanups;
+        $this->nativeExceptionCleanups = [];
+        try {
+            $code = $lower();
+            return [$code, array_values($this->nativeExceptionCleanups)];
+        } finally {
+            $this->nativeExceptionCleanups = $outer;
+        }
     }
 
     public function addLocalVar(string $name, string $type): void

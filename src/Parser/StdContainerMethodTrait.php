@@ -81,7 +81,12 @@ trait StdContainerMethodTrait
         if (!isset($info['decl'])) {
             return $info;
         }
-        // Copy the type, never the source's binding, allocation hints or owner.
+        return $this->stdResultContract($info);
+    }
+
+    /** Copy the type, never the source's binding, allocation hints or owner. */
+    private function stdResultContract(array $info): array
+    {
         $result = array_intersect_key($info, array_flip([
             'kind', 'type', 'decl', 'class', 'keyType', 'keyStorage', 'valueStorage', 'sizes', 'dimensions', 'bytes',
         ]));

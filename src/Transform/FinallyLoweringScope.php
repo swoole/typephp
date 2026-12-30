@@ -15,6 +15,8 @@ final class FinallyLoweringScope
 {
     /** @var list<Stmt> */
     public array $exits = [];
+    /** @var list<string> */
+    public array $nativeReturns = [];
     public ?string $cleanup = null;
 
     /** @param array<string, true> $labels */

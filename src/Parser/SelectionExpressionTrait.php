@@ -747,20 +747,22 @@ trait SelectionExpressionTrait
         return $code;
     }
 
-    protected function parseMatch(Expr\Match_ $expr, ?array $callback = null): string
+    protected function parseMatch(Expr\Match_ $expr, ?array $callback = null, ?callable $writeArm = null): string
     {
-        $nativeClass = $this->detectClassOfExpr($expr);
+        $nativeClass = $writeArm === null ? $this->detectClassOfExpr($expr) : '';
         $nativeSelection = $this->isNativeObjectClass($nativeClass);
         $conditionNativeClass = $this->detectClassOfExpr($expr->cond);
         $nativeCondition = $this->isNativeObjectClass($conditionNativeClass);
-        if ($this->nativeEnumDeclarations && !$nativeSelection) {
+        if ($writeArm === null && $this->nativeEnumDeclarations && !$nativeSelection) {
             foreach ($expr->arms as $arm) {
                 if ($this->isNativeEnum($this->detectClassOfExpr($arm->body))) {
                     $this->fatalError($arm->body, 'Native enum match arms must have a common enum type or null');
                 }
             }
         }
-        if ($callback !== null) {
+        if ($writeArm !== null) {
+            $returnType = Type::VOID;
+        } elseif ($callback !== null) {
             $returnType = $this->nativeCallbackType($callback);
         } elseif ($nativeSelection) {
             $returnType = $this->getNativeStorageType($nativeClass);
@@ -800,7 +802,7 @@ trait SelectionExpressionTrait
         if ($this->isNativeEnum($conditionNativeClass)) {
             $caseValues = $this->nativeEnumMatchCases($expr, $conditionNativeClass);
         }
-        $emitArm = fn(Expr $body) => $callback !== null
+        $emitArm = $writeArm ?? fn(Expr $body) => $callback !== null
             ? $this->nativeCallbackArm($body, $callback)
             : $this->formatMatchReturn($body, $nativeClass, $returnType);
         $code = '[&]() -> ' . $returnType . ' {' . PHP_EOL;
@@ -891,6 +893,9 @@ trait SelectionExpressionTrait
                     return $emitArm($default);
                 }
                 $throw = 'php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL;
+                if ($returnType === Type::VOID) {
+                    return $this->getIndent() . $throw;
+                }
                 if (!$nativeSelection && $returnType === Type::VAR) {
                     return $this->getIndent() . 'return ' . $throw;
                 }

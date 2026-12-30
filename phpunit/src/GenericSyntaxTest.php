@@ -1973,6 +1973,34 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testNativeSelectionWritesIntoOneTypedDestination(): void
+    {
+        $this->withSource(<<<'PHP'
+#[Native] class Item {}
+#[Native] function items(): std::vector<Item> { return std::vector<Item>(); }
+#[Native] function choose(bool $b): std::vector<Item> {
+    return match ($b) {
+        true => items(),
+        false => std::vector<Item>([new Item()]),
+    };
+}
+function example(bool $b): void {
+    $v = $b ? items() : choose($b);
+    echo count($v);
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('php_items(typephp_result)', $code);
+            self::assertStringContainsString('php_items(v_ref)', $code);
+            self::assertStringContainsString('php_choose(v_ref, ', $code);
+            self::assertSame(1, substr_count($code, 'php::NativeContainerRootFrame<'));
+            self::assertStringNotContainsString('StdContainerBox', $code);
+            self::assertStringNotContainsString('toStdContainer', $code);
+        });
+    }
+
     public function testNativeResultUsesRootedSlotsOnlyWhenNeeded(): void
     {
         $this->withSource(<<<'PHP'
@@ -2314,6 +2342,18 @@ PHP, static function (CompilerTest $compiler, string $file): void {
         yield 'native result method any' => [$items . 'function f() { $v = items(); $v->toAny(); }', 'boundary'];
         yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'non-static local'];
         yield 'native result borrowed' => [$items . 'function f(std::vector<Item> $v) { $v = items(); }', 'matching Native container local'];
+        yield 'native mismatched ternary' => [$items . 'function f(bool $b) { $v = $b ? items() : std::map<int, Item>(); }', 'matching'];
+        yield 'native mismatched match dimensions' => [$items . 'function f(int $n) {
+            $v = match ($n) { 0 => std::array<Item, 2>(), default => std::array<Item, 3>() }; }', 'matching'];
+        yield 'native nullable selection' => [$items . 'function f(bool $b) { $v = $b ? items() : null; }', 'matching'];
+        yield 'native nested mismatch' => [$items . 'function f(bool $b) {
+            $v = $b ? items() : match ($b) { true => items(), default => std::vector<int>() }; }', 'matching'];
+        yield 'native return selection mismatch' => [$items . '#[Native] function f(bool $b): std::vector<Item> {
+            return $b ? items() : std::array<Item, 2>(); }', 'matching'];
+        yield 'native rebind selection borrowed' => [$items . 'function f(std::vector<Item> $v, bool $b) {
+            $v = $b ? items() : items(); }', 'matching Native container local'];
+        yield 'native direct assignment after unset' => [$items . 'function f() {
+            $src = items(); $v = items(); unset($v); $v = $src; }', 'Use $src->copy()'];
         yield 'native rebind kind' => [$items . 'function f() { $v = items(); $v = std::map<int, Item>(); }', 'matching Native container local'];
         yield 'native rebind class' => [$items . '#[Native] class Child extends Item {}
             function f() { $v = std::vector<Child>(); unset($v); $v = items(); }', 'matching Native container local'];

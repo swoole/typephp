@@ -47,8 +47,12 @@ trait GenericTrait
         return $code;
     }
 
-    protected function parseGenericFactory(Expr\StaticCall $call, ?string $var = null, bool $nativeSlot = false): string
-    {
+    protected function parseGenericFactory(
+        Expr\StaticCall $call,
+        ?string $var = null,
+        bool $nativeSlot = false,
+        ?string $nativeDestination = null,
+    ): string {
         $kind = strtolower($call->name->toString());
         $initializer = $this->getStdValueInitializer($call);
         if ($kind === 'list' || $kind === 'dict') {
@@ -77,7 +81,15 @@ trait GenericTrait
             }
         }
 
-        if ($nativeSlot) {
+        if ($nativeDestination !== null) {
+            // The caller owns an empty rooted result. Populate it inside the
+            // chosen arm, including any sized vector allocation.
+            if ($initializer === null || !$initializer->items) {
+                return isset($info['size']) ? "$nativeDestination.resize({$info['size']})" : "(void) $nativeDestination";
+            }
+            $info['nativeDestination'] = $nativeDestination;
+            $var = $this->genTmpVarName();
+        } elseif ($nativeSlot) {
             if ($initializer === null || !$initializer->items) {
                 return "{$var}_ref.emplace(" . ($info['size'] ?? '') . ')';
             }
@@ -212,6 +224,12 @@ trait GenericTrait
                 $this->fatalError($value, 'Conditional expression requires matching std container types');
             }
             $common = $info;
+        }
+        if ($common !== null && $this->isNativeObjectClass($common['class'] ?? '')) {
+            if ($unknown) {
+                $this->fatalError($expr, 'Conditional expression requires matching Native container types');
+            }
+            return $this->stdResultContract($common);
         }
         if ((!$unknown || $expected !== null) && $common !== null && $values !== [$expr]) {
             // Selection must retain the owning Box, never a C++ reference or an array conversion.
@@ -402,10 +420,44 @@ trait GenericTrait
         return $slot . ($args === '' ? '' : ', ' . $args);
     }
 
+    private function nativeContainerArm(Expr $body, array $expected, string $slot): string
+    {
+        // Keep materialized arguments and their cleanups local to the chosen arm.
+        [$write, $before, $after] = $this->captureStmtLines(
+            fn() => $body instanceof Expr\Throw_ || $body instanceof Expr\Exit_
+                ? $this->parseExpr($body)
+                : $this->writeNativeContainerResult($body, $expected, $slot),
+        );
+        return $this->formatCapturedStmtLines($before)
+            . $this->getIndent() . $write . ';' . PHP_EOL
+            . $this->formatCapturedStmtLines($after)
+            . $this->getIndent() . 'return;' . PHP_EOL;
+    }
+
     protected function writeNativeContainerResult(Expr $value, array $expected, ?string $slot = null): string
     {
         $returning = $slot === null;
         $slot ??= 'typephp_result';
+        $selection = $value instanceof Expr\Match_ || ($value instanceof Expr\Ternary && $value->if !== null);
+        // A failed nested return can reach another return in a local catch.
+        // Keep a partially populated result out of the caller's storage.
+        if ($returning && $this->context->scopeLevel > 1 && ($selection || $value instanceof Expr\CallLike)) {
+            return $this->withTemporaryContainer(
+                [$value, $expected, []],
+                static fn(string $ref): string => "(void) ($slot = std::move($ref))",
+            );
+        }
+        if ($selection) {
+            $arm = fn(Expr $body) => $this->nativeContainerArm($body, $expected, $slot);
+            if ($value instanceof Expr\Match_) {
+                return $this->parseMatch($value, writeArm: $arm);
+            }
+            $condition = $this->genConditionWithCapturedStmts($value->cond, 'if ');
+            $yes = $this->withIndentedBlock(fn() => $arm($value->if));
+            $no = $this->withIndentedBlock(fn() => $arm($value->else));
+            return '[&]() {' . PHP_EOL . $condition . $yes . $this->getIndent() . '} else {' . PHP_EOL
+                . $no . $this->getIndent() . '}' . PHP_EOL . $this->getIndent() . '}()';
+        }
         $actual = $value instanceof Expr\CallLike
             ? $this->containerCallContract($value)
             : $this->getStdContainerExprInfo($value);
@@ -413,24 +465,12 @@ trait GenericTrait
             $this->fatalError($value, 'Return requires a matching ' . $this->containerTypeName($expected));
         }
         if ($value instanceof Expr\StaticCall && $value->hasAttribute(GenericLowering::FACTORY)) {
-            $name = $this->genTmpVarName();
-            $init = $this->parseGenericFactory($value, $name);
-            if ($this->getStdValueInitializer($value) !== null) {
-                $this->addBeforeStmtLine($init . ';');
-            }
-            $source = $this->stdContainerRef($name);
-            return $slot . ' = ' . ($actual['kind'] === 'array' ? $source : "std::move($source)");
+            return $this->parseGenericFactory($value, nativeDestination: $slot);
+        }
+        if (($enum = $this->nativeEnumCasesClass($value)) !== '') {
+            return $this->writeNativeEnumCases($slot, $enum);
         }
         if ($value instanceof Expr\CallLike) {
-            // A nested return may throw into a local catch. A C++ stub can
-            // already have written some entries when it throws. Publish the
-            // result only after success, so another return starts clean.
-            if ($returning && $this->context->scopeLevel > 1) {
-                return $this->withTemporaryContainer(
-                    [$value, $expected, []],
-                    static fn(string $ref): string => "(void) ($slot = std::move($ref))",
-                );
-            }
             $call = clone $value;
             $call->setAttribute('nativeContainerDestination', $slot);
             return $this->parseExpr($call);
@@ -453,6 +493,9 @@ trait GenericTrait
     {
         if ($expr->isPartialFunctionApplication() || $expr->hasAttribute(GenericLowering::FACTORY)) {
             return null;
+        }
+        if (($enum = $this->nativeEnumCasesClass($expr)) !== '') {
+            return $this->stdVectorInfo(['type' => Type::OBJECT, 'class' => $enum, 'nativeResult' => true]);
         }
         if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::BOX_CONVERSION)) {
             return $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));

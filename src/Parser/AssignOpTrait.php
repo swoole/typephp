@@ -848,9 +848,6 @@ trait AssignOpTrait
             $this->registerStdStorage($name, $info);
             return $this->writeNativeContainerResult($right, $info, $this->stdContainerRef($name));
         }
-        if (($enum = $this->nativeEnumCasesClass($right)) !== '') {
-            return $this->bindNativeEnumCases($left, $enum, $resultUnused);
-        }
         $this->bindCallbackAssignment($left, $right);
         $nativeCallback = $this->parseNativeCallbackAssignment($left, $right);
         if ($nativeCallback !== null) {
@@ -930,6 +927,11 @@ trait AssignOpTrait
         $rightClass = $this->detectClassOfExpr($right);
 
         // Native callback copies have already been handled above.
+        if ($this->isVarExpr($left) && $this->isVarExpr($right)
+            && $this->getStdContainerNativeObjectClass($this->parseVariable($right)) !== '') {
+            $this->fatalError($right, 'Direct Native container assignment requires an explicit copy. Use $'
+                . $right->name . '->copy()');
+        }
         $this->assertExprCanBeUsedAsValue($right, 'assignment');
 
         if ($left instanceof Expr\List_) {

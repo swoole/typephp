@@ -21,14 +21,18 @@ use TypePhp\Analysis\ReturnFlow;
 final class FinallyLowering
 {
     public const string ATTR_GENERATOR_CLOSE_EXIT = 'typephp_generator_close_exit';
+    public const string ATTR_NATIVE_RETURNS = 'typephp_native_returns';
 
     private \Closure $allocateName;
     /** @var array<string, true> */
     private array $labels = [];
 
     /** @param callable(): string $allocateName */
-    public function __construct(callable $allocateName, private bool $returnsByRef = false)
-    {
+    public function __construct(
+        callable $allocateName,
+        private bool $returnsByRef = false,
+        private bool $nativeContainerReturn = false,
+    ) {
         $this->allocateName = \Closure::fromCallable($allocateName);
     }
 
@@ -144,17 +148,19 @@ final class FinallyLowering
         // This finally is no longer active while its body runs. A return or
         // throw here replaces the pending action and can still leave parents.
         array_push($result, ...$this->lowerStatements($statement->finally->stmts, $parents, $depth));
-        if ($action === null) {
-            return $result;
+        if ($action !== null) {
+            $result[] = new Stmt\If_(new Expr\BinaryOp\NotIdentical(
+                new Expr\Variable($exception),
+                new Expr\ConstFetch(new Node\Name('null')),
+            ), ['stmts' => [new Stmt\Expression(new Expr\Throw_(new Expr\Variable($exception)))]]);
+            foreach ($scope->exits as $index => $exit) {
+                $result[] = new Stmt\If_(new Expr\BinaryOp\Identical(
+                    new Expr\Variable($action), new Node\Scalar\Int_($index + 1),
+                ), ['stmts' => $this->lowerExit($exit, $parents, $depth)]);
+            }
         }
-        $result[] = new Stmt\If_(new Expr\BinaryOp\NotIdentical(
-            new Expr\Variable($exception),
-            new Expr\ConstFetch(new Node\Name('null')),
-        ), ['stmts' => [new Stmt\Expression(new Expr\Throw_(new Expr\Variable($exception)))]]);
-        foreach ($scope->exits as $index => $exit) {
-            $result[] = new Stmt\If_(new Expr\BinaryOp\Identical(
-                new Expr\Variable($action), new Node\Scalar\Int_($index + 1),
-            ), ['stmts' => $this->lowerExit($exit, $parents, $depth)]);
+        if ($scope->nativeReturns) {
+            return [new Stmt\Block($result, [self::ATTR_NATIVE_RETURNS => $scope->nativeReturns])];
         }
         return $result;
     }
@@ -196,6 +202,9 @@ final class FinallyLowering
                     return [$jump];
                 }
                 $value = ($this->allocateName)();
+                if ($this->nativeContainerReturn) {
+                    $scope->nativeReturns[] = $value;
+                }
                 $capture = $this->returnsByRef
                     ? new Expr\AssignRef(new Expr\Variable($value), $exit->expr)
                     : new Expr\Assign(new Expr\Variable($value), $exit->expr);

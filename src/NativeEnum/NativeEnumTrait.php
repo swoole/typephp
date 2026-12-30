@@ -171,18 +171,13 @@ trait NativeEnumTrait
         return $class;
     }
 
-    protected function bindNativeEnumCases(Expr $left, string $class, bool $unused): string
+    protected function writeNativeEnumCases(string $slot, string $class): string
     {
-        if (!$unused || !$this->isVarExpr($left) || $this->hasVar($var = $this->parseVariable($left))
-            || $this->context->scopeLevel > 1 || isset($this->context->varTypeDegradations[$var])) {
-            $this->fatalError($left, 'Native enum cases() requires a new local vector or direct foreach');
-        }
-        $this->registerStdStorage($var, $this->stdVectorInfo(['type' => Type::OBJECT, 'class' => $class]));
         $count = count($this->getClass($class)->enumCases);
         $index = $this->genTmpVarName();
         $type = $this->nativeEnumType($class);
-        return "{$var}_ref.reserve($count); for (php::Int $index = 1; $index <= $count; ++$index) "
-            . "{$var}_ref.push_back(static_cast<$type>($index))";
+        return "$slot.reserve($count); for (php::Int $index = 1; $index <= $count; ++$index) "
+            . "$slot.push_back(static_cast<$type>($index))";
     }
 
     protected function parseNativeEnumForeach(Node\Stmt\Foreach_ $node, string $class): string

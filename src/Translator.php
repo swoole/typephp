@@ -7813,11 +7813,11 @@ CODE;
                 $this->markNativeObjectNonNull($argInfo->name);
             }
         }
+        $this->prepareObjectBindingFacts($v->stmts);
         $stdParameterBindings = $this->initializeStdContainerParameters($this->functionDef);
         $this->initializeImmutableFunctionContext();
         $this->prepareReferenceCaptureDegradations($v->stmts, true);
         $this->prepareLiteralArrayShapes($v->stmts);
-        $this->prepareObjectBindingFacts($v->stmts);
 
         if ($this->functionDef->generator) {
             try {

@@ -1973,6 +1973,61 @@ PHP, function (CompilerTest $compiler, string $file): void {
         });
     }
 
+    public function testReturnedContainerBindingStorage(): void
+    {
+        $this->withSource(<<<'PHP'
+function pair(): std::array<int, 2> { return std::array<int, 2>(); }
+function example(bool $b): int {
+    $plain = pair();
+    $plain[0] = 1;
+    if ($b) { $conditional = pair(); }
+    return count($plain) + count($conditional);
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertStringContainsString('auto &plain_ref = php::toStdContainer<', $code);
+            self::assertStringContainsString('conditional_ref.bind(conditional, ', $code);
+            self::assertStringContainsString('conditional_ref.get("conditional").size()', $code);
+        });
+    }
+
+    public function testCheckedBindingOnlyUsesProvenValues(): void
+    {
+        $this->withSource(<<<'PHP'
+function example($box, bool $b): void {
+    if ($b) {
+        $v = $box->toStdVector<int>();
+        echo $v[0];
+    }
+    if (isset($v)) { echo $v[0]; }
+    if (!empty($v)) { echo $v[0]; }
+    echo $v[0];
+    unset($v);
+    echo $v[0];
+}
+function joined($box, bool $b): void {
+    if ($b) { $items = $box->toStdVector<int>(); }
+    else { $items = std::vector<int>([1]); }
+    echo $items[0];
+    if ($b) { unset($items); }
+    echo $items[0];
+    if (!isset($items)) { $items = std::vector<int>([2]); }
+    echo $items[0];
+}
+PHP, static function (CompilerTest $compiler, string $file): void {
+            $compiler->addFiles([$file]);
+            $compiler->prepareFile($file);
+            $code = file_get_contents($compiler->convertFile($file));
+            self::assertSame(3, substr_count($code, 'v_ref.value().offsetGet('));
+            self::assertSame(2, substr_count($code, 'v_ref.get("v").offsetGet('));
+            self::assertStringContainsString('v_ref.reset(v)', $code);
+            self::assertSame(2, substr_count($code, 'items_ref.value().offsetGet('));
+            self::assertSame(1, substr_count($code, 'items_ref.get("items").offsetGet('));
+        });
+    }
+
     private function withSource(string $source, callable $check): void
     {
         global $translator;
@@ -2023,7 +2078,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         foreach (['$v[1] = 1', '$v[1] += 1', 'unset($v[1])', 'isset($v[1])', 'echo $v[1]'] as $write) {
             yield "strict key $write" => ['function f() { $v = std::map<string,int>(); ' . $write . '; }', 'key must have type'];
         }
-        foreach (['vector<int>', 'map<int,int>', 'orderedMap<int,int>', 'array<int,2>', 'list<int>', 'dict<int,int>'] as $kind) {
+        foreach (['list<int>', 'dict<int,int>'] as $kind) {
             yield "unset $kind" => ['function f() { $v = std::' . $kind . '(); unset($v); }', 'bindings cannot be unset'];
         }
         $local = 'function f($raw) { $v = std::vector<int>(); ';
@@ -2198,8 +2253,17 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'runtime type constant' => ['function f() { echo Type::Int; }', 'compile-time attributes'];
         yield 'imported runtime type constant' => ['namespace App; use Type as T; function f() { echo T::String; }', 'compile-time attributes'];
         yield 'invalid dict key' => ['function f($x) { $v = $x->toStdDict<bool, int>(); }', 'int or string'];
-        yield 'standalone box conversion' => ['function f($x) { $x->toStdVector<int>(); }', 'top-level'];
-        yield 'nested box conversion' => ['function f($x) { if ($x) { $v = $x->toStdVector<int>(); } }', 'top-level'];
+        yield 'mismatched conversion result' => ['function f($x): std::vector<string> { return $x->toStdVector<int>(); }', 'matching'];
+        yield 'global box conversion' => ['function f($x) { global $v; $v = $x->toStdVector<int>(); }', 'non-static local'];
+        yield 'incompatible box rebind' => ['function f($x) { $v = std::vector<int>(); unset($v); $v = $x->toStdVector<string>(); }', 'matching boxed'];
+        yield 'unset during traversal' => ['function f() { $v = std::vector<int>(); foreach ($v as $n) { unset($v); } }', 'during foreach'];
+        yield 'unset array during traversal' => ['function f() { $v = std::array<int, 2>(); foreach ($v as $n) { unset($v); } }', 'during foreach'];
+        yield 'unset property box' => ['class C { public std::vector<int> $v; } function f(C $c) { unset($c->v); }', 'bindings cannot be unset'];
+        $pair = 'function pair(): std::array<int, 2> { return std::array<int, 2>(); } ';
+        yield 'different shape on rebind' => [$pair . 'function triple(): std::array<int, 3> { return std::array<int, 3>(); }
+            function f(bool $b) { if ($b) { $x = pair(); } else { $x = triple(); } }', 'matching boxed'];
+        yield 'rebind during iteration' => [$pair . 'function f() { $x = pair(); foreach ($x as $n) { $x = pair(); } }', 'during foreach'];
+        yield 'global result' => [$pair . 'function f() { global $x; $x = pair(); }', 'non-static local'];
         yield 'wrong return' => ['function f(): std::array<int,[2,3]> { return std::array<int,[3,2]>(); }', 'matching'];
         yield 'missing return' => ['function f(bool $v): std::vector<int> { if ($v) { return std::vector<int>(); } }', 'All normal paths'];
         yield 'wrong PHP array' => ['function f(): std::list<int> { return std::dict<int,int>(); }', 'identical'];
@@ -2216,6 +2280,7 @@ PHP, function (CompilerTest $compiler, string $file): void {
         yield 'native result direct any' => [$items . 'function f() { std::any(items()); }', 'typed destination'];
         yield 'native result method any' => [$items . 'function f() { $v = items(); $v->toAny(); }', 'boundary'];
         yield 'native result global' => [$items . 'function f() { global $v; $v = items(); }', 'top-level local'];
+        yield 'native result in branch' => [$items . 'function f(bool $b) { if ($b) { $v = items(); } }', 'top-level local'];
         yield 'native result missing return' => [$items . '#[Native] function f(bool $b): std::vector<Item> { if ($b) { return items(); } }', 'All normal paths'];
         $native = '#[Native] class N {} ';
         $slot = $native . '#[Native] class H { public std::func<(N): N> $fn; } ';

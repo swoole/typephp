@@ -248,7 +248,7 @@ final class StdContainerParameterTest extends BaseTest
             ];
         }
         yield 'reference capture' => ['function foo(std::vector<int> $vec): void { $fn = function() use (&$vec) {}; }', 'cannot be captured by reference'];
-        yield 'unset binding' => ['function foo(std::vector<int> $vec): void { unset($vec); }', 'bindings cannot be unset'];
+        yield 'unset native binding' => ['#[Native] class Item {} function foo(std::vector<Item> $vec): void { unset($vec); }', 'bindings cannot be unset'];
         yield 'replace boxed binding' => ['function foo(std::vector<int> $vec, $other): void { $vec = $other; }', 'bindings cannot be replaced'];
         yield 'incompatible override' => ['class A { public function foo(std::vector<int> $vec): void {} } class B extends A { public function foo(std::vector<float> $vec): void {} }', 'must be compatible'];
         yield 'conflicting abstract traits' => ['trait A { abstract public function foo(std::vector<int> $vec): void; } trait B { abstract public function foo(std::vector<float> $vec): void; } abstract class C { use A, B; }', 'incompatible types'];

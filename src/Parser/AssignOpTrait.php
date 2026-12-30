@@ -1080,6 +1080,14 @@ trait AssignOpTrait
             if ($var === 'this_') {
                 $this->fatalError($left, 'Cannot re-assign $this');
             }
+            if ($right instanceof Expr\StaticCall && $right->hasAttribute(GenericLowering::FACTORY)
+                && ($this->context->scopeLevel > 1 || $this->hasVar($var)
+                    || $this->context->needsStdBindingSlot($left->name))) {
+                $factory = $this->parseStdContract($right->getAttribute(GenericLowering::FACTORY));
+                if (isset($factory['decl']) && !$this->isNativeObjectClass($factory['class'] ?? '')) {
+                    return $this->bindReturnedContainer($var, $right, $factory, $resultUnused);
+                }
+            }
             $return = $right instanceof Expr\CallLike ? $this->calledContainerReturn($right)
                 : ($this->selectionValues($right) !== null ? $this->selectedBoxContract($right) : null);
             if (isset($return['decl'])) {
@@ -1144,17 +1152,6 @@ trait AssignOpTrait
                     $this->checkVarAssignExpr($left, $this->getVarType($var), Type::OBJECT);
                 }
             } else {
-                if ($right instanceof Expr\MethodCall && $right->hasAttribute(GenericLowering::BOX_CONVERSION)) {
-                    $methodName = $right->name->toString();
-                    if ($this->hasVar($var)) {
-                        $this->fatalError($left, "Cannot re-assign `\${$var}` to {$methodName}()");
-                    }
-                    if (!$resultUnused || $this->context->scopeLevel > 1 || $this->hasScopeGlobalVar($var)
-                        || $this->hasStaticVar($var) || isset($this->context->varTypeDegradations[$var])) {
-                        $this->fatalError($left, "Must use {$methodName}() in the top-level scope of the function");
-                    }
-                    return $this->parseToStdAssign($var, $right);
-                }
                 if ($this->isFuncCallExpr($right) and $this->isNameExpr($right->name)) {
                     $type = $type === Type::VOID ? Type::VAR : $type;
                 } elseif ($this->isStaticCall($right) and $this->isNameExpr($right->class) and $this->isIdExpr($right->name)) {
@@ -1636,7 +1633,7 @@ trait AssignOpTrait
             $this->assertStdContainerStructureMutable($right, $leftVar);
         }
 
-        return $leftVar . '_ref = ' . $this->parseStdContainerCopyExpr($right);
+        return $this->stdContainerRef($leftVar) . ' = ' . $this->parseStdContainerCopyExpr($right);
     }
 
     private function isScalarSelectionArm(Expr $arm): bool

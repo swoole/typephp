@@ -1083,8 +1083,8 @@ trait FuncCallOptimizer
     protected function convertStdContainerArrayExpr(Node\Expr\FuncCall $expr, int $index, string $raw): string
     {
         $arg = $expr->args[$index]->value;
-        if ($this->isVarExpr($arg) and $this->isStdContainer($arg->name)) {
-            return $this->convertArrayExpr($raw . '_ref');
+        if ($this->isVarExpr($arg) && $this->isStdContainer($name = $this->parseVariable($arg))) {
+            return $this->convertArrayExpr($this->stdContainerRef($name));
         }
         return $this->convertArrayExpr($raw);
     }

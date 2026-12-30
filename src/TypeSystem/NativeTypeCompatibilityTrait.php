@@ -403,7 +403,7 @@ trait NativeTypeCompatibilityTrait
         if ($argInfo->type === Type::VAR && $this->isVarExpr($arg->value)) {
             $varName = $this->parseIdentifier($arg->value);
             if ($this->isStdContainer($varName)) {
-                return $varName;
+                return $this->stdContainerOwner($varName);
             }
         }
 

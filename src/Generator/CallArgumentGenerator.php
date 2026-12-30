@@ -1391,8 +1391,8 @@ trait CallArgumentGenerator
         if ($this->isVarExpr($arg->value) and $arg->value->name === 'GLOBALS') {
             return 'php::globalsArray()';
         }
-        if ($this->isVarExpr($arg->value) and $this->isStdContainer($arg->value->name)) {
-            return $this->convertArrayExpr($expr . '_ref');
+        if ($this->isVarExpr($arg->value) && $this->isStdContainer($expr)) {
+            return $this->convertArrayExpr($this->stdContainerRef($expr));
         }
         return $expr;
     }
@@ -1405,8 +1405,8 @@ trait CallArgumentGenerator
         if ($this->isVarExpr($arg->value) and $arg->value->name === 'GLOBALS') {
             return 'php::globalsArray()';
         }
-        if ($this->isVarExpr($arg->value) and $this->isStdContainer($arg->value->name)) {
-            return $this->convertArrayExpr($this->parseIdentifier($arg->value) . '_ref');
+        if ($this->isVarExpr($arg->value) && $this->isStdContainer($name = $this->parseIdentifier($arg->value))) {
+            return $this->convertArrayExpr($this->stdContainerRef($name));
         }
         return $this->parseOrderedOperand($arg->value, false);
     }

@@ -1102,6 +1102,7 @@ trait ClosureGenerator
                         $this->fatalError($useItem, 'Std containers cannot be captured by reference');
                     }
                     $this->addArgument($var, Type::VAR);
+                    unset($info['checkedBinding']);
                     $this->context->registerStdStorage($var, $info);
                     $code .= $this->getIndent() . "php::Var $var = vars_.get($i);" . PHP_EOL;
                     $code .= $this->getIndent() . "auto &{$var}_ref = php::toStdContainer<{$info['decl']}>($var, {$info['typeId']});" . PHP_EOL;
@@ -1203,7 +1204,7 @@ trait ClosureGenerator
                     // A task owns its snapshot even when the source is a PHP
                     // reference or a borrowed C++ container parameter.
                     if (!$expr->getAttribute(AsyncLowering::BLOCK)) {
-                        $useVars[] = $var;
+                        $useVars[] = $this->stdContainerOwner($var);
                     } elseif ($this->isStdContainer($var)) {
                         $useVars[] = $this->stdContainerConstructionExpr($this->getStdContainerVarInfo($var), $useItem->var);
                     } else {

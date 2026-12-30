@@ -1617,6 +1617,14 @@ trait PropertyAccessTrait
                 $this->fatalError($var, 'Cannot unset a std::func variable');
             }
             if ($this->isFixedContainerBinding($var)) {
+                if ($this->isVarExpr($var)
+                    && isset($this->context->getStdStorageInfo($name = $this->parseVariable($var))['checkedBinding'])) {
+                    $this->assertImmutableMutationTarget($var, false);
+                    $this->assertStdContainerStructureMutable($var, $name);
+                    $this->context->setStdBound($name, false);
+                    $lines[] = "{$name}_ref.reset($name);";
+                    continue;
+                }
                 $this->fatalError($var, 'Std container bindings cannot be unset; use clear() instead');
             }
             $callback = $this->callbackPropertySignature($var);

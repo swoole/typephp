@@ -40,7 +40,22 @@ function main(): void
 
 If `foo()` declares a `std::vector<int>` return type, `$a = foo();` retains the Box returned by that call. So does `$v = foo()->toStdVector<int>();`. The recovery method is optional when the return type is known. Using `$copy = std::vector<int>(foo());` [constructs an independent copy](STD_CONTAINER_INITIALIZATION.md). If `foo()` creates a new container each time, separate calls produce independent containers. To copy the vector you already received, use `$copy = std::vector<int>($a);`.
 
-Ordinary Std Container parameters exclude `&`, defaults, variadics and property promotion. Functions with generic return types require direct AOT calls. All normal paths must return an exactly matching value. Receive a C++ container in a separate assignment to a new local at function top level. Both parameter binding and result binding check the Box type and recover a C++ reference.
+Ordinary Std Container parameters exclude `&`, defaults, variadics and property promotion. Functions with generic return types require direct AOT calls. All normal paths must return an exactly matching value. Both parameter binding and result binding check the Box type and recover a C++ reference.
+
+In a branch, loop or `try` block you can construct an ordinary Array, Vector, Map or OrderedMap, receive a function result or recover a Box with `toStd*()`. Use a separate assignment to bind a local. Subsequent bindings must match the element type, key type and fixed array dimensions. You cannot rebind or unset a local while iterating over it.
+
+```php
+function first(bool $load): int {
+    if ($load) {
+        $v = foo(); // foo() returns std::vector<int>
+    }
+    return empty($v) ? 0 : $v[0];
+}
+```
+
+Before the assignment runs, `isset($v)` is `false` and `empty($v)` is `true`. Reading, writing, counting, iterating, passing or returning the unbound container throws an `Error`. A bound empty vector satisfies `isset($v)`. `unset($v)` restores the unbound state. Results containing Native objects still require a fresh local at function top level.
+
+You can also index, count, iterate over, pass or return a `toStd*()` result directly, as in `count($box->toStdVector<int>())`. A failed runtime type check throws `TypeError` and preserves the previous binding.
 
 Fixed arrays and vectors have no holes. Unsetting an element resets its value. Writing `$v[count($v)] = $x` is out of bounds. Append with `$v[] = $x`.
 

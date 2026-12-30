@@ -190,14 +190,20 @@ trait StdContainerTrait
             }
             $info = $argument->stdContainer;
             $info['parameter'] = true;
+            if (!$this->isStdContainerType($argument->type)
+                && $this->context->needsStdBindingSlot($this->unescapeVarName($argument->name), true)) {
+                $info['checkedBinding'] = true;
+            }
             $info = $this->registerStdStorage($argument->name, $info);
             if ($this->isStdContainerType($argument->type)) {
                 $code .= 'auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
                 continue;
             }
             $code .= 'if (UNEXPECTED(!' . $argument->name . '.isBox())) { php::throwStdContainerTypeMismatch(); }' . PHP_EOL;
-            $code .= 'auto &' . $argument->name . '_ref = php::toStdContainer<' . $info['decl'] . '>('
-                . $argument->name . ', ' . $info['typeId'] . ');' . PHP_EOL;
+            $ref = 'php::toStdContainer<' . $info['decl'] . '>(' . $argument->name . ', ' . $info['typeId'] . ')';
+            $code .= isset($info['checkedBinding'])
+                ? "php::StdContainerRef<{$info['decl']}> {$argument->name}_ref($ref);" . PHP_EOL
+                : "auto &{$argument->name}_ref = $ref;" . PHP_EOL;
         }
         return $code;
     }
@@ -372,9 +378,22 @@ trait StdContainerTrait
         return $key;
     }
 
+    private function stdContainerOwner(string $name): string
+    {
+        // Passing or returning the Box must also reject an unbound local.
+        return isset($this->context->getStdStorageInfo($name)['checkedBinding']) && !$this->context->isStdBound($name)
+            ? '((void) ' . $this->stdContainerRef($name) . ', ' . $name . ')' : $name;
+    }
+
     private function stdContainerRef(string $key): string
     {
         $info = $this->getStdContainerVarInfo($key);
+        if (isset($info['checkedBinding'])) {
+            if ($this->context->isStdBound($key)) {
+                return $key . '_ref.value()';
+            }
+            return $key . '_ref.get("' . $this->escapeString($this->unescapeVarName($key)) . '")';
+        }
         if (!isset($info['receiver'])) {
             return $info['accessor'] ?? $key . '_ref';
         }
@@ -541,6 +560,12 @@ trait StdContainerTrait
                 $test = $this->stdElementPresence($this->promoteStdValue($info, '(*entry)'), $native, $op);
                 $present = '[](const auto &m, const auto &key) { auto *entry = m.findValue(key); '
                     . "return entry != nullptr && $test; }($ref, $index)";
+            }
+        }
+        if (isset($info['checkedBinding'])) {
+            $base = $this->stdDimensionBase($node);
+            if (!$this->context->isStdBound($base)) {
+                $present = "{$base}_ref.isDefined() && ($present)";
             }
         }
         return $op === self::OP_EMPTY ? '!(' . $present . ')' : $present;
@@ -948,7 +973,8 @@ trait StdContainerTrait
             $code = $this->formatCapturedStmtLines($before) . $this->getIndent() . '{' . PHP_EOL;
             [$loop, $valueVar] = $this->withIndentedBlock(function () use ($node, $container, $iterator, $ref): array {
                 $code = '';
-                if (isset($this->getStdContainerVarInfo($container)['receiver'])) {
+                $info = $this->getStdContainerVarInfo($container);
+                if (isset($info['receiver']) || isset($info['checkedBinding'])) {
                     $field = $this->genTmpVarName();
                     $code .= $this->getIndent() . "auto &$field = $ref;" . PHP_EOL;
                     $ref = $field;
@@ -1569,7 +1595,7 @@ trait StdContainerTrait
         return $this->genStdValueInitializerExpression($var, $info, $statements);
     }
 
-    protected function parseToStdAssign(string $var, Expr\MethodCall $expr): string
+    protected function parseStdBoxConversion(Expr\MethodCall $expr, array $info): string
     {
         if ($this->isVarExpr($expr->var)) {
             $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $this->parseVariable($expr->var));
@@ -1577,7 +1603,6 @@ trait StdContainerTrait
         if ($this->isNativeObjectClass($this->detectClassOfExpr($expr->var))) {
             $this->fatalError($expr, 'Native objects cannot be recovered as boxed containers');
         }
-        $info = $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));
         if ($this->isNativeObjectClass($info['class'] ?? '')) {
             $this->fatalError($expr, 'Std containers holding Native objects cannot be recovered from a Box');
         }
@@ -1585,9 +1610,8 @@ trait StdContainerTrait
         // Evaluate the receiver at the call site and retain the Box even if
         // an element or property used to obtain it is subsequently replaced.
         $source = $this->isVarExpr($expr->var) && $this->isStdContainer($this->parseVariable($expr->var))
-            ? $this->parseVariable($expr->var) : $this->parseExprAsValue($expr->var);
-        $result = 'php::copyValue(' . $source . ')';
-        return $this->bindBoxedContainer($var, $info, $result);
+            ? $this->stdContainerOwner($this->parseVariable($expr->var)) : $this->parseExprAsValue($expr->var);
+        return 'php::copyValue(' . $source . ')';
     }
 
     protected function parseStdMapKeyType(NodeAbstract $expr, string $owner): string
@@ -1665,11 +1689,18 @@ trait StdContainerTrait
                 . $this->formatCapturedStmtLines($before)
                 . $this->getIndent() . $value . ';' . PHP_EOL . $this->formatCapturedStmtLines($after);
         } else {
-            [$value, $before, $after] = $this->parseExprWithCapturedStmts($base);
+            // This temporary already validates the Box. Capture a conversion's
+            // receiver once, without an extra checked Box and resource copy.
+            if ($base instanceof Expr\MethodCall && $base->hasAttribute(GenericLowering::BOX_CONVERSION)) {
+                [$ownerValue, $before, $after] = $this->captureStmtLines(fn() => $this->parseStdBoxConversion($base, $info));
+            } else {
+                [$value, $before, $after] = $this->parseExprWithCapturedStmts($base);
+                $ownerValue = "php::copyValue($value)";
+            }
             $info = $this->addStdTypeId($info);
             $ref = $this->genTmpVarName();
             $code .= $this->formatCapturedStmtLines($before)
-                . $this->getIndent() . "php::Var $owner = php::copyValue($value);" . PHP_EOL . $this->formatCapturedStmtLines($after)
+                . $this->getIndent() . "php::Var $owner = $ownerValue;" . PHP_EOL . $this->formatCapturedStmtLines($after)
                 . $this->getIndent() . "if (UNEXPECTED(!$owner.isBox())) { php::throwStdContainerTypeMismatch(); }" . PHP_EOL
                 . $this->getIndent() . "auto &$ref = php::toStdContainer<{$info['decl']}>($owner, {$info['typeId']});" . PHP_EOL;
         }
@@ -1721,8 +1752,9 @@ trait StdContainerTrait
     {
         $var = $this->stdContainerOperand($expr);
         if ($var !== null) {
-            if ($this->isStdArray($var) && !isset($this->getStdContainerVarInfo($var)['receiver'])) {
-                $sizes = array_reverse($this->getStdContainerVarInfo($var)['sizes']);
+            $info = $this->getStdContainerVarInfo($var);
+            if ($this->isStdArray($var) && !isset($info['receiver']) && !isset($info['checkedBinding'])) {
+                $sizes = array_reverse($info['sizes']);
                 return $sizes[0] . $this->getPlatform()->getIntegerLiteralSuffix();
             }
             return $this->stdContainerRef($var) . '.size()';
@@ -1758,7 +1790,7 @@ trait StdContainerTrait
                     $info = $this->getStdContainerVarInfo($var);
                     $outerSizes = array_reverse($info['sizes']);
                     if ($dimLevel < count($outerSizes)) {
-                        if (isset($info['receiver'])) {
+                        if (isset($info['receiver']) || isset($info['checkedBinding'])) {
                             return $this->parseStdArrayDimFetch($expr) . '.size()';
                         }
                         return $outerSizes[$dimLevel] . $this->getPlatform()->getIntegerLiteralSuffix();

@@ -31,6 +31,7 @@ use TypePhp\Build\PhpxLocator;
 use TypePhp\Build\StableIdRegistry;
 use TypePhp\Context\CompilationStateTrait;
 use TypePhp\Context\FunctionContext;
+use TypePhp\Context\ScopeContext;
 use TypePhp\Diagnostics\CliDiagnosticReporter;
 use TypePhp\Diagnostics\CompilerDiagnosticTrait;
 use TypePhp\Diagnostics\CompileTimeAttributeDiagnostic;
@@ -1164,7 +1165,7 @@ abstract class CompilerBase implements PropertyAccessContext
             $this->assertCallbackCanEnterZend($expr);
             if ($this->isStdContainer($varName)) {
                 $this->assertStdContainerDoesNotEscapeNativeObjects($expr, $varName);
-                return $expr->getAttribute('owningStdBox') ? $varName : $varName . '_ref';
+                return $expr->getAttribute('owningStdBox') ? $this->stdContainerOwner($varName) : $this->stdContainerRef($varName);
             }
             // $GLOBALS is an INDIRECT to &EG(symbol_table), whose refcount
             // MUST NOT be directly manipulated. Create a separated copy.
@@ -2540,14 +2541,14 @@ abstract class CompilerBase implements PropertyAccessContext
         }
     }
 
-    protected function parseBlockStmts(array $stmts): string
+    protected function parseBlockStmts(array $stmts, ?ScopeContext $scope = null): string
     {
-        return $this->withIndentedBlock(fn() => $this->parseStmts($stmts));
+        return $this->withIndentedBlock(fn() => $this->parseStmts($stmts, $scope));
     }
 
-    protected function parseStmts(array $stmts): string
+    protected function parseStmts(array $stmts, ?ScopeContext $scope = null): string
     {
-        return $this->context->withScope(fn() => $this->parseScopedStmts($stmts));
+        return $this->context->withScope(fn() => $this->parseScopedStmts($stmts), $scope);
     }
 
     private function parseScopedStmts(array $stmts): string
@@ -2581,6 +2582,12 @@ abstract class CompilerBase implements PropertyAccessContext
             $previous = $store;
             $store = null;
             $class                 = $v->getType();
+            // A nested statement can unset a local. In particular, loop tests
+            // can run again after their body, so forget facts before lowering.
+            if (!$v instanceof Node\Stmt\If_ && !$v instanceof Node\Stmt\Expression && !$v instanceof Node\Stmt\Echo_
+                && !$v instanceof Node\Stmt\Return_ && !$v instanceof Node\Stmt\Unset_) {
+                $this->context->currentScope()->boundStdContainers = [];
+            }
             $this->context->statements->clear();
             $result                = '';
             $this->writeLog('Line ' . $this->getLine($v) . ': ' . $class);
@@ -2620,6 +2627,13 @@ abstract class CompilerBase implements PropertyAccessContext
                             $v->expr->var->setAttribute('copiedForWrite', $this->immediateArrayWrite($v->expr->var, $write));
                         }
                         $expression = $this->parseExpr($v->expr);
+                        // Only the continuation of a completed assignment is safe.
+                        // The RHS itself may still observe an unbound destination.
+                        if ($v->expr instanceof Expr\Assign && $v->expr->var instanceof Expr\Variable
+                            && is_string($v->expr->var->name)
+                            && isset($this->context->getStdStorageInfo($local = $this->escapeVarName($v->expr->var->name))['checkedBinding'])) {
+                            $this->context->setStdBound($local, true);
+                        }
                         $result = $expression === '' ? '' : $expression . ';';
                         if ($v->expr instanceof Expr\Assign && $result !== '') {
                             $result = $this->guardRepeatedStringStore($v->expr, $result);
@@ -5616,6 +5630,23 @@ abstract class CompilerBase implements PropertyAccessContext
             return $this->parseNativeArrayAccessPresence($node, $op, $getValue);
         }
         if (in_array($op, [self::OP_ISSET, self::OP_EMPTY, self::OP_NOT_EMPTY], true)) {
+            if (!$getValue && $node instanceof Expr\Variable && is_string($node->name)
+                && ($info = $this->context->getStdStorageInfo($name = $this->escapeVarName($node->name))) !== null
+                && !$this->isNativeObjectClass($info['class'] ?? '')) {
+                if (!isset($info['checkedBinding']) || $this->context->isStdBound($name)) {
+                    return match ($op) {
+                        self::OP_ISSET => 'true',
+                        self::OP_EMPTY => $this->stdContainerRef($name) . '.size() == 0',
+                        default => $this->stdContainerRef($name) . '.size() != 0',
+                    };
+                }
+                $defined = $name . '_ref.isDefined()';
+                return match ($op) {
+                    self::OP_ISSET => $defined,
+                    self::OP_EMPTY => "(!$defined || {$name}_ref.value().size() == 0)",
+                    default => "($defined && {$name}_ref.value().size() != 0)",
+                };
+            }
             if (!$getValue && $node instanceof Expr\ArrayDimFetch) {
                 $presence = $this->parseNativeStdContainerPresence($node, $op);
                 if ($presence !== null) {
@@ -6592,7 +6623,10 @@ abstract class CompilerBase implements PropertyAccessContext
                 $code .= $this->genNativeStdContainerLocal($name, $this->getStdContainerVarInfo($name));
             } elseif ($this->isStdContainerType($type)) {
                 $info = $this->getStdContainerVarInfo($name);
-                if (isset($info['bindAtAssignment'])) {
+                if (isset($info['checkedBinding'])) {
+                    $code .= "php::Var $name;" . PHP_EOL . $this->getIndent()
+                        . "php::StdContainerRef<{$info['decl']}> {$name}_ref;";
+                } elseif (isset($info['bindAtAssignment'])) {
                     $code .= 'php::Var ' . $name . ';';
                 } else {
                     $code .= $this->genStdBoxLocal($name, $info);

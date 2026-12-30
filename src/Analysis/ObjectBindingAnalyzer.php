@@ -11,11 +11,26 @@ use PhpParser\NodeAbstract;
 final class ObjectBindingAnalyzer
 {
     private array $unsafe = [];
+    private array $directAssignments = [];
+    private array $unsetLocals = [];
+
+    public function unsetLocals(): array
+    {
+        return $this->unsetLocals;
+    }
+
+    /** @return array<string, int> Assignments to locals, excluding argument uses and element writes. */
+    public function directAssignments(): array
+    {
+        return $this->directAssignments;
+    }
 
     /** @return array<string, int> Unsafe-use counts. A '*' entry invalidates every binding. */
     public function analyze(NodeAbstract|array|null $body, bool $includeWrites = false): array
     {
         $this->unsafe = [];
+        $this->directAssignments = [];
+        $this->unsetLocals = [];
         $this->scan($body, false, $includeWrites);
         return $this->unsafe;
     }
@@ -40,6 +55,18 @@ final class ObjectBindingAnalyzer
                     }
                 }
                 continue;
+            }
+            if ($includeWrites && $node instanceof Stmt\Unset_) {
+                foreach ($node->vars as $target) {
+                    if ($target instanceof Expr\Variable && is_string($target->name)) {
+                        $this->unsetLocals[$target->name] = true;
+                    }
+                }
+            }
+            if ($includeWrites && $node instanceof Expr\Assign && $node->var instanceof Expr\Variable
+                && is_string($node->var->name)) {
+                $name = $node->var->name;
+                $this->directAssignments[$name] = ($this->directAssignments[$name] ?? 0) + 1;
             }
             if ($node instanceof Expr\Variable) {
                 if (!is_string($node->name)) {

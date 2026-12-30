@@ -104,10 +104,10 @@ TypePHP AOT 文件使用显式类型实参。PHP 运行时无法解析此语法�
 
 | 名称 | 作用 | 主要限制 |
 | --- | --- | --- |
-| `toStdArray<int, 3>()` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
-| `toStdVector<int>()` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
-| `toStdMap<string, int>()` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
-| `toStdOrderedMap<int, string>()` | 从 Box 恢复容器。 | 在函数顶层首次赋给局部变量。 |
+| `toStdArray<int, 3>()` | 从 Box 恢复容器。 | 可直接使用，或赋给同类型局部变量。 |
+| `toStdVector<int>()` | 从 Box 恢复容器。 | 可直接使用，或赋给同类型局部变量。 |
+| `toStdMap<string, int>()` | 从 Box 恢复容器。 | 可直接使用，或赋给同类型局部变量。 |
+| `toStdOrderedMap<int, string>()` | 从 Box 恢复容器。 | 可直接使用，或赋给同类型局部变量。 |
 | `toStdList<V>()` | 转为整数键强类型 PHP 数组。 | 同契约来源直接赋值；其他来源逐项严格校验键和值。 |
 | `toStdDict<K, V>()` | 转为强类型 PHP 字典。 | 键类型只能为 `int` 或 `string`；其他规则同 `toStdList<T>()`。 |
 

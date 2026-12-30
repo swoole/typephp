@@ -106,10 +106,10 @@ All six methods put types in `<>` and take no runtime arguments. Use class names
 
 | Name | Purpose | Main limitation |
 | --- | --- | --- |
-| `toStdArray<int, 3>()` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdVector<int>()` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdMap<string, int>()` | Recover a container from a Box. | Assign to a new local at function top level. |
-| `toStdOrderedMap<int, string>()` | Recover a container from a Box. | Assign to a new local at function top level. |
+| `toStdArray<int, 3>()` | Recover a container from a Box. | Use directly or bind to a matching local. |
+| `toStdVector<int>()` | Recover a container from a Box. | Use directly or bind to a matching local. |
+| `toStdMap<string, int>()` | Recover a container from a Box. | Use directly or bind to a matching local. |
+| `toStdOrderedMap<int, string>()` | Recover a container from a Box. | Use directly or bind to a matching local. |
 | `toStdList<V>()` | Converts to an integer-key typed PHP array. | An identical contract copies directly; other sources receive strict key and value checks. |
 | `toStdDict<K, V>()` | Converts to a typed PHP dictionary. | Keys must be `int` or `string`; other rules match `toStdList<T>()`. |
 

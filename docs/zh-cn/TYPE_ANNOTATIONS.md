@@ -40,7 +40,22 @@ function main(): void
 
 如果 `foo()` 声明返回 `std::vector<int>`，用 `$a = foo();` 即可保留该次调用返回的 Box。`$v = foo()->toStdVector<int>();` 也保留该次调用返回的 Box，已知返回类型时可以省略恢复方法。`$copy = std::vector<int>(foo());` 则[复制构造](STD_CONTAINER_INITIALIZATION.md)独立向量。若 `foo()` 每次都创建新容器，多次调用得到的容器彼此独立。要复制已经接收的向量，直接使用 `$copy = std::vector<int>($a);`。
 
-普通 Std 容器参数不能使用 `&`、默认值、可变参数或属性提升。声明容器返回类型的函数供 AOT 直接调用，每条正常路径都必须返回类型完全匹配的值。接收 C++ 容器时，在函数顶层用一条独立赋值创建新局部变量。参数绑定和返回值接收都会检查 Box 的类型并恢复 C++ 容器引用。
+普通 Std 容器参数不能使用 `&`、默认值、可变参数或属性提升。声明容器返回类型的函数供 AOT 直接调用，每条正常路径都必须返回类型完全匹配的值。参数绑定和返回值接收都会检查 Box 的类型并恢复 C++ 容器引用。
+
+普通 Array、Vector、Map、OrderedMap 支持在分支、循环和 `try` 中构造、接收函数返回值或通过 `toStd*()` 恢复 Box。用独立赋值语句绑定局部变量，之后可重新绑定到类型完全相同的容器。类型包括元素类型、键类型、定长数组各维长度。遍历该变量期间禁止重新绑定或解除绑定。
+
+```php
+function first(bool $load): int {
+    if ($load) {
+        $v = foo(); // foo() 返回 std::vector<int>
+    }
+    return empty($v) ? 0 : $v[0];
+}
+```
+
+赋值尚未执行时，`isset($v)` 为 `false`，`empty($v)` 为 `true`。直接读写、计数、遍历、传参或返回会抛出 `Error`。已绑定的空向量则满足 `isset($v)`。`unset($v)` 后回到未绑定状态。包含 Native 对象的容器仍要求函数顶层的新局部变量。
+
+`toStd*()` 的结果也可以直接用于下标、计数、遍历、传参和返回，例如 `count($box->toStdVector<int>())`。类型检查失败时抛出 `TypeError`，已有绑定保持不变。
 
 定长数组与向量不能留空洞，清除元素会重置其值。向量的 `$v[count($v)] = $x` 会越界，追加请用 `$v[] = $x`。
 

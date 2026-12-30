@@ -44,6 +44,7 @@ A Native Container holds Native objects. A Native class can also own ordinary co
 - `std::map<string, int>()` and `std::orderedMap<int, string>()` require integer or string keys. Runtime input retains its actual PHP keys. An empty PHP array satisfies `array_is_list()` and works only with integer-key maps. An explicit empty initializer such as `std::map<string, int>([])` constructs an empty map.
 - `std::list<int>()` permits sparse integer keys and append. `std::dict<string, int>()` requires explicit keys. Both support `clear()`. Converting a plain PHP array copies referenced elements by value and preserves object identity.
 - The four C++ container constructors copy a matching Box. A matching `toStdVector<int>()` or other Box conversion shares storage. A fresh ordinary assignment from a Vector local converts it to a PHP array. Receiving a typed function result preserves the Box.
+- A local can receive an ordinary boxed container result in a branch or loop and later bind to another result of the same type. See [binding and uninitialized access](TYPE_ANNOTATIONS.md).
 - `toStdList` and `toStdDict` apply the same validation as their constructors on existing values. All generic conversion methods use empty parentheses after the type arguments.
 
 See [storage and identity](TYPE_ANNOTATIONS.md), [runtime construction](STD_CONTAINER_INITIALIZATION.md), [container operations](STD_CONTAINERS.md) and [typed PHP arrays](TYPED_ARRAYS.md).

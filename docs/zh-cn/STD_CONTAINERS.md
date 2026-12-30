@@ -889,7 +889,18 @@ echo $scores[0];  // 100
 
 Vector、Map 和 OrderedMap 清空后长度为 0。共享容器的其他变量也会看到这个变化。定长 Array 保留各维长度，元素重置为初始值。遍历可变长容器时不能清空它。
 
-编译器禁止 `unset($scores)` 和用动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。
+对普通 Array、Vector、Map、OrderedMap 的局部变量和按值参数，`unset($scores)` 立即释放当前变量持有的 Box 引用。最后一个持有者释放后，容器及其存储随即销毁。共享同一个 Box 的其他变量仍可访问原内容。重复解除绑定是安全的。
+
+```php
+$scores = std::vector<int>([80, 95]);
+$alias = $scores->toStdVector<int>();
+unset($scores);
+echo $alias[0];  // 80
+unset($alias);  // 释放最后一个引用
+$scores = std::vector<int>([100]);
+```
+
+解除绑定后，可以用相同类型的构造、返回值或 Box 转换重新绑定。不能用任意动态值覆盖容器变量。在 Vector 或 Array 中，`unset($scores[0])` 只重置该元素，长度不变。属性、Native 容器和使用 Zend Array 的 List、Dict 仍保持固定绑定。
 
 ### 可以直接读取函数返回的容器吗？
 

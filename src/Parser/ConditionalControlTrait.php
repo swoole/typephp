@@ -11,6 +11,7 @@ use PhpParser\Node;
 use PhpParser\NodeAbstract;
 use TypePhp\Analysis\ObjectBindingAnalyzer;
 use TypePhp\Analysis\ReturnFlow;
+use TypePhp\Context\ScopeContext;
 use TypePhp\Type;
 
 trait ConditionalControlTrait
@@ -24,10 +25,11 @@ trait ConditionalControlTrait
         }
         $this->context->setUnsafeObjectBindings($unsafe);
         $writes = [];
-        foreach ((new ObjectBindingAnalyzer())->analyze($body, true) as $name => $count) {
+        $analyzer = new ObjectBindingAnalyzer();
+        foreach ($analyzer->analyze($body, true) as $name => $count) {
             $writes[$name === '*' ? '*' : $this->escapeVarName($name)] = $count;
         }
-        $this->context->setObjectBindingWrites($writes);
+        $this->context->setObjectBindingWrites($writes, $analyzer->directAssignments(), $analyzer->unsetLocals());
         if (!$this->context->inClosure) {
             foreach ($this->functionDef?->argInfoList ?? [] as $argument) {
                 if ($argument->type === Type::OBJECT && $argument->declaredClass === '' && $argument->class === ''
@@ -51,7 +53,7 @@ trait ConditionalControlTrait
         }
 
         return $this->parseBeforeStmtLines()
-            . $this->parseIfChain($arms, $v->else, 0) . PHP_EOL;
+            . $this->parseIfChain($arms, $v->else, 0, $this->context->currentScope()) . PHP_EOL;
     }
 
     // An int map has no null values and += inserts zero on a miss. Reuse
@@ -95,13 +97,13 @@ trait ConditionalControlTrait
             && $delta->value === $initial->value ? $hit : null;
     }
 
-    protected function parseIfChain(array $arms, ?Node\Stmt\Else_ $else, int $index): string
+    protected function parseIfChain(array $arms, ?Node\Stmt\Else_ $else, int $index, ScopeContext $scope): string
     {
         if (!isset($arms[$index])) {
             if (!$else || $this->isEmptyStmtList($else->stmts)) {
                 return '';
             }
-            return $this->parseStmts($else->stmts);
+            return $this->parseStmts($else->stmts, $scope);
         }
 
         [$cond, $stmts] = $arms[$index];
@@ -116,20 +118,37 @@ trait ConditionalControlTrait
         $incoming = $this->context->callbackSignatures;
         $unbound = $this->context->unboundBranchLocals;
         $localCount = count($this->context->localVars);
-        $code .= $this->context->withRefinedObjectClasses($bindings, fn() => $this->parseBlockStmts($stmts));
+        $yes = clone $scope;
+        $no = clone $scope;
+        $negated = $cond instanceof Node\Expr\BooleanNot;
+        $test = $negated ? $cond->expr : $cond;
+        $checked = match (true) {
+            $test instanceof Node\Expr\Isset_ && count($test->vars) === 1 => $test->vars[0],
+            $test instanceof Node\Expr\Empty_ => $test->expr,
+            default => null,
+        };
+        if ($checked instanceof Node\Expr\Variable && is_string($checked->name)
+            && isset($this->context->getStdStorageInfo($name = $this->escapeVarName($checked->name))['checkedBinding'])) {
+            // isset(v) and !empty(v) prove a binding. An empty container may still be bound.
+            $defined = ($test instanceof Node\Expr\Empty_) === $negated ? $yes : $no;
+            $defined->boundStdContainers[$name] = true;
+        }
+        $code .= $this->context->withRefinedObjectClasses($bindings, fn() => $this->parseBlockStmts($stmts, $yes));
         $hasTail = isset($arms[$index + 1]) || ($else && !$this->isEmptyStmtList($else->stmts));
         $taken = $this->context->callbackSignatures;
         $this->context->callbackSignatures = $incoming;
         $this->context->unboundBranchLocals = $unbound + array_slice($this->context->localVars, $localCount, null, true);
         if ($hasTail) {
             $code .= $this->getIndent() . '} else {' . PHP_EOL;
-            $tail = $this->withIndentedBlock(fn() => $this->parseIfChain($arms, $else, $index + 1));
+            $tail = $this->withIndentedBlock(fn() => $this->parseIfChain($arms, $else, $index + 1, $no));
             $code .= $tail;
             if (!str_ends_with($tail, PHP_EOL)) {
                 $code .= PHP_EOL;
             }
         }
         $code .= $this->getIndent() . '}';
+        // The absent else path keeps the facts at the false edge of the test.
+        $scope->boundStdContainers = array_intersect_key($yes->boundStdContainers, $no->boundStdContainers);
         $other = $this->context->callbackSignatures;
         $this->context->unboundBranchLocals = $unbound;
         if ($taken !== $other && ReturnFlow::canFallThrough($stmts)) {

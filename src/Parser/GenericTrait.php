@@ -446,6 +446,9 @@ trait GenericTrait
         if ($expr->isPartialFunctionApplication() || $expr->hasAttribute(GenericLowering::FACTORY)) {
             return null;
         }
+        if ($expr instanceof Expr\MethodCall && $expr->hasAttribute(GenericLowering::BOX_CONVERSION)) {
+            return $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));
+        }
         if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier
             && in_array(strtolower($expr->name->name), ['copy', 'getordefault', 'first', 'last', 'keys', 'values', 'slice', 'filter', 'map'], true)
             && ($receiver = $this->stdMethodReceiver($expr)) !== null) {
@@ -476,7 +479,7 @@ trait GenericTrait
             }
             if ($value instanceof Expr\Variable) {
                 // Return the owning Var, never its borrowed C++ container reference.
-                return 'return ' . $this->parseVariable($value) . ';';
+                return 'return ' . $this->stdContainerOwner($this->parseVariable($value)) . ';';
             }
         }
         return 'return ' . $this->parseExprAsValue($value) . ';';
@@ -484,16 +487,38 @@ trait GenericTrait
 
     protected function bindReturnedContainer(string $var, Expr $call, array $info, bool $statement): string
     {
-        if (!$statement || $this->hasVar($var) || $this->context->scopeLevel > 1
-            || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)
+        if (isset($info['nativeResult']) && ($this->hasVar($var) || $this->context->scopeLevel > 1
+            || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var))) {
+            $this->fatalError($call, 'A returned Native container requires a new top-level local');
+        }
+        if (!$statement || $this->hasStaticVar($var) || $this->hasScopeGlobalVar($var)
             || isset($this->context->varTypeDegradations[$var])) {
-            $this->fatalError($call, 'A returned Std container requires a new top-level local');
+            $this->fatalError($call, 'A returned Std container requires a separate assignment to a non-static local');
         }
         if (isset($info['nativeResult'])) {
             $this->registerStdStorage($var, $info);
             return $this->writeNativeContainerResult($call, $info, $this->stdContainerRef($var));
         }
-        return $this->bindBoxedContainer($var, $info, $this->parseExprAsValue($call));
+        // Selection arms may carry the source local's storage metadata.
+        unset($info['checkedBinding'], $info['bindAtAssignment'], $info['accessor'], $info['receiver'], $info['localMap'], $info['parameter']);
+        $binding = null;
+        if ($this->hasVar($var)) {
+            $binding = $this->context->getStdStorageInfo($var);
+            if (!isset($binding['checkedBinding']) || !$this->isSameStdContainerInfo($binding, $info)) {
+                $this->fatalError($call, 'Rebinding requires a matching boxed Std container local');
+            }
+            $this->assertStdContainerStructureMutable($call, $var);
+        }
+        $result = $call instanceof Expr\MethodCall && $call->hasAttribute(GenericLowering::BOX_CONVERSION)
+            ? $this->parseStdBoxConversion($call, $info) : $this->parseExprAsValue($call);
+        if ($binding === null) {
+            if ($this->context->scopeLevel === 1 && !$this->context->needsStdBindingSlot($this->unescapeVarName($var))) {
+                return $this->bindBoxedContainer($var, $info, $result);
+            }
+            $info['checkedBinding'] = true;
+            $binding = $this->registerStdStorage($var, $info);
+        }
+        return "{$var}_ref.bind($var, $result, {$binding['typeId']})";
     }
 
     protected function bindBoxedContainer(string $var, array $info, string $result): string

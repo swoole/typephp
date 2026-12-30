@@ -990,7 +990,10 @@ trait MethodCallTrait
             return $this->parseClosureConversion($expr);
         }
         if ($expr->hasAttribute(GenericLowering::BOX_CONVERSION)) {
-            $this->fatalError($expr, $expr->name->toString() . ' requires assignment to a new top-level local variable');
+            $info = $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));
+            $box = $this->parseStdBoxConversion($expr, $info);
+            $info = $this->addStdTypeId($info);
+            return "php::checkedStdContainerBox<{$info['decl']}>($box, {$info['typeId']})";
         }
         if ($this->isInstanceofKeywordCall($expr)) {
             if ($this->containsNullsafeChain($expr->var)) {

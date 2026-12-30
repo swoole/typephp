@@ -889,7 +889,18 @@ echo $scores[0];  // 100
 
 Clearing a Vector, Map or OrderedMap removes every entry. Other variables sharing the container see the change. A fixed Array keeps its dimensions and resets its elements to their initial values. Finish iterating a resizable container before clearing it.
 
-The compiler rejects `unset($scores)` and replacing a container binding with a dynamic value. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged.
+For ordinary Array, Vector, Map and OrderedMap locals and by-value parameters, `unset($scores)` immediately releases the local reference to the Box. Releasing the last reference destroys the container and frees its storage. Other owners of the same Box retain its contents. Repeated calls to `unset()` are safe.
+
+```php
+$scores = std::vector<int>([80, 95]);
+$alias = $scores->toStdVector<int>();
+unset($scores);
+echo $alias[0];  // 80
+unset($alias);  // Releases the last reference
+$scores = std::vector<int>([100]);
+```
+
+After `unset()`, rebind the local with a matching constructor, return value or Box conversion. Arbitrary dynamic values cannot replace a binding. In a Vector or Array, `unset($scores[0])` resets that element and keeps the length unchanged. Properties, Native containers and Zend Array-backed List and Dict bindings remain fixed.
 
 ### Can I read a container directly from a function call?
 

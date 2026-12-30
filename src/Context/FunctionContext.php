@@ -120,6 +120,8 @@ class FunctionContext
     /** Bindings which may be replaced through a reference outside a branch. */
     private array $unsafeObjectBindings = [];
     private array $objectBindingWrites = [];
+    private array $directAssignments = [];
+    private array $unsetLocals = [];
     /** @var array<string, string> Scoped instanceof upper bounds. */
     private array $refinedObjectClasses = [];
     /** @var array<string, string> typed-ref local => directly referenced local. */
@@ -523,9 +525,37 @@ class FunctionContext
         return !isset($this->unsafeObjectBindings['*']) && !isset($this->unsafeObjectBindings[$name]);
     }
 
-    public function setObjectBindingWrites(array $writes): void
+    public function setObjectBindingWrites(array $writes, array $directAssignments, array $unsetLocals): void
     {
         $this->objectBindingWrites = $writes;
+        $this->directAssignments = $directAssignments;
+        $this->unsetLocals = $unsetLocals;
+    }
+
+    public function needsStdBindingSlot(string $name, bool $parameter = false): bool
+    {
+        return isset($this->objectBindingWrites['*']) || isset($this->unsetLocals[$name])
+            || ($this->directAssignments[$name] ?? 0) !== ($parameter ? 0 : 1);
+    }
+
+    public function isStdBound(string $name): bool
+    {
+        return isset($this->scopeLayouts[$this->scopeLevel - 1]->boundStdContainers[$name]);
+    }
+
+    public function currentScope(): ScopeContext
+    {
+        return $this->scopeLayouts[$this->scopeLevel - 1];
+    }
+
+    public function setStdBound(string $name, bool $bound): void
+    {
+        $scope = $this->currentScope();
+        if ($bound) {
+            $scope->boundStdContainers[$name] = true;
+        } else {
+            unset($scope->boundStdContainers[$name]);
+        }
     }
 
     public function getObjectBindingWriteCount(string $name): int
@@ -667,7 +697,8 @@ class FunctionContext
         if ($info === null) {
             throw new \LogicException('Iteration requires registered std container storage');
         }
-        if ($info['kind'] === 'array') {
+        // Rebinding a returned array can release its Box and invalidate iterators.
+        if ($info['kind'] === 'array' && !isset($info['checkedBinding'])) {
             return $callback();
         }
         $depth = $this->stdContainerIterationDepths[$name] ?? 0;
@@ -867,9 +898,9 @@ class FunctionContext
         return $scope;
     }
 
-    public function enterScope(): void
+    public function enterScope(?ScopeContext $scope = null): void
     {
-        $this->scopeLayouts[$this->scopeLevel] = new ScopeContext();
+        $this->scopeLayouts[$this->scopeLevel] = $scope ?? new ScopeContext();
         $this->scopeLevel++;
     }
 
@@ -880,9 +911,9 @@ class FunctionContext
     }
 
     /** Parse a lexical scope without leaking its layout on failure. */
-    public function withScope(callable $callback): mixed
+    public function withScope(callable $callback, ?ScopeContext $scope = null): mixed
     {
-        $this->enterScope();
+        $this->enterScope($scope);
         try {
             return $callback();
         } finally {

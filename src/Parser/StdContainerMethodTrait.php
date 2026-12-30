@@ -20,6 +20,8 @@ trait StdContainerMethodTrait
         'keys' => 0, 'values' => 0,
         'swapremove' => 1, 'indexof' => 1, 'reverse' => 0, 'sort' => 0, 'slice' => 1,
         'filter' => 1, 'map' => 1, 'reduce' => 2,
+        'sum' => 0, 'min' => 0, 'max' => 0, 'unique' => 0, 'column' => 1,
+        'merge' => 1, 'appendall' => 1, 'removeif' => 1, 'transform' => 1,
     ];
 
     /** Resolve the receiver without emitting code or evaluating its arguments. */
@@ -54,8 +56,10 @@ trait StdContainerMethodTrait
     private function stdMethodContainerResult(Expr\MethodCall $call, array $info): ?array
     {
         $method = strtolower($call->name->name);
-        if (in_array($method, ['filter', 'map', 'slice'], true)) {
+        if (in_array($method, ['filter', 'map', 'slice', 'unique', 'merge'], true)) {
             $info = $this->stdAlgorithmResult($call, $info);
+        } elseif ($method === 'column') {
+            $info = $this->stdColumnResult($call, $info);
         } elseif ($method === 'keys' || $method === 'values') {
             if (!isset($info['keyType']) || !isset($info['decl'])) {
                 return null;
@@ -99,9 +103,9 @@ trait StdContainerMethodTrait
     private function stdMethodResultType(Expr\MethodCall $call, array $info): string
     {
         return match (strtolower($call->name->name)) {
-            'count', 'capacity', 'indexof' => Type::INT,
-            'reverse', 'sort' => Type::VOID,
-            'slice', 'filter', 'map' => Type::VAR,
+            'count', 'capacity', 'indexof', 'removeif' => Type::INT,
+            'reverse', 'sort', 'appendall', 'transform' => Type::VOID,
+            'slice', 'filter', 'map', 'unique', 'merge', 'column' => Type::VAR,
             'reduce' => $this->stdAlgorithmSignature($call, $info)['result'],
             'push', 'resize', 'fill' => Type::VOID,
             'insert' => $info['kind'] === 'vector' ? Type::VOID : Type::BOOL,
@@ -153,17 +157,20 @@ trait StdContainerMethodTrait
         }
         $kind = $info['kind'];
         $allowed = match ($method) {
-            'push', 'pop', 'resize', 'capacity', 'swapremove' => ['vector'],
+            'push', 'pop', 'resize', 'capacity', 'swapremove', 'appendall' => ['vector'],
             'first', 'last', 'fill', 'reverse', 'sort', 'slice', 'indexof' => ['vector', 'array'],
             'keys', 'values' => ['map', 'ordered_map'],
-            'insert', 'remove' => ['vector', 'map', 'ordered_map'],
+            'insert', 'remove', 'removeif' => ['vector', 'map', 'ordered_map'],
             default => null,
         };
         if ($allowed !== null && !in_array($kind, $allowed, true)) {
             $kinds = str_replace('ordered_map', 'orderedMap', implode(' or std::', $allowed));
             $this->fatalError($call, "$method() requires std::$kinds");
         }
-        $structural = in_array($method, ['push', 'pop', 'insert', 'remove', 'resize', 'swapremove', 'reverse', 'sort'], true);
+        $structural = in_array($method, [
+            'push', 'pop', 'insert', 'remove', 'resize', 'swapremove', 'reverse', 'sort',
+            'appendall', 'removeif', 'transform',
+        ], true);
         if ($structural || $method === 'fill') {
             $this->assertImmutableMutationTarget($call->var);
         }
@@ -183,7 +190,10 @@ trait StdContainerMethodTrait
                 $this->assertStdContainerStructureMutable($call, $name);
             }
             $ref = $this->stdMethodReceiverRef($call, $name);
-            if (in_array($method, ['reverse', 'sort', 'slice', 'filter', 'map', 'reduce'], true)) {
+            if (in_array($method, [
+                'reverse', 'sort', 'slice', 'filter', 'map', 'reduce', 'sum', 'min', 'max',
+                'unique', 'column', 'merge', 'appendall', 'removeif', 'transform',
+            ], true)) {
                 return $this->emitStdAlgorithm($call, $info, $ref, $method);
             }
             if ($method === 'swapremove') {

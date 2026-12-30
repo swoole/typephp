@@ -2378,7 +2378,21 @@ PHP, static function (CompilerTest $compiler, string $file): void {
         yield 'projection key width' => ['function take(std::vector<int16> $v) {} ' . $map . 'take($m->keys()); }', 'matching std container'];
         yield 'projection value width' => ['function take(std::vector<float> $v) {} ' . $map . 'take($m->values()); }', 'matching std container'];
         yield 'native projection cannot escape' => ['#[Native] class Entry {} function f(std::map<int,Entry> $m) { $x = std::any($m->values()); }', 'Native'];
-        foreach (['swapRemove(0)', 'sort()', 'reverse()'] as $method) {
+        foreach (['private int', 'public static int', 'public ?int', 'public array'] as $declaration) {
+            yield "invalid column $declaration" => [
+                'class Row { ' . $declaration . ' $x; } function f(std::vector<Row> $rows) { $rows->column("x"); }',
+                'public non-nullable scalar instance property',
+            ];
+        }
+        yield 'transform class mismatch' => [
+            'class A {} class B {} function f(std::vector<A> $v) { $v->transform(fn(A $x): B => new B()); }',
+            'callback return type must be',
+        ];
+        yield 'unique objects' => [
+            'class Row {} function f(std::vector<Row> $v) { $v->unique(); }', 'requires scalar',
+        ];
+        foreach (['swapRemove(0)', 'sort()', 'reverse()', 'appendAll($v)', 'transform(fn(int $n): int => $n)',
+            'removeIf(fn(int $n): bool => true)'] as $method) {
             yield "$method during iteration" => [$local . 'foreach ($v as $x) { $v->' . $method . '; } }', 'structurally modify'];
         }
         foreach (['slice()', 'slice(1, 2, 3)', 'indexOf()', 'sort(1, 2)', 'filter()', 'swapRemove()'] as $method) {

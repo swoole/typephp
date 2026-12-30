@@ -226,6 +226,27 @@ $v->sort(fn(int $a, int $b): int => $b <=> $a);
 echo $v->first(); // 3
 ```
 
+### 统计、去重和合并
+
+```php
+$a = std::array<uint8, 3>([200, 2, 200]);
+$v = $a->unique();        // std::vector<uint8> [200, 2]
+echo $a->sum();           // 402
+$all = $v->merge($a);     // [200, 2, 200, 2, 200]
+$v->appendAll($v);        // [200, 2, 200, 2]
+```
+
+以下方法支持 Vector、一维 Array、Map 和 OrderedMap，映射容器按值统计。
+
+| 方法 | 行为 |
+| --- | --- |
+| `sum()` | 整数用 PHP `int` 累加，浮点数用 `float` 累加。空容器返回对应类型的零。整数累加溢出抛出 `ArithmeticError`。 |
+| `min()`、`max()` | 接受数值、布尔值和字符串，比较规则与默认 `sort()` 一致。空容器抛出 `ValueError`。 |
+| `unique()` | 支持与 `min()` 相同的类型。按遍历顺序保留首次出现的值，字符串按字节判断相等。序列返回重新编号的 Vector，映射保留原容器种类和首次出现的键。Map 遍历顺序不固定。 |
+| `column('id')` | 按遍历顺序读取普通类或 `#[Native]` 类的公开实例属性，返回按属性 PHP 类型声明的 Vector。属性名必须是字符串字面量，属性须声明为非空的 `int`、`float`、`bool` 或 `string`。 |
+| `merge($other)` | Vector 和一维 Array 可以互相拼接，返回新的 Vector。两个同种映射合并后保留键，包括整数键，重复键取右侧的值。元素和键的类型、存储位宽必须一致。对象保留原引用。 |
+| `appendAll($other): void` | 仅 Vector 支持，将元素类型和存储位宽相同的 Vector 或一维 Array 追加到末尾。追加自身或别名时只复制一次原有元素。 |
+
 ### 用强类型回调筛选、映射和累加
 
 ```php
@@ -242,6 +263,10 @@ echo $total; // 700
 | `filter($predicate)` | `std::func<(T): bool>` | 保留返回 `true` 的元素及原存储类型。 |
 | `map($transform)` | `std::func<(T): U>` | 用每次调用的返回值构建元素类型为 `U` 的新容器。 |
 | `reduce($combine, $initial)` | `std::func<(A, T): A>` | 从初始值开始，依次传入累计值和当前元素，返回最终累计值。空容器直接返回初始值。 |
+| `removeIf($predicate): int` | `std::func<(T): bool>` | 删除满足条件的值，返回删除数量。Vector 保持剩余元素顺序，映射保留剩余键。定长 Array 不支持删除。 |
+| `transform($transform): void` | `std::func<(T): T>` | 原地更新值，保留键、长度和元素存储类型。显式声明的返回位宽必须与元素一致。 |
+
+`removeIf()` 和 `transform()` 会修改原容器，所有别名都能看到变更。算法先执行全部回调，分别暂存删除标记或键、转换后的值，再统一写回。额外空间最多为 O(n)。回调抛出异常时，算法不会写回，回调自己的副作用仍然保留。
 
 Vector 和一维 Array 的 `filter()`、`map()` 返回新的 Vector。Map 和 OrderedMap 返回同种映射容器，保留键及其存储类型，回调只接收值。`reduce()` 按遍历顺序处理，结果依赖顺序时请使用有序容器。List 和 Dict 沿用 PHP 数组方法。
 
@@ -253,7 +278,7 @@ Vector 和一维 Array 的 `filter()`、`map()` 返回新的 Vector。Map 和 Or
 
 ### 编译期内联闭包
 
-直接传给 `filter()`、`map()`、`reduce()` 和 `sort()` 的 `fn` 或匿名函数，如果签名已知、不会逃逸且捕获方式受支持，编译器会生成局部 C++ lambda。无需额外注解。算法直接调用它，无需为每个元素经过 ZendVM 分派。C++ 编译器决定是否把函数体展开到调用位置。
+直接传给 `filter()`、`map()`、`reduce()`、`removeIf()`、`transform()` 和 `sort()` 的 `fn` 或匿名函数，如果签名已知、不会逃逸且捕获方式受支持，编译器会生成局部 C++ lambda。无需额外注解。算法直接调用它，无需为每个元素经过 ZendVM 分派。C++ 编译器决定是否把函数体展开到调用位置。
 
 ```php
 $v = std::vector<uint8>([1, 2, 3, 255]);

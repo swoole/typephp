@@ -419,6 +419,32 @@ PHP);
         self::assertStringContainsString('ordered_ref.offsetSet(1,', $code);
     }
 
+    public function testBulkOperationsUseTypedRuntime(): void
+    {
+        $code = $this->translate(<<<'PHP'
+$v = std::vector<uint8>([1, 2]);
+$v->transform(fn(uint8 $n): uint8 => $n + 1);
+$v->removeIf(fn(int $n): bool => $n === 1);
+echo $v->sum(), $v->min(), $v->max();
+PHP);
+        foreach (['stdSum<php::Int>', 'stdExtremum<uint8_t, false>', 'stdExtremum<uint8_t, true>',
+            'stdTransformInPlace<uint8_t>', 'stdRemoveIf<uint8_t>'] as $helper) {
+            self::assertStringContainsString("php::$helper(", $code);
+        }
+        self::assertStringNotContainsString('typephp_call_cached(', $code);
+        $local = $this->translate(<<<'PHP'
+$v = std::vector<int>([1, 2]);
+$other = std::array<int, 2>([3, 4]);
+$v->appendAll($other);
+$v->appendAll($v);
+echo $v->sum(), $v->min(), $v->max();
+PHP);
+        self::assertStringNotContainsString('StdContainerBox<', $local);
+        self::assertSame(2, substr_count($local, '.appendAll('));
+        $unknown = $this->translate('$v = std::vector<int>(); $obj = new stdClass(); $obj->merge($v);');
+        self::assertStringContainsString('StdContainerBox<', $unknown);
+    }
+
     #[DataProvider('invalidInitializers')]
     public function testInvalidInitializers(string $source, string $message): void
     {
@@ -432,6 +458,28 @@ PHP);
 
     public static function invalidInitializers(): iterable
     {
+        yield 'string sum' => ['$v = std::vector<string>(); $v->sum();', 'sum() requires numeric'];
+        yield 'scalar column' => ['$v = std::vector<int>(); $v->column("id");', 'public non-nullable scalar'];
+        yield 'dynamic column' => ['$v = std::vector<int>(); $s = "x"; $v->column($s);', 'literal property name'];
+        yield 'multidimensional min' => ['$v = std::array<int, [2, 3]>(); $v->min();', 'requires scalar'];
+        yield 'array removeIf' => ['$a = std::array<int, 2>(); $a->removeIf(fn(int $i): bool => true);', 'requires std::vector'];
+        yield 'array appendAll' => ['$a = std::array<int, 2>(); $a->appendAll($a);', 'requires std::vector'];
+        yield 'merge storage' => [
+            '$a = std::array<uint8, 2>(); $v = std::vector<int>(); $a->merge($v);', 'matching storage types',
+        ];
+        yield 'merge kind' => [
+            '$a = std::map<int, int>(); $b = std::orderedMap<int, int>(); $a->merge($b);', 'matching storage types',
+        ];
+        yield 'append scalar' => ['$v = std::vector<int>(); $v->appendAll(1);', 'matching storage types'];
+        yield 'transform type' => [
+            '$v = std::vector<int>(); $v->transform(fn(int $i): bool => true);', 'callback return type must be int',
+        ];
+        yield 'transform width' => [
+            '$v = std::vector<uint8>(); $v->transform(fn(uint8 $i): uint16 => $i);', 'return storage must match',
+        ];
+        yield 'removeIf predicate' => [
+            '$v = std::vector<int>(); $v->removeIf(fn(int $i): int => $i);', 'callback return type must be bool',
+        ];
         yield 'compound write keeps zero divisor check' => [
             '$m = std::map<int, int>(); $m[0] /= 0;', 'Cannot divide or modulo by zero',
         ];

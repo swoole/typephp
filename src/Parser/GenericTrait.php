@@ -575,7 +575,10 @@ trait GenericTrait
             return $this->parseStdContract($expr->getAttribute(GenericLowering::BOX_CONVERSION));
         }
         if ($expr instanceof Expr\MethodCall && $expr->name instanceof Node\Identifier
-            && in_array(strtolower($expr->name->name), ['copy', 'getordefault', 'first', 'last', 'keys', 'values', 'slice', 'filter', 'map'], true)
+            && in_array(strtolower($expr->name->name), [
+                'copy', 'getordefault', 'first', 'last', 'keys', 'values', 'slice', 'filter', 'map',
+                'unique', 'column', 'merge',
+            ], true)
             && ($receiver = $this->stdMethodReceiver($expr)) !== null) {
             return $this->stdMethodContainerResult($expr, $receiver);
         }

@@ -766,3 +766,16 @@ Each column in the script times 200,000 calls. Every call creates a small Vector
 Run the two binaries in ABBA order three times. Exclude the first of seven rows per process and take the median of 36 samples per build. The 100% case still contains a runtime branch. It saves no registrations, and the small difference can vary with the machine and compiler.
 
 两版按 ABBA 顺序运行三轮。每个进程输出七行，舍弃首行，各版取 36 个样本的中位数。100% 这组仍有运行时分支，没有省去任何注册操作，较小的耗时差异可能随机器和编译器变化。
+
+## Bulk Vector operations / Vector 批量操作
+
+[Workload / 压测脚本](bulk-workload.php) · Linux x86-64 · i7-8700K · PHP 8.5.1 NTS · GCC 11.4 · `-O2`
+
+| Operation / 操作 | TypePHP foreach (ms) | Std method / 方法 (ms) | Speedup / 加速比 |
+| --- | ---: | ---: | ---: |
+| Accumulate integers / 整数求和 | 2.930 | `sum()` 3.209 | 0.91× |
+| Append integers / 追加整数 | 11.524 | `appendAll()` 1.880 | 6.13× |
+
+Each sample covers 256 passes over 32,768 integers. Run the same binary three times, drop the first of seven rows per process and take the median of the remaining 18 samples. Both vectors use local C++ storage. Both append loops clear and reuse a destination with sufficient capacity. The script checks the sums and samples the resulting vectors. The generated integer loop uses plain addition. `sum()` checks for overflow on each addition and took about 9.5% longer in this run. The append result compares a range insertion with a loop calling `push()`.
+
+每个样本遍历 32,768 个整数 256 次。同一可执行文件运行三次，每次舍弃七行中的首行，取剩余 18 个样本的中位数。两个 Vector 均使用局部 C++ 存储。两种追加写法都清空并复用容量充足的目标容器。脚本校验求和结果并抽查追加结果。生成的求和循环使用普通整数加法，`sum()` 每次加法都检查溢出，本次耗时增加约 9.5%。追加测试比较批量插入和逐项调用 `push()` 的耗时。

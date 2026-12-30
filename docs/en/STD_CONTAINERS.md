@@ -226,6 +226,27 @@ $v->sort(fn(int $a, int $b): int => $b <=> $a);
 echo $v->first(); // 3
 ```
 
+### Aggregates, distinct values and merging
+
+```php
+$a = std::array<uint8, 3>([200, 2, 200]);
+$v = $a->unique();        // std::vector<uint8> [200, 2]
+echo $a->sum();           // 402
+$all = $v->merge($a);     // [200, 2, 200, 2, 200]
+$v->appendAll($v);        // [200, 2, 200, 2]
+```
+
+These methods work on Vector, one-dimensional Array, Map and OrderedMap. Aggregates use map values.
+
+| Method | Behavior |
+| --- | --- |
+| `sum()` | Accumulates integers as PHP `int` and floating-point values as `float`. An empty container returns zero of the corresponding type. Integer overflow throws `ArithmeticError`. |
+| `min()`, `max()` | Compare numbers, booleans or strings using the default `sort()` ordering. An empty container throws `ValueError`. |
+| `unique()` | Accepts the same types as `min()`. Keeps the first occurrence of each value in iteration order, comparing strings byte for byte. Sequences return a reindexed Vector. Maps keep their kind and the key of each first occurrence. Map iteration order is unspecified. |
+| `column('id')` | Reads a public instance property of a regular or `#[Native]` class in iteration order. Returns a Vector of the declared PHP scalar type. Use a string literal naming a non-nullable `int`, `float`, `bool` or `string` property. |
+| `merge($other)` | Concatenates any combination of Vector and one-dimensional Array into a new Vector. Two maps of the same kind retain their keys, including integer keys. The right side wins on duplicates. Key and value types and storage widths must match. Objects retain their identity. |
+| `appendAll($other): void` | Appends a Vector or one-dimensional Array to a Vector with matching element type and storage width. Appending the same Vector through any alias copies its original elements once. |
+
 ### Filtering, mapping and reducing with typed callbacks
 
 ```php
@@ -242,6 +263,10 @@ echo $total; // 700
 | `filter($predicate)` | `std::func<(T): bool>` | Keeps elements for which the predicate returns `true`, preserving their storage type. |
 | `map($transform)` | `std::func<(T): U>` | Builds a new container with element type `U` from the callback results. |
 | `reduce($combine, $initial)` | `std::func<(A, T): A>` | Passes the accumulator and each element to the callback in turn. Returns the final accumulator, or the initial value for an empty container. |
+| `removeIf($predicate): int` | `std::func<(T): bool>` | Removes matching values and returns the number removed. Preserves Vector order and surviving map keys. Fixed-size Array does not support removal. |
+| `transform($transform): void` | `std::func<(T): T>` | Updates values in place, retaining keys, size and element storage. An explicit return width must match the element width. |
+
+All aliases see updates from `removeIf()` and `transform()`. Both finish all callbacks before writing changes. They buffer removal flags or keys and transformed values respectively, using up to O(n) extra space. If a callback throws, the algorithm skips its writes. The callback’s own side effects remain.
 
 For Vector and one-dimensional Array, `filter()` and `map()` return new Vectors. Map and OrderedMap preserve their container kind, keys and key storage. The callback receives only the value. `reduce()` follows iteration order, so use an ordered container when order matters. List and Dict keep their PHP array methods.
 
@@ -253,7 +278,7 @@ Avoid modifying the source in a callback. Structural changes to the source Vecto
 
 ### Compile-time inline closures
 
-For an arrow function or anonymous function passed directly to `filter()`, `map()`, `reduce()` or `sort()`, TypePHP can emit a local C++ lambda when the signature is known, the callback stays within the call and the captures are supported. No extra annotation is required. The algorithm calls the lambda directly, skipping ZendVM dispatch for each element. The C++ compiler decides whether to expand the body at the call site.
+For an arrow function or anonymous function passed directly to `filter()`, `map()`, `reduce()`, `removeIf()`, `transform()` or `sort()`, TypePHP can emit a local C++ lambda when the signature is known, the callback stays within the call and the captures are supported. No extra annotation is required. The algorithm calls the lambda directly, skipping ZendVM dispatch for each element. The C++ compiler decides whether to expand the body at the call site.
 
 ```php
 $v = std::vector<uint8>([1, 2, 3, 255]);

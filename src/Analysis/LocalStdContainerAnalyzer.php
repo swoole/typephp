@@ -16,10 +16,11 @@ final class LocalStdContainerAnalyzer
     private const OBSERVERS = ['compact', 'get_defined_vars', 'extract', 'get_resources', 'get_resource_id'];
 
     // Only methods which lower through the receiver reference and do not
-    // publish a container. Arguments are still inspected independently.
+    // publish the receiver. Arguments are inspected independently.
     private const METHODS = [
         'count', 'isempty', 'clear', 'capacity', 'reserve', 'resize', 'fill',
         'push', 'pop', 'insert', 'remove', 'swapremove', 'reverse',
+        'sum', 'min', 'max', 'unique', 'column', 'merge', 'appendall', 'removeif', 'transform',
         'keyexists', 'contains', 'indexof', 'first', 'last', 'getordefault',
     ];
 
@@ -126,12 +127,22 @@ final class LocalStdContainerAnalyzer
                         continue;
                     }
                 }
-                if ($guarded && $node instanceof Expr\CallLike && $child instanceof Node\Arg
+                if ($node instanceof Expr\CallLike && $child instanceof Node\Arg
                     && !$child->byRef && !$child->unpack && $child->name === null
                     && $child->value instanceof Expr\Variable && is_string($name = $child->value->name)
                     && isset($this->factories[$name])) {
-                    $this->conditionalUses[$name][] = [$node, $index];
-                    continue;
+                    // Only known Std receivers borrow the source. A user
+                    // method with the same name can retain its argument.
+                    if ($node instanceof Expr\MethodCall && $node->name instanceof Node\Identifier
+                        && in_array($node->name->toLowerString(), ['appendall', 'merge'], true)
+                        && $node->var instanceof Expr\Variable && is_string($receiver = $node->var->name)
+                        && isset($this->factories[$receiver]) && !isset($this->excluded[$receiver])) {
+                        continue;
+                    }
+                    if ($guarded) {
+                        $this->conditionalUses[$name][] = [$node, $index];
+                        continue;
+                    }
                 }
                 $this->inspect($child, $isBuiltin, $guarded);
                 if ($this->observable) {

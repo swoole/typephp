@@ -59,12 +59,12 @@ trait StdContainerAlgorithmTrait
             }
         }
         $expected = match ($method) {
-            'filter' => Type::BOOL,
+            'filter', 'removeif' => Type::BOOL,
             'sort' => Type::INT,
-            'reduce' => $params[0],
+            'reduce', 'transform' => $params[0],
             default => $signature['result'],
         };
-        if ($signature['result'] !== $expected || ($method === 'reduce'
+        if ($signature['result'] !== $expected || (in_array($method, ['reduce', 'transform'], true)
             && ($signature['classes'][0] ?? '') !== ($classes[1] ?? ''))) {
             $this->fatalError($callback, "$method() callback return type must be " . self::CALLBACK_TYPES[$expected]);
         }
@@ -78,8 +78,11 @@ trait StdContainerAlgorithmTrait
 
     private function checkInlineWidths(Node\Arg $callback, string $method, array $info, array $widths): void
     {
-        if (isset($widths[0]) && !in_array($method, ['map', 'reduce'], true)) {
+        if (isset($widths[0]) && !in_array($method, ['map', 'reduce', 'transform'], true)) {
             $this->fatalError($callback, "$method() cannot use a fixed-width return type");
+        }
+        if ($method === 'transform' && isset($widths[0]) && $widths[0] !== ($info['valueStorage'] ?? null)) {
+            $this->fatalError($callback, 'transform() return storage must match container element storage');
         }
         if ($method === 'reduce' && ($widths[0] ?? null) !== ($widths[1] ?? null)) {
             $this->fatalError($callback, 'reduce() accumulator and return storage types must match');
@@ -249,6 +252,63 @@ trait StdContainerAlgorithmTrait
         return '[&](' . implode(', ', $params) . ") { return $result; }";
     }
 
+    private function stdColumnResult(Expr\MethodCall $call, array $info): array
+    {
+        $field = $call->args[0]->value ?? null;
+        if (!$field instanceof Node\Scalar\String_) {
+            $this->fatalError($call, 'column() requires a literal property name');
+        }
+        $class = $info['class'] ?? '';
+        $property = $class === '' ? null
+            : $this->createPropertyAccessResolver()->findReadableInstanceProperty($class, $field->value, '');
+        if (count($info['dimensions'] ?? []) > 1 || $property === null || !$property->isPublic()
+            || $property->nullable || $property->cxxType !== null
+            || !in_array($property->type, [Type::BOOL, Type::INT, Type::FLOAT, Type::STR], true)) {
+            $this->fatalError($call, 'column() requires a public non-nullable scalar instance property');
+        }
+        return $this->stdVectorInfo(['type' => $property->type, 'class' => null]);
+    }
+
+    private function emitStdColumn(Expr\MethodCall $call, array $info, string $ref, string $element): string
+    {
+        $result = $this->stdColumnResult($call, $info);
+        // Reuse the same property access and null checks as a typed map() callback.
+        $class = new Node\Name\FullyQualified(ltrim($info['class'], '\\'));
+        $read = new Expr\ArrowFunction([
+            'params' => [new Node\Param(new Expr\Variable('item'), null, $class)],
+            'returnType' => new Node\Identifier(self::CALLBACK_TYPES[$result['type']]),
+            'expr' => new Expr\PropertyFetch(new Expr\Variable('item'), $call->args[0]->value->value, $call->getAttributes()),
+        ], $call->getAttributes());
+        $map = new Expr\MethodCall($call->var, 'map', [new Node\Arg($read)], $call->getAttributes());
+        $callback = $this->stdAlgorithmCallback($read, $this->stdAlgorithmSignature($map, $info), $element, false);
+        $source = "php::stdTransform<{$result['decl']}, $element, false, false>($ref, $callback)";
+        return $this->emitStdMethodContainerResult($call, $result, $source);
+    }
+
+    private function emitStdMerge(Expr\MethodCall $call, array $info, string $ref, bool $append): string
+    {
+        $other = $call->args[0]->value;
+        $local = $this->getStdContainerExprInfo($other);
+        $rhs = $local ?? $this->boxedContract($other);
+        // Normalize one-dimensional arrays to vectors while retaining all storage widths.
+        $result = $this->stdAlgorithmResult($call, $info);
+        if ($rhs === null || !$this->isSameStdContainerInfo($result, $this->stdAlgorithmResult($call, $rhs))) {
+            $this->fatalError($call, "{$call->name}() requires compatible Std containers with matching storage types");
+        }
+        $receiver = $this->genTmpVarName();
+        $this->addBeforeStmtLine("auto &$receiver = $ref;");
+        $emit = function (string $source) use ($call, $append, $receiver, $result): string {
+            if ($append) {
+                return "$receiver.appendAll($source)";
+            }
+            $merged = "php::stdMerge<{$result['decl']}>($receiver, $source)";
+            return $this->emitStdMethodContainerResult($call, $result, $merged);
+        };
+        return $local !== null ? $emit($this->parseStdContainerCopyExpr($other))
+            : $this->withTemporaryContainer([$other, $rhs, []], $emit,
+                void: $append || $call->hasAttribute('nativeContainerDestination'));
+    }
+
     private function emitStdAlgorithm(Expr\MethodCall $call, array $info, string $ref, string $method): string
     {
         if ($method === 'reverse') {
@@ -261,6 +321,28 @@ trait StdContainerAlgorithmTrait
             return "php::stdSort($ref)";
         }
         $element = $this->getStdContainerElementType($this->stdValueStorage($info), $info['class']);
+        if ($method === 'merge' || $method === 'appendall') {
+            return $this->emitStdMerge($call, $info, $ref, $method === 'appendall');
+        }
+        if ($method === 'column') {
+            return $this->emitStdColumn($call, $info, $ref, $element);
+        }
+        if (in_array($method, ['sum', 'min', 'max', 'unique'], true)) {
+            $types = $method === 'sum' ? [Type::INT, Type::FLOAT] : [Type::INT, Type::FLOAT, Type::BOOL, Type::STR];
+            if (count($info['dimensions'] ?? []) > 1 || !in_array($info['type'], $types, true)) {
+                $this->fatalError($call, "$method() requires " . ($method === 'sum' ? 'numeric' : 'scalar') . ' elements');
+            }
+            if ($method === 'sum') {
+                return "php::stdSum<{$info['type']}>($ref)";
+            }
+            if ($method === 'unique') {
+                $result = $this->stdMethodContainerResult($call, $info);
+                $source = "php::stdUnique<{$result['decl']}, $element>($ref)";
+                return $this->emitStdMethodContainerResult($call, $result, $source);
+            }
+            $maximum = $method === 'max' ? 'true' : 'false';
+            return $this->promoteStdValue($info, "php::stdExtremum<$element, $maximum>($ref)");
+        }
         if ($method === 'slice') {
             $offset = $this->stdIndex($info, $call->args[0]->value);
             if (isset($call->args[1])) {
@@ -272,6 +354,12 @@ trait StdContainerAlgorithmTrait
         }
         $signature = $this->stdAlgorithmSignature($call, $info);
         $callback = $this->stdAlgorithmCallback($call->args[0]->value, $signature, $element, $method === 'reduce');
+        if ($method === 'removeif') {
+            return "php::stdRemoveIf<$element>($ref, $callback)";
+        }
+        if ($method === 'transform') {
+            return "php::stdTransformInPlace<$element>($ref, $callback)";
+        }
         if ($method === 'sort') {
             return "php::stdSort<$element>($ref, $callback)";
         }

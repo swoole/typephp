@@ -49,7 +49,7 @@ final class NativePropertyTypeLowering
     public static function lowerAlgorithm(Node\Expr\MethodCall $call): void
     {
         if (!$call->name instanceof Node\Identifier
-            || !in_array($call->name->toLowerString(), ['map', 'filter', 'sort', 'reduce'], true)) {
+            || !in_array($call->name->toLowerString(), ['map', 'filter', 'sort', 'reduce', 'transform', 'removeif'], true)) {
             return;
         }
         $arg = $call->args[0] ?? null;

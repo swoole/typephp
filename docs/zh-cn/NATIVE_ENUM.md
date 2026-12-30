@@ -71,7 +71,17 @@ foreach ($states as $state) {
 echo $byName['Finished']->value;
 ```
 
-把 `cases()` 赋给函数顶层的新局部变量时，得到一个按声明顺序填充的 `std::vector<Status>`。直接遍历时编译器使用连续编号，不分配临时容器。`count(Status::cases())` 可以直接使用声明中的项数。
+`Status::cases()` 按声明顺序返回 `std::vector<Status>`。可以在分支或循环中接收结果、给同类型局部变量重新赋值，或在 `unset($states)` 后再次绑定。还可以直接传给参数类型匹配的函数，或从显式声明相同返回类型的原生函数返回。
+
+```php
+#[Native]
+function statuses(bool $all): std::vector<Status>
+{
+    return $all ? Status::cases() : std::vector<Status>([Status::Finished]);
+}
+```
+
+直接遍历 `Status::cases()` 时，编译器使用连续编号，无需分配临时容器。`count(Status::cases())` 可以直接使用声明中的项数。
 
 ```php
 foreach (Status::cases() as $index => $state) {
@@ -85,7 +95,7 @@ Vector、定长 Array、Map 和 OrderedMap 可以保存原生枚举值。它们�
 
 - 直接使用具体枚举类型或其可空形式声明函数参数和返回值。不能通过 `UnitEnum`、`BackedEnum` 或其他接口变量传递原生枚举。
 - 不支持动态枚举项名称、动态方法名、将方法转成 Zend Closure、通过 PHP 全局变量或函数内的静态局部变量保存原生枚举。需要共享状态时请使用 Native Class 静态属性。
-- `cases()` 支持上面的局部变量、遍历和计数写法。其他用途请先赋给局部变量。保存枚举的 Std 容器支持按引用传参，不能作为装箱容器返回。
+- 保存原生枚举的 Std 容器可以传给类型匹配的参数，不能作为装箱容器返回。
 - 使用同一枚举的枚举项作为 `switch` 标签，不能重复。需要在分支中计算表达式时，可用 `match`。
 
 ## 编译器设计

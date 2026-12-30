@@ -963,11 +963,14 @@ function inspect(Item $item): void
 | 返回来源 | 生成的 C++ 示例 | 成本 |
 | --- | --- | --- |
 | 函数顶层退出时独占的 Vector、Map 或 OrderedMap | `typephp_result = std::move(items_ref);` | 转移底层存储，通常为 O(1) |
-| 顶层直接返回另一个调用 | `php_build(typephp_result, item);` | 复用调用方结果槽，中间层不复制元素 |
+| 顶层直接返回另一个调用，或在没有本地异常处理的分支中转发定长 Array | `php_build(typephp_result, item);` | 复用调用方结果槽，中间层不复制元素 |
+| 符合条件的局部定长 Array | `auto &grid_ref = typephp_result;` | 直接填充结果，省去临时数组分配和返回时的逐项复制 |
 | 借入参数或对象属性 | `typephp_result = items_ref;` | O(n)，复制容器条目，保留源容器 |
-| 定长 Array | `typephp_result = grid_ref;` | O(n)，内嵌存储逐项赋值 |
+| 需要独立存储的定长 Array | `typephp_result = grid_ref;` | O(n)，逐项赋值 |
 
-`try` 中的返回值在进入 `finally` 前单独保存，清理代码仍可读写源容器。若继续返回，动态容器的快照可以移动到结果槽。若嵌套调用可能抛出异常，TPC 使用独立的临时结果，调用成功后才交给外层，避免 `catch` 返回时混入先前写入的条目。
+局部定长数组可以在函数顶层构造一次，也可以接收同类型的函数返回值。若编译器能证明该数组独占、初始化后的每个返回点都直接返回它，且没有本地异常处理，就可以直接写入调用方的结果槽。初始化前的提前返回不影响这一判断。调用方仍需为数组分配空间并初始化元素。参见[多处返回和跨函数转发测试](../../tests/compiler/native-class/container-array-forward.phpt)。
+
+`try` 中的返回值在进入 `finally` 前单独保存，清理代码仍可读写源容器。若继续返回，动态容器的快照可以移动到结果槽。若当前函数可能捕获嵌套调用的异常，TPC 使用独立的临时结果，调用成功后才交给外层，避免 `catch` 返回时混入先前写入的条目。
 
 可以在分支或循环中用局部变量接收结果，或直接将结果传给签名匹配的参数、从另一 Native 函数返回。整个过程保持静态类型，不经过 Box 或 ZendVM。参见[运行测试](../../tests/compiler/native-class/container-returns.phpt)和[强制 GC 测试](../../phpunit/code/incremental-declarations/cxx-native/consumer.php)。
 

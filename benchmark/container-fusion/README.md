@@ -662,3 +662,50 @@ Windows x64, i7-7700HQ, MSVC `/O2`, PHP 8.5.13 ZTS. Each process discards one wa
 读取现有 Vector 的长度只需常数时间。融合省去了对筛选结果的写入和读取。两次归约还可以省去对结果的第二次遍历。命中率为 0.99% 时，两次归约仅加速 6%。实际收益取决于命中率和每次命中后的计算量。
 
 测试环境同上。每批执行 8 次查询，每个进程预热一批，再测量九批，取单次查询耗时的中位数。两个程序配对运行 15 轮，每轮交换先后顺序。两列耗时各自取中位数，加速比取 15 轮配对耗时比的中位数。
+
+## Native container storage and returns / Native 容器存储与返回
+
+### Batch 3 / 第三批
+
+[Storage workload / 存储压测](native-storage-workload.php) · TPC `d87da851` → `9e82a3e9` · PHPX `6b5b76a` → `d5e3e03`
+
+| Operation / 操作 | Iterations / 次数 | Before / 优化前 (ms) | After / 优化后 (ms) | Speedup / 加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| Construct a private Vector per iteration / 每轮构造独占 Vector | 500,000 | 18.258 | 2.580 | 7.08× |
+| Explicit Vector clear / 显式调用 `clear()`，对照组 | 500,000 | 2.139 | 1.655 | 1.29× |
+| One return of a local fixed array / 局部定长数组单处返回 | 200,000 | 14.369 | 5.951 | 2.41× |
+
+Each Vector receives one existing object. The compiler can reuse a private Vector when its capacity is unobservable. PHPX retains the allocation only when capacity is at most 64 elements. The explicit `clear()` control also varied between builds, so the 7.08× ratio applies to this workload as a whole. The fixed array stores the object in its last slot and now fills the caller’s result directly.
+
+每个 Vector 只追加一个已有对象。若程序无法观察到独占 Vector 的容量，编译器可以复用它。PHPX 仅在容量不超过 64 个元素时保留原分配。手动调用 `clear()` 的对照组耗时也有变化，因此 7.08× 是该场景的整体实测比值。定长数组只写入最后一项，优化后直接填充调用方的结果。
+
+### Batch 4 / 第四批
+
+[Control flow workload / 控制流压测](native-flow-workload.php) · TPC `9e82a3e9` → `dceb0608` · PHPX `d5e3e03` for both / 两版相同
+
+| Operation / 操作 | Iterations / 次数 | Before / 优化前 (ms) | After / 优化后 (ms) | Speedup / 加速比 |
+| --- | ---: | ---: | ---: | ---: |
+| Read after a guard / 条件检查后循环读取 | 2,000,000 | 8.457 | 8.091 | 1.05× |
+| Multiple returns of one fixed array / 同一定长数组多处返回 | 200,000 | 15.967 | 6.305 | 2.53× |
+| Forward through another function / 跨函数转发定长数组 | 200,000 | 28.276 | 6.963 | 4.06× |
+
+The array tests alternate early and regular returns. The generated functions went from three temporary array allocation sites to zero. The caller still allocates the result. The guard removed two generated `get()` calls, but GCC emitted 193 instructions and 17 conditional jumps for `guarded()` in both builds. The 1.05× observation does not establish a repeatable gain.
+
+两项数组测试交替执行提前返回和普通返回。生成的函数中临时数组分配点从 3 处减到 0 处，调用方仍需分配结果。控制流分析消除了生成代码中的两次 `get()` 调用，但 GCC 为两版 `guarded()` 生成的指令数均为 193，条件跳转均为 17 次。单凭 1.05× 的观测值无法确认稳定收益。
+
+### Reproduction / 复现方法
+
+Linux x86-64 · Intel Core i7-8700K · PHP 8.5.1 NTS · GCC 11.4 · `-O2` · `std::array<Sample, 64>`
+
+Keep a copy of the linked script across revisions. Compile it once per version pair with the corresponding PHPX installation. Use distinct build directories and outputs. For example, set `workload` to the script path and `tag` to a unique build name.
+
+切换版本前先保留上面链接的脚本。使用对应版本的 PHPX，分别编译同一份脚本。将 `workload` 设为脚本路径，`tag` 设为各次构建的唯一名称，分开存放构建目录和程序。
+
+```bash
+php -n bin/tpc.php "$workload" --job 1 --build-dir "build-$tag" -O2 -o "./$tag"
+"./$tag"
+```
+
+Let A be the earlier build and B the later one. Batch 3 ran BAAB once. Batch 4 ran ABBA three times. Each process checks its results and prints nine timing rows. Discard the first timing row per process and take each column’s median across the remaining 16 or 48 samples per build. Speedup divides the earlier median by the later median before rounding. The two batches measure different functions, so their ratios cannot be multiplied.
+
+A 表示优化前，B 表示优化后。第三批按 BAAB 顺序运行一次，第四批按 ABBA 顺序运行三次。每个进程校验结果并输出九行计时，舍弃首行预热数据。第三批每版保留 16 个样本，第四批每版保留 48 个样本。各列独立取中位数，用舍入前的优化前耗时除以优化后耗时。两批测试的函数不同，加速比不能相乘。

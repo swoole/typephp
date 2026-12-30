@@ -937,11 +937,14 @@ The caller allocates the result and registers a `NativeContainerRootFrame` befor
 | Return source | Example generated C++ | Cost |
 | --- | --- | --- |
 | Owned local Vector, Map or OrderedMap at a top-level exit | `typephp_result = std::move(items_ref);` | Transfers storage, typically O(1) |
-| Direct top-level return of a call | `php_build(typephp_result, item);` | Reuses the caller’s result slot without copying elements in the forwarding layer |
+| Direct top-level return of a call, or forwarding a fixed array in a branch without a local exception handler | `php_build(typephp_result, item);` | Reuses the caller’s result slot without copying elements in the forwarding layer |
+| Eligible local fixed array | `auto &grid_ref = typephp_result;` | Fills the result directly, saving a temporary allocation and an element-wise copy on return |
 | Borrowed parameter or object property | `typephp_result = items_ref;` | O(n) to copy the entries and preserve the source |
-| Fixed Array | `typephp_result = grid_ref;` | O(n) to assign the inline elements |
+| Fixed array requiring separate storage | `typephp_result = grid_ref;` | O(n) to assign the inline elements |
 
-A `try` return is saved separately before `finally` runs, so cleanup can still read or change the source. If the return resumes, the snapshot of a dynamic container can move into the result slot. For nested returns that may throw, TPC publishes the temporary result only on success. A `catch` can then return a fresh result without inheriting partially written entries.
+The compiler can bind a local fixed array to the caller’s result slot when the function initializes it once at the top level, owns it exclusively, returns it directly at every subsequent return and has no local exception handler. The initializer can construct the array or call a function returning the same type. Earlier exits before initialization are allowed. The caller still allocates the array and initializes its elements. See the [early return and forwarding test](../../tests/compiler/native-class/container-array-forward.phpt).
+
+A `try` return is saved separately before `finally` runs, so cleanup can still read or change the source. If the return resumes, the snapshot of a dynamic container can move into the result slot. When the current function can catch an exception from a nested call, TPC publishes the temporary result only on success. A `catch` can then return a fresh result without inheriting partially written entries.
 
 Assign the result to a local, including inside branches or loops, pass it directly to a matching parameter or forward it from another Native function. This path stays statically typed without a Box or ZendVM dispatch. See the [runtime test](../../tests/compiler/native-class/container-returns.phpt) and [forced GC test](../../phpunit/code/incremental-declarations/cxx-native/consumer.php).
 

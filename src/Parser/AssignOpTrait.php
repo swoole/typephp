@@ -1276,8 +1276,12 @@ trait AssignOpTrait
             return $this->parseAssignStaticPropertyArrayDim($left, $right, $resultUnused);
         } elseif ($left instanceof Expr\ArrayDimFetch) {
             if ($resultUnused && $left->var instanceof Expr\ArrayDimFetch && $left->var->var instanceof Expr\PropertyFetch
-                && $this->canOptimizeRowBuiltins() && !$this->noLiteralStrings && $this->isRowFieldKey($left->var->dim)
-                && $this->isStableLocalIndex($left->dim) && $this->isPureNativeIntegerExpression($right)
+                && $this->canOptimizeRowBuiltins() && !$this->noLiteralStrings
+                && (($this->isRowFieldKey($left->var->dim) && $this->isStableLocalIndex($left->dim))
+                    || ($this->isStableLocalIndex($left->var->dim)
+                        && ($this->isRowFieldKey($left->dim) || $this->isStableLocalIndex($left->dim))))
+                && $this->context->getMaterializedExpression($left->dim) === null
+                && $this->isPureNativeIntegerExpression($right)
                 && ($site = $this->arrayPropertyIndexSite($left->var)) !== null) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseArrayDimAssignment($left, $right));
                 return 'if (!typephp_try_store_nested_property(' . $site . ', {{php::copyValue('
@@ -1387,6 +1391,11 @@ trait AssignOpTrait
                 && !$this->shouldMaterializeOrderedOperand($right) && ($site = $this->integerPropertySite($left))) {
                 [$cache, $object, $member] = $site;
                 return $cache . '.write(' . $object . ', ' . $member . ', ' . $rightExpr . ')';
+            }
+            if ($resultUnused && $left instanceof Expr\PropertyFetch && $this->isComputedNativeInteger($right)
+                && ($site = $this->plainLoopPropertySite($left, Type::INT)) !== null) {
+                return 'if (!php::detail::tryChildInteger<true>(' . $site . ', ' . $rightExpr . ')) { '
+                    . $var . ' = ' . $rightExpr . '; }';
             }
             $scalarWrite = $this->emitDeclaredScalarPropertyWrite($left, $right, $rightExpr, $propertyDef);
             return $scalarWrite ?? $var . ' = ' . $this->convertNativePropertyWriteExpr($propertyDef->type, $effectiveRightType, $rightExpr);

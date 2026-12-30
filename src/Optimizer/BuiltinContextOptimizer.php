@@ -759,6 +759,23 @@ trait BuiltinContextOptimizer
             && ($split = $this->concatStringConsumer($expr, $expr->args[1]->value, 'explode', $expr->args[0]->value)) !== null) {
             return $split;
         }
+        if ($this->canOptimizeRowBuiltins() && !$expr->getAttribute('rowBuiltinFallback')
+            && $this->rowCall($expr, 'explode', 2, 3)
+            && ($expr->args[1]->value instanceof Expr\Variable || $expr->args[1]->value instanceof Node\Scalar\String_)
+            && $this->context->getMaterializedExpression($expr->args[1]->value) === null
+            && $this->isPureCompositionValue($expr->args[1]->value, Type::STR)
+            && (!isset($expr->args[2]) || $this->isPureNativeIntegerExpression($expr->args[2]->value))) {
+            $checks = '';
+            $miss = $this->genTmpVarName();
+            $separator = $this->borrowedStringOperand($expr->args[0]->value, $checks, $miss);
+            if ($separator !== null && $checks !== '') {
+                $limit = isset($expr->args[2]) ? ', ' . $this->parseExpr($expr->args[2]->value) : '';
+                return '[&](auto ' . $miss . ') -> php::Array { ' . $checks
+                    . 'return typephp_explode_strings(' . $separator . ', '
+                    . $this->parseExprAsValue($expr->args[1]->value) . $limit . '); }('
+                    . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
+            }
+        }
         return $this->mixedExplode($expr) ?? $this->dispatchFuncCall($name, $expr, $config);
     }
 

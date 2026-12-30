@@ -145,26 +145,36 @@ trait RowBuiltinOptimizer
     private function propertyArrayBuiltin(string $name, Expr\FuncCall $call): ?string
     {
         $slice = $name === 'array_slice';
+        $filtered = $name === 'array_keys' && count($call->args) > 1;
         if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
-            || !$this->rowCall($call, $name, $slice ? 2 : 1, $slice ? 3 : 1)
+            || !$this->rowCall($call, $name, $slice ? 2 : 1, $slice || $filtered ? 3 : 1)
             || ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[0]->value))) === null) {
             return null;
         }
-        $bounds = '';
-        foreach (array_slice($call->args, 1) as $arg) {
+        $arguments = '';
+        foreach (array_slice($call->args, 1, $filtered ? 1 : null) as $arg) {
             if (!$this->isPureNativeIntegerExpression($arg->value)) {
                 return null;
             }
-            $bounds .= ', ' . $this->parseExpr($arg->value);
+            $arguments .= ', ' . $this->parseExpr($arg->value);
+        }
+        if ($filtered) {
+            $strict = isset($call->args[2]) ? $this->nativeBoolLiteral($call->args[2]->value) : 'false';
+            if ($strict === null) {
+                return null;
+            }
+            $arguments .= ', ' . $strict;
         }
         if ($name === 'array_key_first' || $name === 'array_key_last') {
             return $this->propertyBoundaryKey($call, $site, $name === 'array_key_last', false);
         }
         $type = $name === 'array_sum' || $name === 'array_product' ? Type::VAR : Type::ARRAY;
         $body = match ($name) {
-            'array_keys' => 'typephp_collect_keys(Z_ARRVAL_P(field))',
+            // Pin the array before a loose comparison can invoke user code.
+            'array_keys' => $filtered ? 'php::detail::keysForIntegerValue(php::Array(field)' . $arguments . ')'
+                : 'typephp_collect_keys(Z_ARRVAL_P(field))',
             'array_reverse', 'array_slice' => 'typephp_' . $name . '(' . $this->builtinResolver($name)
-                . ', php::Array(field)' . $bounds . ')',
+                . ', php::Array(field)' . $arguments . ')',
             default => 'typephp_array_reduce_int<' . $this->escapeBool($name === 'array_product')
                 . '>(' . $this->builtinResolver($name) . ', php::Array(field))',
         };
@@ -313,8 +323,8 @@ trait RowBuiltinOptimizer
             }
             if ($name === 'in_array' && count($call->args) === 3
                 && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
-                && $call->args[1]->value instanceof Expr\StaticPropertyFetch
-                && ($site = $this->staticArrayPropertySite($call->args[1]->value)) !== null) {
+                && ($field = $this->arrayWithEmptyDefault($call->args[1]->value)) instanceof Expr\StaticPropertyFetch
+                && ($site = $this->staticArrayPropertySite($field)) !== null) {
                 $needle = $call->args[0]->value;
                 if ($this->isPureNativeIntegerExpression($needle)
                     || ($needle instanceof Expr\Ternary && $needle->if
@@ -339,7 +349,7 @@ trait RowBuiltinOptimizer
             if ($name === 'array_search' && count($call->args) === 3
                 && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
                 && $this->isPureNativeIntegerExpression($call->args[0]->value)
-                && ($site = $this->arrayPropertySite($call->args[1]->value)) !== null) {
+                && ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[1]->value))) !== null) {
                 return 'typephp_property_search_int(' . $site . ', ' . $this->parseExpr($call->args[0]->value)
                     . ', ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
             }

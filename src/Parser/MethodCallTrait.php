@@ -1107,6 +1107,18 @@ trait MethodCallTrait
             $object = $this->materializeUserObjectReceiver($expr->var, $receiverClass);
             $class = $receiverClass;
             $materializedUserReceiver = true;
+        } elseif ($this->canOptimizeRowBuiltins() && $receiverClass === '' && $expr->args
+            && $expr->name instanceof Node\Identifier && !$expr->isFirstClassCallable()
+            && !isset(self::KEYWORD_METHOD_MAP[strtolower($expr->name->name)])
+            && $expr->var instanceof Expr\ArrayDimFetch && $expr->var->var instanceof Expr\Variable
+            && $this->isPureCompositionValue($expr->var->var, Type::ARRAY)
+            && $this->canSnapshotField($expr->var, allowArray: true)
+            && ($read = $this->mixedDimensionReadArguments($expr->var, allowArray: true)) !== null) {
+            // Pin the receiver before evaluating any argument. Even a reference
+            // in the bucket can be rebound by an argument or by the callee.
+            $object = $this->addTmpVar(Type::VAR);
+            $this->addBeforeStmtLine('typephp_snapshot_field(' . $object . ', ' . $read . ');');
+            $this->addAfterStmtLine('typephp_release_field(' . $object . ');');
         } else {
             $object = empty($expr->args)
                 ? $this->parseIdentifier($expr->var)

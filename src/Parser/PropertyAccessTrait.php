@@ -74,7 +74,7 @@ trait PropertyAccessTrait
                 || $this->getTypedArrayAccessDefinition($current) !== null) {
                 return null;
             }
-            if (!$this->isExactStringKey($key) && !$this->isNativeIntegerValue($key)
+            if (!$this->isExactStringKey($key) && !$this->isNativeIntegerValue($key) && !$this->isComputedNativeInteger($key)
                 && !($key instanceof Expr\Variable && $this->isPureCompositionValue($key, Type::STR))) {
                 return null;
             }
@@ -141,6 +141,13 @@ trait PropertyAccessTrait
 
     private function plainLoopPropertySite(Expr $property, string $type): ?string
     {
+        $class = $this->plainLoopPropertyClass($property, $type);
+        return $class === null ? null : $this->parseIdentifier($property->var) . ', ' . $this->loopPropertySite($class, $property);
+    }
+
+    /** Check a candidate without allocating cache slots for a rejected expression. */
+    private function plainLoopPropertyClass(Expr $property, string $type): ?string
+    {
         if (!$this->context->inContinuableLoop || $this->debug || $this->isWasiTarget()
             || $this->context->inClosure || $this->functionDef?->generator || !$this->allowLocalClassEntryHoisting
             || !($property instanceof Expr\PropertyFetch || $property instanceof Expr\NullsafePropertyFetch)
@@ -160,7 +167,7 @@ trait PropertyAccessTrait
             || $field->getter !== null || $field->setter !== null || $field->typedArray || $field->type !== $type) {
             return null;
         }
-        return $this->parseIdentifier($property->var) . ', ' . $this->loopPropertySite($class, $property);
+        return $class;
     }
 
     private function loopPropertySite(string $class, Expr\PropertyFetch|Expr\NullsafePropertyFetch $property): string
@@ -172,6 +179,19 @@ trait PropertyAccessTrait
             $this->context->loopPropertyOffsets[$offset] = $slot;
         }
         return $this->getLocalClassEntryPtr($class) . ', ' . $this->context->loopPropertyOffsets[$offset];
+    }
+
+    /** @return array{string, string}|null Cache and lookup arguments for an object in an array property. */
+    private function indexedObjectField(Expr\PropertyFetch|Expr\NullsafePropertyFetch $field): ?array
+    {
+        if ($this->class || !$field->name instanceof Node\Identifier || !$field->var instanceof Expr\ArrayDimFetch
+            || !$field->var->var instanceof Expr\PropertyFetch || $this->detectClassOfExpr($field->var) !== ''
+            || $this->context->getMaterializedExpression($field) !== null
+            || ($item = $this->propertyDimensionProbe($field->var)) === null
+            || ($cache = $this->localLoopCallCache('php::IntegerPropertyCache')) === null) {
+            return null;
+        }
+        return [$cache, $item . ', ' . $this->loopStringLiteral($this->getLiteralString($field->name->toString()))];
     }
 
     /** @return array{string, string}|null */

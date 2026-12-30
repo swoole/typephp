@@ -435,28 +435,15 @@ trait MethodCallTrait
             || !in_array(count($call->args), [1, 2], true) || count($call->args) !== count($function->argInfoList)) {
             return null;
         }
-        $owner = $this->getClass($class);
-        $name = $call->name->toString();
-        if ($owner->extends !== '' || $owner->usedTraits || $owner->trait || !$owner->hasMethod($name)
-            || ($method = $owner->getMethod($name))->functionDef !== $function
-            || !($node = $method->node) || !$node->isPublic() || $node->isStatic() || $node->byRef
-            || $node->attrGroups || !$node->stmts || count($node->stmts) !== 1) {
+        $stmt = $this->singleMethodStatement($call, $class, $function);
+        if (!$stmt) {
             return null;
-        }
-        foreach ($call->args as $i => $arg) {
-            $param = $function->argInfoList[$i];
-            if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack || $arg->name || $param->byRef
-                || $param->variadic || $param->typeCheck || $node->params[$i]->attrGroups
-                || $this->context->getMaterializedExpression($arg->value) !== null) {
-                return null;
-            }
         }
         $index = $function->argInfoList[0];
         if (!in_array($index->type, [Type::INT, Type::STR], true)
             || ($key = $this->referenceKey($call->args[0]->value, $index->type)) === null) {
             return null;
         }
-        $stmt = $node->stmts[0];
         if (count($call->args) === 1 && $function->returnType === Type::INT && $stmt instanceof Node\Stmt\Return_
             && $stmt->expr instanceof Expr\BinaryOp\Coalesce && $stmt->expr->right instanceof Node\Scalar\Int_) {
             $field = $this->methodArrayField($stmt->expr->left, $index->phpName, $call->var);
@@ -490,6 +477,28 @@ trait MethodCallTrait
         return 'if (!typephp_try_update_property_index<' . $this->escapeBool($op instanceof Expr\BinaryOp\Minus)
             . '>(' . $site . ', ' . $key . ', ' . $this->genIntegerLiteral($op->left->right->value) . ', '
             . $this->parseExpr($call->args[1]->value) . ')) { ' . $ordinary . '; }';
+    }
+
+    private function singleMethodStatement(
+        Expr\MethodCall|Expr\NullsafeMethodCall $call, string $class, FunctionDef $function,
+    ): ?Node\Stmt {
+        $owner = $this->getClass($class);
+        $name = $call->name->toString();
+        if ($owner->extends !== '' || $owner->usedTraits || $owner->trait || !$owner->hasMethod($name)
+            || ($method = $owner->getMethod($name))->functionDef !== $function
+            || !($node = $method->node) || !$node->isPublic() || $node->isStatic() || $node->byRef
+            || $node->attrGroups || !$node->stmts || count($node->stmts) !== 1) {
+            return null;
+        }
+        foreach ($call->args as $i => $arg) {
+            $param = $function->argInfoList[$i];
+            if (!$arg instanceof Node\Arg || $arg->byRef || $arg->unpack || $arg->name || $param->byRef
+                || $param->variadic || $param->typeCheck || $node->params[$i]->attrGroups
+                || $this->context->getMaterializedExpression($arg->value) !== null) {
+                return null;
+            }
+        }
+        return $node->stmts[0];
     }
 
     /** Substitute only the receiver of a plain $this field path indexed by the key parameter. */
@@ -1107,6 +1116,13 @@ trait MethodCallTrait
             $object = $this->materializeUserObjectReceiver($expr->var, $receiverClass);
             $class = $receiverClass;
             $materializedUserReceiver = true;
+        } elseif ($receiverClass === '' && $expr->args && $expr->name instanceof Node\Identifier
+            && !$expr->isFirstClassCallable() && !isset(self::KEYWORD_METHOD_MAP[strtolower($expr->name->name)])
+            && $expr->var instanceof Expr\ArrayDimFetch && ($slot = $this->propertyDimensionProbe($expr->var)) !== null) {
+            $object = $this->addTmpVar(Type::VAR);
+            $this->addBeforeStmtLine('typephp_read_object_link(' . $object . ', ' . $slot
+                . ', [&]() { return ' . $this->parseIdentifier($expr->var) . '; });');
+            $this->scheduleTemporaryCleanup($object);
         } elseif ($this->canOptimizeRowBuiltins() && $receiverClass === '' && $expr->args
             && $expr->name instanceof Node\Identifier && !$expr->isFirstClassCallable()
             && !isset(self::KEYWORD_METHOD_MAP[strtolower($expr->name->name)])
@@ -1692,6 +1708,86 @@ trait MethodCallTrait
             }
         }
         return $targets;
+    }
+
+    /** Reuse a pure array getter only inside an exact-class dispatch branch. */
+    private function guardedArrayGetter(
+        Expr\MethodCall|Expr\NullsafeMethodCall $call, string $class, FunctionDef $function,
+        string $receiver, string $key, string $ordinary,
+    ): string {
+        $stmt = $this->singleMethodStatement($call, $class, $function);
+        if (!$stmt instanceof Node\Stmt\Return_ || !$stmt->expr instanceof Expr\BinaryOp\Coalesce
+            || !$stmt->expr->right instanceof Node\Scalar\Int_ || $function->returnTypeCheck
+            || !$this->isNativeIntegerValue($stmt->expr->right)) {
+            return $ordinary;
+        }
+        $field = $this->methodArrayField($stmt->expr->left, $function->argInfoList[0]->phpName, new Expr\Variable($receiver));
+        $owner = $this->getClass($class);
+        if (!$field || !$field->var instanceof Expr\Variable || !$owner->hasProperty($field->name->name)) {
+            return $ordinary;
+        }
+        $prop = $owner->getProperty($field->name->name);
+        if (!$prop->isPublic() || $prop->isStatic() || $prop->getter || $prop->setter || $prop->virtual
+            || $prop->typedArray || $prop->type !== Type::ARRAY || $prop->nullable) {
+            return $ordinary;
+        }
+        $probe = 'php::detail::probePropertyIndex(' . $receiver . ', ' . $this->loopPropertySite($class, $field)
+            . ', ' . $key . ')';
+        return '[&](TypePhpIntegerTerm term) -> php::Int { return term.valid ? term.value : ' . $ordinary
+            . '; }(typephp_integer_dim(' . $probe . ', {' . $this->genIntegerLiteral($stmt->expr->right->value) . ', true}))';
+    }
+
+    /** Keep an integer result unboxed when an indexed receiver has an exact
+     * compiled target. Only replayable operands may precede the class guard.
+     */
+    private function integerMethodSum(Expr $value, string $sum): ?string
+    {
+        $call = $value instanceof Expr\BinaryOp\Coalesce ? $value->left : $value;
+        if ($this->class || !($call instanceof Expr\MethodCall || $call instanceof Expr\NullsafeMethodCall)
+            || !$call->var instanceof Expr\ArrayDimFetch || !$call->name instanceof Node\Identifier
+            || $call->isFirstClassCallable() || $call->getAttribute('typephpAsync')
+            || isset(self::KEYWORD_METHOD_MAP[strtolower($call->name->name)])
+            || $this->context->getMaterializedExpression($value) !== null
+            || $this->context->getMaterializedExpression($call) !== null
+            || $this->detectClassOfExpr($call->var) !== ''
+            || ($probe = $this->propertyDimensionProbe($call->var)) === null) {
+            return null;
+        }
+        $targets = $this->guardedMethodTargets('', $call->name->name, $call->args);
+        $entry = $this->genTmpVarName();
+        $receiver = $this->genTmpVarName();
+        $body = '';
+        foreach ($targets as $name => $native) {
+            $function = $this->getFunction($native);
+            if ($function->returnType !== Type::INT || $function->returnNullable) {
+                continue;
+            }
+            $args = [$receiver];
+            foreach ($function->argInfoList as $index => $param) {
+                $arg = $call->args[$index]->value;
+                if ($param->type === Type::INT && $this->isPureNativeIntegerExpression($arg)) {
+                    $args[] = $this->parseExpr($arg);
+                } elseif ($param->type === Type::STR && ($key = $this->referenceKey($arg, Type::STR)) !== null) {
+                    $args[] = $key;
+                } else {
+                    continue 2;
+                }
+            }
+            $this->recordSymbolUse($this->file, $this->getClassDependencySymbol($name));
+            $this->recordSymbolUse($this->file, $this->getNativeFunctionDependencySymbol($native));
+            $result = self::PREFIX . $native . '(' . implode(', ', $args) . ')';
+            if (count($args) === 2) {
+                $result = $this->guardedArrayGetter($call, $name, $function, $receiver, $args[1], $result);
+            }
+            $body .= 'if (Z_OBJCE_P(' . $entry . ') == ' . $this->getLocalClassEntryPtr($name) . ') { '
+                . 'php::Object ' . $receiver . '(' . $entry . '); '
+                . $sum . ' = typephp_int_add(' . $sum . ', php::Var(' . $result . ')); return true; } ';
+        }
+        // A nullsafe miss, including a null receiver, keeps the original
+        // short circuit. Once a method runs even an overflow must not retry it.
+        return $body === '' ? null : '[&](const zval *' . $entry . ') { if (!' . $entry . ' || Z_TYPE_P('
+            . $entry . ') != IS_OBJECT || !php::detail::hasStableMethods(Z_OBJ_P(' . $entry
+            . '))) return false; ' . $body . 'return false; }(' . $probe . ')';
     }
 
     private function canGuardMethodSignature(FunctionDef $function, int $arity): bool

@@ -87,7 +87,12 @@ trait NullsafeAccessTrait
             $ownedTmpVars[] = $object;
             $base = $this->parseIdentifier($expr);
             $this->checkVarMustExist($expr, $base);
-            $this->addBeforeStmtLine($object . ' = ' . $base . ';');
+            if ($expr instanceof Expr\ArrayDimFetch && ($slot = $this->propertyDimensionProbe($expr)) !== null) {
+                $this->addBeforeStmtLine('typephp_read_object_link(' . $object . ', ' . $slot
+                    . ', [&]() { return ' . $base . '; });');
+            } else {
+                $this->addBeforeStmtLine($object . ' = ' . $base . ';');
+            }
             $receiver = new Expr\Variable($object);
             if ($receiverClass !== '') {
                 $this->context->declareObjectClass($object, $receiverClass);

@@ -464,6 +464,10 @@ trait FuncCallOptimizer
             && ($result = $this->genArrayCallbackConsumer($name, $expr)) !== false) {
             return $result;
         }
+        if (($name === 'array_filter' || $name === 'array_flip') && count($expr->args) === 1
+            && ($result = $this->propertyArrayBuiltin($name, $expr)) !== null) {
+            return $result;
+        }
         if (in_array($name, ['array_filter', 'array_map', 'array_find', 'array_find_key', 'array_any', 'array_all'], true)) {
             return $this->genRowCallback($name, $expr);
         }

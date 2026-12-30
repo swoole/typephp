@@ -2485,7 +2485,8 @@ trait BinaryOpTrait
     private function integerFieldCondition(BinaryOp $cond): ?string
     {
         if (in_array($cond->getOperatorSigil(), ['<', '<=', '>', '>=', '==', '!='], true)
-            && ($this->isArithmeticValue($cond->left) || $this->isArithmeticValue($cond->right))) {
+            && ($this->isArithmeticValue($cond->left) || $this->isArithmeticValue($cond->right)
+                || $cond->left instanceof BinaryOp\Coalesce || $cond->right instanceof BinaryOp\Coalesce)) {
             $lookup = false;
             $lhs = $this->checkedIntegerTree($cond->left, 0, $lookup);
             $rhs = $this->checkedIntegerTree($cond->right, 0, $lookup);

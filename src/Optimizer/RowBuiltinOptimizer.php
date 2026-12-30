@@ -142,13 +142,56 @@ trait RowBuiltinOptimizer
         return $value;
     }
 
+    private function propertyArrayProbe(Expr $value): ?string
+    {
+        $field = $this->arrayWithEmptyDefault($value);
+        if ($field instanceof Expr\StaticPropertyFetch && ($site = $this->staticArrayPropertySite($field)) !== null) {
+            return $site . '.unwrap_ptr()';
+        }
+        if ($field instanceof Expr\ArrayDimFetch) {
+            return $this->propertyDimensionProbe($field);
+        }
+        $site = $this->arrayPropertySite($field);
+        return $site === null ? null : 'php::detail::propertyArray<false>(' . $site . ')';
+    }
+
+    private function propertyArrayLookup(string $name, Expr\FuncCall $call): ?string
+    {
+        if (!$this->rowCall($call, $name, 2, 3)) {
+            return null;
+        }
+        $strict = isset($call->args[2]) ? $this->nativeBoolLiteral($call->args[2]->value) : 'false';
+        $source = $call->args[1]->value;
+        $values = $this->rowCall($source, 'array_values', 1, 1);
+        $probe = $this->propertyArrayProbe($values ? $source->args[0]->value : $source);
+        if ($strict === null || $probe === null) {
+            return null;
+        }
+        $needle = $call->args[0]->value;
+        $search = $name === 'array_search';
+        $type = $search ? Type::VAR : Type::BOOL;
+        $checks = '';
+        $miss = $this->genTmpVarName();
+        if ($this->isPureNativeIntegerExpression($needle)) {
+            $arg = $this->parseExpr($needle);
+        } elseif ($strict === 'true' && !$this->noLiteralStrings
+            && ($str = $this->borrowedStringOperand($needle, $checks, $miss)) !== null) {
+            $arg = (string) $str;
+        } else {
+            return null;
+        }
+        return '[&](auto ' . $miss . ') -> ' . $type . ' { ' . $checks . 'return typephp_array_lookup<'
+            . $this->escapeBool($search) . ', ' . $strict . ', ' . $this->escapeBool($values) . '>('
+            . $probe . ', ' . $arg . ', ' . $miss . '); }(' . $this->rowBuiltinFallback($call, $type, !$search) . ')';
+    }
+
     private function propertyArrayBuiltin(string $name, Expr\FuncCall $call): ?string
     {
         $slice = $name === 'array_slice';
         $filtered = $name === 'array_keys' && count($call->args) > 1;
         if (!$this->canOptimizeRowBuiltins() || $call->getAttribute('rowBuiltinFallback')
             || !$this->rowCall($call, $name, $slice ? 2 : 1, $slice || $filtered ? 3 : 1)
-            || ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[0]->value))) === null) {
+            || ($probe = $this->propertyArrayProbe($call->args[0]->value)) === null) {
             return null;
         }
         $arguments = '';
@@ -166,33 +209,35 @@ trait RowBuiltinOptimizer
             $arguments .= ', ' . $strict;
         }
         if ($name === 'array_key_first' || $name === 'array_key_last') {
-            return $this->propertyBoundaryKey($call, $site, $name === 'array_key_last', false);
+            return $this->propertyBoundaryKey($call, $probe, $name === 'array_key_last', false);
         }
         $type = $name === 'array_sum' || $name === 'array_product' ? Type::VAR : Type::ARRAY;
         $body = match ($name) {
             // Pin the array before a loose comparison can invoke user code.
             'array_keys' => $filtered ? 'php::detail::keysForIntegerValue(php::Array(field)' . $arguments . ')'
                 : 'typephp_collect_keys(Z_ARRVAL_P(field))',
+            'array_flip' => 'typephp_array_flip(' . $this->builtinResolver($name) . ', php::Array(field))',
+            'array_filter' => 'typephp_filter_truthy(field, fallback)',
             'array_reverse', 'array_slice' => 'typephp_' . $name . '(' . $this->builtinResolver($name)
                 . ', php::Array(field)' . $arguments . ')',
             default => 'typephp_array_reduce_int<' . $this->escapeBool($name === 'array_product')
                 . '>(' . $this->builtinResolver($name) . ', php::Array(field))',
         };
-        return '[&](const zval *field, auto fallback) -> ' . $type . ' { return field ? ' . $body
-            . ' : fallback(); }(php::detail::propertyArray<false>(' . $site . '), '
+        return '[&](const zval *field, auto fallback) -> ' . $type . ' { return field && Z_TYPE_P(field) == IS_ARRAY ? ' . $body
+            . ' : fallback(); }(' . $probe . ', '
             . $this->rowBuiltinFallback($call, $type, false) . ')';
     }
 
-    private function propertyBoundaryKey(Expr\FuncCall $call, string $site, bool $last, bool $length): string
+    private function propertyBoundaryKey(Expr\FuncCall $call, string $probe, bool $last, bool $length, int $empty = 0): string
     {
         $type = $length ? Type::INT : Type::VAR;
         $select = $length
             ? 'return key ? static_cast<php::Int>(ZSTR_LEN(key)) : typephp_integer_length(static_cast<php::Int>(index));'
             : 'return key ? php::Var(key) : php::Var(static_cast<php::Int>(index));';
-        return '[](const zval *field, auto fallback) -> ' . $type . ' { if (!field) return fallback(); '
+        return '[](const zval *field, auto fallback) -> ' . $type . ' { if (!field || Z_TYPE_P(field) != IS_ARRAY) return fallback(); '
             . $this->rowBoundaryScan('Z_ARRVAL_P(field)', $last, true, null, null, $select, 'fallback()')
-            . 'return ' . ($length ? '0' : 'php::Var(nullptr)') . '; }(php::detail::propertyArray<false>('
-            . $site . '), ' . $this->rowBuiltinFallback($call, $type, $length) . ')';
+            . 'return ' . ($length ? $this->genIntegerLiteral($empty) : 'php::Var(nullptr)') . '; }('
+            . $probe . ', ' . $this->rowBuiltinFallback($call, $type, $length) . ')';
     }
 
     private function propertyConcatLength(Expr\FuncCall $call, Expr\BinaryOp\Concat $concat): ?string
@@ -346,12 +391,8 @@ trait RowBuiltinOptimizer
                 return 'typephp_array_contains_int(' . $table . '.const_ptr(), '
                     . $this->parseExpr($call->args[0]->value) . ')';
             }
-            if ($name === 'array_search' && count($call->args) === 3
-                && $this->nativeBoolLiteral($call->args[2]->value) === 'true'
-                && $this->isPureNativeIntegerExpression($call->args[0]->value)
-                && ($site = $this->arrayPropertySite($this->arrayWithEmptyDefault($call->args[1]->value))) !== null) {
-                return 'typephp_property_search_int(' . $site . ', ' . $this->parseExpr($call->args[0]->value)
-                    . ', ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+            if ($name !== 'array_key_exists' && ($lookup = $this->propertyArrayLookup($name, $call)) !== null) {
+                return $lookup;
             }
             if ($name !== 'array_key_exists' && count($call->args) === 3
                 && $this->rowCall($call->args[1]->value, 'array_column', 2, 2)) {
@@ -457,7 +498,8 @@ trait RowBuiltinOptimizer
                 ? $this->rowSplitLength($call, $arg) : $this->rowCount($call, $arg);
         }
         if ($name === 'strlen') {
-            if ($arg instanceof Expr\FuncCall && ($length = $this->rowTransformLength($call, $arg)) !== null) {
+            if ($arg instanceof Expr\FuncCall
+                && ($length = $this->rowTransformLength($call, $arg) ?? $this->borrowedTransformLength($call, $arg)) !== null) {
                 return $length;
             }
             $token = $arg instanceof Expr\BinaryOp\Coalesce ? $arg->left : $arg;
@@ -1201,7 +1243,8 @@ trait RowBuiltinOptimizer
     private function rowArrayViewResult(string $name, Expr\FuncCall $call): ?string
     {
         if (isset($call->args[0]) && $name !== 'array_values'
-            && $this->arrayWithEmptyDefault($call->args[0]->value) instanceof Expr\PropertyFetch) {
+            && ($this->arrayWithEmptyDefault($call->args[0]->value) instanceof Expr\PropertyFetch
+                || ($name === 'array_keys' && $this->arrayWithEmptyDefault($call->args[0]->value) instanceof Expr\StaticPropertyFetch))) {
             return $this->propertyArrayBuiltin($name, $call);
         }
         // Keep the existing helpers for local arrays and simple reversals.

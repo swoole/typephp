@@ -388,8 +388,15 @@ trait AssignOpTrait
         if ($resultUnused && $left instanceof Expr\PropertyFetch && $left->var instanceof Expr\ArrayDimFetch
             && ($this->isNativeIntegerValue($right) || $this->isComputedNativeInteger($right))
             && $this->getNativePropertyDef($left) === null && $this->callbackPropertySignature($left) === null
-            && ($site = $this->integerPropertyArraySite($left)) !== null) {
-            return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')';
+        ) {
+            if (($site = $this->integerPropertyArraySite($left)) !== null) {
+                return $site[0] . '.writeAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')';
+            }
+            if (($site = $this->indexedObjectField($left)) !== null) {
+                [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseAssignPropertyFetch($left, $right, $target));
+                return 'if (!' . $site[0] . '.tryWriteAt(' . $site[1] . ', ' . $this->parseExpr($right) . ')) { '
+                    . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
+            }
         }
 
         if ($resultUnused && $left instanceof Expr\PropertyFetch && $right instanceof Expr\Ternary
@@ -725,7 +732,12 @@ trait AssignOpTrait
      */
     private function literalStringPointer(string $literal): string
     {
-        $key = '(' . $literal . ').str()';
+        return $this->loopStringLiteral($literal, true);
+    }
+
+    private function loopStringLiteral(string $literal, bool $pointer = false): string
+    {
+        $key = $pointer ? '(' . $literal . ').str()' : $literal;
         if (!$this->context->inContinuableLoop || $this->context->inClosure || $this->functionDef?->generator
             || $this->noLiteralStrings || !str_starts_with($literal, self::LITERAL_STRING_GETTER . '(')) {
             return $key;
@@ -736,7 +748,7 @@ trait AssignOpTrait
         if (count($this->context->loopLiteralKeys) >= 16) {
             return $key;
         }
-        $slot = $this->addTmpVar('zend_string *const');
+        $slot = $this->addTmpVar($pointer ? 'zend_string *const' : 'const php::Str &');
         $this->context->localVarInitializers[$slot] = $key;
         return $this->context->loopLiteralKeys[$key] = $slot;
     }
@@ -2076,7 +2088,11 @@ trait AssignOpTrait
             $base = $node->var->var;
             if (in_array($op, ['+=', '-=', '*='], true) && $node->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false)
                 && $this->canOptimizeRowBuiltins() && $this->isPureNativeIntegerExpression($node->expr)
-                && ($site = $this->arrayPropertyIndexSite($node->var)) !== null) {
+                && (($site = $this->arrayPropertyIndexSite($node->var)) !== null
+                    || ($base instanceof Expr\ArrayDimFetch && !$this->noLiteralStrings
+                        && ($this->isStableLocalIndex($node->var->dim) || $this->isRowFieldKey($node->var->dim))
+                        && $this->context->getMaterializedExpression($node->var->dim) === null
+                        && ($nested = $this->arrayPropertyIndexSite($base)) !== null))) {
                 $key = $this->parseIdentifier($node->var->dim);
                 $amount = $this->parseExpr($node->expr);
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() =>
@@ -2086,8 +2102,12 @@ trait AssignOpTrait
                     '-=' => 'intSubOverflow',
                     '*=' => 'intMulOverflow',
                 };
-                return 'if (!typephp_try_adjust_property_index<php::detail::' . $operation . '>('
-                    . $site . ', ' . $key . ', ' . $amount . ')) { ' . $this->formatCapturedStmtLines($pre)
+                $attempt = $site !== null
+                    ? 'typephp_try_adjust_property_index<php::detail::' . $operation . '>(' . $site . ', ' . $key . ', ' . $amount . ')'
+                    : 'typephp_try_update_nested<php::detail::' . $operation . '>(php::detail::propertyArray<true>('
+                        . $nested . '), php::copyValue(' . $this->parseIdentifier($base->dim) . '), php::copyValue('
+                        . $key . '), php::copyValue(' . $amount . '))';
+                return 'if (!' . $attempt . ') { ' . $this->formatCapturedStmtLines($pre)
                     . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
             }
             $isCounterUpdate = ($op === '+=' || $op === '-=') && $this->usesNativeScalarStorage(Type::INT)
@@ -3002,13 +3022,16 @@ trait AssignOpTrait
             $suffix = ', ' . $this->parseIdentifier($term->if) . ', ' . $this->parseIdentifier($term->else);
         }
         if ($read instanceof Expr\PropertyFetch || $read instanceof Expr\NullsafePropertyFetch) {
+            if ($term instanceof Expr\BinaryOp\Coalesce && ($site = $this->indexedObjectField($read)) !== null) {
+                return [$site[0] . '.columnInteger(' . $site[1] . ')', $helper, $suffix];
+            }
             $property = $this->integerPropertyProbe($read);
             return $property === null ? null : [$property, $helper, $suffix];
         }
         if ($term instanceof Expr\BinaryOp\Coalesce && $read instanceof Expr\ArrayDimFetch
             && $read->var instanceof Expr\PropertyFetch && $read->var->var instanceof Expr\ArrayDimFetch
             && $this->context->getMaterializedExpression($read) === null && $this->isStableLocalIndex($read->dim)
-            && ($site = $this->integerPropertyArraySite($read->var)) !== null) {
+            && ($site = $this->integerPropertyArraySite($read->var) ?? $this->indexedObjectField($read->var)) !== null) {
             return [$site[0] . '.probeIndexAt(' . $site[1] . ', ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
         }
         if ($read instanceof Expr\ArrayDimFetch && $read->var instanceof Expr\PropertyFetch
@@ -3843,6 +3866,9 @@ trait AssignOpTrait
             && $expr->var instanceof Variable && is_string($expr->var->name)
             && !$expr->expr instanceof Expr\ArrayDimFetch) {
             $type = $this->getNativeScalarOperandType($expr->var, $target = $this->parseIdentifier($expr->var));
+            if ($type === Type::INT && ($probe = $this->integerMethodSum($expr->expr, $target)) !== null) {
+                return $this->guardedAccumulation($expr, $probe);
+            }
             if ($type === Type::INT && $expr->expr instanceof Expr\Assign
                 && $expr->expr->var instanceof Expr\PropertyFetch && $expr->expr->expr instanceof Expr\BinaryOp\Coalesce
                 && $this->context->getMaterializedExpression($expr->expr) === null
@@ -4612,12 +4638,16 @@ trait AssignOpTrait
                 && $this->context->getMaterializedExpression($left) === null
                 && ($left->dim instanceof Node\Scalar\String_ || $left->dim instanceof Node\Scalar\Int_)
                 && $this->isPureNativeIntegerExpression($right) && $left->var instanceof Expr\PropertyFetch
-                && ($site = $this->integerPropertyArraySite($left->var)) !== null) {
+                && ($site = $this->integerPropertyArraySite($left->var) ?? $this->indexedObjectField($left->var)) !== null) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(
                     fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
                 );
+                $key = $this->parseIdentifier($left->dim);
+                if ($left->dim instanceof Node\Scalar\String_) {
+                    $key = $this->literalStringPointer($key);
+                }
                 return 'if (!' . $site[0] . '.tryStoreIndex(' . $site[1] . ', {{php::copyValue('
-                    . $this->parseIdentifier($left->dim) . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})) { '
+                    . $key . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})) { '
                     . $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post) . '}';
             }
             if ($resultUnused && $left instanceof Expr\ArrayDimFetch && $this->isStableLocalIndex($left->dim)
@@ -4760,7 +4790,8 @@ trait AssignOpTrait
             return '[&](php::Var value) { auto &&target = ' . $site . '; typephp_append_dim(target, value); }'
                 . '(php::copyValue(' . $this->parseExpr($right) . '))';
         }
-        if ($unused && $left->dim instanceof Variable && $this->isPureCompositionValue($left->dim, Type::STR)
+        if ($unused && (($left->dim instanceof Variable && $this->isPureCompositionValue($left->dim, Type::STR))
+                || (!$this->noLiteralStrings && $left->dim instanceof Node\Scalar\String_))
             && $this->isPureNativeIntegerExpression($right) && ($site = $this->staticArraySite($left)) !== null) {
             return 'typephp_store_static_index(' . $site . ', {php::copyValue(' . $this->parseExpr($right)
                 . ')}, ' . $this->parseIdentifier($left->dim) . ')';

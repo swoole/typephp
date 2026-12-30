@@ -172,6 +172,11 @@ trait LoopControlTrait
             ? $this->indexedLoopGuard($cond[0], $loop[0], $stmts[0]->expr) : '';
         $list_cond = [];
         $list_cond_expr = [];
+        // Inspect the bound before lowering materializes the coalesce. The
+        // guard still runs on every iteration, before the ordered fallback.
+        $boundGuard = count($cond) === 1 && $cond[0] instanceof Expr\BinaryOp && $this->canOptimizeRowBuiltins()
+            && $this->context->getMaterializedExpression($cond[0]) === null
+            ? ($this->integerFieldCondition($cond[0]) ?? '') : '';
         $hasCondStmts = false;
         foreach ($cond as $expr) {
             $voidCast = $expr instanceof Node\Expr\Cast\Void_;
@@ -191,6 +196,7 @@ trait LoopControlTrait
         $code .= $guard . 'for (;';
         if ($hasCondStmts) {
             $condCode = '[&]() -> bool {';
+            $condCode .= $boundGuard;
             if (empty($list_cond)) {
                 $condCode .= $this->getIndent() . 'return true;';
             } else {

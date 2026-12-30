@@ -761,18 +761,16 @@ trait BuiltinContextOptimizer
         }
         if ($this->canOptimizeRowBuiltins() && !$expr->getAttribute('rowBuiltinFallback')
             && $this->rowCall($expr, 'explode', 2, 3)
-            && ($expr->args[1]->value instanceof Expr\Variable || $expr->args[1]->value instanceof Node\Scalar\String_)
-            && $this->context->getMaterializedExpression($expr->args[1]->value) === null
-            && $this->isPureCompositionValue($expr->args[1]->value, Type::STR)
             && (!isset($expr->args[2]) || $this->isPureNativeIntegerExpression($expr->args[2]->value))) {
             $checks = '';
             $miss = $this->genTmpVarName();
             $separator = $this->borrowedStringOperand($expr->args[0]->value, $checks, $miss);
-            if ($separator !== null && $checks !== '') {
+            if ($separator !== null && ($source = $this->stringConsumerInput($expr->args[1]->value, $checks, $miss)) !== null
+                && $checks !== '') {
                 $limit = isset($expr->args[2]) ? ', ' . $this->parseExpr($expr->args[2]->value) : '';
                 return '[&](auto ' . $miss . ') -> php::Array { ' . $checks
                     . 'return typephp_explode_strings(' . $separator . ', '
-                    . $this->parseExprAsValue($expr->args[1]->value) . $limit . '); }('
+                    . $source . $limit . '); }('
                     . $this->rowBuiltinFallback($expr, Type::ARRAY, true) . ')';
             }
         }
@@ -4465,6 +4463,61 @@ trait BuiltinContextOptimizer
             ? 'typephp_integer_length(' . $this->parseExpr($number) . ')' : null;
     }
 
+    private function stringConsumerInput(Expr $expr, string &$checks, string $miss): ?string
+    {
+        if (($site = $this->plainLoopPropertySite($expr, Type::STR)) !== null && $expr instanceof Expr\PropertyFetch) {
+            $slot = $this->genTmpVarName();
+            $checks .= "const auto *$slot = php::detail::probeScalarProperty($site); "
+                . "if (!$slot || Z_TYPE_P($slot) != IS_STRING) return $miss(); ";
+            return "Z_STR_P($slot)";
+        }
+        return $this->borrowedStringOperand($expr, $checks, $miss);
+    }
+
+    /** Only inspect borrowed strings while all operands are side-effect free. */
+    private function borrowedTransformLength(Expr\FuncCall $outer, Expr\FuncCall $call): ?string
+    {
+        $checks = '';
+        $miss = $this->genTmpVarName();
+        if ($this->rowCall($call, 'strtr', 2, 2)) {
+            $map = $call->args[1]->value;
+            if (!$map instanceof Expr\ArrayDimFetch || !$map->var instanceof Expr\Variable
+                || !$this->isPureCompositionValue($map->var, Type::ARRAY)
+                || ($args = $this->mixedDimensionReadArguments($map, allowArray: true)) === null
+                || ($source = $this->stringConsumerInput($call->args[0]->value, $checks, $miss)) === null) {
+                return null;
+            }
+            $result = 'typephp_translation_length(' . $source . ', typephp_probe_integer_dim(' . $args . '), ' . $miss . ')';
+        } elseif ($this->rowCall($call, 'str_replace', 3, 3) || $this->rowCall($call, 'str_ireplace', 3, 3)) {
+            $strings = [];
+            foreach ($call->args as $arg) {
+                if (($str = $this->stringConsumerInput($arg->value, $checks, $miss)) === null) {
+                    return null;
+                }
+                $strings[] = 'php::String(' . $str . ')';
+            }
+            if ($checks === '') {
+                return null;
+            }
+            $result = 'typephp_replace_length(' . implode(', ', $strings) . ', '
+                . $this->escapeBool($this->rowCall($call, 'str_ireplace', 3, 3)) . ')';
+        } else {
+            $mode = match (true) {
+                $this->rowCall($call, 'trim', 2, 2) => 3,
+                $this->rowCall($call, 'ltrim', 2, 2) => 1,
+                $this->rowCall($call, 'rtrim', 2, 2) => 2,
+                default => 0,
+            };
+            if (!$mode || ($source = $this->stringConsumerInput($call->args[0]->value, $checks, $miss)) === null
+                || ($mask = $this->stringConsumerInput($call->args[1]->value, $checks, $miss)) === null || $checks === '') {
+                return null;
+            }
+            $result = 'typephp_trim_length(' . $source . ', ' . $mask . ', ' . $mode . ', ' . $miss . ')';
+        }
+        return '[&](auto ' . $miss . ') -> php::Int { ' . $checks . 'return ' . $result . '; }('
+            . $this->rowBuiltinFallback($outer, Type::INT, true) . ')';
+    }
+
     protected function genStrlen(string $name, Expr\FuncCall $expr, array $config): string|false
     {
         $value = $expr->args[0]->value ?? null;
@@ -4515,21 +4568,28 @@ trait BuiltinContextOptimizer
                 }
             }
         }
-        if ($value instanceof Expr\Cast\String_ && ($key = $value->expr) instanceof Expr\FuncCall
+        $key = $value instanceof Expr\Cast\String_ ? $value->expr : null;
+        $empty = 0;
+        if ($key instanceof Expr\BinaryOp\Coalesce && $key->right instanceof Node\Scalar\String_
+            && $this->context->getMaterializedExpression($key) === null) {
+            $empty = (int) strlen($key->right->value);
+            $key = $key->left;
+        }
+        if ($key instanceof Expr\FuncCall
             && !$this->isWasiTarget() && !$this->isNanoMode() && $this->usesNativeScalarStorage(Type::INT)
             && !$key->getAttribute('typephpAsync') && $this->context->getMaterializedExpression($value) === null
             && $this->context->getMaterializedExpression($key) === null && $this->isContextBuiltinCall($expr, 'strlen', 1, 1)
             && (($last = $this->isContextBuiltinCall($key, 'array_key_last', 1, 1))
                 || $this->isContextBuiltinCall($key, 'array_key_first', 1, 1))) {
             $array = $key->args[0]->value;
-            if ($array instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
+            if (!$empty && $array instanceof Expr\Variable && $this->isPureCompositionValue($array, Type::ARRAY)
                 && $this->context->getMaterializedExpression($array) === null && $this->getTypedArrayDefinition($array) === null) {
                 $expr->setAttribute(self::ATTR_LOWERED_TYPE, Type::INT);
                 return 'typephp_array_key_length<' . $this->escapeBool($last) . '>(' . $this->parseExpr($array) . ')';
             }
             if (!$expr->getAttribute('rowBuiltinFallback') && $this->canOptimizeRowBuiltins()
-                && ($site = $this->arrayPropertySite($array)) !== null) {
-                return $this->propertyBoundaryKey($expr, $site, $last, true);
+                && ($probe = $this->propertyArrayProbe($array)) !== null) {
+                return $this->propertyBoundaryKey($expr, $probe, $last, true, $empty);
             }
         }
         if ($value instanceof Expr\FuncCall && !$this->isWasiTarget() && $this->usesNativeScalarStorage(Type::INT)

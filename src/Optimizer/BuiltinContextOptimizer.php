@@ -4531,6 +4531,14 @@ trait BuiltinContextOptimizer
             return null;
         }
         $input = $pad->args[0]->value;
+        $miss = $this->genTmpVarName();
+        $checks = '';
+        if (($input instanceof Expr\PropertyFetch || $input instanceof Expr\BinaryOp\Coalesce)
+            && ($string = $this->stringConsumerInput($input, $checks, $miss)) !== null) {
+            return '[&](auto ' . $miss . ') -> php::Int { ' . $checks
+                . 'return std::max<php::Int>(ZSTR_LEN(' . $string . '), ' . $this->genIntegerLiteral($width->value)
+                . '); }(' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+        }
         if ($input instanceof Expr\Variable && $this->isPureCompositionValue($input, Type::STR)
             && $this->context->getMaterializedExpression($input) === null) {
             $length = 'typephp_cast_length(' . $this->parseIdentifier($input) . '.unwrap_ptr())';

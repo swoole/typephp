@@ -401,6 +401,56 @@ trait ForeachTrait
             && $this->parseIdentifier($source->dim) === $this->parseIdentifier($read->dim);
     }
 
+    private function isForeachEntry(Expr $read, Expr $source, string $target, ?string $key): bool
+    {
+        if ($this->context->getMaterializedExpression($read) !== null) {
+            return false;
+        }
+        return $this->rowLocal($read) === $target || ($key !== null && $read instanceof Expr\ArrayDimFetch
+            && $read->dim && $this->rowLocal($read->dim) === $key && $this->sameForeachProperty($source, $read->var));
+    }
+
+    /** Validate the complete keyed copy before changing any destination bucket. */
+    private function keyedCopySumGuard(Foreach_ $node): string
+    {
+        if (!$this->canOptimizeRowBuiltins() || $this->context->inClosure || $this->functionDef?->generator
+            || !$node->keyVar || ($key = $this->rowLocal($node->keyVar)) === null
+            || ($value = $this->rowLocal($node->valueVar)) === null || $value === $key
+            || count($node->stmts) !== 2 || !$node->stmts[0] instanceof Expression || !$node->stmts[1] instanceof Expression
+            || !($store = $node->stmts[0]->expr) instanceof Expr\Assign || $this->rowLocal($store->expr) !== $value
+            || !($to = $store->var) instanceof Expr\ArrayDimFetch || !$to->dim || $this->rowLocal($to->dim) !== $key
+            || !$to->var instanceof Expr\PropertyFetch || !$to->var->var instanceof Expr\PropertyFetch
+            || !($add = $node->stmts[1]->expr) instanceof Expr\AssignOp\Plus
+            || !$add->var instanceof Expr\Variable || !$this->isNativeIntegerValue($add->var)
+            || !($read = $add->expr) instanceof Expr\ArrayDimFetch || !$read->dim || $this->rowLocal($read->dim) !== $key
+            || !$this->sameForeachProperty($to->var, $read->var)
+            || ($site = $this->chainedPropertySite($to->var, Type::ARRAY)) === null
+            || ($source = $this->stableForeachProperty($node->expr)) === null) {
+            return '';
+        }
+        return 'if (!typephp_try_copy_sum(' . $source . ', php::detail::writableChildArray(' . $site . '), '
+            . $key . ', ' . $value . ', ' . $this->parseIdentifier($add->var) . ')) ';
+    }
+
+    /** The last chunk remains visible after the loop. Earlier chunks never escape. */
+    private function chunkSumGuard(Foreach_ $node): string
+    {
+        if ($node->byRef || $node->keyVar || !$this->canOptimizeRowBuiltins()
+            || $this->context->inClosure || $this->functionDef?->generator || $this->context->statements->hasPending()
+            || !$this->rowCall($node->expr, 'array_chunk', 2, 2)
+            || !($size = $node->expr->args[1]->value) instanceof Int_ || $size->value <= 0 || $size->value > 1024
+            || !$this->isNativeIntegerValue($size) || count($node->stmts) !== 1
+            || !$node->stmts[0] instanceof Expression || !($add = $node->stmts[0]->expr) instanceof Expr\AssignOp\Plus
+            || !$add->var instanceof Expr\Variable || !$this->isNativeIntegerValue($add->var)
+            || !$this->rowCall($add->expr, 'array_sum', 1, 1)
+            || !$node->valueVar instanceof Expr\Variable || !$add->expr->args[0]->value instanceof Expr\Variable
+            || $node->valueVar->name !== $add->expr->args[0]->value->name
+            || ($input = $this->propertyArrayProbe($node->expr->args[0]->value)) === null) {
+            return '';
+        }
+        return 'typephp_try_sum_chunks(' . $input . ', ' . $size->value . ', ' . $this->parseIdentifier($add->var);
+    }
+
     /** Project a checked integer directly from each bucket, without repeating the source lookup. */
     private function projectedForeachGuard(Foreach_ $node): string
     {
@@ -409,14 +459,36 @@ trait ForeachTrait
             || !$node->stmts[0] instanceof Expression || !($add = $node->stmts[0]->expr) instanceof Expr\AssignOp\Plus
             || !$add->var instanceof Expr\Variable || !$this->isNativeIntegerValue($add->var)
             || ($target = $this->rowLocal($node->valueVar)) === null
-            || ($site = $this->arrayPropertySite($node->expr)) === null) {
+            || ($site = $this->stableForeachProperty($node->expr)) === null) {
             return '';
         }
         $key = $node->keyVar ? $this->rowLocal($node->keyVar) : null;
         if ($node->keyVar && ($key === null || $key === $target)) {
             return '';
         }
+        $entry = $this->genTmpVarName();
+        $foldArgs = $site . ', ' . $this->parseIdentifier($add->var) . ', ' . $target . ', ' . ($key ? '&' . $key : 'nullptr');
+        $project = ', [&](const zval *' . $entry . ') { return ';
         $read = $add->expr;
+        if ($this->rowCall($read, 'array_sum', 1, 1) && $this->rowLocal($read->args[0]->value) === $target) {
+            return 'if (!typephp_try_fold_fields(' . $foldArgs . $project . 'typephp_array_sum_term(' . $entry . '); })) ';
+        }
+        $lengths = $read instanceof Expr\BinaryOp\Plus ? [$read->left, $read->right] : [$read];
+        foreach ($lengths as $length) {
+            $operand = $this->castLengthOperand($length);
+            // The fallback loop already materialized ?? inside its body.
+            // A checked integer or string never takes the default.
+            $input = $operand instanceof Expr\BinaryOp\Coalesce && $operand->right instanceof Node\Scalar\String_
+                ? $operand->left : $operand;
+            if (!$input || !$this->isForeachEntry($input, $node->expr, $target, $key)) {
+                $lengths = [];
+                break;
+            }
+        }
+        if ($lengths) {
+            return 'if (!typephp_try_fold_fields<true>(' . $foldArgs . $project
+                . 'typephp_cast_length(' . $entry . '); }, ' . count($lengths) . ')) ';
+        }
         $default = '';
         if ($read instanceof Expr\BinaryOp\Coalesce && $read->right instanceof Int_ && $this->isNativeIntegerValue($read->right)) {
             $default = ', {' . $this->parseIdentifier($read->right) . ', true}';
@@ -430,9 +502,7 @@ trait ForeachTrait
             }
             $read = $read->var;
         }
-        $entry = $this->genTmpVarName();
-        if ($index !== null && $read instanceof Expr\ArrayDimFetch && $key !== null
-            && $read->dim && $this->rowLocal($read->dim) === $key && $this->sameForeachProperty($node->expr, $read->var)) {
+        if ($index !== null && $this->isForeachEntry($read, $node->expr, $target, $key)) {
             $probe = 'php::detail::probeDim(' . $entry . ', ' . $index . ')';
         } else {
             $path = [];
@@ -443,7 +513,7 @@ trait ForeachTrait
                 $path[] = $read->name->name;
                 $read = $read->var;
             }
-            if (!$path || $this->rowLocal($read) !== $target) {
+            if (!$path || !$this->isForeachEntry($read, $node->expr, $target, $key)) {
                 return '';
             }
             $probe = $entry;
@@ -460,9 +530,7 @@ trait ForeachTrait
                 }
             }
         }
-        return 'if (!typephp_try_fold_fields(php::detail::propertyArray<false>(' . $site . '), '
-            . $this->parseIdentifier($add->var) . ', ' . $target . ', ' . ($key ? '&' . $key : 'nullptr')
-            . ', [&](const zval *' . $entry . ') { return typephp_integer_dim(' . $probe . $default . '); })) ';
+        return 'if (!typephp_try_fold_fields(' . $foldArgs . $project . 'typephp_integer_dim(' . $probe . $default . '); })) ';
     }
 
     /** Capture stable locals by value. Checked arithmetic retries the original loop on overflow. */
@@ -1493,6 +1561,7 @@ trait ForeachTrait
         }
 
         $code = '';
+        $chunk = $node->expr instanceof Expr\FuncCall ? $this->chunkSumGuard($node) : '';
         $expr = $node->byRef ? $this->parseForeachIterableRef($node) : null;
         $iterableType = $expr === null ? Type::VAR : Type::REF;
         $expr ??= $this->parseIdentifier($node->expr);
@@ -1506,6 +1575,9 @@ trait ForeachTrait
 
         $loop = $iterableVar . ' = ' . $expr . ';' . PHP_EOL
             . $this->parseForeachIterable($node, $iterableVar, $iterableType === Type::ARRAY ? Type::ARRAY : null);
+        if ($chunk !== '' && ($binding = $this->rowLocal($node->valueVar)) !== null) {
+            return 'if (!' . $chunk . ', ' . $binding . ')) { ' . $code . $loop . ' }';
+        }
         if ($node->byRef && $node->expr instanceof Expr\PropertyFetch
             && ($site = $this->arrayPropertySite($node->expr)) !== null
             && ($guard = $this->referenceUpdateGuard($node, $iterableVar, $site)) !== '') {
@@ -1526,7 +1598,8 @@ trait ForeachTrait
             return $code . $guard . '{ ' . $loop . ' }';
         }
         if (!$node->byRef && ($node->expr instanceof Expr\PropertyFetch || $node->expr instanceof Expr\ArrayDimFetch)
-            && (($guard = $this->filteredSumGuard($node)) !== '' || ($guard = $this->projectedForeachGuard($node)) !== '')) {
+            && (($guard = $this->filteredSumGuard($node)) !== '' || ($guard = $this->projectedForeachGuard($node)) !== ''
+                || ($guard = $this->keyedCopySumGuard($node)) !== '')) {
             return $code . $guard . '{ ' . $loop . ' }';
         }
         if (!$node->byRef && $node->expr instanceof Expr\PropertyFetch

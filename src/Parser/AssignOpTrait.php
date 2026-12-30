@@ -1330,23 +1330,35 @@ trait AssignOpTrait
             $this->preparePropertyWriteTarget($left->var);
             return $this->parseAssignStaticPropertyArrayDim($left, $right, $resultUnused);
         } elseif ($left instanceof Expr\ArrayDimFetch) {
+            $lookup = false;
+            $amount = null;
             if ($resultUnused && $left->var instanceof Expr\ArrayDimFetch && $left->var->var instanceof Expr\PropertyFetch
                 && $this->canOptimizeRowBuiltins() && $this->context->getMaterializedExpression($left) === null
                 && $this->context->getMaterializedExpression($left->var) === null
                 && ($this->isStableLocalIndex($left->var->dim) || $this->isRowFieldKey($left->var->dim))
                 && ($this->isStableLocalIndex($left->dim) || $this->isRowFieldKey($left->dim))
-                && $this->isPureNativeIntegerExpression($right)
+                && ($this->isPureNativeIntegerExpression($right)
+                    || (($amount = $this->checkedIntegerTree($right, 0, $lookup)) !== null && $lookup))
                 && (($site = $this->indexedObjectField($left->var->var)) !== null
                     || ($chain = $this->chainedPropertySite($left->var->var, Type::ARRAY)) !== null)) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(fn() => $this->parseArrayDimAssignment($left, $right));
+                $snapshot = $amount !== null ? $this->addTmpVar('TypePhpIntegerTerm') : null;
+                $rhs = $snapshot !== null ? $snapshot . '.value' : $this->parseExpr($right);
+                $innerKey = $this->parseIdentifier($left->dim);
+                if ($this->isExactStringKey($left->dim)) {
+                    $innerKey = $this->literalStringPointer($innerKey);
+                }
                 $store = ($site !== null ? $site[0] . '.tryStoreNestedIndex(' . $site[1]
                     : 'typephp_try_store_nested_index(php::detail::writableChildArray(' . $chain . ')')
                     . ', {{php::copyValue('
-                    . $this->parseIdentifier($left->var->dim) . ')}, {php::copyValue(' . $this->parseIdentifier($left->dim)
-                    . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
+                    . $this->parseIdentifier($left->var->dim) . ')}, {php::copyValue(' . $innerKey
+                    . ')}, {php::copyValue(' . $rhs . ')}})';
+                if ($snapshot !== null) {
+                    $store = '(' . $snapshot . ' = ' . $amount . ', ' . $snapshot . '.valid ? ' . $store . ' : nullptr)';
+                }
                 $fallback = $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post);
                 $this->context->statements->integerStore = $left;
-                $left->setAttribute('indexedArrayStore', [$store, $fallback]);
+                $left->setAttribute('indexedArrayStore', [$store, $fallback, $snapshot]);
                 return 'if (!' . $store . ') { ' . $fallback . '}';
             }
             if ($resultUnused && $left->var instanceof Expr\ArrayDimFetch && $left->var->var instanceof Expr\PropertyFetch
@@ -2923,6 +2935,20 @@ trait AssignOpTrait
     ): ?string
     {
         $target = $expr->var;
+        if (!$expr instanceof Expr\AssignOp && $target instanceof Expr\PropertyFetch
+            && $expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && $this->canOptimizeRowBuiltins()
+            && ($this->getNativePropertyDef($target) === null && $this->callbackPropertySignature($target) === null)
+            && (($chain = $this->chainedPropertySite($target)) !== null || ($indexed = $this->indexedObjectField($target)) !== null)) {
+            $subtract = $this->escapeBool($op === '--');
+            $attempt = $chain !== null
+                ? 'php::detail::tryAdjustInteger<' . $subtract . '>(php::detail::probeChildProperty<true>(' . $chain . '), 1)'
+                : $indexed[0] . '.tryAdjust<' . $subtract . '>(' . $indexed[1] . ', 1)';
+            $ordinary = clone $expr;
+            $ordinary->setAttribute(self::ATTR_STATEMENT_EXPRESSION, false);
+            [$normal, $before, $after] = $this->parseExprWithCapturedStmts($ordinary);
+            return 'if (!' . $attempt . ') { ' . $this->formatCapturedStmtLines($before)
+                . 'static_cast<void>(' . $normal . '); ' . $this->formatCapturedStmtLines($after) . '}';
+        }
         if (!$expr instanceof Expr\AssignOp && $target instanceof Expr\ArrayDimFetch
             && !$expr->getAttribute(self::ATTR_STATEMENT_EXPRESSION, false) && $this->canOptimizeRowBuiltins()
             && $this->isStableLocalIndex($target->dim) && $this->context->getMaterializedExpression($target) === null
@@ -3111,7 +3137,7 @@ trait AssignOpTrait
             && ($site = $this->integerPropertyArraySite($read->var) ?? $this->indexedObjectField($read->var)) !== null) {
             return [$site[0] . '.probeIndexAt(' . $site[1] . ', ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
         }
-        if ($read instanceof Expr\ArrayDimFetch && $this->isRowFieldKey($read->dim)
+        if ($read instanceof Expr\ArrayDimFetch && ($this->isRowFieldKey($read->dim) || $this->isStableLocalIndex($read->dim))
             && ($site = $this->staticArraySite($read)) !== null) {
             return ['php::detail::probeDim(' . $site . '.unwrap_ptr(), ' . $this->parseIdentifier($read->dim) . ')', $helper, $suffix];
         }
@@ -3377,7 +3403,17 @@ trait AssignOpTrait
         if ($retry === null) {
             return;
         }
-        [$fast, $fallback] = $store->getAttribute('indexedArrayStore');
+        $plan = $store->getAttribute('indexedArrayStore');
+        [$fast, $fallback] = $plan;
+        // An exact read of the same path only needs the checked scalar.
+        // Reentrant writes and COW misses must re-read the actual destination.
+        if (isset($plan[2]) && $consumer->expr instanceof Expr\ArrayDimFetch
+            && ($path = $this->propertyDimensionProbe($store)) !== null
+            && $path === $this->propertyDimensionProbe($consumer->expr)) {
+            $write = 'if (!' . $fast . ') { ' . $plan[2] . '.valid = false; ' . $fallback . '}';
+            $consumer->setAttribute('storedIntegerProbe', $plan[2]);
+            return;
+        }
         $term = $this->addTmpVar('TypePhpIntegerTerm');
         // The first write often separates a shared array. Resolve again after
         // the slow store so that the read does not keep an extra array owner.
@@ -3435,7 +3471,9 @@ trait AssignOpTrait
         }
         if (!$lookup instanceof Expr\PropertyFetch || !$lookup->name instanceof Node\Identifier
             || $source->name->name !== $lookup->name->name || $this->context->getMaterializedExpression($lookup) !== null
-            || !$this->sameIndexedReceiver($source->var, $lookup->var)) {
+            || (!$this->sameIndexedReceiver($source->var, $lookup->var)
+                && (($site = $this->chainedPropertySite($source, Type::ARRAY)) === null
+                    || $site !== $this->chainedPropertySite($lookup, Type::ARRAY)))) {
             return null;
         }
         $slot = $keys ? 'php::detail::probeDim(' . $field . ', ' . implode(', ', array_reverse($keys)) . ')' : $field;
@@ -3582,9 +3620,11 @@ trait AssignOpTrait
             $probe = $this->integerDimensionTerm($expr->left, truthTest: true);
             return $probe ? 'typephp_integer_dim(' . $probe[0] . ', {0, true})' : null;
         }
-        if (!$expr instanceof Expr\BinaryOp\Coalesce && !$expr instanceof Expr\NullsafePropertyFetch) {
+        if (!$expr instanceof Expr\BinaryOp\Coalesce && !$expr instanceof Expr\NullsafePropertyFetch
+            && !($truthOnly && $expr instanceof Expr\ArrayDimFetch)) {
             return null;
         }
+        // A bare offset must be present. Missing keys need the original diagnostic.
         $probe = $this->integerDimensionTerm($expr);
         return $probe ? $probe[1] . '(' . $probe[0] . $probe[2] . ')' : null;
     }
@@ -4956,9 +4996,11 @@ trait AssignOpTrait
                 && $this->isRowFieldKey($left->dim) && $this->isReplayableStringWrite($right)
                 && $this->context->getMaterializedExpression($left) === null
                 && (($site = $this->arrayPropertySite($left->var)) !== null
-                    || ($dynamic = $this->indexedObjectField($left->var)) !== null)) {
+                    || ($dynamic = $this->indexedObjectField($left->var)) !== null
+                    || ($chain = $this->chainedPropertySite($left->var, Type::ARRAY)) !== null)) {
                 $field = $site !== null ? 'php::detail::propertyArray<true>(' . $site . ')'
-                    : $dynamic[0] . '.writableArrayAt(' . $dynamic[1] . ')';
+                    : ($dynamic !== null ? $dynamic[0] . '.writableArrayAt(' . $dynamic[1] . ')'
+                        : 'php::detail::writableChildArray(' . $chain . ')');
                 [$ordinary, $pre, $post] = $this->captureStmtLines(
                     fn() => $this->parseAssignPropertyArrayDim($left, $right, false),
                 );
@@ -4972,7 +5014,8 @@ trait AssignOpTrait
             }
             if ($resultUnused && $this->canOptimizeRowBuiltins() && $left instanceof Expr\ArrayDimFetch
                 && $this->context->getMaterializedExpression($left) === null
-                && ($left->dim instanceof Node\Scalar\String_ || $left->dim instanceof Node\Scalar\Int_)
+                && ($left->dim instanceof Node\Scalar\String_ || $left->dim instanceof Node\Scalar\Int_
+                    || $this->isStableLocalIndex($left->dim))
                 && $this->isPureNativeIntegerExpression($right) && $left->var instanceof Expr\PropertyFetch
                 && ($site = $this->integerPropertyArraySite($left->var) ?? $this->indexedObjectField($left->var)) !== null) {
                 [$ordinary, $pre, $post] = $this->captureStmtLines(
@@ -4982,8 +5025,10 @@ trait AssignOpTrait
                 if ($left->dim instanceof Node\Scalar\String_) {
                     $key = $this->literalStringPointer($key);
                 }
-                $store = $site[0] . '.tryStoreIndex(' . $site[1] . ', {{php::copyValue('
-                    . $key . ')}, {php::copyValue(' . $this->parseExpr($right) . ')}})';
+                $rhs = '{php::copyValue(' . $this->parseExpr($right) . ')}';
+                $store = $left->dim instanceof Variable
+                    ? $site[0] . '.tryStoreLateIndex(' . $site[1] . ', ' . $rhs . ', ' . $key . ')'
+                    : $site[0] . '.tryStoreIndex(' . $site[1] . ', {{php::copyValue(' . $key . ')}, ' . $rhs . '})';
                 $fallback = $this->formatCapturedStmtLines($pre) . $ordinary . '; ' . $this->formatCapturedStmtLines($post);
                 $this->context->statements->integerStore = $left;
                 $left->setAttribute('indexedArrayStore', [$store, $fallback]);

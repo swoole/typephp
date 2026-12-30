@@ -2544,9 +2544,30 @@ trait BinaryOpTrait
         $parts[] = $node;
         $code = '';
         foreach (array_reverse($parts) as $part) {
-            if (!$part instanceof BinaryOp || $this->context->getMaterializedExpression($part) !== null
-                || !($part->left instanceof Expr\PropertyFetch || $part->left instanceof Expr\ArrayDimFetch)
-                || ($term = $this->integerDimensionTerm($part->left)) === null) {
+            if ($this->context->getMaterializedExpression($part) !== null) {
+                return null;
+            }
+            if ($part instanceof Expr\Isset_ && count($part->vars) === 1
+                && $part->vars[0] instanceof Expr\PropertyFetch
+                && ($probe = $this->integerPropertyProbe($part->vars[0])) !== null) {
+                $slot = $this->genTmpVarName();
+                $code .= 'const auto *' . $slot . ' = ' . $probe . '; if (!' . $slot
+                    . ' || Z_TYPE_P(' . $slot . ') >= IS_REFERENCE) break; if (Z_TYPE_P(' . $slot . ') '
+                    . ($and ? '<=' : '>') . ' IS_NULL) return ' . $this->escapeBool(!$and) . '; ';
+                continue;
+            }
+            if (!$part instanceof BinaryOp) {
+                return null;
+            }
+            $operand = $part->left;
+            // The integer tag check below proves that ?? cannot take its fallback.
+            if ($operand instanceof BinaryOp\Coalesce && $operand->right instanceof Node\Scalar\Int_
+                && $this->context->getMaterializedExpression($operand) === null
+                && in_array($part->getOperatorSigil(), ['<', '>', '<=', '>='], true)) {
+                $operand = $operand->left;
+            }
+            if (!($operand instanceof Expr\PropertyFetch || $operand instanceof Expr\ArrayDimFetch)
+                || ($term = $this->integerDimensionTerm($operand)) === null) {
                 return null;
             }
             $slot = $this->genTmpVarName();

@@ -448,7 +448,13 @@ trait PropertyAccessTrait
         );
         if (!$field || !$field->isPublic() || $field->isStatic() || $field->isReadonly() || $field->isPrivateSet()
             || $field->isProtectedSet() || $field->virtual || $field->getter !== null || $field->setter !== null
-            || $field->nullable || $field->type !== $type || $field->typedArray) {
+            || $field->typedArray) {
+            return null;
+        }
+        // Every integer consumer checks the actual tag, including nullable
+        // slots. A null value must take the ordinary path for writes and ++/--.
+        if ($field->nullable ? ($type !== Type::INT || !in_array($field->typeStr, ['?int', 'int|null', 'null|int'], true))
+            : $field->type !== $type) {
             return null;
         }
         return $site . ', ' . $this->loopPropertySite($link->class, $expr);

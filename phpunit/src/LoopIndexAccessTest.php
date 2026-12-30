@@ -75,4 +75,17 @@ final class LoopIndexAccessTest extends BaseTest
             self::assertStringNotContainsString($helper, $ordinary);
         }
     }
+
+    public function testProjectionGuardsRequireMatchingPathsAndConstantChunkSize(): void
+    {
+        global $translator;
+        $this->compile('loop-child-projection.php');
+        $code = file_get_contents($translator->getCppFile(TYPEPHP_ROOT_PATH . '/phpunit/code/loop-child-projection.php'));
+        [$fast, $ordinary] = explode('php::Int php_keeplookups(', $code, 2);
+
+        foreach (['typephp_try_copy_sum(', 'typephp_try_fold_fields<true>(', 'typephp_try_sum_chunks('] as $helper) {
+            self::assertStringContainsString($helper, $fast);
+            self::assertStringNotContainsString($helper, $ordinary);
+        }
+    }
 }

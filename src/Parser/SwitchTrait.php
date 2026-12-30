@@ -148,6 +148,14 @@ trait SwitchTrait
             && $this->context->getMaterializedExpression($source->right) === null
             && ($probe = $this->propertyDimensionProbe($source->left)) !== null) {
             $default = $this->parseIdentifier($source->right);
+        } elseif (($source instanceof Node\Expr\PropertyFetch
+                || ($source instanceof Node\Expr\BinaryOp\Coalesce && $source->left instanceof Node\Expr\PropertyFetch
+                    && $source->right instanceof Node\Scalar\Int_ && $this->isNativeIntegerValue($source->right)))
+            && ($term = $this->integerDimensionTerm($source)) !== null) {
+            $probe = $term[0];
+            if ($source instanceof Node\Expr\BinaryOp\Coalesce) {
+                $default = $this->parseIdentifier($source->right);
+            }
         } elseif ($source instanceof Node\Expr\ArrayDimFetch) {
             $input = null;
             if (($path = $this->rowFieldPath($source, $input)) !== null) {

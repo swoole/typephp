@@ -530,6 +530,14 @@ trait RowBuiltinOptimizer
         if ($this->context->getMaterializedExpression($arg) !== null) {
             return null;
         }
+        if ($name === 'array_sum' && $this->rowCall($arg, 'array_pad', 3, 3)
+            && ($width = $arg->args[1]->value) instanceof Node\Scalar\Int_ && $width->value <= 1048576
+            && $this->isNativeIntegerValue($width) && $this->isNativeIntegerValue($arg->args[2]->value)
+            && ($probe = $this->propertyArrayProbe($arg->args[0]->value)) !== null) {
+            return '[](TypePhpIntegerTerm sum, auto miss) { return sum.valid ? php::Var(sum.value) : miss(); }('
+                . 'typephp_sum_pad_term(' . $probe . ', ' . $this->parseIdentifier($width) . ', '
+                . $this->parseIdentifier($arg->args[2]->value) . '), ' . $this->rowBuiltinFallback($call, Type::VAR, false) . ')';
+        }
         if ($name === 'array_sum' && $this->rowCall($arg, 'array_values', 1, 1)
             && ($probe = $this->propertyArrayProbe($arg->args[0]->value)) !== null) {
             return '[](TypePhpIntegerTerm sum, auto fallback) -> php::Var { return sum.valid ? php::Var(sum.value)'
@@ -542,6 +550,12 @@ trait RowBuiltinOptimizer
             return $column;
         }
         if ($name === 'count') {
+            if (($this->rowCall($arg, 'array_unique', 1, 1) || $this->rowCall($arg, 'array_count_values', 1, 1))
+                && ($probe = $this->reindexedPropertyProbe($arg->args[0]->value)) !== null) {
+                return '[](const zval *input, auto miss) -> php::Int { if (!typephp_array_count_term(input).valid) return miss(); '
+                    . 'auto *values = Z_ARRVAL_P(input); ' . $this->rowDistinctValueScan('++size;', 'miss()')
+                    . 'return size; }(' . $probe . ', ' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+            }
             if ($this->rowCall($arg, 'array_unique', 1, 1)
                 && $this->rowCall($column = $arg->args[0]->value, 'array_column', 2, 2)
                 && !$this->class && !$this->noLiteralStrings && $this->isExactStringKey($column->args[1]->value)
@@ -698,14 +712,34 @@ trait RowBuiltinOptimizer
             . '; }(' . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
     }
 
+    /** A consumer of values in iteration order cannot observe discarded keys. */
+    private function reindexedPropertyProbe(Expr $source): ?string
+    {
+        if ($this->rowCall($source, 'array_values', 1, 1)) {
+            return $this->propertyArrayProbe($source->args[0]->value);
+        }
+        return $this->propertyArrayProbe($source);
+    }
+
     private function implodeLength(Expr\FuncCall $call, Expr\FuncCall $join): ?string
     {
         $separator = $join->args[0]->value;
-        if (!$separator instanceof Node\Scalar\String_ || $this->context->getMaterializedExpression($separator) !== null) {
+        $values = $join->args[1]->value;
+        if ($this->context->getMaterializedExpression($separator) !== null) {
             return null;
         }
+        if (!$separator instanceof Node\Scalar\String_) {
+            $miss = $this->genTmpVarName();
+            $checks = '';
+            if (($probe = $this->reindexedPropertyProbe($values)) === null
+                || ($glue = $this->stringConsumerInput($separator, $checks, $miss)) === null) {
+                return null;
+            }
+            return '[&](auto ' . $miss . ') -> php::Int { ' . $checks
+                . 'return typephp_implode_length(ZSTR_LEN(' . $glue . '), ' . $probe . ', ' . $miss . '); }('
+                . $this->rowBuiltinFallback($call, Type::INT, true) . ')';
+        }
         $width = strlen($separator->value);
-        $values = $join->args[1]->value;
         if ($this->rowCall($values, 'array_keys', 1, 1)
             && ($probe = $this->propertyArrayProbe($values->args[0]->value)) !== null) {
             return 'typephp_implode_length<true>(' . $width . ', ' . $probe . ', '
@@ -730,7 +764,7 @@ trait RowBuiltinOptimizer
             $padding = ', ' . $size->value . ', ' . strlen((string) $fill->value);
             $values = $values->args[0]->value;
         }
-        $input = $this->propertyArrayProbe($values);
+        $input = $this->reindexedPropertyProbe($values);
         if ($input !== null) {
             return 'typephp_implode_length(' . $width . ', ' . $input . ', '
                 . $this->rowBuiltinFallback($call, Type::INT, true) . $padding . ')';

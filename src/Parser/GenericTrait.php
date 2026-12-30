@@ -39,7 +39,7 @@ trait GenericTrait
     {
         $box = 'php::StdContainerBox<' . $info['decl'] . '>';
         $code = "php::Var $var = php::Var(" . $this->genStdBoxAllocation($info) . ');' . PHP_EOL
-            . $this->getIndent() . "auto &{$var}_ref = $var.toBox<$box>()->container;";
+            . $this->getIndent() . "[[maybe_unused]] auto &{$var}_ref = $var.toBox<$box>()->container;";
         if (($info['kind'] === 'array' || isset($info['size']))
             && ($default = $this->getStdContainerDefaultValueExpr($info['type'])) !== null) {
             $code .= PHP_EOL . $this->getIndent() . "php::initializeStdContainer({$var}_ref, $default);";

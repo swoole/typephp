@@ -196,14 +196,15 @@ trait StdContainerTrait
             }
             $info = $this->registerStdStorage($argument->name, $info);
             if ($this->isStdContainerType($argument->type)) {
-                $code .= 'auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
+                $code .= '[[maybe_unused]] auto &' . $argument->name . '_ref = ' . $argument->name . ';' . PHP_EOL;
                 continue;
             }
             $code .= 'if (UNEXPECTED(!' . $argument->name . '.isBox())) { php::throwStdContainerTypeMismatch(); }' . PHP_EOL;
+            // A forwarding call only needs the owner, but the parameter still needs type validation.
             $ref = 'php::toStdContainer<' . $info['decl'] . '>(' . $argument->name . ', ' . $info['typeId'] . ')';
             $code .= isset($info['checkedBinding'])
                 ? "php::StdContainerRef<{$info['decl']}> {$argument->name}_ref($ref);" . PHP_EOL
-                : "auto &{$argument->name}_ref = $ref;" . PHP_EOL;
+                : "[[maybe_unused]] auto &{$argument->name}_ref = $ref;" . PHP_EOL;
         }
         return $code;
     }

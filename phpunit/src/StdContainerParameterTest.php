@@ -33,6 +33,10 @@ final class StdContainerParameterTest extends BaseTest
         self::assertStringContainsString('auto &matrix_ref = php::toStdContainer<php::StdArray<php::StdArray<php::Int, 3>, 2>>(matrix, ', $code);
         self::assertStringContainsString('auto &map_ref = php::toStdContainer<', $code);
         self::assertStringContainsString('auto &users_ref = php::toStdContainer<', $code);
+        self::assertStringContainsString('[[maybe_unused]] auto &values_ref = php::toStdContainer<', $code);
+        self::assertStringContainsString('[[maybe_unused]] auto &values_ref = values.toBox<php::StdContainerBox<', $code);
+        self::assertStringContainsString('php_std_parameter_map(values)', $code);
+        self::assertStringContainsString('php_forward_map(values)', $code);
         self::assertStringNotContainsString('php::Var vec;', $code);
         $function = (new ReflectionMethod($translator, 'getFunction'))->invoke($translator, 'std_parameter_vector');
         $parameter = $function->argInfoList[0];
@@ -78,6 +82,7 @@ final class StdContainerParameterTest extends BaseTest
         self::assertTrue($translator->isNativeFunctionForStub('show_item'));
         self::assertStringContainsString('php_show_item(' . $parameter->stdContainer['decl'] . ' &map)', $code);
         self::assertStringContainsString('php_show_item(map_ref)', $code);
+        self::assertStringContainsString('[[maybe_unused]] auto &map_ref = map;', $code);
         self::assertSame(1, substr_count($code, 'php::NativeContainerRootFrame<'));
         self::assertStringNotContainsString('StdContainerBox', $code);
         self::assertStringNotContainsString('toStdContainer', $code);

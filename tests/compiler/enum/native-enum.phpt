@@ -19,6 +19,24 @@ enum Status: string {
             self::Binary => 'binary',
         };
     }
+
+    public function category(): string {
+        return match ($this) {
+            default => 'other',
+            self::Pending, self::Finished => 'known',
+        };
+    }
+
+    public function checked(): int {
+        return match ($this) {
+            self::Finished => 1,
+            default => throw new InvalidArgumentException('invalid'),
+        };
+    }
+
+    public function partial(): int {
+        return match ($this) { self::Finished => 1 };
+    }
 }
 
 #[Native]
@@ -66,6 +84,18 @@ function main(): void {
     } catch (ValueError $e) {
         echo "invalid\n";
     }
+    echo Status::Pending->category(), ' ', Status::Binary->category(), ' ', Status::Finished->category(), "\n";
+    echo Status::Finished->checked(), ' ', Status::Finished->partial(), "\n";
+    try {
+        Status::Pending->checked();
+    } catch (InvalidArgumentException $e) {
+        echo "explicit default\n";
+    }
+    try {
+        Status::Pending->partial();
+    } catch (UnhandledMatchError $e) {
+        echo "unhandled\n";
+    }
 }
 ?>
 --EXPECT--
@@ -80,3 +110,7 @@ bool(true)
 left
 -1
 invalid
+known other known
+1 1
+explicit default
+unhandled

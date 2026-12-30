@@ -806,11 +806,9 @@ trait SelectionExpressionTrait
         $code = '[&]() -> ' . $returnType . ' {' . PHP_EOL;
         $code .= $this->withIndentedBlock(function () use (
             $expr, $var, $nativeCondition, $conditionNativeClass, $emitArm,
-            $nativeClass, $nativeSelection, $returnType, $conditionType, $caseValues,
+            $nativeSelection, $returnType, $conditionType, $caseValues,
         ): string {
-            $code = $caseValues !== null
-                ? $this->formatNativeMatchArms($expr, $var, $caseValues, $emitArm)
-                : '';
+            $code = '';
             $default = null;
             foreach ($expr->arms as $arm) {
                 if ($arm->conds === null) {
@@ -888,30 +886,22 @@ trait SelectionExpressionTrait
                 $code .= $this->getIndent() . '}' . PHP_EOL;
             }
 
-            if ($default) {
-                $code .= $this->getIndent() . '{' . PHP_EOL;
-                $code .= $this->withIndentedBlock(
-                    fn() => $emitArm($default),
-                );
-                $code .= $this->getIndent() . '}' . PHP_EOL;
-            } else {
-                $code .= $this->getIndent() . '{' . PHP_EOL;
-                $code .= $this->withIndentedBlock(function () use ($nativeSelection, $returnType): string {
-                    $code = '';
-                    if ($nativeSelection) {
-                        $code .= $this->getIndent() . 'php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL
-                            . $this->getIndent() . 'return {};' . PHP_EOL;
-                    } elseif ($returnType === Type::VAR) {
-                        $code .= $this->getIndent() . 'return php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL;
-                    } else {
-                        $code .= $this->getIndent() . 'php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL
-                            . $this->getIndent() . 'return {};' . PHP_EOL;
-                    }
-                    return $code;
-                });
-                $code .= $this->getIndent() . '}' . PHP_EOL;
+            $emitDefault = function () use ($default, $emitArm, $nativeSelection, $returnType): string {
+                if ($default !== null) {
+                    return $emitArm($default);
+                }
+                $throw = 'php::throwException("UnhandledMatchError", "Unhandled match case");' . PHP_EOL;
+                if (!$nativeSelection && $returnType === Type::VAR) {
+                    return $this->getIndent() . 'return ' . $throw;
+                }
+                return $this->getIndent() . $throw . $this->getIndent() . 'return {};' . PHP_EOL;
+            };
+            if ($caseValues !== null) {
+                return $this->formatNativeMatchArms($expr, $var, $caseValues, $emitArm, $emitDefault);
             }
-            return $code;
+            return $code . $this->getIndent() . '{' . PHP_EOL
+                . $this->withIndentedBlock($emitDefault)
+                . $this->getIndent() . '}' . PHP_EOL;
         });
         $code .= $this->getIndent() . '}()';
 
@@ -1068,9 +1058,10 @@ trait SelectionExpressionTrait
         string $var,
         array $caseValues,
         callable $emitArm,
+        callable $emitDefault,
     ): string {
         $code = $this->getIndent() . 'switch (' . $var . ') {' . PHP_EOL;
-        $code .= $this->withIndentedBlock(function () use ($expr, $caseValues, $emitArm): string {
+        $code .= $this->withIndentedBlock(function () use ($expr, $caseValues, $emitArm, $emitDefault): string {
             $code = '';
             foreach ($caseValues as $index => $values) {
                 foreach ($values as $value) {
@@ -1082,7 +1073,10 @@ trait SelectionExpressionTrait
                 );
                 $code .= $this->getIndent() . '}' . PHP_EOL;
             }
-            return $code;
+            // Both explicit defaults and UnhandledMatchError cover the remaining enum cases.
+            return $code . $this->getIndent() . 'default: {' . PHP_EOL
+                . $this->withIndentedBlock($emitDefault)
+                . $this->getIndent() . '}' . PHP_EOL;
         });
         return $code . $this->getIndent() . '}' . PHP_EOL;
     }

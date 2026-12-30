@@ -79,6 +79,39 @@ final class NativeEnumTest extends BaseTest
         yield 'dynamic name' => ['$name = "A"; $v = E::{$name};'];
     }
 
+    public function testMatchFallbacksAreInsideEnumSwitches(): void
+    {
+        $code = $this->translate(['match.php' => <<<'PHP'
+            <?php
+            #[Native]
+            enum Mode {
+                case Normal;
+                case Fast;
+                case Slow;
+
+                public function label(): string {
+                    return match ($this) {
+                        default => 'D',
+                        self::Fast => 'F',
+                        self::Slow => 'S',
+                    };
+                }
+
+                public function partial(): int {
+                    return match ($this) { self::Fast => 1 };
+                }
+            }
+            PHP]);
+
+        preg_match_all('/^([ \t]*)switch \(this_\) \{\R(.*?)^\1\}/ms', $code, $switches);
+        self::assertCount(2, $switches[2]);
+        foreach ($switches[2] as $body) {
+            self::assertSame(1, substr_count($body, 'default:'));
+        }
+        self::assertStringNotContainsString('UnhandledMatchError', $switches[2][0]);
+        self::assertStringContainsString('UnhandledMatchError', $switches[2][1]);
+    }
+
     public function testCrossFileNativeSignature(): void
     {
         $code = $this->translate([

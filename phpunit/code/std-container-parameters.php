@@ -23,6 +23,11 @@ function std_parameter_map(std::map<string, float> $map): float
     return $map['value'];
 }
 
+function forward_map(std::map<string, float> $values): float
+{
+    return std_parameter_map($values);
+}
+
 class StdParameterReceiver
 {
     public function accept(std::orderedMap<int, StdParameterUser> $users): int
@@ -36,4 +41,6 @@ function main(): void
     $vec = std::vector<int>();
     $vec[] = 7;
     var_dump(std_parameter_vector($vec));
+    $values = std::map<string, float>();
+    var_dump(forward_map($values));
 }

@@ -12,6 +12,8 @@ use TypePhp\Installer\PhpBuildConfiguration;
 
 final class SapiPhpBuilder
 {
+    /** @var list<string> */
+    private const PHPX_SOURCE_DIRECTORIES = ['include', 'src', 'sapi-static', 'thirdparty'];
     private readonly \Closure $output;
     private readonly ?\Closure $progress;
     private ?CompilerToolchain $activeToolchain = null;
@@ -93,6 +95,7 @@ final class SapiPhpBuilder
             filemtime($source . '/configure'),
         ];
         $compatibility = hash('sha256', json_encode($identity, JSON_THROW_ON_ERROR));
+        $phpxBuildName = $this->phpxBuildDirectoryName();
         $cacheDirectory = OfficialPhpSource::defaultCacheDirectory() . '/php-builder';
         $cached = $this->findCompatibleRuntime(
             $cacheDirectory,
@@ -100,6 +103,7 @@ final class SapiPhpBuilder
             $compatibility,
             $requiredExtensions,
             $requiresThreads,
+            $phpxBuildName,
         );
         if ($cached !== null) {
             ($this->output)('Reusing private PHP runtime with extensions: '
@@ -157,7 +161,7 @@ final class SapiPhpBuilder
             }
             $sapiArchives = $this->buildSapiArchives($build, $root, $jobs, $runtimeTargets, $embed);
 
-            $phpxBuild = $root . '/phpx-build';
+            $phpxBuild = $root . '/' . $phpxBuildName;
             $phpxArchive = $phpxBuild . '/lib/libphpx.a';
             if (!is_file($phpxArchive)) {
                 ($this->output)('Building static PHPX runtime');
@@ -209,7 +213,9 @@ final class SapiPhpBuilder
         string $compatibility,
         array $requiredExtensions,
         bool $requiresThreads = false,
+        ?string $phpxBuildName = null,
     ): ?SapiPhpBuild {
+        $phpxBuildName ??= $this->phpxBuildDirectoryName();
         $matches = [];
         foreach (glob($cacheDirectory . '/php-' . $sourceVersion . '-*') ?: [] as $root) {
             $manifest = $root . '/runtime.json';
@@ -231,7 +237,7 @@ final class SapiPhpBuilder
             if (array_diff($requiredExtensions, $enabled) !== []) {
                 continue;
             }
-            $runtime = $this->runtimeFromRoot($root, $sourceVersion, $enabled, $requiredExtensions);
+            $runtime = $this->runtimeFromRoot($root, $sourceVersion, $enabled, $requiredExtensions, $phpxBuildName);
             if ($runtime !== null) {
                 $matches[] = [$runtime, count($enabled), filemtime($manifest) ?: 0];
             }
@@ -245,16 +251,20 @@ final class SapiPhpBuilder
         return $runtime;
     }
 
-    /** @param list<string> $enabledExtensions */
+    /**
+     * @param list<string> $enabledExtensions
+     * @param list<string> $requiredExtensions
+     */
     private function runtimeFromRoot(
         string $root,
         string $version,
         array $enabledExtensions,
         array $requiredExtensions,
+        ?string $phpxBuildName = null,
     ): ?SapiPhpBuild {
         $build = $root . '/build';
         $prefix = $root . '/install';
-        $phpxArchive = $root . '/phpx-build/lib/libphpx.a';
+        $phpxArchive = $root . '/' . ($phpxBuildName ?? $this->phpxBuildDirectoryName()) . '/lib/libphpx.a';
         $metadata = json_decode((string) @file_get_contents($root . '/runtime.json'), true);
         $targets = is_array($metadata) && is_array($metadata['sapis'] ?? null)
             ? $metadata['sapis']
@@ -768,6 +778,47 @@ PHP
         $environment['CXX'] = $toolchain->cxxCompiler;
         $environment['AR'] = $toolchain->archiver;
         return $environment;
+    }
+
+    private function phpxBuildDirectoryName(): string
+    {
+        return 'phpx-build-' . $this->phpxSourceFingerprint();
+    }
+
+    private function phpxSourceFingerprint(): string
+    {
+        $base = rtrim($this->phpxSourceDirectory, '/\\');
+        $files = [];
+        foreach (self::PHPX_SOURCE_DIRECTORIES as $subdirectory) {
+            $directory = $base . '/' . $subdirectory;
+            if (!is_dir($directory)) {
+                continue;
+            }
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            );
+            foreach ($iterator as $file) {
+                if (!$file->isFile()) {
+                    continue;
+                }
+                $pathname = $file->getPathname();
+                $relative = $subdirectory . '/' . ltrim(str_replace('\\', '/', substr($pathname, strlen($directory))), '/');
+                $files[$relative] = $pathname;
+            }
+        }
+        ksort($files, SORT_STRING);
+
+        $context = hash_init('sha256');
+        hash_update($context, "phpx-sapi-static-v1\0");
+        foreach ($files as $relative => $pathname) {
+            $digest = @hash_file('sha256', $pathname);
+            if (!is_string($digest)) {
+                throw new \RuntimeException("Unable to fingerprint PHPX source file: {$pathname}");
+            }
+            hash_update($context, $relative . "\0" . $digest . "\0");
+        }
+
+        return substr(hash_final($context), 0, 16);
     }
 
     private function mkdir(string $directory): void

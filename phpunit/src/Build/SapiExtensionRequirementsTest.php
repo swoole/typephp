@@ -156,6 +156,98 @@ M4);
         );
     }
 
+    public function testOptionalDependenciesInsideDisabledSubSwitchesAreIgnored(): void
+    {
+        mkdir($this->directory . '/ext/redis', 0777, true);
+        file_put_contents($this->directory . '/ext/redis/config.m4', <<<'M4'
+PHP_ARG_ENABLE(redis, whether to enable redis support,
+[  --enable-redis               Enable redis support])
+
+PHP_ARG_ENABLE(redis-json, whether to enable json serializer support,
+[  --disable-redis-json         Disable json serializer support], yes, no)
+
+PHP_ARG_ENABLE(redis-igbinary, whether to enable igbinary serializer support,
+[  --enable-redis-igbinary      Enable igbinary serializer support], no, no)
+
+PHP_ARG_ENABLE(redis-phpser, whether to enable phpser serializer support,
+[  --enable-redis-phpser        Enable phpser serializer support], no, no)
+
+if test "$PHP_REDIS" != "no"; then
+  if test "$PHP_REDIS_JSON" != "no"; then
+    ifdef([PHP_ADD_EXTENSION_DEP],
+    [
+      PHP_ADD_EXTENSION_DEP(redis, json)
+    ])
+  fi
+  if test "$PHP_REDIS_IGBINARY" != "no"; then
+    ifdef([PHP_ADD_EXTENSION_DEP],
+    [
+      PHP_ADD_EXTENSION_DEP(redis, igbinary)
+    ])
+  fi
+  if test "$PHP_REDIS_PHPSER" != "no"; then
+    ifdef([PHP_ADD_EXTENSION_DEP],
+    [
+      PHP_ADD_EXTENSION_DEP(redis, phpser)
+    ])
+  fi
+fi
+M4);
+
+        self::assertSame(
+            ['--enable-redis'],
+            SapiExtensionConfiguration::configureOptions($this->directory, ['redis']),
+        );
+    }
+
+    public function testEnabledSubSwitchDependenciesAreStillRequired(): void
+    {
+        mkdir($this->directory . '/ext/feature', 0777, true);
+        mkdir($this->directory . '/ext/feature_extra', 0777, true);
+        file_put_contents($this->directory . '/ext/feature/config.m4', <<<'M4'
+PHP_ARG_ENABLE(feature, whether to enable feature support,
+[  --enable-feature             Enable feature support])
+PHP_ARG_ENABLE(feature-extra, whether to enable extra support,
+[  --disable-feature-extra      Disable extra support], yes, no)
+if test "$PHP_FEATURE" != "no"; then
+  if test "$PHP_FEATURE_EXTRA" != "no"; then
+    PHP_ADD_EXTENSION_DEP(feature, feature-extra)
+  fi
+fi
+M4);
+        file_put_contents(
+            $this->directory . '/ext/feature_extra/config.m4',
+            'PHP_ARG_ENABLE(feature-extra, feature extra support)',
+        );
+
+        self::assertSame(
+            ['--enable-feature', '--enable-feature-extra'],
+            SapiExtensionConfiguration::configureOptions($this->directory, ['feature']),
+        );
+    }
+
+    public function testDependenciesUnderUnknownConditionsRemainRequired(): void
+    {
+        mkdir($this->directory . '/ext/demo', 0777, true);
+        mkdir($this->directory . '/ext/demo_helper', 0777, true);
+        file_put_contents($this->directory . '/ext/demo/config.m4', <<<'M4'
+PHP_ARG_ENABLE(demo, whether to enable demo support,
+[  --enable-demo                Enable demo support])
+AS_CASE([$PHP_DEMO], [yes|shared], [
+  PHP_ADD_EXTENSION_DEP(demo, demo-helper)
+])
+M4);
+        file_put_contents(
+            $this->directory . '/ext/demo_helper/config.m4',
+            'PHP_ARG_ENABLE(demo-helper, demo helper support)',
+        );
+
+        self::assertSame(
+            ['--enable-demo', '--enable-demo-helper'],
+            SapiExtensionConfiguration::configureOptions($this->directory, ['demo']),
+        );
+    }
+
     public function testPhpSourceStubsProvideFunctionAndClassOwnership(): void
     {
         mkdir($this->directory . '/ext/example', 0777, true);
